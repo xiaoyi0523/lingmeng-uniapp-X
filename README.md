@@ -6,7 +6,9 @@
 
 98 个页面 · 138 个组件 · 手机 / 平板 / 桌面三端响应式
 
-[在线演示](https://xiaoyi0523.github.io/lingmeng-uniapp-X/) · [快速开始](#快速开始) · [页面模块](#页面模块) · [部署](#部署)
+### 🌐 在线站点：[https://xiaoyi0523.github.io/lingmeng-uniapp-X/](https://xiaoyi0523.github.io/lingmeng-uniapp-X/)
+
+[快速开始](#快速开始) · [页面模块](#页面模块) · [部署](#部署)
 
 ![uni-app x](https://img.shields.io/badge/uni--app%20x-蒸汽模式-377DFF)
 ![UTS](https://img.shields.io/badge/UTS-类型安全-13DEB9)
@@ -20,9 +22,11 @@
 
 ## 项目介绍
 
-Lingmeng Pro X 是一套完整的后台管理平台前端实现，采用 **uni-app x 蒸汽模式（Vapor）** 开发，脚本语言为 UTS，样式为 ucss（rpx 单位）。同一套代码可编译为 Web、App（Android / iOS 字节码）与小程序。
+**Lingmeng Pro X** 是一套完整的现代化后台管理平台前端实现，采用 **uni-app x 蒸汽模式（Vapor）** 开发，脚本语言为 UTS，样式为 ucss（rpx 单位）。同一套代码可编译为 Web、App（Android / iOS 字节码）与小程序，一套工程覆盖多端后台场景。
 
-项目包含 AI Agent 首页、仪表盘、系统管理、监控、商城、审批、通知、任务、内容等完整业务模块，内置主题系统（深浅色、19 种主题色、六种菜单布局、圆角档位）、138 个自研 `prox-*` 组件与 21 类图表，所有页面均适配手机、平板、桌面三档布局，拖动浏览器窗口实时切换。
+**在线演示站点**：https://xiaoyi0523.github.io/lingmeng-uniapp-X/ （推送 `main` 分支后由 GitHub Actions 自动编译部署，手机与桌面浏览器均可直接打开体验）
+
+项目包含 AI Agent 首页、仪表盘、系统管理、监控、商城、审批、通知、任务、内容等完整业务模块，共 98 个页面，全部真实落地、无占位页；内置主题系统（深浅色、19 种主题色、六种菜单布局、圆角档位）、138 个自研 `prox-*` 组件与 21 类图表。所有页面均适配手机、平板、桌面三档布局，拖动浏览器窗口实时切换；弹窗、抽屉、表格、图表等交互均完整实现展开与关闭动画、内部滚动与点外部关闭。
 
 ## 特性
 

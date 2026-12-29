@@ -1,0 +1,306 @@
+<template>
+	<prox-shell title="仓库管理" crumb="商城" active-module="mall" active-page="/mall/inventory-mgmt/warehouse">
+
+		<view class="m2-page">
+			<prox-filter-card v-if="searchBarOn" variant="legacy" :fields="filterFields" :state="filterState" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="m2-table-card">
+				<prox-table title="仓库管理" :columns="tableCols" :rows="tableRows" :has-search="true"
+					empty-text="暂无符合条件的仓库" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增仓库" @click="openWarehouse(null)"></prox-btn>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<prox-drawer-form :model-value="drawerOn" variant="legacy" :title="editId > 0 ? '编辑仓库' : '新增仓库'" @close="drawerOn = false">
+			<view class="m2-form-grid">
+				<view class="m2-form-col"><prox-field label="仓库名称 *"><prox-input v-model="formName" placeholder="请输入仓库名称"></prox-input></prox-field></view>
+				<view class="m2-form-col"><prox-field label="仓库类型"><prox-select v-model="formType" :options="selOpts(['中心仓', '门店仓', '虚拟仓'])" placeholder="请选择仓库类型"></prox-select></prox-field></view>
+				<view class="m2-form-col"><prox-field label="所属部门"><prox-select v-model="formDept" :options="selOpts(['仓储物流部', '运营部', '供应链部'])" placeholder="请选择部门（可选）"></prox-select></prox-field></view>
+				<view class="m2-form-col"><prox-field label="联系人"><prox-input v-model="formLeader" placeholder="请输入联系人姓名（可选）"></prox-input></prox-field></view>
+				<view class="m2-form-col"><prox-field label="联系电话"><prox-input v-model="formPhone" placeholder="请输入联系电话（可选）"></prox-input></prox-field></view>
+				<view class="m2-form-col"><prox-field label="所在地区"><prox-input v-model="formRegion" placeholder="请选择省 / 市 / 区（可选）"></prox-input></prox-field></view>
+				<view class="m2-form-full"><prox-field label="详细地址"><prox-input v-model="formAddr" placeholder="请输入详细地址（可选）"></prox-input></prox-field></view>
+				<view class="m2-form-full"><prox-field label="备注"><prox-input v-model="formRemark" placeholder="请输入备注（可选，最长 255 字符）"></prox-input></prox-field></view>
+				<view class="m2-form-col"><prox-field label="启用状态"><prox-switch v-model="formOn" :label="formOn ? '启用' : '停用'"></prox-switch></prox-field></view>
+				<view class="m2-form-col"><prox-field label="默认仓"><prox-seg v-model="formDefault" :options="selOpts(['是', '否'])"></prox-seg></prox-field></view>
+				<view class="m2-form-col"><prox-field label="排序"><prox-input v-model="formSort" placeholder="排序"></prox-input></prox-field></view>
+			</view>
+			<template v-slot:footer>
+				<view class="m2-dialog-act"><prox-btn text="取消" @click="drawerOn = false"></prox-btn></view>
+				<view class="m2-dialog-act"><prox-btn cls="primary" text="保存" @click="saveWarehouse"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" variant="legacy-fn" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+
+	// 仓库管理：筛选/表格/抽屉编辑/启停删除确认，口径照复刻版 warehousePage19_list/openWarehouse/saveWarehouse
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow, PtAct } from '../../components/prox-table/types.uts'
+
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function textAct(key: string, label: string, color: string): PtAct {
+		const a: PtAct = ptAct(key, '', color, 'transparent')
+		a.label = label
+		return a
+	}
+	// 状态标签色（复刻版 m2TagColor 正则口径逐条转 indexOf）
+	function containsAny(s: string, list: string[]): boolean {
+		for (let i: number = 0; i < list.length; i++) {
+			if (s.indexOf(list[i]) >= 0) return true
+		}
+		return false
+	}
+	function tagColor(s: string): string {
+		if (containsAny(s, ['在售', '启用', '已完成', '已确认', '已发货', '已退款', '成功', '通过', '展示', '已同意', '默认', '已签收'])) return 'green'
+		if (containsAny(s, ['待', '草稿', '处理中', '盘点中', '退款中', '部分', '告警', '空闲'])) return 'orange'
+		if (containsAny(s, ['停用', '已下架', '已作废', '已取消', '已关闭', '失败', '驳回', '隐藏', '售罄', '异常', '缺货'])) return 'red'
+		return 'blue'
+	}
+	function toast2(title: string, sub: string): void {
+		uni.showToast({ title: sub.length > 0 ? title + ' ' + sub : title, icon: 'none' })
+	}
+	// 确认弹窗（复刻版 m2Ask）
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmPrimary = ref(true)
+	const pendingAct = ref('')
+	const pendingId = ref(0)
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmPrimary.value }))
+	function ask(title: string, desc: string, okText: string, primary: boolean, act: string, id: number): void {
+		confirmTitle.value = title
+		confirmDesc.value = desc
+		confirmOk.value = okText
+		confirmPrimary.value = primary
+		pendingAct.value = act
+		pendingId.value = id
+	}
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		pendingAct.value = ''
+		pendingId.value = 0
+	}
+
+	// 演示数据逐字照复刻版 warehouseList（5 条）
+	type Warehouse = { id: number, name: string, code: string, addr: string, leader: string, phone: string, kinds: number, stock: number, on: boolean, type: string, dept: string, sort: number, updated: string, isDefault: boolean }
+	function createRows(): Warehouse[] {
+		return [
+			{ id: 1, name: '华中分拨仓', code: 'WH-HZ', addr: '湖北省武汉市东西湖区物流大道 88 号', leader: '孙鹏', phone: '150****1198', kinds: 486, stock: 128640, on: true, type: '中心仓', dept: '仓储物流部', sort: 1, updated: '2026-12-18 13:40', isDefault: true },
+			{ id: 2, name: '华东中心仓', code: 'WH-HD', addr: '上海市青浦区华徐公路 1200 号', leader: '胡敏', phone: '151****8854', kinds: 732, stock: 186420, on: true, type: '中心仓', dept: '仓储物流部', sort: 2, updated: '2026-12-18 13:40', isDefault: false },
+			{ id: 3, name: '华南前置仓', code: 'WH-HN', addr: '广东省广州市白云区机场路 560 号', leader: '郭亮', phone: '152****3076', kinds: 318, stock: 64280, on: true, type: '门店仓', dept: '仓储物流部', sort: 3, updated: '2026-12-18 13:40', isDefault: false },
+			{ id: 4, name: '华北中心仓', code: 'WH-HB', addr: '北京市大兴区物流园区 36 号', leader: '何佳', phone: '153****9901', kinds: 264, stock: 52960, on: true, type: '中心仓', dept: '仓储物流部', sort: 4, updated: '2026-12-18 13:40', isDefault: false },
+			{ id: 5, name: '西南中转仓', code: 'WH-XN', addr: '四川省成都市双流区货运大道 12 号', leader: '待指派', phone: '—', kinds: 0, stock: 0, on: false, type: '虚拟仓', dept: '仓储物流部', sort: 5, updated: '2026-12-18 13:40', isDefault: false },
+		]
+	}
+	const rows = ref<Warehouse[]>(createRows())
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const searchBarOn = ref(true)
+	const filterState = ref<UTSJSONObject>({})
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+
+	const drawerOn = ref(false)
+	const editId = ref(0)
+	const formName = ref('')
+	const formCode = ref('')
+	const formType = ref('')
+	const formDept = ref('')
+	const formLeader = ref('')
+	const formPhone = ref('')
+	const formRegion = ref('')
+	const formAddr = ref('')
+	const formRemark = ref('')
+	const formOn = ref(true)
+	const formDefault = ref('否')
+	const formSort = ref('1')
+
+	const filtered = computed((): Warehouse[] => {
+		const out: Warehouse[] = []
+		for (let i: number = 0; i < rows.value.length; i++) {
+			const w: Warehouse = rows.value[i]
+			const hit: boolean =
+				(kw.value.length == 0 || w.name.indexOf(kw.value) >= 0 || w.code.indexOf(kw.value.toUpperCase()) >= 0) &&
+				(f1.value.length == 0 || (f1.value == '启用') == w.on) &&
+				(f2.value.length == 0 || w.type == f2.value)
+			if (hit) out.push(w)
+		}
+		return out
+	})
+	const pagedList = computed((): Warehouse[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: Warehouse[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('code', '编码', 110), ptCol('name', '名称', 150),
+		ptCol('type', '类型', 100), ptCol('dept', '所属部门', 130), ptCol('leader', '联系人', 110),
+		ptCol('addr', '地址', 300), ptCol('status', '状态', 100), ptCol('isDefault', '默认仓', 90),
+		ptCol('sort', '排序', 70), ptCol('updated', '更新时间', 160), ptCol('ops', '操作', 200)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const w: Warehouse = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				textAct('edit', '编辑', '#377DFF'),
+				textAct('toggle', w.on ? '停用' : '启用', '#377DFF'),
+				textAct('delete', '删除', '#FF4D4F'),
+			]
+			out.push(ptRow(w.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('code', 'mono', w.code), ptCell('name', 'bold', w.name), ptCell('type', 'text', w.type),
+				ptCell('dept', 'text', w.dept.length > 0 ? w.dept : '—'), ptCell('leader', 'text', w.leader),
+				ptCell('addr', 'text', w.addr),
+				ptPill('status', w.on ? '启用' : '停用', w.on ? 'green' : 'gray'),
+				w.isDefault || w.id == 1 ? ptPill('isDefault', '默认', 'blue') : ptCell('isDefault', 'text', '—'),
+				ptCell('sort', 'text', '' + (w.sort > 0 ? w.sort : w.id)),
+				ptCell('updated', 'text', w.updated.length > 0 ? w.updated : '2026-12-18 13:40'), ops
+			]))
+		}
+		return out
+	})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索编码 / 名称', value: kw.value, options: [] as FilterOption[] },
+		{ label: '启用状态', key: 'f1', type: 'select', placeholder: '请选择状态', value: f1.value, options: filterOpts(['启用', '停用'], '全部状态') },
+		{ label: '仓库类型', key: 'f2', type: 'select', placeholder: '请选择类型', value: f2.value, options: filterOpts(['中心仓', '门店仓', '虚拟仓'], '全部类型') },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''; f1.value = ''; f2.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function findRow(id: number): Warehouse | null {
+		for (let i: number = 0; i < rows.value.length; i++) {
+			if (rows.value[i].id == id) return rows.value[i]
+		}
+		return null
+	}
+	function refreshRows(): void {
+		const next: Warehouse[] = []
+		for (let i: number = 0; i < rows.value.length; i++) next.push(rows.value[i])
+		rows.value = next
+	}
+	function openWarehouse(w: Warehouse | null): void {
+		editId.value = w != null ? w.id : 0
+		formName.value = w != null ? w.name : ''
+		formCode.value = w != null ? w.code : ''
+		formType.value = w != null ? w.type : ''
+		formDept.value = w != null ? w.dept : ''
+		formLeader.value = w != null ? w.leader : ''
+		formPhone.value = w != null ? w.phone : ''
+		formRegion.value = ''
+		formAddr.value = w != null ? w.addr : ''
+		formRemark.value = ''
+		formOn.value = w != null ? w.on : true
+		formDefault.value = w != null && (w.isDefault || w.id == 1) ? '是' : '否'
+		formSort.value = w != null ? '' + (w.sort > 0 ? w.sort : 1) : '1'
+		drawerOn.value = true
+	}
+	function saveWarehouse(): void {
+		if (formCode.value.length == 0) formCode.value = 'WH-' + (Date.now() % 100000)
+		if (formName.value.trim().length == 0 || formCode.value.trim().length == 0) {
+			toast2('请填写仓库名称和编码', '')
+			return
+		}
+		const isDef: boolean = formDefault.value == '是'
+		if (isDef) {
+			for (let i: number = 0; i < rows.value.length; i++) rows.value[i].isDefault = false
+		}
+		const sortNum: number = parseInt(formSort.value) > 0 ? parseInt(formSort.value) : 1
+		if (editId.value > 0) {
+			const w: Warehouse | null = findRow(editId.value)
+			if (w != null) {
+				w.name = formName.value; w.code = formCode.value; w.type = formType.value; w.dept = formDept.value
+				w.leader = formLeader.value; w.phone = formPhone.value; w.addr = formAddr.value
+				w.on = formOn.value; w.isDefault = isDef; w.sort = sortNum
+			}
+			refreshRows()
+			toast2('仓库已更新', formName.value)
+		} else {
+			const next: Warehouse[] = [{ id: Date.now(), name: formName.value, code: formCode.value, addr: formAddr.value, leader: formLeader.value, phone: formPhone.value, kinds: 0, stock: 0, on: formOn.value, type: formType.value, dept: formDept.value, sort: sortNum, updated: '2026-12-18 13:40', isDefault: isDef }]
+			for (let i: number = 0; i < rows.value.length; i++) next.push(rows.value[i])
+			rows.value = next
+			toast2('仓库已新增', formName.value)
+		}
+		drawerOn.value = false
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const w: Warehouse | null = findRow(id)
+		if (w == null) return
+		if (actKey == 'edit') openWarehouse(w)
+		else if (actKey == 'toggle') {
+			const next: boolean = !w.on
+			ask((next ? '启用' : '停用') + '仓库', '确认' + (next ? '启用' : '停用') + '仓库“' + w.name + '”吗？', next ? '确认启用' : '确认停用', true, 'toggle', w.id)
+		} else if (actKey == 'delete') {
+			ask('删除仓库', '确认删除仓库“' + w.name + '”吗？删除后无法恢复。', '确认删除', false, 'delete', w.id)
+		}
+	}
+	function doConfirm(): void {
+		const w: Warehouse | null = findRow(pendingId.value)
+		if (w != null && pendingAct.value == 'toggle') {
+			w.on = !w.on
+			toast2('仓库' + (w.on ? '已启用' : '已停用'), w.name)
+			refreshRows()
+		} else if (w != null && pendingAct.value == 'delete') {
+			const next: Warehouse[] = []
+			for (let i: number = 0; i < rows.value.length; i++) {
+				if (rows.value[i].id != w.id) next.push(rows.value[i])
+			}
+			rows.value = next
+			toast2('已删除仓库', w.name)
+		}
+		closeConfirm()
+	}
+
+</script>
+
+<style>
+	@import './mall2.css';
+</style>

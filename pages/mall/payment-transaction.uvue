@@ -1,0 +1,358 @@
+<template>
+	<prox-shell title="支付流水" crumb="商城" active-module="mall" active-page="/mall/shop-ops/payment-transaction">
+
+		<view class="m2-page">
+			<prox-filter-card v-if="searchBarOn" variant="legacy" :fields="filterFields" :state="filterState" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="m2-table-card">
+				<prox-table title="支付流水" :columns="tableCols" :rows="tableRows" :has-search="true"
+					empty-text="暂无符合条件的支付流水" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle"></prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 流水详情抽屉 -->
+		<prox-drawer-form :model-value="detailOn" variant="legacy" wide :title="detailTitle" @close="closeDetail">
+			<prox-mall2-sec title="流水概要" first></prox-mall2-sec>
+			<prox-mall2-kv :pairs="summaryPairs"></prox-mall2-kv>
+			<prox-mall2-sec title="金额信息"></prox-mall2-sec>
+			<prox-mall2-kv :pairs="amountPairs"></prox-mall2-kv>
+			<prox-mall2-sec title="渠道侧信息"></prox-mall2-sec>
+			<prox-mall2-kv :pairs="channelPairs"></prox-mall2-kv>
+			<prox-mall2-sec title="业务元数据"></prox-mall2-sec>
+			<prox-mall2-kv v-if="detailState == '处理中'" :pairs="metaPairs"></prox-mall2-kv>
+			<prox-mall2-empty v-else text="暂无业务元数据"></prox-mall2-empty>
+			<prox-mall2-sec title="买家信息"></prox-mall2-sec>
+			<prox-mall2-kv :pairs="buyerPairs"></prox-mall2-kv>
+			<prox-mall2-sec title="失败信息"></prox-mall2-sec>
+			<prox-mall2-kv v-if="detailState == '失败'" :pairs="failPairs"></prox-mall2-kv>
+			<prox-mall2-empty v-else text="无失败信息"></prox-mall2-empty>
+			<prox-mall2-sec title="原支付流水"></prox-mall2-sec>
+			<prox-mall2-empty v-if="detailType == '退款'" text="未关联原支付流水"></prox-mall2-empty>
+			<prox-mall2-sub-table v-else :columns="origCols" :rows="origRows"></prox-mall2-sub-table>
+			<prox-mall2-sec title="状态推进时间线"></prox-mall2-sec>
+			<prox-mall2-timeline :items="timelineItems"></prox-mall2-timeline>
+			<prox-mall2-sec title="关联 Webhook 事件"></prox-mall2-sec>
+			<prox-mall2-sub-table v-if="hookRows.length > 0" :columns="hookCols" :rows="hookRows"></prox-mall2-sub-table>
+			<prox-mall2-empty v-else text="暂无关联 Webhook 事件"></prox-mall2-empty>
+			<template v-slot:footer>
+				<prox-btn text="关闭" @click="detailOn = false"></prox-btn>
+			</template>
+		</prox-drawer-form>
+
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+
+	// 支付流水：筛选/表格/详情抽屉，口径照复刻版 m2TxnList/m2TxnState/m2TxnType
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow, PtAct } from '../../components/prox-table/types.uts'
+
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function textAct(key: string, label: string, color: string): PtAct {
+		const a: PtAct = ptAct(key, '', color, 'transparent')
+		a.label = label
+		return a
+	}
+	// 状态标签色（复刻版 m2TagColor 正则口径逐条转 indexOf）
+	function containsAny(s: string, list: string[]): boolean {
+		for (let i: number = 0; i < list.length; i++) {
+			if (s.indexOf(list[i]) >= 0) return true
+		}
+		return false
+	}
+	function tagColor(s: string): string {
+		if (containsAny(s, ['在售', '启用', '已完成', '已确认', '已发货', '已退款', '成功', '通过', '展示', '已同意', '默认', '已签收'])) return 'green'
+		if (containsAny(s, ['待', '草稿', '处理中', '盘点中', '退款中', '部分', '告警', '空闲'])) return 'orange'
+		if (containsAny(s, ['停用', '已下架', '已作废', '已取消', '已关闭', '失败', '驳回', '隐藏', '售罄', '异常', '缺货'])) return 'red'
+		return 'blue'
+	}
+	function toast2(title: string, sub: string): void {
+		uni.showToast({ title: sub.length > 0 ? title + ' ' + sub : title, icon: 'none' })
+	}
+	// 确认弹窗（复刻版 m2Ask）
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmPrimary = ref(true)
+	const pendingAct = ref('')
+	const pendingId = ref(0)
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmPrimary.value }))
+	function ask(title: string, desc: string, okText: string, primary: boolean, act: string, id: number): void {
+		confirmTitle.value = title
+		confirmDesc.value = desc
+		confirmOk.value = okText
+		confirmPrimary.value = primary
+		pendingAct.value = act
+		pendingId.value = id
+	}
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		pendingAct.value = ''
+		pendingId.value = 0
+	}
+
+	// 演示数据逐字照复刻版 transactions（8 条）；buyer 取 orders 同单号买家
+	type Txn = { id: number, no: string, orderNo: string, channel: string, amount: number, fee: number, status: string, time: string, buyer: string }
+	const transactions: Txn[] = [
+		{ id: 1, no: 'TXN202612190001', orderNo: 'LM202612190001', channel: '微信支付', amount: 299, fee: 1.79, status: '支付成功', time: '2026-12-19 05:12', buyer: '陈小雨' },
+		{ id: 2, no: 'TXN202612180156', orderNo: 'LM202612180156', channel: '微信支付', amount: 378, fee: 2.27, status: '支付成功', time: '2026-12-18 21:36', buyer: '王思琪' },
+		{ id: 3, no: 'TXN202612180142', orderNo: 'LM202612180142', channel: '余额支付', amount: 237, fee: 0, status: '支付成功', time: '2026-12-18 19:20', buyer: '赵天宇' },
+		{ id: 4, no: 'TXN202612180128', orderNo: 'LM202612180128', channel: '银联支付', amount: 459, fee: 2.07, status: '支付成功', time: '2026-12-18 17:04', buyer: '周雅婷' },
+		{ id: 5, no: 'TXN202612180097', orderNo: 'LM202612180097', channel: '支付宝', amount: 349, fee: 1.92, status: '已退款', time: '2026-12-18 14:52', buyer: '吴俊杰' },
+		{ id: 6, no: 'TXN202612180061', orderNo: 'LM202612180061', channel: '微信支付', amount: 136, fee: 0.82, status: '支付成功', time: '2026-12-18 11:18', buyer: '郑欣怡' },
+		{ id: 7, no: 'TXN202612180033', orderNo: 'LM202612180033', channel: '微信支付', amount: 159, fee: 0, status: '支付失败', time: '2026-12-18 09:41', buyer: '孙浩然' },
+		{ id: 8, no: 'TXN202612170208', orderNo: 'LM202612170208', channel: '支付宝', amount: 269, fee: 1.48, status: '支付成功', time: '2026-12-17 22:15', buyer: '胡佳怡' },
+	]
+	// 关联 Webhook（复刻版 webhooks 7 条）
+	type Hook = { id: number, event: string, orderNo: string, status: string, time: string }
+	const webhooks: Hook[] = [
+		{ id: 1, event: 'payment.success', orderNo: 'LM202612190001', status: '推送成功', time: '2026-12-19 05:12' },
+		{ id: 2, event: 'payment.success', orderNo: 'LM202612180156', status: '推送成功', time: '2026-12-18 21:37' },
+		{ id: 3, event: 'refund.success', orderNo: 'LM202612180097', status: '推送失败', time: '2026-12-18 15:02' },
+		{ id: 4, event: 'order.shipped', orderNo: 'LM202612180156', status: '推送成功', time: '2026-12-18 22:10' },
+		{ id: 5, event: 'payment.failed', orderNo: 'LM202612180033', status: '待重试', time: '2026-12-18 09:46' },
+		{ id: 6, event: 'order.completed', orderNo: 'LM202612180142', status: '推送成功', time: '2026-12-18 20:31' },
+		{ id: 7, event: 'aftersale.created', orderNo: 'LM202612180097', status: '推送失败', time: '2026-12-18 14:58' },
+	]
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f3 = ref('')
+	const f4 = ref('')
+	const fDate = ref('')
+
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const searchBarOn = ref(true)
+	const filterState = ref<UTSJSONObject>({})
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+
+	const detail = ref<Txn | null>(null)
+	const detailOn = ref(false) // 受控开关：detail 留到 @close 再清，防离场闪空
+
+	function money(n: number): string {
+		return '¥' + n.toFixed(2)
+	}
+	function txnState(t: Txn): string {
+		if (t.status == '支付成功') return '成功'
+		if (t.status == '支付失败') return '失败'
+		if (t.status == '已退款') return '已全额退款'
+		return t.status
+	}
+	function txnType(t: Txn): string {
+		return t.status == '已退款' || t.channel == '退款' ? '退款' : '支付'
+	}
+	function hookEvent(w: Hook): string {
+		if (w.event == 'payment.success') return '支付成功'
+		if (w.event == 'payment.failed') return '支付失败'
+		if (w.event == 'refund.success') return '退款成功'
+		if (w.event == 'refund.failed') return '退款失败'
+		return '其它'
+	}
+	function hookState(w: Hook): string {
+		if (w.status == '推送成功') return '成功'
+		if (w.status == '推送失败') return '失败'
+		if (w.status == '待重试') return '处理中'
+		return w.status
+	}
+	const filtered = computed((): Txn[] => {
+		const out: Txn[] = []
+		for (let i: number = 0; i < transactions.length; i++) {
+			const t: Txn = transactions[i]
+			const hit: boolean =
+				(kw.value.length == 0 || t.orderNo.indexOf(kw.value) >= 0) &&
+				(f1.value.length == 0 || t.no.indexOf(f1.value) >= 0) &&
+				(f2.value.length == 0 || t.channel == f2.value) &&
+				(f3.value.length == 0 || txnType(t) == f3.value) &&
+				(f4.value.length == 0 || txnState(t) == f4.value)
+			if (hit) out.push(t)
+		}
+		return out
+	})
+	const pagedList = computed((): Txn[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: Txn[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('no', '流水号', 190), ptCol('orderNo', '订单号', 180),
+		ptCol('channel', '通道', 110), ptCol('type', '类型', 80), ptCol('status', '状态', 120),
+		ptCol('amount', '金额', 120), ptCol('flags', '标识', 110), ptCol('time', '创建时间', 160),
+		ptCol('ops', '操作', 100)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const t: Txn = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [textAct('view', '查看', '#377DFF')]
+			out.push(ptRow(t.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('no', 'mono', t.no), ptCell('orderNo', 'mono', t.orderNo),
+				ptCell('channel', 'text', t.channel), ptCell('type', 'text', txnType(t)),
+				ptPill('status', txnState(t), tagColor(txnState(t))),
+				ptCell('amount', 'bold', money(t.amount)),
+				txnType(t) == '退款' ? ptPill('flags', '退款', 'blue') : ptCell('flags', 'text', '—'),
+				ptCell('time', 'text', t.time), ops
+			]))
+		}
+		return out
+	})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '订单号', key: 'kw', type: '', placeholder: '请输入订单号（精确匹配）', value: kw.value, options: [] as FilterOption[] },
+		{ label: '流水号', key: 'f1', type: '', placeholder: '请输入流水号（精确匹配）', value: f1.value, options: [] as FilterOption[] },
+		{ label: '通道编码', key: 'f2', type: 'select', placeholder: '请选择通道', value: f2.value, options: filterOpts(['微信支付', '支付宝', '线下支付', '海外支付'], '全部通道') },
+		{ label: '流水类型', key: 'f3', type: 'select', placeholder: '请选择流水类型', value: f3.value, options: filterOpts(['支付', '退款'], '全部类型') },
+		{ label: '流水状态', key: 'f4', type: 'select', placeholder: '请选择流水状态', value: f4.value, options: filterOpts(['处理中', '成功', '失败', '已过期', '已取消', '已全额退款', '部分退款'], '全部状态') },
+		{ label: '创建时间', key: 'fDate', type: 'date', placeholder: '开始日期 - 结束日期', value: fDate.value, options: [] as FilterOption[] },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		else if (key == 'f3') f3.value = value
+		else if (key == 'f4') f4.value = value
+		else if (key == 'fDate') fDate.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''; f1.value = ''; f2.value = ''; f3.value = ''; f4.value = ''; fDate.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < transactions.length; i++) {
+			if (transactions[i].id == id) { detail.value = transactions[i]; detailOn.value = true }
+		}
+	}
+	function closeDetail(): void { detailOn.value = false; detail.value = null }
+	const detailType = computed((): string => detail.value != null ? txnType(detail.value) : '')
+	const detailState = computed((): string => detail.value != null ? txnState(detail.value) : '')
+	const detailTitle = computed((): string => detailType.value == '退款' ? '退款流水详情' : '支付流水详情')
+	type KvPair = { label: string, value: string }
+	const summaryPairs = computed((): KvPair[] => {
+		const d: Txn | null = detail.value
+		if (d == null) return []
+		return [
+			{ label: '流水号', value: d.no }, { label: '订单号', value: d.orderNo },
+			{ label: '通道实例', value: d.channel }, { label: '流水类型', value: txnType(d) },
+			{ label: '状态', value: txnState(d) }, { label: '沙箱', value: '正式环境' },
+		]
+	})
+	const amountPairs = computed((): KvPair[] => {
+		const d: Txn | null = detail.value
+		if (d == null) return []
+		const refunded: boolean = txnState(d) == '已全额退款'
+		return [
+			{ label: '金额', value: money(d.amount) }, { label: '货币', value: 'CNY' },
+			{ label: '已退款金额', value: money(refunded ? d.amount : 0) },
+			{ label: '可退款余额', value: money(refunded ? 0 : d.amount) },
+		]
+	})
+	const channelPairs = computed((): KvPair[] => {
+		const d: Txn | null = detail.value
+		if (d == null) return []
+		return [
+			{ label: '渠道请求 ID', value: 'REQ' + d.id + '20261219' },
+			{ label: '渠道流水号', value: '—' },
+			{ label: '通道展示名', value: d.channel },
+		]
+	})
+	const metaPairs = computed((): KvPair[] => {
+		const d: Txn | null = detail.value
+		if (d == null) return []
+		return [
+			{ label: '支付 URL', value: 'https://pay.example.com/checkout/' + d.no },
+			{ label: '二维码 / 扫码字符串', value: 'weixin://wxpay/bizpayurl?pr=' + d.no },
+			{ label: '过期时间', value: '2026-12-19 06:42' },
+		]
+	})
+	const buyerPairs = computed((): KvPair[] => {
+		const d: Txn | null = detail.value
+		if (d == null) return []
+		return [{ label: '买家', value: d.buyer.length > 0 ? d.buyer : '—' }]
+	})
+	const failPairs = computed((): KvPair[] => [
+		{ label: '失败码', value: 'PAY_FAIL' },
+		{ label: '失败描述', value: '渠道方返回支付失败' },
+	])
+	const origCols = computed((): PtCol[] => [
+		ptCol('no', '流水号', 190), ptCol('status', '状态', 120), ptCol('amount', '金额', 120),
+		ptCol('channelNo', '渠道流水号', 160), ptCol('time', '创建时间', 160)
+	])
+	const origRows = computed((): PtRow[] => {
+		const d: Txn | null = detail.value
+		if (d == null) return []
+		return [ptRow(d.id, [
+			ptCell('no', 'text', d.no), ptCell('status', 'text', txnState(d)),
+			ptCell('amount', 'bold', money(d.amount)), ptCell('channelNo', 'text', '—'),
+			ptCell('time', 'text', d.time)
+		])]
+	})
+	type TlItem = { title: string, sub: string, time: string }
+	const timelineItems = computed((): TlItem[] => {
+		const d: Txn | null = detail.value
+		if (d == null) return []
+		const st: string = txnState(d)
+		const second: string = st == '成功' || st == '已全额退款' ? '渠道方确认成功' : st == '失败' ? '流水失败' : st == '已过期' ? '流水过期' : st == '已取消' ? '流水取消' : '处理中'
+		return [
+			{ title: '创建流水', sub: '', time: d.time },
+			{ title: second, sub: '', time: d.time },
+		]
+	})
+	const hookCols = computed((): PtCol[] => [
+		ptCol('event', '事件类型', 130), ptCol('sig', '签名', 90), ptCol('status', '处理状态', 120),
+		ptCol('time', '接收时间', 160), ptCol('evtId', '渠道事件 ID', 160)
+	])
+	const hookRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		const d: Txn | null = detail.value
+		if (d == null) return out
+		for (let i: number = 0; i < webhooks.length; i++) {
+			const w: Hook = webhooks[i]
+			if (w.orderNo != d.orderNo) continue
+			out.push(ptRow(w.id, [
+				ptCell('event', 'text', hookEvent(w)), ptCell('sig', 'text', '通过'),
+				ptCell('status', 'text', hookState(w)), ptCell('time', 'text', w.time),
+				ptCell('evtId', 'text', 'evt_' + w.id)
+			]))
+		}
+		return out
+	})
+
+</script>
+
+<style>
+	@import './mall2.css';
+</style>

@@ -1,0 +1,188 @@
+<template>
+	<!-- 回收站：关键字/类型筛选（实时）+ 表格 + 恢复/彻底删除确认，
+	     恢复有原内容回草稿、无原内容按源码字段重建，逐字照复刻版 recycle 分支 -->
+	<prox-shell title="回收站" crumb="内容" active-module="content" active-page="/content/recycle">
+		<view class="ct-page">
+			<prox-content-search :plain="true" @reset="onReset" @query="onQuery">
+				<view class="ct-fields">
+					<view class="ct-fcol ct-w50">
+						<view class="ct-field">
+							<text class="ct-field-label">关键字</text>
+							<view class="ct-field-ctl"><prox-input v-model="keyword" placeholder="搜索标题 / 作者 / 标签"></prox-input></view>
+						</view>
+					</view>
+					<view class="ct-fcol ct-w50">
+						<view class="ct-field">
+							<text class="ct-field-label">内容类型</text>
+							<view class="ct-field-ctl"><prox-select v-model="type" :options="typeOpts" placeholder="请选择内容类型"></prox-select></view>
+						</view>
+					</view>
+				</view>
+			</prox-content-search>
+
+			<prox-content-table variant="recycle" :cols="cols" :rows="rows" empty-text="回收站暂无内容" @action="onRowAction">
+				<template v-slot:toolbar>
+					<view class="ct-tb-head">
+						<text class="ct-tb-title">内容回收站</text>
+						<text class="ct-tb-desc">支持恢复误删内容，或执行彻底删除。</text>
+					</view>
+				</template>
+				<template v-slot:footer>
+					<prox-pagination variant="legacy" :total="filtered.length" :page="page" :size="pageSize"
+						@update:page="onPage" @update:size="onSize"></prox-pagination>
+				</template>
+			</prox-content-table>
+		</view>
+
+		<prox-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { ContentItem, RecycleItem } from './data.uts'
+	import { CONTENT_NOW, CONTENT_TYPES, contentsStore, recycleStore } from './data.uts'
+	import type { CcCol, CcRow } from '../../components/prox-content-table/types.uts'
+	import { ccCol, ccColC, ccAct, ccCell, ccRow } from '../../components/prox-content-table/types.uts'
+
+	type Opt = { label: string, value: string }
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const typeOpts: Opt[] = []
+	for (let i: number = 0; i < CONTENT_TYPES.length; i++) typeOpts.push({ label: CONTENT_TYPES[i], value: CONTENT_TYPES[i] })
+
+	const keyword = ref('')
+	const type = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, type], () => {
+		page.value = 1
+	})
+	function onReset(): void {
+		keyword.value = ''
+		type.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+	}
+	function onPage(p: number): void {
+		page.value = p
+	}
+	function onSize(s: number): void {
+		pageSize.value = s
+	}
+
+	const filtered = computed<RecycleItem[]>(() => {
+		const out: RecycleItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < recycleStore.value.length; i++) {
+			const c: RecycleItem = recycleStore.value[i]
+			if (type.value.length > 0 && c.type != type.value) continue
+			if (kw.length > 0 && (c.title + c.author).indexOf(kw) < 0) continue
+			out.push(c)
+		}
+		return out
+	})
+	const cols: CcCol[] = [
+		ccCol('序号', 60), ccCol('内容标题', 320), ccCol('类型', 120), ccCol('分类', 120),
+		ccCol('作者', 140), ccCol('删除时间', 200), ccColC('操作', 170)
+	]
+	const rows = computed<CcRow[]>(() => {
+		const out: CcRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const c: RecycleItem = filtered.value[i]
+			const r: CcRow = ccRow(c.id, i + 1)
+			r.cells = [
+				ccCell(c.title),
+				ccCell(c.type),
+				ccCell(c.cat.length > 0 ? c.cat : '-'),
+				ccCell(c.author),
+				ccCell(c.deleted)
+			]
+			r.acts = [ccAct('restore', '恢复', '#377DFF'), ccAct('purge', '彻底删除', '#E5484D')]
+			out.push(r)
+		}
+		return out
+	})
+
+	const confirmOpen = ref(false)
+	const confirmAction = ref('')
+	const confirmId = ref(0)
+	function findItem(id: number): RecycleItem | null {
+		for (let i: number = 0; i < recycleStore.value.length; i++) {
+			if (recycleStore.value[i].id == id) return recycleStore.value[i]
+		}
+		return null
+	}
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const c: RecycleItem | null = findItem(confirmId.value)
+		const title: string = c != null ? c.title : ''
+		if (confirmAction.value == 'restore') return { title: '恢复内容', desc: '确认恢复《' + title + '》吗？', okText: '确定', primary: true }
+		return { title: '彻底删除', desc: '确认彻底删除《' + title + '》吗？该操作不可恢复。', okText: '确定', primary: false }
+	})
+	function onRowAction(id: number, key: string): void {
+		confirmId.value = id
+		confirmAction.value = key
+		confirmOpen.value = true
+	}
+	function removeRecycle(id: number): void {
+		const list: RecycleItem[] = []
+		for (let i: number = 0; i < recycleStore.value.length; i++) {
+			if (recycleStore.value[i].id != id) list.push(recycleStore.value[i])
+		}
+		recycleStore.value = list
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const c: RecycleItem | null = findItem(confirmId.value)
+		if (c == null) return
+		if (confirmAction.value == 'purge') {
+			removeRecycle(c.id)
+			uni.showToast({ title: '删除成功 · ' + c.title, icon: 'none' })
+			return
+		}
+		removeRecycle(c.id)
+		// 有原内容（本会话从内容中心删除）：状态回草稿置顶恢复
+		let origin: ContentItem | null = null
+		if (c.originId > 0) {
+			for (let i: number = 0; i < contentsStore.value.length; i++) {
+				if (contentsStore.value[i].id == c.originId) origin = contentsStore.value[i]
+			}
+		}
+		if (origin != null) {
+			const o: ContentItem = origin
+			const restored: ContentItem = {
+				id: o.id, title: o.title, type: o.type, cat: o.cat, channel: o.channel, author: o.author,
+				status: '草稿', visible: o.visible, cover: o.cover, top: o.top, rec: o.rec, desc: o.desc,
+				views: o.views, likes: o.likes, comments: o.comments, favs: o.favs, publish: o.publish,
+				updated: CONTENT_NOW, tags: o.tags, sort: o.sort, slug: o.slug, source: o.source, offline: o.offline,
+				body: o.body, seoTitle: o.seoTitle, seoKeys: o.seoKeys, seoDesc: o.seoDesc,
+				comment: o.comment, share: o.share, seoKeysList: o.seoKeysList
+			}
+			const list: ContentItem[] = [restored]
+			for (let i: number = 0; i < contentsStore.value.length; i++) {
+				if (contentsStore.value[i].id != o.id) list.push(contentsStore.value[i])
+			}
+			contentsStore.value = list
+		} else {
+			const restored: ContentItem = {
+				id: Date.now(), title: c.title, type: c.type, cat: c.cat, channel: '官网内容', author: c.author,
+				status: '草稿', visible: '公开', cover: 0, top: false, rec: false,
+				desc: '（由回收站恢复，摘要待补充）', views: 0, likes: 0, comments: 0, favs: 0,
+				publish: '—', updated: CONTENT_NOW, tags: [] as string[], sort: 100,
+				slug: 'content-' + Date.now().toString(), source: '原创', offline: '',
+				body: '（由回收站恢复，正文待补充）', seoTitle: c.title, seoKeys: '', seoDesc: '',
+				comment: true, share: true, seoKeysList: [] as string[]
+			}
+			const list: ContentItem[] = [restored]
+			for (let i: number = 0; i < contentsStore.value.length; i++) list.push(contentsStore.value[i])
+			contentsStore.value = list
+		}
+		uni.showToast({ title: '恢复成功 · ' + c.title, icon: 'none' })
+	}
+</script>
+
+<style>
+	@import './content.css';
+</style>

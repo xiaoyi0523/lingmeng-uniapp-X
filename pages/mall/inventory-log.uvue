@@ -1,0 +1,198 @@
+<template>
+	<prox-shell title="库存日志" crumb="商城" active-module="mall" active-page="/mall/inventory-mgmt/inventory-log">
+
+		<view class="m2-page">
+			<prox-filter-card v-if="searchBarOn" variant="legacy" :fields="filterFields" :state="filterState" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="m2-table-card">
+				<prox-table title="库存日志" :columns="tableCols" :rows="tableRows" :has-search="true"
+					empty-text="暂无符合条件的库存日志" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle"></prox-table>
+			</prox-card>
+		</view>
+
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+
+	// 库存日志：筛选/表格，口径照复刻版 m2LogList/m2LogType/m2LogBucket
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow, PtAct } from '../../components/prox-table/types.uts'
+
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function textAct(key: string, label: string, color: string): PtAct {
+		const a: PtAct = ptAct(key, '', color, 'transparent')
+		a.label = label
+		return a
+	}
+	// 状态标签色（复刻版 m2TagColor 正则口径逐条转 indexOf）
+	function containsAny(s: string, list: string[]): boolean {
+		for (let i: number = 0; i < list.length; i++) {
+			if (s.indexOf(list[i]) >= 0) return true
+		}
+		return false
+	}
+	function tagColor(s: string): string {
+		if (containsAny(s, ['在售', '启用', '已完成', '已确认', '已发货', '已退款', '成功', '通过', '展示', '已同意', '默认', '已签收'])) return 'green'
+		if (containsAny(s, ['待', '草稿', '处理中', '盘点中', '退款中', '部分', '告警', '空闲'])) return 'orange'
+		if (containsAny(s, ['停用', '已下架', '已作废', '已取消', '已关闭', '失败', '驳回', '隐藏', '售罄', '异常', '缺货'])) return 'red'
+		return 'blue'
+	}
+	function toast2(title: string, sub: string): void {
+		uni.showToast({ title: sub.length > 0 ? title + ' ' + sub : title, icon: 'none' })
+	}
+	// 确认弹窗（复刻版 m2Ask）
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmPrimary = ref(true)
+	const pendingAct = ref('')
+	const pendingId = ref(0)
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmPrimary.value }))
+	function ask(title: string, desc: string, okText: string, primary: boolean, act: string, id: number): void {
+		confirmTitle.value = title
+		confirmDesc.value = desc
+		confirmOk.value = okText
+		confirmPrimary.value = primary
+		pendingAct.value = act
+		pendingId.value = id
+	}
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		pendingAct.value = ''
+		pendingId.value = 0
+	}
+
+	const warehouses: string[] = ['华中分拨仓', '华东中心仓', '华南前置仓', '华北中心仓']
+	// 演示数据逐字照复刻版 invLogs（8 条）
+	type InvLog = { id: number, time: string, product: string, wh: string, type: string, change: number, after: number, ref: string, by: string }
+	const invLogs: InvLog[] = [
+		{ id: 1, time: '2026-12-19 05:02', product: '无线蓝牙耳机 Pro', wh: '华中分拨仓', type: '销售出库', change: -42, after: 1286, ref: 'CK20261219001', by: '孙鹏' },
+		{ id: 2, time: '2026-12-18 19:55', product: '纯棉连帽卫衣', wh: '华东中心仓', type: '销售出库', change: -96, after: 2310, ref: 'CK20261218012', by: '胡敏' },
+		{ id: 3, time: '2026-12-18 18:44', product: '纯棉连帽卫衣', wh: '华东中心仓', type: '采购入库', change: 2310, after: 2406, ref: 'RK20261218008', by: '胡敏' },
+		{ id: 4, time: '2026-12-18 17:22', product: '智能手表 S2 运动版', wh: '华东中心仓', type: '调拨出库', change: -120, after: 642, ref: 'DB20261218006', by: '胡敏' },
+		{ id: 5, time: '2026-12-18 15:12', product: '玻尿酸保湿面膜 10 片', wh: '华中分拨仓', type: '采购入库', change: 8640, after: 8960, ref: 'RK20261218005', by: '孙鹏' },
+		{ id: 6, time: '2026-12-18 14:18', product: '维生素 C 泡腾片', wh: '华中分拨仓', type: '报损出库', change: -12, after: 5230, ref: 'CK20261218007', by: '孙鹏' },
+		{ id: 7, time: '2026-12-18 11:05', product: '北欧实木边几', wh: '华东中心仓', type: '调拨入库', change: 60, after: 318, ref: 'DB20261218002', by: '何佳' },
+		{ id: 8, time: '2026-12-18 08:00', product: '有机五常大米 5kg', wh: '华南前置仓', type: '盘点调整', change: 0, after: 1520, ref: 'PD20261218001', by: '郭亮' },
+	]
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f3 = ref('')
+	const fDate = ref('')
+
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const searchBarOn = ref(true)
+	const filterState = ref<UTSJSONObject>({})
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+
+
+	function codeOf(x: InvLog): string {
+		return 'SKU-' + (1000 + x.id)
+	}
+	function logType(x: InvLog): string {
+		if (x.type == '销售出库') return '出库'
+		if (x.type == '采购入库') return '入库'
+		if (x.type == '报损出库') return '手动调整'
+		return x.type
+	}
+	const filtered = computed((): InvLog[] => {
+		const out: InvLog[] = []
+		for (let i: number = 0; i < invLogs.length; i++) {
+			const x: InvLog = invLogs[i]
+			const hit: boolean =
+				(f1.value.length == 0 || x.wh == f1.value) &&
+				(kw.value.length == 0 || (x.product + codeOf(x)).indexOf(kw.value) >= 0) &&
+				(f2.value.length == 0 || logType(x) == f2.value) &&
+				(f3.value.length == 0 || x.ref.indexOf(f3.value) >= 0)
+			if (hit) out.push(x)
+		}
+		return out
+	})
+	const pagedList = computed((): InvLog[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: InvLog[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('wh', '仓库', 130), ptCol('code', 'SKU 编码', 120),
+		ptCol('product', '商品名称', 200), ptCol('type', '变动类型', 110), ptCol('bucket', '库存桶', 90),
+		ptCol('change', '变动数量', 110), ptCol('before', '变动前', 100), ptCol('after', '变动后', 100),
+		ptCol('ref', '关联单号', 170), ptCol('by', '操作人', 100), ptCol('remark', '备注', 110),
+		ptCol('time', '创建时间', 160)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const x: InvLog = pagedList.value[i]
+			out.push(ptRow(x.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('wh', 'text', x.wh), ptCell('code', 'mono', codeOf(x)),
+				ptCell('product', 'text', x.product), ptPill('type', logType(x), 'blue'),
+				ptCell('bucket', 'text', '可用'),
+				ptPill('change', (x.change >= 0 ? '+' : '') + x.change, x.change >= 0 ? 'green' : 'red'),
+				ptCell('before', 'text', '' + (x.after - x.change)), ptCell('after', 'text', '' + x.after),
+				ptCell('ref', 'mono', x.ref), ptCell('by', 'text', x.by),
+				ptCell('remark', 'text', '—'), ptCell('time', 'text', x.time)
+			]))
+		}
+		return out
+	})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '仓库', key: 'f1', type: 'select', placeholder: '请选择仓库', value: f1.value, options: filterOpts(warehouses, '全部仓库') },
+		{ label: '关键字', key: 'kw', type: '', placeholder: 'SKU ID / SKU 编码 / 商品名称', value: kw.value, options: [] as FilterOption[] },
+		{ label: '变动类型', key: 'f2', type: 'select', placeholder: '请选择变动类型', value: f2.value, options: filterOpts(['入库', '出库', '调拨出库', '调拨入库', '盘点调整', '订单锁定', '订单释放', '订单消耗', '手动调整'], '全部类型') },
+		{ label: '关联单号', key: 'f3', type: '', placeholder: '请输入关联单据编号', value: f3.value, options: [] as FilterOption[] },
+		{ label: '日期范围', key: 'fDate', type: 'date', placeholder: '开始日期 - 结束日期', value: fDate.value, options: [] as FilterOption[] },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'f1') f1.value = value
+		else if (key == 'kw') kw.value = value
+		else if (key == 'f2') f2.value = value
+		else if (key == 'f3') f3.value = value
+		else if (key == 'fDate') fDate.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''; f1.value = ''; f2.value = ''; f3.value = ''; fDate.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+
+</script>
+
+<style>
+	@import './mall2.css';
+</style>

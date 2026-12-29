@@ -1,0 +1,226 @@
+<template>
+	<!-- 缓存监控：Hero 状态 + 4 大指标 + 连接与指标/状态阶段 + 业务命名空间清理/运行诊断 -->
+	<prox-shell title="缓存监控" crumb="监控" active-module="monitor" active-page="/monitor/cache">
+		<view class="mon-page">
+			<!-- Hero 页头（prox-page-header monitor） -->
+			<prox-page-header variant="monitor" title="缓存监控" desc="Redis 已作为生产增强能力启用，页面展示实时指标并支持受控业务缓存清理。" :blocks="heroHeadBlocks">
+				<template v-slot:actions>
+					<view class="mon-act"><prox-status-pill variant="mon" text="已连接" color="green"></prox-status-pill></view>
+					<view class="mon-act"><prox-btn cls="primary" text="刷新状态" @click="refreshNow"></prox-btn></view>
+				</template>
+			</prox-page-header>
+
+			<!-- 指标卡（prox-stat-card monitor） -->
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<prox-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, '')" :foot-r="foot('', m.footLv)"></prox-stat-card>
+				</view>
+			</view>
+
+			<!-- 连接与指标 + 状态阶段 -->
+			<view class="mon-row">
+				<view class="mon-col mon-w60">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="连接与指标" sub="读取 Redis 连接配置、运行指标与当前业务缓存状态。" head-style="padding:0rpx">
+							<prox-status-pill variant="mon" text="已连接" color="green"></prox-status-pill>
+						</prox-card-head>
+						<view class="mon-row" style="margin-top: 40rpx">
+							<view v-for="b in connBlocks" :key="b.l" class="mon-col mon-w33" style="padding-bottom: 24rpx">
+								<view class="mon-block">
+									<text class="mon-block-l">{{ b.l }}</text>
+									<text class="mon-block-v">{{ b.v }}</text>
+								</view>
+							</view>
+						</view>
+						<view class="mon-row" style="margin-bottom: -32rpx">
+							<view class="mon-col mon-w50">
+								<view class="mon-tip"><text class="mon-tip-t">命中率优秀，缓存策略运行良好。</text></view>
+							</view>
+							<view class="mon-col mon-w50">
+								<view class="mon-tip"><text class="mon-tip-t">Key 数量较多，建议定期清理过期键与大 Key。</text></view>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+
+				<view class="mon-col mon-w40">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="状态阶段" icon="database" :color="cWarning" head-style="padding:0rpx"></prox-card-head>
+						<view class="mon-row" style="margin-top: 40rpx">
+							<view v-for="b in stageBlocks" :key="b.l" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+								<view class="mon-block">
+									<text class="mon-block-l">{{ b.l }}</text>
+									<text class="mon-block-v">{{ b.v }}</text>
+								</view>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+			</view>
+
+			<!-- 业务命名空间 + 运行诊断 -->
+			<view class="mon-row">
+				<view class="mon-col mon-w61">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="业务缓存命名空间" sub="只允许清理受控业务缓存，避免误删登录态、验证码、限流与分布式锁等运行数据。" head-style="padding:0rpx">
+							<prox-status-pill variant="mon" text="可清理" color="green"></prox-status-pill>
+						</prox-card-head>
+						<view v-if="namespaces.length > 0" class="mon-row" style="margin-top: 40rpx">
+							<view v-for="n in namespaces" :key="n.key" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+								<view class="mon-muted mon-ns">
+									<view class="mon-ns-left">
+										<prox-person-cell variant="info" :title="n.label" :sub="n.desc" :icon="n.icon" :color="n.color"></prox-person-cell>
+										<text class="mon-ns-keys">{{ fmtNum(n.keys) }} 个 Key</text>
+									</view>
+									<prox-btn cls="danger-plain sm" text="清理" @click="confirmClean(n)"></prox-btn>
+								</view>
+							</view>
+						</view>
+						<prox-empty v-else text="暂无可管理的业务缓存命名空间"></prox-empty>
+					</prox-section-card>
+				</view>
+
+				<view class="mon-col mon-w38">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="运行诊断" sub="根据 Redis 连接状态和实时指标给出排查重点。" head-style="padding:0rpx">
+							<prox-status-pill variant="mon" :text="diags.length + ' 项'" color="blue"></prox-status-pill>
+						</prox-card-head>
+						<view class="mon-list">
+							<view v-for="d in diags" :key="d.title" class="mon-muted mon-diagrow mon-list-item">
+								<prox-person-cell variant="info" :title="d.title" :sub="d.desc" :icon="d.icon" :color="d.color"></prox-person-cell>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+			</view>
+		</view>
+
+		<!-- 清理确认（prox-confirm-dialog） -->
+		<prox-confirm-dialog v-if="confirmKey.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doClean"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 缓存监控：tick 每 2 秒推进 Ops/s；清理命名空间走确认弹窗，Key 数清零并联动总指标。
+	import { ref, computed, onMounted, onUnmounted } from 'vue'
+	import {
+		MonMetric, MonBlock, MonAdvice, MonNamespace,
+		C_PRIMARY, C_SUCCESS, C_WARNING, C_INFO, C_CYAN,
+		SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_INFO, SOFT_CYAN,
+		HIT_RATE,
+		createNamespaces, fmtNum, nowText, opsAt,
+	} from './data.uts'
+
+	const tick = ref(0)
+	const namespaces = ref(createNamespaces())
+	const confirmKey = ref('')
+	const confirmDesc = ref('')
+	const cWarning: string = C_WARNING
+
+	// prox-stat-card monitor 底部统计对象
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot {
+		return { label: label, value: value }
+	}
+	// prox-page-header monitor 统计块 / prox-confirm-dialog 确认信息
+	type HeadBlock = { label: string, value: string, badge: string }
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: '清理缓存', desc: confirmDesc.value, okText: '清理', primary: false }))
+
+	const now = computed((): string => nowText(tick.value))
+	const ops = computed((): number => opsAt(tick.value))
+	const totalKeys = computed((): number => {
+		let n: number = 0
+		for (let i: number = 0; i < namespaces.value.length; i++) n += namespaces.value[i].keys
+		return n
+	})
+
+	const heroBlocks = computed((): MonBlock[] => [
+		{ l: '引擎', v: 'Redis' },
+		{ l: '状态', v: '已连接' },
+		{ l: 'Key 数量', v: '' + totalKeys.value },
+		{ l: '内存', v: '412 MB' },
+	])
+	const heroHeadBlocks = computed((): HeadBlock[] => {
+		const out: HeadBlock[] = []
+		for (let i: number = 0; i < heroBlocks.value.length; i++) {
+			out.push({ label: heroBlocks.value[i].l, value: heroBlocks.value[i].v, badge: '' })
+		}
+		return out
+	})
+	const connBlocks = computed((): MonBlock[] => [
+		{ l: '连接地址', v: '已配置' },
+		{ l: 'Key 前缀', v: 'lingmeng:' },
+		{ l: '数据库', v: '0' },
+		{ l: '超时时间', v: '2000ms' },
+		{ l: '内存使用', v: '412 MB' },
+		{ l: '每秒操作', v: ops.value + ' ops/s' },
+	])
+	const stageBlocks = computed((): MonBlock[] => [
+		{ l: '当前阶段', v: '实时阶段' },
+		{ l: '引擎类型', v: 'Redis' },
+		{ l: '更新时间', v: now.value },
+		{ l: '建议动作', v: '持续观测' },
+	])
+
+	const metrics = computed((): MonMetric[] => [
+		{ label: '命中率', value: '' + Math.round(HIT_RATE), unit: '%', icon: 'target', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: HIT_RATE, footL: '缓存效率', footLv: '优秀', footR: '', footRv: '', overview: false, big: true },
+		{ label: 'Key 数量', value: '' + totalKeys.value, unit: '', icon: 'key', color: C_CYAN, soft: SOFT_CYAN, pct: 100, footL: '键空间', footLv: totalKeys.value + ' 个活跃键', footR: '', footRv: '', overview: false, big: true },
+		{ label: 'Ops/s', value: '' + ops.value, unit: '', icon: 'zap', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '吞吐量', footLv: '每秒 ' + ops.value + ' 次操作', footR: '', footRv: '', overview: false, big: true },
+		{ label: '客户端连接', value: '128', unit: '', icon: 'link', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '活跃连接', footLv: '128 个客户端', footR: '', footRv: '', overview: false, big: true },
+	])
+
+	const diags = computed((): MonAdvice[] => [
+		{ icon: 'check', color: C_SUCCESS, soft: SOFT_SUCCESS, title: '命中率状态正常', pill: '', pillCls: '', desc: '当前命中率没有明显异常，继续观察业务访问高峰即可。' },
+		{
+			icon: 'key', color: C_WARNING, soft: SOFT_WARNING,
+			title: totalKeys.value >= 10000 ? 'Key 数量较高' : 'Key 空间可控',
+			pill: '', pillCls: '',
+			desc: totalKeys.value >= 10000 ? '建议关注过期策略和业务缓存前缀，必要时按命名空间清理。' : '当前 ' + fmtNum(totalKeys.value) + ' 个 Key，规模仍处于可控范围。'
+		},
+		{ icon: 'activity', color: C_INFO, soft: SOFT_INFO, title: '连接与吞吐', pill: '', pillCls: '', desc: '128 个客户端连接，当前每秒约 ' + ops.value + ' 次操作。' },
+	])
+
+	function refreshNow(): void {
+		tick.value++
+		uni.showToast({ title: '缓存状态已刷新，监控数据已更新', icon: 'none' })
+	}
+	function confirmClean(n: MonNamespace): void {
+		confirmKey.value = n.key
+		confirmDesc.value = '确认清理“' + n.label + '”缓存吗？系统只会删除该业务命名空间下的缓存。'
+	}
+	function closeConfirm(): void {
+		confirmKey.value = ''
+		confirmDesc.value = ''
+	}
+	function doClean(): void {
+		let label: string = ''
+		let cleared: number = 0
+		const next: MonNamespace[] = []
+		for (let i: number = 0; i < namespaces.value.length; i++) {
+			const n: MonNamespace = namespaces.value[i]
+			if (n.key == confirmKey.value) {
+				label = n.label
+				cleared = n.keys
+				next.push({ key: n.key, label: n.label, desc: n.desc, icon: n.icon, color: n.color, soft: n.soft, keys: 0 })
+			} else {
+				next.push(n)
+			}
+		}
+		namespaces.value = next
+		closeConfirm()
+		uni.showToast({ title: '缓存已清理“' + label + '”，删除 ' + fmtNum(cleared) + ' 个 Key', icon: 'none' })
+	}
+
+	let timer: number = 0
+	onMounted(() => {
+		timer = setInterval(() => { tick.value++ }, 2000)
+	})
+	onUnmounted(() => {
+		clearInterval(timer)
+	})
+</script>
+
+<style>
+	@import './monitor.css';
+</style>

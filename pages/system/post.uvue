@@ -1,0 +1,288 @@
+<template>
+	<!-- 岗位管理：4 字段筛选（工具栏搜索图标切换）+ 表格分页 + 新增/编辑弹窗 -->
+	<prox-shell title="岗位管理" crumb="系统" active-module="system" active-page="/system/post">
+		<view class="sys-page">
+			<!-- 筛选卡（prox-filter-card 自动渲染，change 写回原筛选状态） -->
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<!-- 岗位列表 -->
+			<prox-card cls="sys-table-card">
+				<prox-card-head title="岗位列表" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2);"></prox-card-head>
+				<prox-table title="岗位列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true" :search-default="false"
+					empty-text="暂无符合条件的岗位" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="plain" text="新增岗位" @click="openPost(null)"></prox-btn>
+					<view style="margin-left: 24rpx"><prox-status-pill color="gray" :text="'当前页 ' + (pagedList.length) + ' 条'"></prox-status-pill></view>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 新增/编辑岗位弹窗 -->
+		<prox-form-dialog :model-value="dlg == 'post'" variant="legacy" :title="editId > 0 ? '编辑岗位' : '新增岗位'" @close="closeDlg">
+					<view class="sys-form-grid">
+						<view class="sys-form-col">
+							<prox-field label="岗位名称 *"><prox-input v-model="formName" placeholder="请输入岗位名称"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="岗位编码 *"><prox-input v-model="formCode" placeholder="请输入岗位编码"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="排序"><prox-stepper v-model="formSort" :min="0" :max="99"></prox-stepper></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="状态"><prox-switch variant="status" v-model="formOn" :label="formOn ? '启用' : '禁用'"></prox-switch></prox-field>
+						</view>
+						<view class="sys-form-full">
+							<prox-field label="备注"><prox-input v-model="formRemark" placeholder="请输入备注"></prox-input></prox-field>
+						</view>
+					</view>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="提交" @click="savePost"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 删除确认 -->
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 岗位管理：筛选卡工具栏搜索图标切换，实时过滤回第一页；
+	// 新增/编辑/删除只改本地演示数据，校验与 toast 文案照复刻版 savePost。
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+
+	type SysPost = {
+		id: number
+		name: string
+		code: string
+		sort: number
+		on: boolean
+		remark: string
+		updated: string
+	}
+
+	const statusOpts: string[] = ['启用', '禁用']
+
+	// 演示数据逐字复制自复刻版 src/utils/sysData.js posts（12 条）
+	function createPosts(): SysPost[] {
+		return [
+			{ id: 1, name: '总经理', code: 'CEO', sort: 1, on: true, remark: '公司经营与战略决策', updated: '2026-12-18 10:02' },
+			{ id: 2, name: '技术总监', code: 'CTO', sort: 2, on: true, remark: '技术架构与研发管理', updated: '2026-12-17 15:20' },
+			{ id: 3, name: '产品经理', code: 'PM', sort: 3, on: true, remark: '产品规划与需求管理', updated: '2026-12-15 14:26' },
+			{ id: 4, name: '前端工程师', code: 'FE', sort: 4, on: true, remark: 'Web 前端开发', updated: '2026-12-16 11:08' },
+			{ id: 5, name: '后端工程师', code: 'BE', sort: 5, on: true, remark: '服务端开发与接口', updated: '2026-12-16 11:12' },
+			{ id: 6, name: '视觉设计师', code: 'UI', sort: 6, on: true, remark: '界面与视觉设计', updated: '2026-12-15 14:30' },
+			{ id: 7, name: '运营专员', code: 'OPS', sort: 7, on: true, remark: '商城与内容运营', updated: '2026-12-14 09:51' },
+			{ id: 8, name: '销售顾问', code: 'SALES', sort: 8, on: true, remark: '客户开发与跟进', updated: '2026-12-12 17:38' },
+			{ id: 9, name: '客户成功', code: 'CSM', sort: 9, on: true, remark: '客户服务与续约', updated: '2026-12-11 11:20' },
+			{ id: 10, name: '财务主管', code: 'FIN-M', sort: 10, on: true, remark: '财务核算与审核', updated: '2026-12-09 15:47' },
+			{ id: 11, name: '人事专员', code: 'HR-S', sort: 11, on: true, remark: '招聘与人事事务', updated: '2026-12-06 10:15' },
+			{ id: 12, name: '仓库管理员', code: 'WH-A', sort: 12, on: false, remark: '出入库与盘点', updated: '2026-12-04 13:02' },
+		]
+	}
+
+	const posts = ref<SysPost[]>(createPosts())
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f8 = ref('')
+	const searchBarOn = ref(false)
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const dlg = ref('')
+	const editId = ref(0)
+	const formName = ref('')
+	const formCode = ref('')
+	const formSort = ref(1)
+	const formOn = ref(true)
+	const formRemark = ref('')
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmTargetId = ref(0)
+	const confirmTargetName = ref('')
+
+
+	// 筛选口径照复刻版 postPage4_list（创建时间按 updated 前缀匹配）
+	const filtered = computed((): SysPost[] => {
+		const out: SysPost[] = []
+		for (let i: number = 0; i < posts.value.length; i++) {
+			const x: SysPost = posts.value[i]
+			const hit: boolean =
+				(kw.value.length == 0 || x.name.indexOf(kw.value) >= 0) &&
+				(f1.value.length == 0 || x.code.indexOf(f1.value) >= 0) &&
+				(f2.value.length == 0 || (f2.value == '启用') == x.on) &&
+				(f8.value.length == 0 || x.updated.startsWith(f8.value))
+			if (hit) out.push(x)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pageNums = computed((): number[] => {
+		const out: number[] = []
+		for (let p: number = 1; p <= totalPages.value; p++) out.push(p)
+		return out
+	})
+	const pagedList = computed((): SysPost[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: SysPost[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('name', '岗位名称', 180), ptCol('code', '岗位编码', 160),
+		ptCol('sort', '排序', 90), ptCol('status', '状态', 100), ptCol('remark', '备注', 300),
+		ptCol('updated', '更新时间', 140), ptCol('ops', '操作', 120)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const p: SysPost = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('edit', 'edit', '#377DFF', 'rgba(55,125,255,0.12)'), ptAct('delete', 'trash', '#FF4D4F', 'rgba(245,108,108,0.12)')]
+			out.push(ptRow(p.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('name', 'bold', p.name), ptCell('code', 'mono', p.code), ptCell('sort', 'text', '' + p.sort),
+				ptPill('status', p.on ? '启用' : '禁用', p.on ? 'green' : 'gray'),
+				ptCell('remark', 'text', p.remark.length > 0 ? p.remark : '—'),
+				ptCell('updated', 'text', p.updated.substring(0, 10)), ops
+			]))
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < posts.value.length; i++) {
+			if (posts.value[i].id == id) {
+				if (actKey == 'edit') openPost(posts.value[i])
+				else if (actKey == 'delete') askDeletePost(posts.value[i])
+			}
+		}
+	}
+
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	// prox-filter-card 字段（value 随原筛选状态，change 写回原 ref 并回第一页）
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '岗位名称', key: 'kw', type: '', placeholder: '请输入岗位名称', value: kw.value, options: [] as FilterOption[] },
+		{ label: '岗位编码', key: 'f1', type: '', placeholder: '请输入岗位编码', value: f1.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'f2', type: 'select', placeholder: '请选择状态', value: f2.value, options: filterOpts(statusOpts, '全部状态') },
+		{ label: '创建时间', key: 'f8', type: 'date', placeholder: '开始时间 - 结束时间', value: f8.value, options: [] as FilterOption[] },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		else if (key == 'f8') f8.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		f8.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openPost(p: SysPost | null): void {
+		if (p != null) {
+			editId.value = p.id
+			formName.value = p.name
+			formCode.value = p.code
+			formSort.value = p.sort
+			formOn.value = p.on
+			formRemark.value = p.remark
+		} else {
+			editId.value = 0
+			formName.value = ''
+			formCode.value = ''
+			formSort.value = 1
+			formOn.value = true
+			formRemark.value = ''
+		}
+		dlg.value = 'post'
+	}
+	function savePost(): void {
+		if (formName.value.trim().length == 0 || formCode.value.trim().length == 0) {
+			uni.showToast({ title: '请填写岗位名称和编码', icon: 'none' })
+			return
+		}
+		let sort: number = formSort.value
+		if (isNaN(sort) || sort == 0) sort = 1
+		if (editId.value > 0) {
+			const next: SysPost[] = []
+			for (let i: number = 0; i < posts.value.length; i++) {
+				const x: SysPost = posts.value[i]
+				if (x.id == editId.value) {
+					next.push({ id: x.id, name: formName.value, code: formCode.value, sort: sort, on: formOn.value, remark: formRemark.value, updated: '2026-12-19 12:40' })
+				} else {
+					next.push(x)
+				}
+			}
+			posts.value = next
+			uni.showToast({ title: '岗位已更新 ' + formName.value, icon: 'none' })
+		} else {
+			const next: SysPost[] = [{ id: Date.now(), name: formName.value, code: formCode.value, sort: sort, on: formOn.value, remark: formRemark.value, updated: '2026-12-19 12:40' }]
+			for (let i: number = 0; i < posts.value.length; i++) next.push(posts.value[i])
+			posts.value = next
+			uni.showToast({ title: '岗位已新增 ' + formName.value, icon: 'none' })
+		}
+		dlg.value = ''
+	}
+	function askDeletePost(p: SysPost): void {
+		confirmTargetId.value = p.id
+		confirmTargetName.value = p.name
+		confirmTitle.value = '确认删除'
+		confirmDesc.value = '确定要删除「' + p.name + '」吗？删除后不可恢复。'
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '删除', primary: false }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+	}
+	function doConfirm(): void {
+		const next: SysPost[] = []
+		for (let i: number = 0; i < posts.value.length; i++) {
+			if (posts.value[i].id != confirmTargetId.value) next.push(posts.value[i])
+		}
+		posts.value = next
+		uni.showToast({ title: '已删除岗位 ' + confirmTargetName.value, icon: 'none' })
+		closeConfirm()
+		if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+	}
+</script>
+
+<style>
+	@import './system.css';
+</style>

@@ -1,0 +1,495 @@
+<template>
+	<!-- 售后单：五项筛选 + 表格（同意/驳回/线上退款/标记退款/取消/重试）+ 新增查看宽抽屉 + 小动作抽屉 -->
+	<prox-shell title="售后单" crumb="商城" active-module="mall" active-page="/mall/order-mgmt/aftersale">
+		<view class="mp-page">
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="mp-table-card">
+				<prox-table title="售后单列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无符合条件的售后单" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增售后单" @click="openAs(null)"></prox-btn>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 小动作抽屉：驳回/取消/线上退款 -->
+		<prox-drawer-form :model-value="actOn" variant="legacy" :title="actTitle" @close="closeAct">
+			<prox-mall-alert v-if="actKind == 'cancel'" warn text="取消售后单后不可恢复，买家需重新发起售后。"></prox-mall-alert>
+			<view class="mp-form-grid mp-step-mt">
+				<view class="mp-form-col"><prox-field label="售后单号"><prox-input :model-value="actNo" :disabled="true"></prox-input></prox-field></view>
+				<view v-if="actKind != 'cancel'" class="mp-form-col"><prox-field label="订单号"><prox-input :model-value="actOrderNo" :disabled="true"></prox-input></prox-field></view>
+				<view v-if="actKind == 'reject'" class="mp-form-full"><prox-field label="驳回原因 *"><prox-textarea v-model="actReason" :rows="3" placeholder="请输入驳回原因"></prox-textarea></prox-field></view>
+				<view v-if="actKind == 'cancel'" class="mp-form-full"><prox-field label="取消原因"><prox-textarea v-model="actReason" :rows="3" placeholder="请输入取消原因（可选）"></prox-textarea></prox-field></view>
+				<template v-if="actKind == 'onlineRefund'">
+					<view class="mp-form-col"><prox-field label="退款金额"><text class="mp-pay-amt">{{ money(actAmount) }}</text></prox-field></view>
+					<view class="mp-form-full"><prox-field label="备注"><prox-input v-model="actRemark" placeholder="请输入备注（可选）"></prox-input></prox-field></view>
+				</template>
+			</view>
+			<template v-slot:footer>
+				<view class="mp-dialog-act"><prox-btn text="取消" @click="actOn = false"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn cls="primary" :text="actOkText" @click="saveAct"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<!-- 售后抽屉：asOpen 管挂载、asOn 受控开关；取消/遮罩/X/提交成功都先滑出，
+		     组件动画结束 emit close 后 closeAs 再卸载 -->
+		<prox-mall-aftersale-form v-if="asOpen" :model-value="asOn" :form="asForm" :orders="asOrders" :order-kw="asKw"
+			@field="onAsField" @items="onAsItems" @pick-order="onAsPick" @kw="onAsKw" @save="saveAs" @close="closeAs" @toast="toast2"></prox-mall-aftersale-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 售后单：筛选/同意/标记退款/重试/小抽屉/新增保存口径照复刻版 aftersalePage11_list、saveAftersaleAct、saveAftersale
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	import { emptyAsForm } from '../../components/prox-mall-aftersale-form/types.uts'
+	import type { MallAsForm, MallAsItem, MallAsOrder } from '../../components/prox-mall-aftersale-form/types.uts'
+	function toast2(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+	function fmt(n: number): string {
+		const s: string = Math.round(Math.abs(n)).toString()
+		let out: string = ''
+		for (let i: number = 0; i < s.length; i++) {
+			if (i > 0 && (s.length - i) % 3 == 0) out += ','
+			out += s.charAt(i)
+		}
+		return (n < 0 ? '-' : '') + out
+	}
+	function money(n: number): string {
+		const v: number = Math.round(n * 100) / 100
+		const intPart: number = Math.floor(Math.abs(v))
+		const cents: number = Math.round((Math.abs(v) - intPart) * 100)
+		return (v < 0 ? '-¥' : '¥') + fmt(intPart) + '.' + (cents < 10 ? '0' + cents.toString() : cents.toString())
+	}
+	function num(s: string): number {
+		const v: number = parseFloat(s)
+		return isNaN(v) ? 0 : v
+	}
+
+	type Aftersale = {
+		id: number, no: string, orderNo: string, buyer: string, product: string, type: string,
+		amount: number, status: string, time: string, reason: string, refundFlow: string, flowNo: string
+	}
+	type Order = {
+		id: number, no: string, buyer: string, phone: string, product: string, qty: number,
+		amount: number, goodsAmount: number, discount: number, freight: number, pay: string,
+		status: string, time: string, addr: string, remark: string, express: string,
+		tracking: string, g: string, icon: string
+	}
+	// 演示数据逐字复制自复刻版 MallPage.vue aftersales（6 条）/ orders（10 条）
+	function createAftersales(): Aftersale[] {
+		return [
+			{ id: 1, no: 'AS20261219001', orderNo: 'LM202612180097', buyer: '吴俊杰', product: '机械键盘 K87 青轴', type: '退货退款', amount: 349, status: '待审核', time: '2026-12-19 03:26', reason: '轴体有异响，申请退货', refundFlow: '', flowNo: '' },
+			{ id: 2, no: 'AS20261218014', orderNo: 'LM202612170176', buyer: '郭子睿', product: '瑜伽垫 Pro 6mm', type: '仅退款', amount: 20, status: '已同意', time: '2026-12-18 20:14', reason: '表面有轻微划痕，协商补偿', refundFlow: '', flowNo: '' },
+			{ id: 3, no: 'AS20261218009', orderNo: 'LM202612170208', buyer: '胡佳怡', product: '羊毛针织开衫', type: '换货', amount: 0, status: '已同意', time: '2026-12-18 16:47', reason: '尺码偏小，换大一码', refundFlow: '', flowNo: '' },
+			{ id: 4, no: 'AS20261218003', orderNo: 'LM202612180033', buyer: '孙浩然', product: '碳纤维登山杖', type: '仅退款', amount: 159, status: '已退款', time: '2026-12-18 10:02', reason: '未发货取消订单', refundFlow: '', flowNo: '' },
+			{ id: 5, no: 'AS20261217021', orderNo: 'LM202612160188', buyer: '林小晚', product: '香薰蜡烛礼盒', type: '退货退款', amount: 129, status: '已驳回', time: '2026-12-17 23:41', reason: '已使用后申请退货', refundFlow: '', flowNo: '' },
+			{ id: 6, no: 'AS20261217012', orderNo: 'LM202612160154', buyer: '山客', product: '碳纤维登山杖', type: '换货', amount: 0, status: '待审核', time: '2026-12-17 12:30', reason: '锁扣松动，申请换新', refundFlow: '', flowNo: '' }
+		]
+	}
+	function createOrders(): Order[] {
+		return [
+			{ id: 1, no: 'LM202612190001', buyer: '陈小雨', phone: '138****1024', product: '无线蓝牙耳机 Pro', qty: 1, amount: 299, pay: '微信支付', status: '待发货', time: '2026-12-19 05:12', addr: '湖北省武汉市武昌区中南路 12 号', g: 'linear-gradient(135deg,var(--brand),#22C3E6)', icon: 'zap', goodsAmount: 0, discount: 0, freight: 0, remark: '', express: '', tracking: '' },
+			{ id: 2, no: 'LM202612190002', buyer: '刘子豪', phone: '139****8830', product: '智能手表 S2 运动版', qty: 1, amount: 899, pay: '支付宝', status: '待付款', time: '2026-12-19 04:48', addr: '湖北省武汉市江汉区解放大道 688 号', g: 'linear-gradient(135deg,#7C5CD6,#EC6FA5)', icon: 'clock', goodsAmount: 0, discount: 0, freight: 0, remark: '', express: '', tracking: '' },
+			{ id: 3, no: 'LM202612180156', buyer: '王思琪', phone: '136****5521', product: '纯棉连帽卫衣', qty: 2, amount: 378, pay: '微信支付', status: '已发货', time: '2026-12-18 21:36', addr: '湖南省长沙市岳麓区麓山南路 2 号', g: 'linear-gradient(135deg,#F2604C,#F59E0B)', icon: 'tag', express: '顺丰速运', tracking: 'SF1428579036', goodsAmount: 0, discount: 0, freight: 0, remark: '' },
+			{ id: 4, no: 'LM202612180142', buyer: '赵天宇', phone: '137****9912', product: '玻尿酸保湿面膜 10 片', qty: 3, amount: 237, pay: '余额支付', status: '已完成', time: '2026-12-18 19:20', addr: '广东省深圳市南山区科技园路 8 号', g: 'linear-gradient(135deg,#EC6FA5,#F59E0B)', icon: 'sparkles', express: '中通快递', tracking: 'ZT7312048851', goodsAmount: 0, discount: 0, freight: 0, remark: '' },
+			{ id: 5, no: 'LM202612180128', buyer: '周雅婷', phone: '135****3345', product: '北欧实木边几', qty: 1, amount: 459, pay: '银联支付', status: '待发货', time: '2026-12-18 17:04', addr: '四川省成都市武侯区天府大道 66 号', g: 'linear-gradient(135deg,#0D9488,#2DD4BF)', icon: 'home', goodsAmount: 0, discount: 0, freight: 0, remark: '', express: '', tracking: '' },
+			{ id: 6, no: 'LM202612180097', buyer: '吴俊杰', phone: '131****7760', product: '机械键盘 K87 青轴', qty: 1, amount: 349, pay: '支付宝', status: '售后中', time: '2026-12-18 14:52', addr: '浙江省杭州市西湖区文三路 90 号', g: 'linear-gradient(135deg,#1E3A8A,var(--brand))', icon: 'terminal', express: '京东物流', tracking: 'JD0098127364', goodsAmount: 0, discount: 0, freight: 0, remark: '' },
+			{ id: 7, no: 'LM202612180061', buyer: '郑欣怡', phone: '132****4419', product: '有机五常大米 5kg', qty: 2, amount: 136, pay: '微信支付', status: '已完成', time: '2026-12-18 11:18', addr: '湖北省武汉市洪山区珞喻路 1037 号', g: 'linear-gradient(135deg,#13B981,#84CC16)', icon: 'package', express: '圆通速递', tracking: 'YT8827364510', goodsAmount: 0, discount: 0, freight: 0, remark: '' },
+			{ id: 8, no: 'LM202612180033', buyer: '孙浩然', phone: '133****2087', product: '碳纤维登山杖', qty: 1, amount: 159, pay: '微信支付', status: '已取消', time: '2026-12-18 09:41', addr: '陕西省西安市雁塔区小寨东路 5 号', g: 'linear-gradient(135deg,#334155,#64748B)', icon: 'flag', goodsAmount: 0, discount: 0, freight: 0, remark: '', express: '', tracking: '' },
+			{ id: 9, no: 'LM202612170208', buyer: '胡佳怡', phone: '134****6632', product: '羊毛针织开衫', qty: 1, amount: 269, pay: '支付宝', status: '已发货', time: '2026-12-17 22:15', addr: '江苏省南京市鼓楼区中山路 321 号', g: 'linear-gradient(135deg,#B45309,#F59E0B)', icon: 'heart', express: '韵达快递', tracking: 'YD4612098375', goodsAmount: 0, discount: 0, freight: 0, remark: '' },
+			{ id: 10, no: 'LM202612170176', buyer: '郭子睿', phone: '150****1198', product: '瑜伽垫 Pro 6mm', qty: 1, amount: 119, pay: '余额支付', status: '已完成', time: '2026-12-17 18:33', addr: '湖北省武汉市江岸区黄孝河路 18 号', g: 'linear-gradient(135deg,#0EA5E9,#2DD4BF)', icon: 'activity', express: '中通快递', tracking: 'ZT7312046602', goodsAmount: 0, discount: 0, freight: 0, remark: '' }
+		]
+	}
+
+	const aftersales = ref<Aftersale[]>(createAftersales())
+	const orders: Order[] = createOrders()
+	const kw = ref('')
+	const fOrderNo = ref('')
+	const fType = ref('')
+	const fStatus = ref('')
+	const dateFrom = ref('')
+	const dateTo = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const searchBarOn = ref(true)
+	const actKind = ref('')
+	const actOn = ref(false) // 受控开关：关闭先置 false 播离场，actKind 留到 @close 再清，防标题/分区闪空
+	const actId = ref(0)
+	const actReason = ref('')
+	const actRemark = ref('')
+	const asOpen = ref(false)
+	const asOn = ref(false) // 受控开关：提交成功置 false 播滑出，@close 到达再卸载；兼防重复提交
+	const asForm = ref<MallAsForm>(emptyAsForm())
+	const asKw = ref('')
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmKind = ref('')
+	const confirmTargetId = ref(0)
+
+	function statusColor(s: string): string {
+		if (s == '已同意' || s == '已退款') return 'green'
+		if (s == '待审核') return 'orange'
+		if (s == '已驳回') return 'red'
+		if (s == '已取消') return 'gray'
+		return 'blue'
+	}
+	const filtered = computed((): Aftersale[] => {
+		const out: Aftersale[] = []
+		for (let i: number = 0; i < aftersales.value.length; i++) {
+			const a: Aftersale = aftersales.value[i]
+			let hit: boolean = true
+			if (kw.value.length > 0 && a.no.indexOf(kw.value) < 0) hit = false
+			if (fOrderNo.value.length > 0 && a.orderNo.indexOf(fOrderNo.value) < 0) hit = false
+			if (fType.value.length > 0 && a.type != fType.value) hit = false
+			if (fStatus.value.length > 0 && a.status != fStatus.value) hit = false
+			const day: string = a.time.substring(0, 10)
+			if (dateFrom.value.length > 0 && day < dateFrom.value) hit = false
+			if (dateTo.value.length > 0 && day > dateTo.value) hit = false
+			if (hit) out.push(a)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pagedList = computed((): Aftersale[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: Aftersale[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	function findAs(id: number): Aftersale | null {
+		for (let i: number = 0; i < aftersales.value.length; i++) {
+			if (aftersales.value[i].id == id) return aftersales.value[i]
+		}
+		return null
+	}
+	const actRow = computed((): Aftersale | null => findAs(actId.value))
+	const actNo = computed((): string => { const a: Aftersale | null = actRow.value; return a != null ? a.no : '' })
+	const actOrderNo = computed((): string => { const a: Aftersale | null = actRow.value; return a != null ? a.orderNo : '' })
+	const actAmount = computed((): number => { const a: Aftersale | null = actRow.value; return a != null ? a.amount : 0 })
+	const actTitle = computed((): string => {
+		if (actKind.value == 'reject') return '驳回售后单'
+		if (actKind.value == 'cancel') return '取消售后单'
+		if (actKind.value == 'onlineRefund') return '线上退款'
+		return ''
+	})
+	const actOkText = computed((): string => {
+		if (actKind.value == 'reject') return '确认驳回'
+		if (actKind.value == 'cancel') return '确认取消'
+		return '确认退款'
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('no', '售后单号', 180), ptCol('orderNo', '订单号', 180),
+		ptCol('buyer', '客户', 120), ptCol('type', '类型', 110), ptCol('state', '状态', 110),
+		ptCol('amount', '退款金额', 120), ptCol('flow', '线上退款流水', 160),
+		ptCol('time', '创建时间', 150), ptCol('ops', '操作', 260)
+	])
+	function actCell(acts: string[], labels: string[]): PtCell {
+		const c: PtCell = ptCell('ops', 'actions', '')
+		for (let i: number = 0; i < acts.length; i++) {
+			const danger: boolean = acts[i] == 'reject' || acts[i] == 'cancel'
+			const a = ptAct(acts[i], '', danger ? '#FF4D4F' : '#377DFF', danger ? 'rgba(245,108,108,0.12)' : 'rgba(55,125,255,0.12)')
+			a.label = labels[i]
+			c.acts.push(a)
+		}
+		return c
+	}
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const a: Aftersale = pagedList.value[i]
+			const flow: PtCell = a.refundFlow.length > 0
+				? ptPill('flow', a.refundFlow, a.refundFlow == '已退款' ? 'green' : (a.refundFlow == '退款失败' ? 'red' : 'orange'))
+				: ptCell('flow', 'text', '—')
+			const acts: string[] = ['view']
+			const labels: string[] = ['查看']
+			if (a.status == '待审核') {
+				acts.push('agree'); labels.push('同意')
+				acts.push('reject'); labels.push('驳回')
+			}
+			if (a.status == '已同意') {
+				acts.push('onlineRefund'); labels.push('线上退款')
+				acts.push('markRefund'); labels.push('标记退款')
+			}
+			if (a.refundFlow == '退款失败') {
+				acts.push('retry'); labels.push('重试')
+			}
+			if (a.status != '已退款' && a.status != '已取消' && a.status != '已驳回') {
+				acts.push('cancel'); labels.push('取消')
+			}
+			out.push(ptRow(a.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('no', 'mono', a.no),
+				ptCell('orderNo', 'mono', a.orderNo),
+				ptCell('buyer', 'person', a.buyer),
+				ptCell('type', 'text', a.type),
+				ptPill('state', a.status, statusColor(a.status)),
+				ptCell('amount', 'text', money(a.amount)),
+				flow,
+				ptCell('time', 'text', a.time),
+				actCell(acts, labels)
+			]))
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		const a: Aftersale | null = findAs(id)
+		if (a == null) return
+		if (actKey == 'view') openAs(a)
+		else if (actKey == 'agree' || actKey == 'markRefund' || actKey == 'retry') askConfirm(a, actKey)
+		else {
+			actId.value = a.id
+			actReason.value = ''
+			actRemark.value = ''
+			actKind.value = actKey
+			actOn.value = true
+		}
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function closeAct(): void { actOn.value = false; actKind.value = '' }
+	function cloneAs(a: Aftersale): Aftersale {
+		return { id: a.id, no: a.no, orderNo: a.orderNo, buyer: a.buyer, product: a.product, type: a.type, amount: a.amount, status: a.status, time: a.time, reason: a.reason, refundFlow: a.refundFlow, flowNo: a.flowNo }
+	}
+	function updateAs(id: number, status: string, flow: string): void {
+		const next: Aftersale[] = []
+		for (let i: number = 0; i < aftersales.value.length; i++) {
+			const x: Aftersale = aftersales.value[i]
+			if (x.id == id) {
+				const c: Aftersale = cloneAs(x)
+				if (status.length > 0) c.status = status
+				if (flow.length > 0) c.refundFlow = flow
+				next.push(c)
+			} else next.push(x)
+		}
+		aftersales.value = next
+	}
+	function saveAct(): void {
+		const a: Aftersale | null = actRow.value
+		if (a == null) return
+		if (actKind.value == 'reject') {
+			if (actReason.value.trim().length == 0) {
+				toast2('请填写驳回原因', '')
+				return
+			}
+			updateAs(a.id, '已驳回', '')
+			toast2('售后单已驳回', a.no)
+		} else if (actKind.value == 'cancel') {
+			updateAs(a.id, '已取消', '')
+			toast2('售后单已取消', a.no)
+		} else if (actKind.value == 'onlineRefund') {
+			updateAs(a.id, '', '退款中')
+			toast2('线上退款已发起', a.no + ' · ' + money(a.amount))
+		}
+		actOn.value = false
+	}
+	function askConfirm(a: Aftersale, kind: string): void {
+		confirmKind.value = kind
+		confirmTargetId.value = a.id
+		if (kind == 'agree') {
+			confirmTitle.value = '同意售后单'
+			confirmDesc.value = '确认同意售后单“' + a.no + '”吗？同意后将进入退款流程。'
+			confirmOk.value = '确认同意'
+		} else if (kind == 'markRefund') {
+			confirmTitle.value = '标记退款'
+			confirmDesc.value = '确认将售后单“' + a.no + '”标记为已退款吗？退货退款将回退库存，此操作不可撤销。'
+			confirmOk.value = '确认标记'
+		} else {
+			confirmTitle.value = '重试退款'
+			confirmDesc.value = '确认重新发起售后单“' + a.no + '”的线上退款吗？'
+			confirmOk.value = '确认重试'
+		}
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: true }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		const a: Aftersale | null = findAs(confirmTargetId.value)
+		if (a != null) {
+			if (confirmKind.value == 'agree') {
+				updateAs(a.id, '已同意', '退款中')
+				toast2('售后单已同意', a.no)
+			} else if (confirmKind.value == 'markRefund') {
+				updateAs(a.id, '已退款', '已退款')
+				toast2('已标记退款', a.no)
+			} else if (confirmKind.value == 'retry') {
+				updateAs(a.id, '', '退款中')
+				toast2('退款已重新发起', a.no)
+			}
+		}
+		closeConfirm()
+	}
+
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function fopts(list: string[]): FilterOption[] {
+		const out: FilterOption[] = [{ label: '全部', value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '售后单号', key: 'kw', type: '', placeholder: '搜索售后单号', value: kw.value, options: [] as FilterOption[] },
+		{ label: '订单号', key: 'orderNo', type: '', placeholder: '搜索订单号', value: fOrderNo.value, options: [] as FilterOption[] },
+		{ label: '售后类型', key: 'type', type: 'select', placeholder: '请选择售后类型', value: fType.value, options: fopts(['仅退款', '退货退款', '换货']) },
+		{ label: '售后状态', key: 'status', type: 'select', placeholder: '请选择售后状态', value: fStatus.value, options: fopts(['待审核', '已同意', '已驳回', '已退款', '已取消']) },
+		{ label: '创建时间（起）', key: 'dateFrom', type: 'date', placeholder: '请选择开始日期', value: dateFrom.value, options: [] as FilterOption[] },
+		{ label: '创建时间（止）', key: 'dateTo', type: 'date', placeholder: '请选择结束日期', value: dateTo.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'orderNo') fOrderNo.value = value
+		else if (key == 'type') fType.value = value
+		else if (key == 'status') fStatus.value = value
+		else if (key == 'dateFrom') dateFrom.value = value
+		else if (key == 'dateTo') dateTo.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		fOrderNo.value = ''
+		fType.value = ''
+		fStatus.value = ''
+		dateFrom.value = ''
+		dateTo.value = ''
+		pageNo.value = 1
+		toast2('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	// 新增/查看售后单
+	function openAs(a: Aftersale | null): void {
+		const f: MallAsForm = emptyAsForm()
+		if (a != null) {
+			f.view = true
+			f.no = a.no
+			f.orderNo = a.orderNo
+			f.buyer = a.buyer
+			f.product = a.product
+			f.type = a.type
+			f.amount = '' + a.amount
+			f.reasonCode = '商品质量问题'
+			f.reason = a.reason
+			f.imgs = 2
+			f.status = a.status
+			f.time = a.time
+			f.items = [{ product: a.product, spec: '默认规格', price: a.amount, qty: 1, pick: true, backQty: '1' }]
+		}
+		asForm.value = f
+		asKw.value = ''
+		asOn.value = true
+		asOpen.value = true
+	}
+	function payStateOf(o: Order): string {
+		if (o.status == '待付款') return '未支付'
+		if (o.status == '已取消') return '已取消'
+		if (o.status == '售后中') return '退款中'
+		return '已支付'
+	}
+	const asOrders = computed((): MallAsOrder[] => {
+		const out: MallAsOrder[] = []
+		for (let i: number = 0; i < orders.length; i++) {
+			const o: Order = orders[i]
+			if (payStateOf(o) == '已支付' && (asKw.value.length == 0 || (o.no + o.buyer).indexOf(asKw.value) >= 0)) {
+				out.push({ id: o.id, no: o.no, buyer: o.buyer, amount: o.amount, payState: payStateOf(o), time: o.time })
+			}
+		}
+		return out
+	})
+	function cloneAsForm(): MallAsForm {
+		const f: MallAsForm = asForm.value
+		return { view: f.view, locked: f.locked, no: f.no, orderNo: f.orderNo, buyer: f.buyer, product: f.product, type: f.type, amount: f.amount, reasonCode: f.reasonCode, reason: f.reason, remark: f.remark, imgs: f.imgs, status: f.status, time: f.time, items: f.items }
+	}
+	function onAsField(key: string, v: string): void {
+		const f: MallAsForm = cloneAsForm()
+		if (key == 'type') f.type = v
+		else if (key == 'amount') f.amount = v
+		else if (key == 'reasonCode') f.reasonCode = v
+		else if (key == 'reason') f.reason = v
+		else if (key == 'remark') f.remark = v
+		else if (key == 'imgs') f.imgs = Math.round(num(v))
+		asForm.value = f
+	}
+	function onAsItems(items: MallAsItem[]): void {
+		const f: MallAsForm = cloneAsForm()
+		f.items = items
+		asForm.value = f
+	}
+	function onAsKw(v: string): void { asKw.value = v }
+	function onAsPick(id: number): void {
+		let hit: Order | null = null
+		for (let i: number = 0; i < orders.length; i++) {
+			if (orders[i].id == id) hit = orders[i]
+		}
+		if (hit == null) return
+		const o: Order = hit
+		const f: MallAsForm = cloneAsForm()
+		f.orderNo = o.no
+		f.buyer = o.buyer
+		f.product = o.product
+		f.amount = '' + o.amount
+		f.items = [{ product: o.product, spec: '默认规格', price: o.amount, qty: o.qty, pick: true, backQty: '' + o.qty }]
+		asForm.value = f
+	}
+	function closeAs(): void {
+		asOpen.value = false
+		asOn.value = false
+	}
+	function saveAs(): void {
+		if (!asOn.value) return
+		const f: MallAsForm = asForm.value
+		if (f.orderNo.length == 0) {
+			toast2('请先选择关联订单', '')
+			return
+		}
+		let picked: number = 0
+		for (let i: number = 0; i < f.items.length; i++) {
+			if (f.items[i].pick) picked++
+		}
+		if (picked == 0) {
+			toast2('请至少勾选一条售后明细', '')
+			return
+		}
+		if (num(f.amount) <= 0) {
+			toast2('请填写退款金额', '')
+			return
+		}
+		const no: string = 'AS' + Date.now()
+		const next: Aftersale[] = [{
+			id: Date.now(), no: no, orderNo: f.orderNo, buyer: f.buyer, product: f.product,
+			type: f.type, amount: num(f.amount), status: '待审核', time: '2026-12-19 06:12',
+			reason: f.reason.length > 0 ? f.reason : f.reasonCode, refundFlow: '', flowNo: ''
+		}]
+		for (let i: number = 0; i < aftersales.value.length; i++) next.push(aftersales.value[i])
+		aftersales.value = next
+		toast2('售后单已提交', no + ' · ' + f.orderNo)
+		asOn.value = false
+	}
+</script>
+
+<style>
+	@import './mall.css';
+</style>

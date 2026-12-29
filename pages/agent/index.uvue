@@ -1,0 +1,467 @@
+<template>
+	<!-- AI Agent 一级首页：沉浸布局（藏二级侧栏/顶栏/页签），左侧会话栏 + 右侧对话区全高，
+	     主流 Agent 工具式（ChatGPT/Claude），不套二级页卡片/页头模板。
+	     工具调用模板保留业务工具版（prox-agent-process）。 -->
+	<prox-shell title="AI Agent" crumb="AI" active-module="agent" active-page="/agent/chat" :immersive="true">
+		<view class="ag-root">
+			<!-- 手机端会话栏遮罩 -->
+			<view v-if="isNarrow && (sideOpen || sideClosing)" :class="sideClosing ? 'ag-side-mask ag-mask-out' : 'ag-side-mask ag-mask-in'" @click="closeSide"></view>
+
+			<!-- 左侧会话栏 -->
+			<view v-if="!isNarrow || sideOpen || sideClosing" :class="sideCls"><view class="ag-side-in">
+				<view class="ag-brand">
+					<view class="ag-brand-ic"><prox-icon name="bot" :size="22" color="#FFFFFF"></prox-icon></view>
+					<text class="ag-brand-t">AI Agent</text>
+					<view class="ag-brand-new" @click="newSession">
+						<prox-icon name="plus" :size="17" color="#606266"></prox-icon>
+					</view>
+				</view>
+				<view class="ag-new-btn" @click="newSession">
+					<prox-icon name="plus" :size="16" color="#FFFFFF"></prox-icon>
+					<text class="ag-new-t">新会话</text>
+				</view>
+				<view class="ag-search">
+					<prox-input v-model="kw" placeholder="搜索会话" prefix-icon="search"></prox-input>
+				</view>
+				<text class="ag-group-t">最近会话</text>
+				<scroll-view class="ag-sessions" scroll-y="true" :show-scrollbar="false">
+					<view v-for="s in filteredSessions" :key="s.id"
+						:class="selId == s.id ? 'ag-session ag-session-on' : 'ag-session'" @click="pickSession(s.id)">
+						<prox-icon name="message" :size="16" :color="selId == s.id ? '#377DFF' : '#909399'"></prox-icon>
+						<view class="ag-session-mid">
+							<text class="ag-session-title">{{ s.title }}</text>
+							<text class="ag-session-desc">{{ s.desc }}</text>
+						</view>
+						<text class="ag-session-time">{{ s.time }}</text>
+					</view>
+					<prox-empty v-if="filteredSessions.length == 0" text="没有找到会话"></prox-empty>
+				</scroll-view>
+				<view class="ag-side-foot">
+					<view class="ag-user-ava"><text class="ag-user-ava-t">S</text></view>
+					<view class="ag-user-mid">
+						<text class="ag-user-name">Super</text>
+						<text class="ag-user-role">超级管理员</text>
+					</view>
+					<view class="ag-foot-btn" @click="toast('Agent 设置（演示）')">
+						<prox-icon name="settings" :size="18" color="#909399"></prox-icon>
+					</view>
+				</view>
+			</view></view>
+
+			<!-- 右侧对话区 -->
+			<view class="ag-main">
+				<view class="ag-head">
+					<view class="ag-head-btn" @click="toggleSide">
+						<prox-icon name="menu" :size="20" color="#606266"></prox-icon>
+					</view>
+					<text class="ag-head-title">{{ curTitle }}</text>
+					<view class="ag-head-sub">
+						<view class="ag-online-dot"></view>
+						<text class="ag-head-sub-t">{{ modelLabel }}</text>
+					</view>
+					<view class="ag-head-spacer"></view>
+					<view class="ag-head-btn" @click="toast('分享会话（演示）')">
+						<prox-icon name="share" :size="19" color="#606266"></prox-icon>
+					</view>
+					<view class="ag-head-btn" @click="toast('会话设置（演示）')">
+						<prox-icon name="more" :size="19" color="#606266"></prox-icon>
+					</view>
+				</view>
+
+				<scroll-view class="ag-msgs" scroll-y="true" :scroll-top="msgScrollTop" :scroll-with-animation="scrollAnim" @scroll="onMsgScroll">
+					<view class="ag-msgs-in">
+						<!-- 新会话欢迎 + 快捷指令 -->
+						<view v-if="showWelcome" class="ag-welcome">
+							<view class="ag-welcome-ic"><prox-icon name="bot" :size="34" color="#377DFF"></prox-icon></view>
+							<text class="ag-welcome-t">你好，我是 AI Agent</text>
+							<text class="ag-welcome-s">查订单、审核笔记、管理用户和圈子、发优惠券、修改设置，危险操作会先请你审批</text>
+							<view class="ag-suggests">
+								<view v-for="sg in suggests" :key="sg" class="ag-suggest" @click="sendText(sg)">
+									<text class="ag-suggest-t">{{ sg }}</text>
+								</view>
+							</view>
+						</view>
+						<view v-for="(m, mi) in curMsgs" :key="mi" :class="m.me ? 'ag-msg ag-msg-me' : 'ag-msg'">
+							<view v-if="m.me" class="ag-bubble-me">
+								<text class="ag-bubble-me-t">{{ m.text }}</text>
+							</view>
+							<view v-else-if="!showWelcome" class="ag-agent-main">
+								<prox-agent-process v-if="m.blocks.length > 0" :status="m.status" :duration="m.duration"
+									:blocks="m.blocks" @approve="onApprove(mi, $event)" @reject="onReject(mi, $event)"
+									@retry="onRetry(mi, $event)"></prox-agent-process>
+								<text v-if="m.text.length > 0 || m.streaming" class="ag-answer">{{ m.text }}<text v-if="m.streaming" class="ag-cursor">▍</text></text>
+								<text class="ag-msg-time">{{ m.time }}</text>
+							</view>
+						</view>
+					</view>
+				</scroll-view>
+
+				<!-- 输入区：居中大圆角输入框 -->
+				<view class="ag-composer-wrap">
+					<view class="ag-composer">
+						<view class="ag-input-box">
+							<prox-textarea v-model="input" placeholder="描述要做的事，Agent 会调用工具完成…" :rows="2" :height="52" :bare="true"></prox-textarea>
+						</view>
+						<view class="ag-composer-tools">
+							<view :class="isNarrow ? 'ag-tool-sel ag-tool-sel-phone' : 'ag-tool-sel'">
+								<prox-select v-model="model" :options="modelOpts" :drop-up="true" :compact="isNarrow"></prox-select>
+							</view>
+							<view :class="isNarrow ? 'ag-tool-sel ag-tool-sel-phone' : 'ag-tool-sel ag-tool-sel-skill'">
+								<prox-select v-model="skill" :options="skillOpts" :drop-up="true" :compact="isNarrow"></prox-select>
+							</view>
+							<view class="ag-tool-chip" @click="toast('添加上下文 · 订单 / 笔记 / 用户 / 圈子（演示）')">
+								<prox-icon name="paperclip" :size="15" color="#606266"></prox-icon>
+								<text class="ag-tool-chip-t">上下文</text>
+							</view>
+							<view class="ag-tool-chip" @click="toast('工具列表 · 订单 / 笔记 / 用户 / 圈子 / 优惠券 / 设置 / 审核（演示）')">
+								<prox-icon name="tool" :size="15" color="#606266"></prox-icon>
+								<text class="ag-tool-chip-t">工具</text>
+							</view>
+							<view class="ag-composer-spacer"></view>
+							<view :class="input.trim().length > 0 ? 'ag-send-btn' : 'ag-send-btn ag-send-btn-off'" @click="onSend">
+								<prox-icon name="send" :size="19" color="#FFFFFF"></prox-icon>
+							</view>
+						</view>
+					</view>
+					<text class="ag-input-tip">危险操作会先弹审批卡，批准后才执行</text>
+				</view>
+			</view>
+		</view>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, onMounted, onUnmounted } from 'vue'
+	import type { AgentBlock } from '../../components/prox-agent-process/types.uts'
+	import { agentBlock } from '../../components/prox-agent-process/types.uts'
+
+	type AgentMsg = { me: boolean, text: string, time: string, status: string, duration: string, streaming: boolean, blocks: AgentBlock[] }
+	type AgentSession = { id: number, title: string, desc: string, time: string, msgs: AgentMsg[] }
+	type SelOpt = { label: string, value: string }
+
+	function blk(kind: string, title: string, desc: string, meta: string): AgentBlock {
+		const b = agentBlock(kind, title)
+		b.desc = desc
+		b.meta = meta
+		return b
+	}
+	function doneBlocks(): AgentBlock[] {
+		const ctx = blk('context', '', '平台运营 · 武昌区', '')
+		const sk = blk('skill', '运营助手', '', '')
+		const th = blk('thinking', '', '', '3.2 秒 · 点开看思考')
+		th.body = '先查待发货订单和超时情况，再看笔记待审队列，最后核对涉及用户，避免误关正常订单。'
+		const t1 = blk('tool', '查订单', '订单管理 · 待发货', '128 单 · 0.4 秒')
+		t1.icon = 'package'
+		t1.code = '待发货 128 单，其中超时未处理 23 单\n最早一单下单于 7 天前'
+		const t2 = blk('tool', '审核笔记', '笔记审核 · 待审队列', '36 篇 · 0.2 秒')
+		t2.icon = 'book'
+		t2.code = '待审 36 篇，疑似违规 5 篇\n已按风险从高到低排好'
+		const t3 = blk('tool', '查用户', '用户管理 · 涉及用户', '41 人 · 0.2 秒')
+		t3.icon = 'user'
+		t3.code = '涉及用户 41 人，无封禁记录 39 人'
+		const src = blk('sources', '', '', '')
+		src.body = '订单列表|笔记审核|用户列表'
+		return [ctx, sk, th, t1, t2, t3, src]
+	}
+	function runningBlocks(): AgentBlock[] {
+		const th = blk('thinking', '', '', '正在规划执行步骤')
+		th.state = 'running'
+		const t1 = blk('tool', '正在查订单', '订单管理 · 超时未处理', '执行中')
+		t1.icon = 'package'
+		t1.state = 'running'
+		const ap = blk('approval', '', '批量关闭 23 单超时订单，并给 41 位用户各发一张 10 元优惠券', '')
+		ap.code = '关闭订单 23 单 · 发放优惠券 41 张\n优惠券面额 10 元，有效期 7 天'
+		const term = blk('terminal', '圈子管理 · 举报处理', '', '')
+		term.body = '待处理举报 8 条，已自动隐藏违规内容 3 条'
+		const log = blk('log', '审核日志', '笔记 / 圈子 · 最近 500 条', '12 待处理')
+		log.icon = 'shield'
+		const diff = blk('diff', '修改系统设置', '订单超时自动关闭 · 点开看变更', '')
+		diff.icon = 'settings'
+		diff.add = 2
+		diff.del = 1
+		diff.code = '+ 超时自动关闭：7 天\n+ 关闭后自动发券：开启\n- 超时自动关闭：未开启'
+		const prog = blk('progress', '发放优惠券', '', '')
+		prog.percent = 68
+		const err = blk('error', '优惠券发放失败', '1 位用户账号已注销，未发放', '')
+		return [th, t1, ap, term, log, diff, prog, err]
+	}
+
+	const sessions = ref<AgentSession[]>([
+		{ id: 1, title: '订单与笔记审核', desc: '待发货 128 单，待审笔记 36 篇', time: '10:12', msgs: [
+			{ me: true, text: '看看今天待发货订单和待审笔记有多少', time: '10:10', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] },
+			{ me: false, text: '待发货 128 单，其中超时未处理 23 单；待审笔记 36 篇，疑似违规 5 篇，已按风险排好。', time: '10:11', status: 'done', duration: '2.1 秒', streaming: false, blocks: doneBlocks() },
+			{ me: true, text: '把超时订单关掉，给受影响用户发优惠券，顺便看下圈子举报和系统设置', time: '10:12', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] },
+			{ me: false, text: '', time: '10:12', status: 'running', duration: '5.6 秒', streaming: false, blocks: runningBlocks() }
+		] },
+		{ id: 2, title: '笔记与圈子审核', desc: '待审笔记 36 篇，圈子举报 8 条', time: '昨天', msgs: [
+			{ me: true, text: '看下笔记和圈子最近有没有待处理的举报', time: '昨天 21:04', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] },
+			{ me: false, text: '待审笔记 36 篇，圈子举报 8 条，其中 3 条违规内容已自动隐藏，等你确认处理。', time: '昨天 21:05', status: 'done', duration: '1.8 秒', streaming: false, blocks: [blk('log', '审核日志', '笔记 / 圈子 · 最近 500 条', '12 待处理')] }
+		] },
+		{ id: 3, title: '优惠券发放', desc: '发放完成，41 张已到账', time: '周一', msgs: [
+			{ me: true, text: '给下单用户发一张 10 元优惠券', time: '周一 09:30', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] },
+			{ me: false, text: '优惠券发放完成，41 张已到账，有效期 7 天。', time: '周一 09:31', status: 'done', duration: '42 秒', streaming: false, blocks: [blk('progress', '发放优惠券', '', '')] }
+		] }
+	])
+	// 第 3 个会话进度补满
+	sessions.value[2].msgs[1].blocks[0].percent = 100
+
+	const isNarrow = ref<boolean>(false)
+	const isTablet = ref<boolean>(false)
+	const sideOpen = ref<boolean>(false)
+	const sideClosing = ref<boolean>(false)
+	const sideCollapsed = ref<boolean>(false)
+	let sideTimer = 0
+	// 会话栏展开/关闭动画：手机抽屉滑入滑出+遮罩淡入淡出（关闭播完再卸载），桌面/平板宽度过渡收起展开
+	function openSide(): void {
+		if (sideTimer != 0) { clearTimeout(sideTimer); sideTimer = 0 }
+		sideClosing.value = false
+		sideOpen.value = true
+	}
+	function closeSide(): void {
+		if (!isNarrow.value || !sideOpen.value) { sideOpen.value = false; return }
+		sideOpen.value = false
+		sideClosing.value = true
+		if (sideTimer != 0) { clearTimeout(sideTimer) }
+		sideTimer = setTimeout((): void => { sideClosing.value = false; sideTimer = 0 }, 240)
+	}
+	function toggleSide(): void {
+		if (isNarrow.value) { if (sideOpen.value) { closeSide() } else { openSide() } }
+		else { sideCollapsed.value = !sideCollapsed.value }
+	}
+	function checkWidth(): void {
+		try {
+			const w = uni.getWindowInfo().windowWidth
+			isNarrow.value = w < 768
+			isTablet.value = w >= 768 && w <= 1180
+		} catch (_e: any) { isNarrow.value = false; isTablet.value = false }
+	}
+	checkWidth()
+	const onWinResize = (): void => { checkWidth() }
+	uni.onWindowResize(onWinResize)
+	onUnmounted((): void => { uni.offWindowResize(onWinResize); stopStream() })
+
+	const selId = ref(1)
+	const kw = ref('')
+	const input = ref('')
+	const model = ref('deepseek-flash')
+	const skill = ref('ops')
+	const msgScrollTop = ref(999999)
+	const scrollAnim = ref<boolean>(false)
+	let stickBottom = true
+	let maxScrollTop = 0
+	let scrollSeq = 0
+	const modelOpts: SelOpt[] = [
+		{ label: 'DeepSeek Flash', value: 'deepseek-flash' },
+		{ label: 'DeepSeek Pro', value: 'deepseek-pro' },
+		{ label: 'Kimi K2', value: 'kimi-k2' },
+		{ label: 'GLM 4.6', value: 'glm-4.6' }
+	]
+	const skillOpts: SelOpt[] = [
+		{ label: '技能 · 运营助手', value: 'ops' },
+		{ label: '技能 · 订单处理', value: 'order' },
+		{ label: '技能 · 内容审核', value: 'audit' },
+		{ label: '技能 · 用户运营', value: 'user-ops' },
+		{ label: '不使用技能', value: 'none' }
+	]
+
+
+	const filteredSessions = computed<AgentSession[]>(() => {
+		const out: AgentSession[] = []
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			const s = sessions.value[i]
+			if (kw.value.length == 0 || s.title.includes(kw.value) || s.desc.includes(kw.value)) out.push(s)
+		}
+		return out
+	})
+	const curSession = computed<AgentSession>(() => {
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			if (sessions.value[i].id == selId.value) return sessions.value[i]
+		}
+		return sessions.value[0]
+	})
+	const sideCls = computed<string>(() => isNarrow.value ? ('ag-side ag-side-phone' + (sideClosing.value ? ' ag-side-out' : ' ag-side-in-anim')) : ((isTablet.value ? 'ag-side ag-side-tablet' : 'ag-side') + (sideCollapsed.value ? ' ag-side-collapsed' : '')))
+	const suggests: string[] = ['看看今天待发货订单和待审笔记', '把超时订单关掉，给受影响用户发优惠券', '看下圈子最近的举报', '给下单用户发一张 10 元优惠券']
+	const showWelcome = computed<boolean>(() => {
+		const msgs = curSession.value.msgs
+		for (let i: number = 0; i < msgs.length; i++) { if (msgs[i].me) return false }
+		return true
+	})
+	const curTitle = computed<string>(() => curSession.value.title)
+	const curMsgs = computed<AgentMsg[]>(() => curSession.value.msgs)
+	const modelLabel = computed<string>(() => {
+		for (let i: number = 0; i < modelOpts.length; i++) {
+			if (modelOpts[i].value == model.value) return modelOpts[i].label
+		}
+		return model.value
+	})
+
+	// 滚到最新消息：scroll-top 每次换值才触发（同值不滚），用递增大值钳制到底部
+	function scrollToBottom(anim: boolean): void {
+		scrollAnim.value = anim
+		scrollSeq++
+		msgScrollTop.value = 999999 + scrollSeq
+	}
+	// 内容高度陆续长出来（过程块/字体），分几次补滚确保落底；用户已上滑则不强拉
+	function settleBottom(): void {
+		stickBottom = true
+		maxScrollTop = 0
+		scrollToBottom(false)
+		const delays: number[] = [60, 200, 500]
+		for (let i: number = 0; i < delays.length; i++) {
+			setTimeout((): void => { if (stickBottom) scrollToBottom(false) }, delays[i])
+		}
+	}
+	function onMsgScroll(e: any): void {
+		try {
+			const top = e.detail.scrollTop as number
+			if (top > maxScrollTop) maxScrollTop = top
+			// 距到过的最底位置 160（布局 px）内算贴底；上滑离开后新消息不强拉，滑回底部恢复跟随
+			// 不用 scrollHeight/windowHeight 算：Web zoom 下两套坐标倍率不一致
+			stickBottom = top >= maxScrollTop - 160
+		} catch (_e: any) { }
+	}
+	onMounted((): void => { settleBottom() })
+	function toast(t: string): void {
+		uni.showToast({ title: t, icon: 'none' })
+	}
+	function pickSession(id: number): void {
+		selId.value = id
+		closeSide()
+		settleBottom()
+	}
+	function newSession(): void {
+		let maxId = 0
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			if (sessions.value[i].id > maxId) maxId = sessions.value[i].id
+		}
+		const next: AgentSession[] = [{ id: maxId + 1, title: '新会话', desc: '描述要做的事开始', time: '刚刚', msgs: [
+			{ me: false, text: '你好，我是 AI Agent。可以查订单、审核笔记、管理用户和圈子、发优惠券、修改设置，危险操作会先请你审批。', time: '刚刚', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] }
+		] }]
+		for (let i: number = 0; i < sessions.value.length; i++) next.push(sessions.value[i])
+		sessions.value = next
+		selId.value = maxId + 1
+		closeSide()
+		settleBottom()
+	}
+	function setBlockState(mi: number, bi: number, state: string): void {
+		const msgs = realMsgs()
+		if (mi < 0 || mi >= msgs.length) return
+		const blocks = msgs[mi].blocks
+		if (bi < 0 || bi >= blocks.length) return
+		blocks[bi].state = state
+		refreshSessions()
+	}
+	function onApprove(mi: number, bi: number): void {
+		setBlockState(mi, bi, 'approved')
+		toast('已批准，开始执行（演示）')
+	}
+	function onReject(mi: number, bi: number): void {
+		setBlockState(mi, bi, 'rejected')
+		toast('已拒绝，该操作不会执行')
+	}
+	function onRetry(mi: number, bi: number): void {
+		toast('正在重试连接（演示）')
+	}
+	function onSend(): void {
+		const text = input.value.trim()
+		if (text.length == 0) return
+		input.value = ''
+		sendText(text)
+	}
+	let streamTimer = 0
+	function stopStream(): void {
+		if (streamTimer != 0) { clearTimeout(streamTimer); streamTimer = 0 }
+	}
+	// 蒸汽模式下嵌套对象原地变更不触发渲染，刷新时把当前会话的消息/块逐层复制成新对象
+	function copyBlock(b: AgentBlock): AgentBlock {
+		return { kind: b.kind, icon: b.icon, title: b.title, desc: b.desc, meta: b.meta, body: b.body, code: b.code, state: b.state, add: b.add, del: b.del, percent: b.percent }
+	}
+	function refreshSessions(): void {
+		const next: AgentSession[] = []
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			const sess = sessions.value[i]
+			if (sess.id != selId.value) { next.push(sess); continue }
+			const msgs2: AgentMsg[] = []
+			for (let j: number = 0; j < sess.msgs.length; j++) {
+				const m = sess.msgs[j]
+				const blocks2: AgentBlock[] = []
+				for (let k: number = 0; k < m.blocks.length; k++) blocks2.push(copyBlock(m.blocks[k]))
+				msgs2.push({ me: m.me, text: m.text, time: m.time, status: m.status, duration: m.duration, streaming: m.streaming, blocks: blocks2 })
+			}
+			next.push({ id: sess.id, title: sess.title, desc: sess.desc, time: sess.time, msgs: msgs2 })
+		}
+		sessions.value = next
+	}
+	function realMsgs(): AgentMsg[] {
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			if (sessions.value[i].id == selId.value) return sessions.value[i].msgs
+		}
+		return sessions.value[0].msgs
+	}
+	// 流式输出：工具过程先逐步出现，正文再逐字渲染（带闪烁光标），贴底时跟随滚动
+	function streamReply(): void {
+		const full = '已处理完成：待发货订单 128 单、待审笔记 36 篇都核对过了，超时订单和优惠券按审批结果执行。需要我继续下一步吗？'
+		let stage = 0
+		let pos = 0
+		stopStream()
+		const tick = (): void => {
+			// refreshSessions 会复制消息对象，每 tick 取当前会话里最新那条再改
+			const msgs = realMsgs()
+			const cur = msgs[msgs.length - 1]
+			stage++
+			if (stage == 14) {
+				const th = cur.blocks[0]
+				th.state = ''
+				th.meta = '0.8 秒 · 点开看思考'
+				th.body = '先确认目标和影响范围，再选工具执行，最后把结果汇总。'
+				const t1 = blk('tool', '正在查订单', '订单管理 · 待发货', '执行中')
+				t1.icon = 'package'
+				t1.state = 'running'
+				cur.blocks = [th, t1]
+				refreshSessions()
+			} else if (stage == 26) {
+				const th = cur.blocks[0]
+				const t1 = blk('tool', '查订单', '订单管理 · 待发货', '128 单 · 0.4 秒')
+				t1.icon = 'package'
+				t1.code = '待发货 128 单，其中超时未处理 23 单'
+				const t2 = blk('tool', '审核笔记', '笔记审核 · 待审队列', '36 篇 · 0.2 秒')
+				t2.icon = 'book'
+				t2.code = '待审 36 篇，疑似违规 5 篇'
+				cur.blocks = [th, t1, t2]
+				cur.streaming = true
+				refreshSessions()
+			} else if (stage > 26) {
+				pos += 2
+				if (pos >= full.length) {
+					cur.text = full
+					cur.streaming = false
+					cur.status = 'done'
+					cur.duration = '1.6 秒'
+					refreshSessions()
+					if (stickBottom) scrollToBottom(false)
+					return
+				}
+				cur.text = full.substring(0, pos)
+				refreshSessions()
+			}
+			if (stickBottom) scrollToBottom(false)
+			streamTimer = setTimeout(tick, 50)
+		}
+		streamTimer = setTimeout(tick, 50)
+	}
+	function sendText(text: string): void {
+		const msgs = realMsgs()
+		msgs.push({ me: true, text: text, time: '刚刚', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] })
+		const th = blk('thinking', '', '', '正在规划执行步骤')
+		th.state = 'running'
+		const runMsg: AgentMsg = { me: false, text: '', time: '刚刚', status: 'running', duration: '0.8 秒', streaming: false, blocks: [th] }
+		msgs.push(runMsg)
+		refreshSessions()
+		settleBottom()
+		streamReply()
+	}
+</script>
+
+<style>
+	@import './agent.css';
+</style>

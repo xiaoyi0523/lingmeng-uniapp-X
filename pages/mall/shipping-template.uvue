@@ -1,0 +1,347 @@
+<template>
+	<prox-shell title="运费模板" crumb="商城" active-module="mall" active-page="/mall/shop-ops/shipping-template">
+
+		<view class="m2-page">
+			<prox-filter-card v-if="searchBarOn" variant="legacy" :fields="filterFields" :state="filterState" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="m2-table-card">
+				<prox-table title="运费模板" :columns="tableCols" :rows="tableRows" :has-search="true"
+					empty-text="暂无符合条件的运费模板" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增运费模板" @click="openShipTpl(null)"></prox-btn>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<prox-drawer-form :model-value="drawerOn" variant="legacy" wide :title="editId > 0 ? '编辑运费模板' : '新增运费模板'" @close="drawerOn = false">
+			<prox-mall2-sec title="基本信息" first></prox-mall2-sec>
+			<view class="m2-form-grid">
+				<view class="m2-form-col"><prox-field label="模板名称 *"><prox-input v-model="formName" placeholder="请输入模板名称"></prox-input></prox-field></view>
+				<view class="m2-form-col"><prox-field label="计费方式"><prox-select v-model="formMode" :options="selOpts(['按件计费', '按重量计费', '按体积计费'])" placeholder="请选择计费方式"></prox-select></prox-field></view>
+				<view class="m2-form-col"><prox-field label="启用状态"><prox-switch v-model="formOn" :label="formOn ? '启用' : '停用'"></prox-switch></prox-field></view>
+				<view class="m2-form-col"><prox-field label="包邮门槛"><prox-input v-model="formFree" placeholder="订单满额包邮（元）"></prox-input></prox-field></view>
+				<view class="m2-form-full"><prox-field label="备注"><prox-input v-model="formRemark" placeholder="请输入备注（可选）"></prox-input></prox-field></view>
+			</view>
+			<prox-mall2-sec title="默认运费规则"></prox-mall2-sec>
+			<view class="m2-form-grid">
+				<view class="m2-form-col"><prox-field :label="firstLabel"><prox-input v-model="formFirst" placeholder="请输入首件"></prox-input></prox-field></view>
+				<view class="m2-form-col"><prox-field label="首费（元）"><prox-input v-model="formFirstFee" placeholder="首费"></prox-input></prox-field></view>
+				<view class="m2-form-col"><prox-field :label="addLabel"><prox-input v-model="formAdd" placeholder="请输入续件"></prox-input></prox-field></view>
+				<view class="m2-form-col"><prox-field label="续费（元）"><prox-input v-model="formAddFee" placeholder="续费"></prox-input></prox-field></view>
+				<view class="m2-form-full"><prox-field label="包邮地区（可选）"><prox-input v-model="formFreeAreas" placeholder="选择包邮地区（可多选）"></prox-input></prox-field></view>
+			</view>
+			<prox-mall2-sec title="分区规则">
+				<prox-btn cls="plain sm" icon="plus" text="添加分区" @click="addRule"></prox-btn>
+			</prox-mall2-sec>
+			<prox-mall2-empty v-if="rules.length == 0" text="暂无分区规则，点击上方「添加分区」按钮新增"></prox-mall2-empty>
+			<view v-for="(r, i) in rules" :key="i" class="m2-ship-sec">
+				<view class="m2-ship-sec-head">
+					<text class="m2-ship-sec-t">分区 {{ i + 1 }}</text>
+					<prox-btn cls="danger-plain sm" text="删除" @click="deleteRule(i)"></prox-btn>
+				</view>
+				<view class="m2-ship-sec-body">
+					<view class="m2-form-grid">
+						<view class="m2-form-full"><prox-field label="配送地区"><prox-input v-model="r.area" placeholder="选择配送地区（至少选择 1 个）"></prox-input></prox-field></view>
+						<view class="m2-form-col"><prox-field label="首件"><prox-input v-model="r.first" placeholder="首件"></prox-input></prox-field></view>
+						<view class="m2-form-col"><prox-field label="首费（元）"><prox-input v-model="r.firstFee" placeholder="首费"></prox-input></prox-field></view>
+						<view class="m2-form-col"><prox-field label="续件"><prox-input v-model="r.add" placeholder="续件"></prox-input></prox-field></view>
+						<view class="m2-form-col"><prox-field label="续费（元）"><prox-input v-model="r.addFee" placeholder="续费"></prox-input></prox-field></view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<view class="m2-dialog-act"><prox-btn text="取消" @click="drawerOn = false"></prox-btn></view>
+				<view class="m2-dialog-act"><prox-btn cls="primary" text="保存" @click="saveShipTpl"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" variant="legacy-fn" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+
+	// 运费模板：筛选/表格/抽屉分区规则/启停删除确认，口径照复刻版 shippingPage20_list/openShipTpl/saveShipTpl
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow, PtAct } from '../../components/prox-table/types.uts'
+
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function textAct(key: string, label: string, color: string): PtAct {
+		const a: PtAct = ptAct(key, '', color, 'transparent')
+		a.label = label
+		return a
+	}
+	// 状态标签色（复刻版 m2TagColor 正则口径逐条转 indexOf）
+	function containsAny(s: string, list: string[]): boolean {
+		for (let i: number = 0; i < list.length; i++) {
+			if (s.indexOf(list[i]) >= 0) return true
+		}
+		return false
+	}
+	function tagColor(s: string): string {
+		if (containsAny(s, ['在售', '启用', '已完成', '已确认', '已发货', '已退款', '成功', '通过', '展示', '已同意', '默认', '已签收'])) return 'green'
+		if (containsAny(s, ['待', '草稿', '处理中', '盘点中', '退款中', '部分', '告警', '空闲'])) return 'orange'
+		if (containsAny(s, ['停用', '已下架', '已作废', '已取消', '已关闭', '失败', '驳回', '隐藏', '售罄', '异常', '缺货'])) return 'red'
+		return 'blue'
+	}
+	function toast2(title: string, sub: string): void {
+		uni.showToast({ title: sub.length > 0 ? title + ' ' + sub : title, icon: 'none' })
+	}
+	// 确认弹窗（复刻版 m2Ask）
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmPrimary = ref(true)
+	const pendingAct = ref('')
+	const pendingId = ref(0)
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmPrimary.value }))
+	function ask(title: string, desc: string, okText: string, primary: boolean, act: string, id: number): void {
+		confirmTitle.value = title
+		confirmDesc.value = desc
+		confirmOk.value = okText
+		confirmPrimary.value = primary
+		pendingAct.value = act
+		pendingId.value = id
+	}
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		pendingAct.value = ''
+		pendingId.value = 0
+	}
+
+	// 演示数据逐字照复刻版 shipTpls（4 条）
+	type ShipTpl = { id: number, name: string, mode: string, first: string, firstFee: number, add: string, addFee: number, free: string, count: number, on: boolean, ruleCount: number }
+	function createRows(): ShipTpl[] {
+		return [
+			{ id: 1, name: '全国包邮模板', mode: '按件计费', first: '1 件', firstFee: 0, add: '1 件', addFee: 0, free: '满 ¥99 包邮', count: 486, on: true, ruleCount: 0 },
+			{ id: 2, name: '偏远地区模板', mode: '按重量计费', first: '1 kg', firstFee: 12, add: '1 kg', addFee: 5, free: '满 ¥299 包邮', count: 128, on: true, ruleCount: 0 },
+			{ id: 3, name: '大件家具模板', mode: '按重量计费', first: '10 kg', firstFee: 60, add: '5 kg', addFee: 20, free: '不包邮', count: 64, on: true, ruleCount: 0 },
+			{ id: 4, name: '生鲜冷链模板', mode: '按件计费', first: '1 件', firstFee: 15, add: '1 件', addFee: 6, free: '满 ¥199 包邮', count: 92, on: false, ruleCount: 0 },
+		]
+	}
+	type ShipRule = { area: string, first: string, firstFee: string, add: string, addFee: string }
+	const rows = ref<ShipTpl[]>(createRows())
+	const kw = ref('')
+	const f2 = ref('')
+
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const searchBarOn = ref(true)
+	const filterState = ref<UTSJSONObject>({})
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+
+	const drawerOn = ref(false)
+	const editId = ref(0)
+	const formName = ref('')
+	const formMode = ref('按件计费')
+	const formOn = ref(true)
+	const formFree = ref('')
+	const formRemark = ref('')
+	const formFirst = ref('1 件')
+	const formFirstFee = ref('8')
+	const formAdd = ref('1 件')
+	const formAddFee = ref('3')
+	const formFreeAreas = ref('')
+	const rules = ref<ShipRule[]>([])
+
+	function money(n: number): string {
+		return '¥' + n.toFixed(2)
+	}
+	function shipMode(t: ShipTpl): string {
+		return t.mode.replace('计费', '')
+	}
+	function shipRule(t: ShipTpl): string {
+		return '首 ' + t.first + ' ' + money(t.firstFee) + '，续 ' + t.add + ' ' + money(t.addFee)
+	}
+	const firstLabel = computed((): string => '首' + (formMode.value == '按重量计费' ? '重' : formMode.value == '按体积计费' ? '体积' : '件'))
+	const addLabel = computed((): string => '续' + (formMode.value == '按重量计费' ? '重' : formMode.value == '按体积计费' ? '体积' : '件'))
+
+	const filtered = computed((): ShipTpl[] => {
+		const out: ShipTpl[] = []
+		for (let i: number = 0; i < rows.value.length; i++) {
+			const t: ShipTpl = rows.value[i]
+			const hit: boolean =
+				(kw.value.length == 0 || t.name.indexOf(kw.value) >= 0) &&
+				(f2.value.length == 0 || (f2.value == '启用') == t.on)
+			if (hit) out.push(t)
+		}
+		return out
+	})
+	const pagedList = computed((): ShipTpl[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: ShipTpl[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('name', '模板名称', 200), ptCol('mode', '计费方式', 120),
+		ptCol('rule', '默认规则', 300), ptCol('zones', '分区规则', 120), ptCol('status', '状态', 100),
+		ptCol('updated', '更新时间', 160), ptCol('ops', '操作', 200)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const t: ShipTpl = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				textAct('edit', '编辑', '#377DFF'),
+				textAct('toggle', t.on ? '停用' : '启用', '#377DFF'),
+				textAct('delete', '删除', '#FF4D4F'),
+			]
+			out.push(ptRow(t.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('name', 'bold', t.name), ptCell('mode', 'text', shipMode(t)),
+				ptCell('rule', 'text', shipRule(t)),
+				ptCell('zones', 'text', t.ruleCount > 0 ? t.ruleCount + ' 个分区' : t.count > 0 ? '2 个分区' : '无分区'),
+				ptPill('status', t.on ? '启用' : '停用', t.on ? 'green' : 'gray'),
+				ptCell('updated', 'text', '2026-12-18 10:00'), ops
+			]))
+		}
+		return out
+	})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索模板名称', value: kw.value, options: [] as FilterOption[] },
+		{ label: '启用状态', key: 'f2', type: 'select', placeholder: '请选择状态', value: f2.value, options: filterOpts(['启用', '停用'], '全部状态') },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f2') f2.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''; f2.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function findRow(id: number): ShipTpl | null {
+		for (let i: number = 0; i < rows.value.length; i++) {
+			if (rows.value[i].id == id) return rows.value[i]
+		}
+		return null
+	}
+	function refreshRows(): void {
+		const next: ShipTpl[] = []
+		for (let i: number = 0; i < rows.value.length; i++) next.push(rows.value[i])
+		rows.value = next
+	}
+	function openShipTpl(t: ShipTpl | null): void {
+		editId.value = t != null ? t.id : 0
+		formName.value = t != null ? t.name : ''
+		formMode.value = t != null ? t.mode : '按件计费'
+		formOn.value = t != null ? t.on : true
+		formFree.value = t != null ? t.free : '满 ¥99 包邮'
+		formRemark.value = ''
+		formFirst.value = t != null ? t.first : '1 件'
+		formFirstFee.value = t != null ? '' + t.firstFee : '8'
+		formAdd.value = t != null ? t.add : '1 件'
+		formAddFee.value = t != null ? '' + t.addFee : '3'
+		formFreeAreas.value = ''
+		if (t != null) {
+			rules.value = [
+				{ area: '江浙沪皖', first: '1', firstFee: '0', add: '1', addFee: '0' },
+				{ area: '新疆 / 西藏 / 青海', first: '1', firstFee: '18', add: '1', addFee: '8' },
+			]
+		} else {
+			rules.value = [{ area: '全国（除偏远地区）', first: '1', firstFee: '8', add: '1', addFee: '3' }]
+		}
+		drawerOn.value = true
+	}
+	function addRule(): void {
+		const next: ShipRule[] = []
+		for (let i: number = 0; i < rules.value.length; i++) next.push(rules.value[i])
+		next.push({ area: '', first: '1', firstFee: '0', add: '1', addFee: '0' })
+		rules.value = next
+	}
+	function deleteRule(i: number): void {
+		const next: ShipRule[] = []
+		for (let j: number = 0; j < rules.value.length; j++) {
+			if (j != i) next.push(rules.value[j])
+		}
+		rules.value = next
+	}
+	function saveShipTpl(): void {
+		if (formName.value.trim().length == 0) {
+			toast2('请填写模板名称', '')
+			return
+		}
+		const firstFee: number = parseFloat(formFirstFee.value) > 0 ? parseFloat(formFirstFee.value) : 0
+		const addFee: number = parseFloat(formAddFee.value) > 0 ? parseFloat(formAddFee.value) : 0
+		if (editId.value > 0) {
+			const t: ShipTpl | null = findRow(editId.value)
+			if (t != null) {
+				t.name = formName.value; t.mode = formMode.value; t.on = formOn.value; t.free = formFree.value
+				t.first = formFirst.value; t.firstFee = firstFee; t.add = formAdd.value; t.addFee = addFee
+				t.ruleCount = rules.value.length
+			}
+			refreshRows()
+			toast2('运费模板已更新', formName.value)
+		} else {
+			const next: ShipTpl[] = [{ id: Date.now(), name: formName.value, mode: formMode.value, first: formFirst.value, firstFee: firstFee, add: formAdd.value, addFee: addFee, free: formFree.value, count: 0, on: formOn.value, ruleCount: rules.value.length }]
+			for (let i: number = 0; i < rows.value.length; i++) next.push(rows.value[i])
+			rows.value = next
+			toast2('运费模板已新增', formName.value)
+		}
+		drawerOn.value = false
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const t: ShipTpl | null = findRow(id)
+		if (t == null) return
+		if (actKey == 'edit') openShipTpl(t)
+		else if (actKey == 'toggle') {
+			const next: boolean = !t.on
+			ask((next ? '启用' : '停用') + '运费模板', '确认' + (next ? '启用' : '停用') + '运费模板“' + t.name + '”吗？', next ? '确认启用' : '确认停用', true, 'toggle', t.id)
+		} else if (actKey == 'delete') {
+			ask('删除运费模板', '确认删除运费模板“' + t.name + '”吗？删除后无法恢复。', '确认删除', false, 'delete', t.id)
+		}
+	}
+	function doConfirm(): void {
+		const t: ShipTpl | null = findRow(pendingId.value)
+		if (t != null && pendingAct.value == 'toggle') {
+			t.on = !t.on
+			toast2('运费模板' + (t.on ? '已启用' : '已停用'), t.name)
+			refreshRows()
+		} else if (t != null && pendingAct.value == 'delete') {
+			const next: ShipTpl[] = []
+			for (let i: number = 0; i < rows.value.length; i++) {
+				if (rows.value[i].id != t.id) next.push(rows.value[i])
+			}
+			rows.value = next
+			toast2('已删除运费模板', t.name)
+		}
+		closeConfirm()
+	}
+
+</script>
+
+<style>
+	@import './mall2.css';
+</style>

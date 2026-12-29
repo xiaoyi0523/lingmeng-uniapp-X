@@ -1,0 +1,337 @@
+<template>
+	<!-- 属性模板：关键字/启用状态筛选 + 表格分页 + 宽抽屉（商品属性/销售规格/附加服务三块编辑）+ 直接启停/删除确认 -->
+	<prox-shell title="属性模板" crumb="商城" active-module="mall" active-page="/mall/product-mgmt/attribute-template">
+		<view class="mp-page">
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="mp-table-card">
+				<prox-table title="属性模板列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无符合条件的属性模板" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增模板" @click="openTpl(null)"></prox-btn>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<prox-drawer-form :model-value="dlg == 'attrTpl'" variant="legacy" wide :title="editId > 0 ? '编辑属性模板' : '新增属性模板'" @close="closeDlg">
+			<view class="mp-form-grid">
+				<view class="mp-form-col"><prox-field label="模板名称 *"><prox-input v-model="formName" placeholder="请输入模板名称"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="启用状态"><prox-switch v-model="formOn" :label="formOn ? '启用' : '停用'"></prox-switch></prox-field></view>
+				<view class="mp-form-full"><prox-field label="备注"><prox-input v-model="formRemark" placeholder="请输入备注"></prox-input></prox-field></view>
+			</view>
+			<prox-mall-alert warn text="模板内容不能全部为空，请至少添加一项商品属性、销售规格或附加服务。"></prox-mall-alert>
+
+			<prox-mall-section title="商品属性" add-text="添加属性" @add="addAttrRow">
+				<prox-mall-edit-rows :rows="formAttrs" ph-a="属性名，如：品牌" ph-b="属性值，如：云栖" empty-text="暂未添加商品属性" @update="onAttrsUpdate"></prox-mall-edit-rows>
+			</prox-mall-section>
+			<prox-mall-section title="销售规格" add-text="添加规格" @add="addSpecRow">
+				<prox-mall-spec-rows :specs="formSpecs" empty-text="暂未添加销售规格" @update="onSpecsUpdate"></prox-mall-spec-rows>
+			</prox-mall-section>
+			<prox-mall-section title="附加服务" add-text="添加服务" @add="addSvcRow">
+				<prox-mall-edit-rows :rows="formSvcs" ph-a="服务名，如：包邮" ph-b="价格（元），如：0" empty-text="暂未添加附加服务" @update="onSvcsUpdate"></prox-mall-edit-rows>
+			</prox-mall-section>
+
+			<template v-slot:footer>
+				<view class="mp-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn cls="primary" text="保存" @click="saveTpl"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 属性模板：筛选/启停（直接切换）/删除/保存口径照复刻版 attrPage5_list、m2ToggleAttr、m2DeleteRow、saveAttrTpl
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	import { mallPair, mallSpec } from '../../components/prox-mall-edit-rows/types.uts'
+	import type { MallPair, MallSpec } from '../../components/prox-mall-edit-rows/types.uts'
+	function toast2(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+
+	type AttrTpl = {
+		id: number, name: string, cat: string, attrs: MallPair[], specs: MallSpec[], specCnt: number,
+		svcs: string[], count: number, created: string, updated: string, remark: string, on: boolean
+	}
+	// 演示数据逐字复制自复刻版 MallPage.vue attrTpls（5 条，attrs 二元组转 {a,b}）
+	function createTpls(): AttrTpl[] {
+		return [
+			{ id: 1, name: '服饰尺码模板', cat: '服饰鞋包', attrs: [
+				{ a: '颜色', b: '黑色/白色/藏青/米色' },
+				{ a: '尺码', b: 'S/M/L/XL/XXL' },
+				{ a: '面料', b: '纯棉/混纺/羊毛' }
+			], specs: [], specCnt: 3, svcs: ['包邮', '七天无理由退换'], count: 214, created: '2026-10-19 10:12', updated: '', remark: '发布商品时一键生成 SKU', on: true },
+			{ id: 2, name: '数码规格模板', cat: '数码家电', attrs: [
+				{ a: '颜色', b: '曜石黑/珍珠白' },
+				{ a: '存储', b: '128G/256G/512G' },
+				{ a: '版本', b: '标准版/Pro 版' }
+			], specs: [], specCnt: 3, svcs: ['包邮', '七天无理由退换'], count: 128, created: '2026-10-21 15:36', updated: '', remark: '发布商品时一键生成 SKU', on: true },
+			{ id: 3, name: '鞋类尺码模板', cat: '服饰鞋包', attrs: [
+				{ a: '鞋码', b: '39/40/41/42/43/44' },
+				{ a: '颜色', b: '黑白/灰蓝' }
+			], specs: [], specCnt: 2, svcs: ['包邮', '七天无理由退换'], count: 86, created: '2026-10-24 09:28', updated: '', remark: '发布商品时一键生成 SKU', on: true },
+			{ id: 4, name: '美妆规格模板', cat: '美妆个护', attrs: [
+				{ a: '规格', b: '单瓶/双瓶装/礼盒' },
+				{ a: '肤质', b: '干性/油性/混合' }
+			], specs: [], specCnt: 2, svcs: ['包邮', '七天无理由退换'], count: 156, created: '2026-10-27 14:50', updated: '', remark: '发布商品时一键生成 SKU', on: true },
+			{ id: 5, name: '食品净含量模板', cat: '食品生鲜', attrs: [
+				{ a: '净含量', b: '500g/1kg/2.5kg/5kg' },
+				{ a: '口味', b: '原味/微辣' }
+			], specs: [], specCnt: 2, svcs: ['包邮', '七天无理由退换'], count: 73, created: '2026-11-03 11:17', updated: '', remark: '发布商品时一键生成 SKU', on: true }
+		]
+	}
+
+	const tpls = ref<AttrTpl[]>(createTpls())
+	const kw = ref('')
+	const f1 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const dlg = ref('')
+	const editId = ref(0)
+	const formName = ref('')
+	const formRemark = ref('')
+	const formOn = ref(true)
+	const formAttrs = ref<MallPair[]>([])
+	const formSpecs = ref<MallSpec[]>([])
+	const formSvcs = ref<MallPair[]>([])
+	const searchBarOn = ref(true)
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmKind = ref('')
+	const confirmTargetId = ref(0)
+
+	const filtered = computed((): AttrTpl[] => {
+		const out: AttrTpl[] = []
+		for (let i: number = 0; i < tpls.value.length; i++) {
+			const t: AttrTpl = tpls.value[i]
+			const hit: boolean =
+				(kw.value.length == 0 || t.name.indexOf(kw.value) >= 0 || t.remark.indexOf(kw.value) >= 0) &&
+				(f1.value.length == 0 || (f1.value == '启用') == t.on)
+			if (hit) out.push(t)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pagedList = computed((): AttrTpl[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: AttrTpl[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('name', '模板名称', 200), ptCol('remark', '备注', 260),
+		ptCol('attrCnt', '属性项', 100), ptCol('specCnt', '销售规格', 100), ptCol('svcCnt', '附加服务', 100),
+		ptCol('state', '状态', 100), ptCol('updated', '更新时间', 160), ptCol('ops', '操作', 200)
+	])
+	function actCell(acts: string[], labels: string[]): PtCell {
+		const c: PtCell = ptCell('ops', 'actions', '')
+		for (let i: number = 0; i < acts.length; i++) {
+			const danger: boolean = acts[i] == 'delete'
+			const a = ptAct(acts[i], '', danger ? '#FF4D4F' : '#377DFF', danger ? 'rgba(245,108,108,0.12)' : 'rgba(55,125,255,0.12)')
+			a.label = labels[i]
+			c.acts.push(a)
+		}
+		return c
+	}
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const t: AttrTpl = pagedList.value[i]
+			out.push(ptRow(t.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('name', 'bold', t.name),
+				ptCell('remark', 'text', t.remark.length > 0 ? t.remark : '—'),
+				ptCell('attrCnt', 'text', t.attrs.length + ' 项'),
+				ptCell('specCnt', 'text', t.specCnt + ' 组'),
+				ptCell('svcCnt', 'text', t.svcs.length + ' 项'),
+				ptPill('state', t.on ? '启用' : '停用', t.on ? 'green' : 'gray'),
+				ptCell('updated', 'text', t.updated.length > 0 ? t.updated : t.created),
+				actCell(['edit', 'toggle', 'delete'], ['编辑', t.on ? '停用' : '启用', '删除'])
+			]))
+		}
+		return out
+	})
+	function findTpl(id: number): AttrTpl | null {
+		for (let i: number = 0; i < tpls.value.length; i++) {
+			if (tpls.value[i].id == id) return tpls.value[i]
+		}
+		return null
+	}
+	function cloneTpl(t: AttrTpl, on: boolean): AttrTpl {
+		return { id: t.id, name: t.name, cat: t.cat, attrs: t.attrs, specs: t.specs, specCnt: t.specCnt, svcs: t.svcs, count: t.count, created: t.created, updated: t.updated, remark: t.remark, on: on }
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const t: AttrTpl | null = findTpl(id)
+		if (t == null) return
+		if (actKey == 'edit') openTpl(t)
+		else if (actKey == 'toggle') {
+			const next: AttrTpl[] = []
+			for (let i: number = 0; i < tpls.value.length; i++) {
+				next.push(tpls.value[i].id == t.id ? cloneTpl(t, !t.on) : tpls.value[i])
+			}
+			tpls.value = next
+			toast2('属性模板' + (!t.on ? '已启用' : '已停用'), t.name)
+		} else if (actKey == 'delete') askDelete(t)
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索模板名称 / 备注', value: kw.value, options: [] as FilterOption[] },
+		{ label: '启用状态', key: 'f1', type: 'select', placeholder: '请选择状态', value: f1.value, options: [{ label: '全部状态', value: '' }, { label: '启用', value: '启用' }, { label: '停用', value: '停用' }] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		pageNo.value = 1
+		toast2('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openTpl(t: AttrTpl | null): void {
+		if (t != null) {
+			editId.value = t.id
+			formName.value = t.name
+			formRemark.value = t.remark
+			formOn.value = t.on
+			const attrs: MallPair[] = []
+			for (let i: number = 0; i < t.attrs.length; i++) attrs.push(mallPair(t.attrs[i].a, t.attrs[i].b))
+			formAttrs.value = attrs
+			if (t.specs.length > 0) {
+				const specs: MallSpec[] = []
+				for (let i: number = 0; i < t.specs.length; i++) {
+					const vals: string[] = []
+					for (let j: number = 0; j < t.specs[i].values.length; j++) vals.push(t.specs[i].values[j])
+					specs.push(mallSpec(t.specs[i].name, vals))
+				}
+				formSpecs.value = specs
+			} else {
+				formSpecs.value = [mallSpec('颜色', ['黑色', '白色'])]
+			}
+			const svcs: MallPair[] = []
+			for (let i: number = 0; i < t.svcs.length; i++) svcs.push(mallPair(t.svcs[i], ''))
+			formSvcs.value = svcs
+		} else {
+			editId.value = 0
+			formName.value = ''
+			formRemark.value = ''
+			formOn.value = true
+			formAttrs.value = [mallPair('颜色', '黑色/白色'), mallPair('尺码', 'S/M/L')]
+			formSpecs.value = [mallSpec('颜色', ['黑色', '白色'])]
+			formSvcs.value = [mallPair('包邮', '')]
+		}
+		dlg.value = 'attrTpl'
+	}
+	function closeDlg(): void { dlg.value = '' }
+	function onAttrsUpdate(rows: MallPair[]): void { formAttrs.value = rows }
+	function onSpecsUpdate(specs: MallSpec[]): void { formSpecs.value = specs }
+	function onSvcsUpdate(rows: MallPair[]): void { formSvcs.value = rows }
+	function addAttrRow(): void {
+		const next: MallPair[] = []
+		for (let i: number = 0; i < formAttrs.value.length; i++) next.push(formAttrs.value[i])
+		next.push(mallPair('', ''))
+		formAttrs.value = next
+	}
+	function addSpecRow(): void {
+		const next: MallSpec[] = []
+		for (let i: number = 0; i < formSpecs.value.length; i++) next.push(formSpecs.value[i])
+		next.push(mallSpec('', [] as string[]))
+		formSpecs.value = next
+	}
+	function addSvcRow(): void {
+		const next: MallPair[] = []
+		for (let i: number = 0; i < formSvcs.value.length; i++) next.push(formSvcs.value[i])
+		next.push(mallPair('', ''))
+		formSvcs.value = next
+	}
+	function saveTpl(): void {
+		if (formName.value.trim().length == 0) {
+			toast2('请输入模板名称', '')
+			return
+		}
+		const attrs: MallPair[] = []
+		for (let i: number = 0; i < formAttrs.value.length; i++) {
+			if (formAttrs.value[i].a.trim().length > 0) attrs.push(formAttrs.value[i])
+		}
+		const svcNames: string[] = []
+		for (let i: number = 0; i < formSvcs.value.length; i++) {
+			if (formSvcs.value[i].a.trim().length > 0) svcNames.push(formSvcs.value[i].a)
+		}
+		if (attrs.length == 0 && formSpecs.value.length == 0 && svcNames.length == 0) {
+			toast2('模板内容不能全部为空', '请至少添加一项商品属性、销售规格或附加服务')
+			return
+		}
+		if (editId.value > 0) {
+			const next: AttrTpl[] = []
+			for (let i: number = 0; i < tpls.value.length; i++) {
+				const x: AttrTpl = tpls.value[i]
+				if (x.id == editId.value) {
+					next.push({ id: x.id, name: formName.value, cat: x.cat, attrs: attrs, specs: formSpecs.value, specCnt: formSpecs.value.length, svcs: svcNames, count: x.count, created: x.created, updated: x.updated, remark: formRemark.value, on: formOn.value })
+				} else next.push(x)
+			}
+			tpls.value = next
+		} else {
+			const next: AttrTpl[] = [{ id: Date.now(), name: formName.value, cat: '', attrs: attrs, specs: formSpecs.value, specCnt: formSpecs.value.length, svcs: svcNames, count: 0, created: '2026-12-19 06:10', updated: '', remark: formRemark.value, on: formOn.value }]
+			for (let i: number = 0; i < tpls.value.length; i++) next.push(tpls.value[i])
+			tpls.value = next
+		}
+		toast2('属性模板已保存', formName.value)
+		dlg.value = ''
+	}
+	function askDelete(t: AttrTpl): void {
+		confirmKind.value = 'delete'
+		confirmTargetId.value = t.id
+		confirmTitle.value = '删除属性模板'
+		confirmDesc.value = '确认删除属性模板“' + t.name + '”吗？删除后无法恢复。'
+		confirmOk.value = '确认删除'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: false }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		const t: AttrTpl | null = findTpl(confirmTargetId.value)
+		if (t != null && confirmKind.value == 'delete') {
+			const next: AttrTpl[] = []
+			for (let i: number = 0; i < tpls.value.length; i++) {
+				if (tpls.value[i].id != t.id) next.push(tpls.value[i])
+			}
+			tpls.value = next
+			toast2('已删除属性模板', t.name)
+			if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+		}
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './mall.css';
+</style>

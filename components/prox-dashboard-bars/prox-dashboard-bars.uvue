@@ -1,0 +1,309 @@
+<template>
+	<!-- 仪表盘柱条图（对照复刻版 dp2-groupbars/dp2-stackbars/dp2-stack/dp2-hbars/dp2-mirror/dp2-compare/dp2-deal-bars/dp2-age-rows）
+	     variant: group 双柱 / stackbar 堆叠柱(浅底+深段) / stack 横向分段条 / hbar 横向条 / mirror 上下镜像柱 / compare 双横条对比。
+	     性能：每柱/每行样式在 computed 里预计算（旧版模板函数每次渲染逐个重拼字符串），
+	     入场走 CSS transform scale + animation-delay 错峰（chartMotion 柱 620ms POP 错峰45/横条错峰55、
+	     分段条 scaleX 600ms），不再定时器改 height/width 触发布局；compare 旧版无入场，此处补齐。
+	     交互：点击列/行/段选中高亮（其余压暗 .35，同 cx-dim）+ cx-pop 提示（名称+各系列值/占比），
+	     图例点击显隐对应系列（同 chartMotion 图例过渡），emit point -->
+	<view class="pdb">
+		<!-- 横向分段条 -->
+		<view v-if="variant == 'stack'" class="pdb-stack">
+			<view v-for="(s, i) in segViews" :key="i" :class="segCls(i)" :style="s.style" @click="onPick(i)">
+				<text v-if="s.text.length > 0" class="pdb-stack-t">{{ s.text }}</text>
+			</view>
+		</view>
+		<!-- 横向条 / 双横条对比 -->
+		<view v-else-if="variant == 'hbar' || variant == 'compare'" class="pdb-hbars">
+			<view v-for="(r, i) in rowViews" :key="i" :class="rowCls(i)" @click="onPick(i)">
+				<text class="pdb-hbar-lab">{{ r.label }}</text>
+				<view v-if="variant == 'compare'" class="pdb-compare-bars">
+					<view class="pdb-track"><view :class="fillCls('a')" :style="r.aStyle"></view></view>
+					<view class="pdb-track pdb-track-2"><view :class="fillCls('b')" :style="r.bStyle"></view></view>
+				</view>
+				<view v-else class="pdb-track pdb-track-flex"><view class="pdb-fill" :style="r.fillStyle"></view></view>
+				<text v-if="r.right.length > 0" class="pdb-hbar-right">{{ r.right }}</text>
+				<view v-if="variant == 'compare'" class="pdb-compare-vals">
+					<text class="pdb-compare-v">{{ r.a }}</text>
+					<text class="pdb-compare-v">{{ r.b }}</text>
+				</view>
+			</view>
+			<view v-if="axis.length > 0" class="pdb-hbar-axis">
+				<text class="pdb-hbar-lab"></text>
+				<view class="pdb-axis-ticks"><text v-for="(n, i) in axis" :key="i" class="pdb-axis-t">{{ n }}</text></view>
+				<text v-if="variant == 'compare'" class="pdb-hbar-right"></text>
+			</view>
+		</view>
+		<!-- 纵向柱：group / stackbar / mirror -->
+		<view v-else class="pdb-cols">
+			<view v-if="axis.length > 0" class="pdb-yaxis" :style="plotStyle">
+				<text v-for="(n, i) in axis" :key="i" class="pdb-axis-t">{{ n }}</text>
+			</view>
+			<view v-for="(g, i) in colViews" :key="i" :class="colCls(i)" @click="onPick(i)">
+				<view v-if="variant == 'mirror'" class="pdb-mirror">
+					<view class="pdb-mirror-top" :style="mirrorStyle">
+						<view :class="barCls('a')" :style="g.aStyle"></view>
+					</view>
+					<view class="pdb-mirror-bot" :style="mirrorStyle">
+						<view :class="barCls('b') + ' pdb-bar-bot'" :style="g.bStyle"></view>
+					</view>
+				</view>
+				<view v-else-if="variant == 'stackbar'" class="pdb-plot" :style="plotStyle">
+					<view class="pdb-stackcol">
+						<view :class="barCls('b') + ' pdb-bar-stack'" :style="g.bStyle"></view>
+						<view :class="barCls('a') + ' pdb-bar-stack'" :style="g.aStyle"></view>
+					</view>
+				</view>
+				<view v-else class="pdb-plot" :style="plotStyle">
+					<view class="pdb-pair">
+						<view :class="barCls('a')" :style="g.aStyle"></view>
+						<view v-if="g.hasB" :class="barCls('b')" :style="g.bStyle"></view>
+					</view>
+				</view>
+				<text class="pdb-col-lab">{{ g.label }}</text>
+			</view>
+		</view>
+		<!-- 图例（点击显隐系列） -->
+		<view v-if="legendA.length > 0" class="pdb-legend">
+			<view :class="hiddenA ? 'pdb-legend-item pdb-legend-off' : 'pdb-legend-item'" @click="toggleSeries('a')"><view class="pdb-legend-dot" :style="dotAStyle"></view><text class="pdb-legend-t">{{ legendA }}</text></view>
+			<view v-if="legendB.length > 0" :class="hiddenB ? 'pdb-legend-item pdb-legend-off' : 'pdb-legend-item'" @click="toggleSeries('b')"><view class="pdb-legend-dot" :style="dotBStyle"></view><text class="pdb-legend-t">{{ legendB }}</text></view>
+			<view v-if="legendC.length > 0" class="pdb-legend-item"><view class="pdb-legend-dot" :style="dotCStyle"></view><text class="pdb-legend-t">{{ legendC }}</text></view>
+		</view>
+		<view v-if="tipText.length > 0" class="pdb-tip" :style="tipStyle">
+			<text class="pdb-tip-t">{{ tipText }}</text>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+	import type { DashBarGroup, DashSeg, DashBarRow } from './types.uts'
+
+	type SegView = { text: string, style: string }
+	type RowView = { label: string, a: number, b: number, right: string, aStyle: string, bStyle: string, fillStyle: string }
+	type ColView = { label: string, hasB: boolean, aStyle: string, bStyle: string }
+
+	const props = defineProps({
+		variant: { type: String, default: 'group' },
+		groups: { type: Array, default: (): DashBarGroup[] => [] as DashBarGroup[] },
+		segments: { type: Array, default: (): DashSeg[] => [] as DashSeg[] },
+		barRows: { type: Array, default: (): DashBarRow[] => [] as DashBarRow[] },
+		axis: { type: Array, default: (): string[] => [] as string[] },
+		scale: { type: Number, default: 4 },
+		plotH: { type: Number, default: 190 },
+		colorA: { type: String, default: '#3B82F6' },
+		colorB: { type: String, default: '#10C98D' },
+		colorC: { type: String, default: '#F59E0B' },
+		legendA: { type: String, default: '' },
+		legendB: { type: String, default: '' },
+		legendC: { type: String, default: '' }
+	})
+	const emit = defineEmits(['point'])
+
+	const groups = computed<DashBarGroup[]>(() => props.groups as DashBarGroup[])
+	const segments = computed<DashSeg[]>(() => props.segments as DashSeg[])
+	const barRows = computed<DashBarRow[]>(() => props.barRows as DashBarRow[])
+	const axis = computed<string[]>(() => props.axis as string[])
+	const plotStyle = computed<string>(() => 'height:' + ((props.plotH) * 2).toString() + 'rpx;')
+	const mirrorStyle = computed<string>(() => 'height:' + ((Math.round(props.plotH / 2)) * 2).toString() + 'rpx;')
+	const dotAStyle = computed<string>(() => 'background-color:' + props.colorA + ';')
+	const dotBStyle = computed<string>(() => 'background-color:' + props.colorB + ';')
+	const dotCStyle = computed<string>(() => 'background-color:' + props.colorC + ';')
+
+	function barStyle(v: number, color: string, delay: number): string {
+		return 'height:' + ((Math.round(Math.max(0, v) * props.scale)) * 2).toString() + 'rpx;background-color:' + color + ';animation-delay:' + delay.toString() + 'ms;'
+	}
+	function fillStyle(pct: number, color: string, delay: number): string {
+		const p: number = Math.max(0, Math.min(100, pct))
+		return 'width:' + p.toString() + '%;background-color:' + color + ';animation-delay:' + delay.toString() + 'ms;'
+	}
+	const segViews = computed<SegView[]>(() => {
+		const out: SegView[] = []
+		const list: DashSeg[] = segments.value
+		for (let i: number = 0; i < list.length; i++) {
+			const delay: number = Math.min(400, i * 60)
+			out.push({
+				text: list[i].text,
+				style: 'flex:' + list[i].value.toString() + ';background-color:' + list[i].color + ';animation-delay:' + delay.toString() + 'ms;'
+			})
+		}
+		return out
+	})
+	const rowViews = computed<RowView[]>(() => {
+		const out: RowView[] = []
+		const list: DashBarRow[] = barRows.value
+		for (let i: number = 0; i < list.length; i++) {
+			const delay: number = Math.min(380, i * 55)
+			out.push({
+				label: list[i].label,
+				a: list[i].a,
+				b: list[i].b,
+				right: list[i].right,
+				aStyle: fillStyle(list[i].a * 2, props.colorA, delay),
+				bStyle: fillStyle(list[i].b * 2, props.colorB, delay + 60),
+				fillStyle: fillStyle(list[i].pct, list[i].color, delay)
+			})
+		}
+		return out
+	})
+	const colViews = computed<ColView[]>(() => {
+		const out: ColView[] = []
+		const list: DashBarGroup[] = groups.value
+		for (let i: number = 0; i < list.length; i++) {
+			const delay: number = Math.min(380, i * 45)
+			out.push({
+				label: list[i].label,
+				hasB: list[i].b >= 0,
+				aStyle: barStyle(list[i].a, props.colorA, delay),
+				bStyle: barStyle(list[i].b, props.colorB, delay + 60)
+			})
+		}
+		return out
+	})
+
+	const sel = ref<number>(-1)
+	const hiddenA = ref<boolean>(false)
+	const hiddenB = ref<boolean>(false)
+	function toggleSeries(which: string): void {
+		if (which == 'a') hiddenA.value = !hiddenA.value
+		else hiddenB.value = !hiddenB.value
+	}
+	function barCls(which: string): string {
+		let cls: string = 'pdb-bar'
+		if (props.variant == 'mirror') cls += ' pdb-bar-mirror'
+		if ((which == 'a' && hiddenA.value) || (which == 'b' && hiddenB.value)) cls += ' pdb-bar-off'
+		return cls
+	}
+	function fillCls(which: string): string {
+		if ((which == 'a' && hiddenA.value) || (which == 'b' && hiddenB.value)) return 'pdb-fill pdb-fill-off'
+		return 'pdb-fill'
+	}
+	function segCls(i: number): string {
+		if (sel.value == i) return 'pdb-stack-seg pdb-seg-on'
+		if (sel.value >= 0) return 'pdb-stack-seg pdb-seg-dim'
+		return 'pdb-stack-seg'
+	}
+	function rowCls(i: number): string {
+		if (sel.value == i) return 'pdb-hbar-row pdb-row-on'
+		if (sel.value >= 0) return 'pdb-hbar-row pdb-row-dim'
+		return 'pdb-hbar-row'
+	}
+	function colCls(i: number): string {
+		if (sel.value == i) return 'pdb-col pdb-col-on'
+		if (sel.value >= 0) return 'pdb-col pdb-col-dim'
+		return 'pdb-col'
+	}
+	function fmt(v: number): string {
+		return (Math.round(v * 10) / 10).toString()
+	}
+	function onPick(i: number): void {
+		sel.value = sel.value == i ? -1 : i
+		if (sel.value < 0) return
+		if (props.variant == 'stack') emit('point', i, segments.value[i].value)
+		else if (props.variant == 'hbar') emit('point', i, barRows.value[i].pct)
+		else if (props.variant == 'compare') emit('point', i, barRows.value[i].a)
+		else emit('point', i, groups.value[i].a)
+	}
+	const pickCount = computed<number>(() => {
+		if (props.variant == 'stack') return segments.value.length
+		if (props.variant == 'hbar' || props.variant == 'compare') return barRows.value.length
+		return groups.value.length
+	})
+	const tipText = computed<string>(() => {
+		const i: number = sel.value
+		if (i < 0) return ''
+		if (props.variant == 'stack') {
+			if (i >= segments.value.length) return ''
+			let tot: number = 0
+			for (let k: number = 0; k < segments.value.length; k++) tot += segments.value[k].value
+			const s: DashSeg = segments.value[i]
+			const pct: string = tot > 0 ? ' · ' + fmt(s.value / tot * 100) + '%' : ''
+			return (s.label.length > 0 ? s.label + ' ' : '') + fmt(s.value) + pct
+		}
+		if (props.variant == 'hbar') {
+			if (i >= barRows.value.length) return ''
+			const r: DashBarRow = barRows.value[i]
+			return r.label + ' ' + fmt(r.pct) + '%' + (r.right.length > 0 ? ' · ' + r.right : '')
+		}
+		if (props.variant == 'compare') {
+			if (i >= barRows.value.length) return ''
+			const r: DashBarRow = barRows.value[i]
+			const la: string = props.legendA.length > 0 ? props.legendA + ' ' : ''
+			const lb: string = props.legendB.length > 0 ? props.legendB + ' ' : ''
+			return r.label + ' · ' + la + fmt(r.a) + ' / ' + lb + fmt(r.b)
+		}
+		if (i >= groups.value.length) return ''
+		const g: DashBarGroup = groups.value[i]
+		const la: string = props.legendA.length > 0 ? props.legendA + ' ' : ''
+		const lb: string = props.legendB.length > 0 ? props.legendB + ' ' : ''
+		if (g.b >= 0) return g.label + ' · ' + la + fmt(g.a) + ' / ' + lb + fmt(g.b)
+		return g.label + ' · ' + la + fmt(g.a)
+	})
+	const tipStyle = computed<string>(() => {
+		const n: number = Math.max(1, pickCount.value)
+		let pct: number = (sel.value + 0.5) / n * 100
+		if (props.variant == 'hbar' || props.variant == 'compare') pct = 50
+		if (pct < 18) pct = 18
+		if (pct > 82) pct = 82
+		return 'left:' + pct.toString() + '%;'
+	})
+</script>
+
+<style>
+	.pdb { position: relative; }
+	.pdb-stack { flex-direction: row; height: 68rpx; border-radius: var(--prox-r5, 16rpx); overflow: hidden; }
+	.pdb-stack-seg { align-items: center; justify-content: center; transform-origin: 0% 50%; animation: pdb-grow-x 0.6s cubic-bezier(0.34, 1.45, 0.64, 1) backwards; transition: opacity 0.28s ease; }
+	.pdb-stack-seg:hover { opacity: 0.85; }
+	.pdb-seg-on { opacity: 1; }
+	.pdb-seg-dim { opacity: 0.35; }
+	.pdb-stack-t { font-size: 24rpx; font-weight: 600; color: #FFFFFF; }
+	.pdb-hbar-row { flex-direction: row; align-items: center; padding-top: 14rpx; padding-bottom: 14rpx; border-radius: var(--prox-r4, 12rpx); transition: opacity 0.28s ease, background-color 0.28s ease; }
+	.pdb-hbar-row:hover { background-color: rgba(55, 125, 255, 0.05); }
+	.pdb-row-on { background-color: rgba(55, 125, 255, 0.09); }
+	.pdb-row-dim { opacity: 0.35; }
+	.pdb-hbar-lab { width: 184rpx; font-size: 26rpx; color: var(--prox-text2, #606266); }
+	.pdb-track { height: 20rpx; border-radius: 1998rpx; background-color: var(--prox-gray200, #E6EAEB); overflow: hidden; }
+	.pdb-track-flex { flex: 1; }
+	.pdb-track-2 { margin-top: 12rpx; }
+	.pdb-fill { height: 20rpx; border-radius: 1998rpx; transform-origin: 0% 50%; animation: pdb-grow-x 0.62s cubic-bezier(0.34, 1.45, 0.64, 1) backwards; transition: opacity 0.28s ease; }
+	.pdb-fill-off { opacity: 0.12; }
+	.pdb-compare-bars { flex: 1; }
+	.pdb-hbar-right { width: 112rpx; text-align: right; font-size: 26rpx; font-weight: 600; color: var(--prox-text, #303133); }
+	.pdb-compare-vals { width: 88rpx; align-items: flex-end; }
+	.pdb-compare-v { font-size: 26rpx; color: var(--prox-text2, #606266); line-height: 32rpx; }
+	.pdb-hbar-axis { flex-direction: row; align-items: center; padding-top: 8rpx; }
+	.pdb-axis-ticks { flex: 1; flex-direction: row; justify-content: space-between; }
+	.pdb-axis-t { font-size: 22rpx; color: var(--prox-text3, #909399); }
+	.pdb-cols { flex-direction: row; align-items: flex-end; }
+	.pdb-yaxis { width: 68rpx; justify-content: space-between; align-items: flex-end; padding-right: 16rpx; margin-bottom: 44rpx; }
+	.pdb-col { flex: 1; align-items: center; min-width: 0rpx; border-radius: var(--prox-r4, 12rpx); transition: opacity 0.28s ease, background-color 0.28s ease; }
+	.pdb-col:hover { background-color: rgba(55, 125, 255, 0.05); }
+	.pdb-col-on { background-color: rgba(55, 125, 255, 0.09); }
+	.pdb-col-dim { opacity: 0.35; }
+	.pdb-plot { flex-direction: row; align-items: flex-end; justify-content: center; width: 100%; }
+	.pdb-pair { flex-direction: row; align-items: flex-end; }
+	.pdb-bar { width: 26rpx; border-radius: 8rpx 8rpx 0rpx 0rpx; margin-left: 4rpx; margin-right: 4rpx; transform-origin: 50% 100%; animation: pdb-grow-y 0.62s cubic-bezier(0.34, 1.45, 0.64, 1) backwards; transition: transform 0.3s cubic-bezier(0.34, 1.35, 0.64, 1), opacity 0.28s ease; }
+	.pdb-bar:hover { transform: scale(1.09, 1.05); }
+	.pdb-bar-off { opacity: 0.12; }
+	.pdb-bar-bot { transform-origin: 50% 0%; }
+	.pdb-stackcol { align-items: center; justify-content: flex-end; }
+	.pdb-bar-stack { width: 44rpx; margin-left: 0rpx; margin-right: 0rpx; border-radius: 0rpx; }
+	.pdb-mirror { width: 100%; align-items: center; }
+	.pdb-mirror-top { flex-direction: row; align-items: flex-end; justify-content: center; width: 100%; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2); }
+	.pdb-mirror-bot { flex-direction: row; align-items: flex-start; justify-content: center; width: 100%; }
+	.pdb-bar-mirror { width: 52rpx; }
+	.pdb-mirror-bot .pdb-bar-mirror { border-radius: 0rpx 0rpx 8rpx 8rpx; }
+	.pdb-col-lab { font-size: 24rpx; color: var(--prox-text3, #909399); margin-top: 16rpx; }
+	@keyframes pdb-grow-y { from { transform: scaleY(0); opacity: 0.4; } to { transform: scaleY(1); opacity: 1; } }
+	@keyframes pdb-grow-x { from { transform: scaleX(0); opacity: 0.4; } to { transform: scaleX(1); opacity: 1; } }
+	.pdb-legend { flex-direction: row; justify-content: center; flex-wrap: wrap; margin-top: 28rpx; }
+	.pdb-legend-item { flex-direction: row; align-items: center; margin-left: 20rpx; margin-right: 20rpx; transition: opacity 0.25s ease, transform 0.25s ease; }
+	.pdb-legend-item:hover { transform: translateY(-2rpx); }
+	.pdb-legend-off { opacity: 0.36; }
+	.pdb-legend-dot { width: 20rpx; height: 20rpx; border-radius: 6rpx; margin-right: 12rpx; }
+	.pdb-legend-t { font-size: 24rpx; color: var(--prox-text2, #606266); }
+	/* tooltip（复刻版 .cx-pop） */
+	.pdb-tip { position: absolute; top: -68rpx; background-color: rgba(20, 24, 34, 0.93); border-radius: var(--prox-r7, 20rpx); padding-top: 12rpx; padding-bottom: 12rpx; padding-left: 20rpx; padding-right: 20rpx; box-shadow: 0rpx 24rpx 60rpx rgba(15, 23, 42, 0.3); transform: translateX(-50%); animation: pdb-pop 0.26s cubic-bezier(0.34, 1.4, 0.64, 1); }
+	.pdb-tip-t { font-size: 25rpx; color: #FFFFFF; }
+	@keyframes pdb-pop { from { opacity: 0; transform: translateX(-50%) scale(0.88); } to { opacity: 1; transform: translateX(-50%) scale(1); } }
+</style>

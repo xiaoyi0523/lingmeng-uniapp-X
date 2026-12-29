@@ -1,0 +1,301 @@
+<template>
+	<!-- 聊天双栏面板：移植复刻版 TemplatePage chat 分支 + 09/22 chatx 数值。
+	     左 360 联系人列（当前联系人头/搜索/排序/联系人行，在线点/未读语义照源码），
+	     右 Art Bot 会话头（语音/视频/更多）、消息区（prox-chat-msg）、表情行、输入区。
+	     交互：搜索过滤、排序切换/全部已读、选联系人切会话、表情插入、发送真交互；
+	     窄屏靠 flex-wrap 折行 + pane 切换（原 768 断点 show-chat 语义，ucss 无媒体查询替代）。
+	     事件：pick(id) send(text) sort(key) read-all tool(key) download(fileName) -->
+	<prox-section-card variant="chat" :show-chat="pane == 'chat'">
+		<!-- 手机单栏：列表与会话二选一全宽（此前双栏同排，列表720rpx把会话挤到32px）；桌面/平板双栏不变 -->
+		<view v-if="tier != 'phone' || pane == 'list'" :class="tier == 'phone' ? 'pcp-list pcp-list-phone' : 'pcp-list'">
+			<view class="pcp-list-head">
+				<view class="pcp-me">
+					<prox-avatar :name="curName" :size="50"></prox-avatar>
+					<view class="pcp-me-main">
+						<text class="pcp-me-name">{{ curName }}</text>
+						<text class="pcp-me-mail">{{ curEmail }}</text>
+					</view>
+				</view>
+				<view class="pcp-search">
+					<prox-input v-model="kw" placeholder="搜索联系人" prefix-icon="search"></prox-input>
+				</view>
+				<view v-if="sortOpen" class="pcp-sort-mask" @click="closeSort"></view>
+				<view class="pcp-sort-row">
+					<view class="pcp-sort-btn" @click="toggleSort">
+						<text class="pcp-sort-t">排序方式</text>
+						<prox-icon name="chevD" :size="14" color="#606266"></prox-icon>
+					</view>
+					<view v-if="sortOpen" :class="'pcp-sort-pop' + (sortLeaving ? ' prox-pop-out pcp-sort-pop-out' : '')">
+						<view v-for="o in sortOpts" :key="o.key" class="pcp-sort-item" @click="onSort(o.key)">
+							<text :class="sortKey == o.key ? 'pcp-sort-item-t pcp-sort-item-on' : 'pcp-sort-item-t'">{{ o.label }}</text>
+							<prox-icon v-if="sortKey == o.key" name="check" :size="15" color="#377DFF"></prox-icon>
+						</view>
+						<view v-if="sortLeaving" class="pcp-sort-blocker" @click.stop="pcpNoop"></view>
+					</view>
+				</view>
+			</view>
+			<scroll-view class="pcp-contacts" scroll-y="true">
+				<view v-if="filtered.length > 0">
+					<view v-for="p in filtered" :key="p.id" :class="selId == p.id ? 'pcp-contact pcp-contact-on' : 'pcp-contact'" @click="pick(p)">
+						<view class="pcp-ava">
+							<prox-avatar :name="p.name" :size="40"></prox-avatar>
+							<view :class="p.on ? 'pcp-dot' : 'pcp-dot pcp-dot-off'"></view>
+						</view>
+						<view class="pcp-contact-main">
+							<view class="pcp-contact-top">
+								<text class="pcp-contact-name">{{ p.name }}</text>
+								<text class="pcp-contact-time">{{ p.time }}</text>
+							</view>
+							<view class="pcp-preview">
+								<text class="pcp-preview-t">{{ p.email }}</text>
+							</view>
+						</view>
+					</view>
+				</view>
+				<prox-empty v-else text="没有找到联系人"></prox-empty>
+			</scroll-view>
+		</view>
+
+		<view v-if="tier != 'phone' || pane == 'chat'" :class="tier == 'phone' ? 'pcp-pane pcp-pane-phone' : 'pcp-pane'">
+			<view class="pcp-head">
+				<view class="pcp-back" @click="pane = 'list'">
+					<prox-icon name="chevL" :size="22" color="#303133"></prox-icon>
+				</view>
+				<view class="pcp-head-name">
+					<text class="pcp-head-title">Art Bot</text>
+					<view class="pcp-head-online">
+						<view class="pcp-online-dot"></view>
+						<text class="pcp-head-online-t">在线</text>
+					</view>
+				</view>
+				<view class="pcp-head-acts">
+					<view class="pcp-head-act" @click="onTool('phone')">
+						<prox-icon name="phone" :size="20" color="#606266"></prox-icon>
+					</view>
+					<view class="pcp-head-act" @click="onTool('video')">
+						<prox-icon name="video" :size="20" color="#606266"></prox-icon>
+					</view>
+					<view class="pcp-head-act" @click="onTool('more')">
+						<prox-icon name="more" :size="20" color="#606266"></prox-icon>
+					</view>
+				</view>
+			</view>
+			<scroll-view class="pcp-msgs" scroll-y="true" :scroll-top="msgScrollTop">
+				<view class="pcp-msgs-in">
+					<prox-chat-msg v-for="(m, i) in msgList" :key="i" :me="m.me" :text="m.t" :time="m.time" :date="m.date"
+						:img="m.img" :gradient="m.gradient" :file-name="m.fileName" :file-size="m.fileSize"
+						contact-name="Art Bot" @download="onDownload"></prox-chat-msg>
+				</view>
+			</scroll-view>
+			<view v-if="showEmoji" class="pcp-emoji">
+				<view v-for="e in emojis" :key="e" class="pcp-emoji-btn" @click="addEmoji(e)">
+					<text class="pcp-emoji-t">{{ e }}</text>
+				</view>
+			</view>
+			<view class="pcp-input-zone">
+				<prox-textarea v-model="input" placeholder="输入消息" :rows="3" :height="76"></prox-textarea>
+				<view class="pcp-input-foot">
+					<view class="pcp-tools">
+						<view class="pcp-tool" @click="onTool('image')">
+							<prox-icon name="image" :size="18" color="#909399"></prox-icon>
+						</view>
+						<view class="pcp-tool" @click="showEmoji = !showEmoji">
+							<prox-icon name="smile" :size="18" color="#909399"></prox-icon>
+						</view>
+					</view>
+					<prox-btn cls="primary" text="发送" @click="send"></prox-btn>
+				</view>
+			</view>
+		</view>
+	</prox-section-card>
+</template>
+
+<script setup lang="uts">
+	import { ref, onMounted, onUnmounted } from 'vue'
+	import type { ChatContact, ChatMsg } from './types.uts'
+
+	const props = defineProps({
+		contacts: { type: Array, default: (): ChatContact[] => [] as ChatContact[] },
+		messages: { type: Array, default: (): ChatMsg[] => [] as ChatMsg[] },
+		selId: { type: Number, default: 1 }
+	})
+	const emit = defineEmits(['pick', 'send', 'sort', 'read-all', 'tool', 'download'])
+
+	type SortOpt = { key: string, label: string }
+	const sortOpts: SortOpt[] = [
+		{ key: 'time', label: '按时间排序' },
+		{ key: 'name', label: '按名称排序' },
+		{ key: 'read', label: '全部标为已读' }
+	]
+	const emojis: string[] = ['🙂', '😄', '👍', '🎉', '🙏', '💡', '✅', '🔥']
+	const kw = ref('')
+	const sortKey = ref('time')
+	const sortOpen = ref(false)
+	// 关闭动画：排序 pop 入场 .16s，关闭先播反向再卸载；离场中再点触发钮取消恢复
+	const sortLeaving = ref<boolean>(false)
+	let sortTimer: number = 0
+	function pcpNoop(): void {}
+	function closeSort(): void {
+		if (!sortOpen.value || sortLeaving.value) return
+		sortLeaving.value = true
+		sortTimer = setTimeout((): void => {
+			sortTimer = 0
+			sortLeaving.value = false
+			sortOpen.value = false
+		}, 160)
+	}
+	function toggleSort(): void {
+		if (sortLeaving.value) {
+			if (sortTimer != 0) { clearTimeout(sortTimer); sortTimer = 0 }
+			sortLeaving.value = false
+			return
+		}
+		if (sortOpen.value) closeSort()
+		else sortOpen.value = true
+	}
+	// 响应式断点同壳子：phone<768 单栏切换，tablet/desktop 双栏；拖窗口实时切档
+	const winW = ref<number>(1200)
+	try {
+		winW.value = uni.getWindowInfo().windowWidth
+	} catch (_e: any) {
+		winW.value = 1200
+	}
+	const tier = computed<string>(() => winW.value < 768 ? 'phone' : (winW.value <= 1180 ? 'tablet' : 'desktop'))
+	function onWinResize(_res: any): void {
+		try {
+			winW.value = uni.getWindowInfo().windowWidth
+		} catch (_e: any) {}
+	}
+	onMounted((): void => { onWinResize(null); uni.onWindowResize(onWinResize) })
+	onUnmounted((): void => {
+		uni.offWindowResize(onWinResize)
+		if (sortTimer != 0) clearTimeout(sortTimer)
+	})
+	const input = ref('')
+	const showEmoji = ref(false)
+	const pane = ref('list')
+	const msgScrollTop = ref(100000)
+
+	const contactList = computed<ChatContact[]>(() => props.contacts as ChatContact[])
+	const msgList = computed<ChatMsg[]>(() => props.messages as ChatMsg[])
+	const curContact = computed<ChatContact | null>(() => {
+		for (let i: number = 0; i < contactList.value.length; i++) {
+			if (contactList.value[i].id == props.selId) return contactList.value[i]
+		}
+		return contactList.value.length > 0 ? contactList.value[0] : null
+	})
+	const curName = computed<string>(() => curContact.value != null ? curContact.value.name : '')
+	const curEmail = computed<string>(() => curContact.value != null ? curContact.value.email : '')
+
+	// 过滤/排序照源码 filteredContacts（名称排序用字符串比较替代 localeCompare zh）
+	const filtered = computed<ChatContact[]>(() => {
+		const k: string = kw.value.trim()
+		const out: ChatContact[] = []
+		for (let i: number = 0; i < contactList.value.length; i++) {
+			const c: ChatContact = contactList.value[i]
+			if (k.length == 0 || c.name.indexOf(k) >= 0 || c.email.indexOf(k) >= 0) out.push(c)
+		}
+		for (let i: number = 0; i < out.length; i++) {
+			for (let j: number = i + 1; j < out.length; j++) {
+				let swap: boolean = false
+				if (sortKey.value == 'name') swap = out[j].name < out[i].name
+				else swap = out[j].ord > out[i].ord
+				if (swap) {
+					const tmp: ChatContact = out[i]
+					out[i] = out[j]
+					out[j] = tmp
+				}
+			}
+		}
+		return out
+	})
+
+	function pick(p: ChatContact): void {
+		pane.value = 'chat'
+		msgScrollTop.value = msgScrollTop.value + 1
+		emit('pick', p.id)
+	}
+	function onSort(key: string): void {
+		closeSort()
+		if (key == 'read') {
+			emit('read-all')
+			return
+		}
+		sortKey.value = key
+		emit('sort', key)
+	}
+	function addEmoji(e: string): void {
+		input.value = input.value + e
+	}
+	function send(): void {
+		const text: string = input.value.trim()
+		if (text.length == 0) return
+		input.value = ''
+		showEmoji.value = false
+		msgScrollTop.value = msgScrollTop.value + 1000
+		emit('send', text)
+	}
+	function onTool(key: string): void {
+		emit('tool', key)
+	}
+	function onDownload(fileName: string): void {
+		emit('download', fileName)
+	}
+</script>
+
+<style>
+	.pcp-list { width: 720rpx; max-width: 100%; min-width: 0rpx; border-right-width: 2rpx; border-right-style: solid; border-right-color: var(--prox-border-soft, #EDEFF2); }
+	.pcp-list-phone { width: 100%; flex: 1; border-right-width: 0rpx; }
+	.pcp-list-head { padding-top: 40rpx; padding-left: 40rpx; padding-right: 40rpx; padding-bottom: 40rpx; }
+	.pcp-me { flex-direction: row; align-items: center; }
+	.pcp-me-main { flex: 1; min-width: 0rpx; margin-left: 24rpx; }
+	.pcp-me-name { font-size: 32rpx; line-height: 44rpx; font-weight: 500; color: var(--prox-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.pcp-me-mail { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--prox-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.pcp-search { margin-top: 24rpx; }
+	.pcp-sort-row { margin-top: 40rpx; position: relative; }
+	.pcp-sort-btn { flex-direction: row; align-items: center; align-self: flex-start; }
+	.pcp-sort-t { font-size: 28rpx; line-height: 40rpx; color: var(--prox-text2, #606266); margin-right: 8rpx; }
+	.pcp-sort-pop { position: absolute; left: 0rpx; top: 56rpx; z-index: 80; background-color: var(--prox-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--prox-border-soft, #EDEFF2); border-radius: var(--prox-r10, 30rpx); padding: 12rpx; min-width: 296rpx; box-shadow: 0rpx 16rpx 48rpx rgba(0, 0, 0, 0.12); }
+	.pcp-sort-item { flex-direction: row; align-items: center; justify-content: space-between; height: 76rpx; padding-left: 20rpx; padding-right: 20rpx; border-radius: var(--prox-r7, 20rpx); }
+	.pcp-sort-item-t { font-size: 27rpx; line-height: 38rpx; color: var(--prox-text2, #606266); margin-right: 16rpx; }
+	.pcp-sort-item-on { color: #377DFF; font-weight: 500; }
+	.pcp-contacts { flex: 1; padding-left: 16rpx; padding-right: 16rpx; }
+	.pcp-contact { flex-direction: row; align-items: center; padding: 24rpx; border-radius: var(--prox-r8, 24rpx); margin-bottom: 8rpx; }
+	.pcp-contact-on { background-color: var(--prox-gray200, #F2F4F5); }
+	.pcp-ava { position: relative; margin-right: 24rpx; flex-shrink: 0; }
+	.pcp-dot { position: absolute; right: 8rpx; bottom: 8rpx; width: 16rpx; height: 16rpx; border-radius: 8rpx; background-color: #0FA38A; }
+	.pcp-dot-off { background-color: #E5484D; }
+	.pcp-contact-main { flex: 1; min-width: 0rpx; }
+	.pcp-contact-top { flex-direction: row; align-items: center; margin-bottom: 8rpx; }
+	.pcp-contact-name { flex: 1; min-width: 0rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--prox-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.pcp-contact-time { font-size: 24rpx; line-height: 34rpx; color: var(--prox-text3, #909399); margin-left: 16rpx; }
+	.pcp-preview { flex-direction: row; align-items: center; }
+	.pcp-preview-t { flex: 1; min-width: 0rpx; font-size: 24rpx; line-height: 34rpx; color: var(--prox-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.pcp-pane { flex: 1; min-width: 0rpx; flex-basis: 640rpx; }
+	.pcp-pane-phone { flex-basis: auto; width: 100%; }
+	.pcp-head { flex-direction: row; align-items: flex-start; padding-top: 32rpx; padding-left: 32rpx; padding-right: 32rpx; margin-bottom: 40rpx; }
+	.pcp-back { width: 88rpx; height: 88rpx; flex-shrink: 0; margin-left: -20rpx; align-items: center; justify-content: center; border-radius: var(--prox-r8, 24rpx); }
+	.pcp-head-name { flex: 1; min-width: 0rpx; }
+	.pcp-head-title { font-size: 32rpx; line-height: 42rpx; font-weight: 500; color: var(--prox-text, #303133); }
+	.pcp-head-online { flex-direction: row; align-items: center; margin-top: 12rpx; }
+	.pcp-online-dot { width: 16rpx; height: 16rpx; border-radius: 8rpx; background-color: #13DEB9; margin-right: 8rpx; }
+	.pcp-head-online-t { font-size: 24rpx; line-height: 34rpx; color: var(--prox-text3, #909399); }
+	.pcp-head-acts { flex-direction: row; align-items: center; flex-shrink: 0; }
+	.pcp-head-act { width: 88rpx; height: 88rpx; border-radius: 44rpx; align-items: center; justify-content: center; margin-left: 16rpx; }
+	.pcp-msgs { flex: 1; border-top-width: 2rpx; border-top-style: dashed; border-top-color: var(--prox-border, #E2E8EE); }
+	.pcp-msgs-in { padding-top: 60rpx; padding-left: 32rpx; padding-right: 32rpx; }
+	.pcp-emoji { flex-direction: row; flex-wrap: wrap; padding-top: 20rpx; padding-left: 40rpx; padding-right: 40rpx; }
+	.pcp-emoji-btn { width: 80rpx; height: 80rpx; border-radius: var(--prox-r8, 24rpx); align-items: center; justify-content: center; margin-right: 8rpx; }
+	.pcp-emoji-t { font-size: 42rpx; line-height: 56rpx; }
+	.pcp-input-zone { padding: 32rpx; }
+	.pcp-input-foot { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 24rpx; }
+	.pcp-tools { flex-direction: row; align-items: center; }
+	.pcp-tool { align-items: center; justify-content: center; margin-right: 40rpx; }
+	/* 排序 pop 入/离场（.16s 反向；全局 prox-pop-out 同步叠加，局部类保序） */
+	@keyframes pcpPopIn { from { opacity: 0; transform: translateY(-8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
+	@keyframes pcpPopOut { from { opacity: 1; transform: translateY(0rpx); } to { opacity: 0; transform: translateY(-8rpx); } }
+	.pcp-sort-pop { animation: pcpPopIn 0.16s ease; }
+	.pcp-sort-pop-out { animation: pcpPopOut 0.16s ease forwards; }
+	.pcp-sort-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 79; }
+	.pcp-sort-blocker { position: absolute; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 1; }
+</style>

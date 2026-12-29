@@ -1,0 +1,276 @@
+<template>
+	<!-- 服务器监控：Hero 环境 + 4 指标 + 健康评分/运行环境 + 4 诊断卡 + 磁盘分区/网络接口 -->
+	<prox-shell title="服务器监控" crumb="监控" active-module="monitor" active-page="/monitor/server">
+		<view class="mon-page">
+			<!-- Hero 页头（prox-page-header monitor） -->
+			<prox-page-header variant="monitor" title="服务器监控" desc="集中巡检主机、进程、网络与磁盘状态，把上线前最需要判断的稳定性信号收束到一屏。" :blocks="heroHeadBlocks">
+				<template v-slot:actions>
+					<view class="mon-act"><prox-status-pill variant="mon" :text="healthLabel" :color="healthPill"></prox-status-pill></view>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">{{ now }}</text></view>
+					<view class="mon-act"><prox-btn cls="primary" text="刷新监控" @click="refreshNow"></prox-btn></view>
+				</template>
+			</prox-page-header>
+
+			<!-- 指标卡（prox-stat-card monitor） -->
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<prox-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, '')" :foot-r="foot('', m.footLv)"></prox-stat-card>
+				</view>
+			</view>
+
+			<!-- 健康评分 + 运行环境 -->
+			<view class="mon-row">
+				<view class="mon-col mon-w60">
+					<prox-section-card cls="mon-sec">
+						<view class="mon-row" style="margin-bottom: -32rpx">
+							<view class="mon-col mon-w38">
+								<view class="mon-score-box">
+									<view class="mon-score-top">
+										<view class="mon-score-ic"><prox-icon name="activity" :size="21" color="#377DFF"></prox-icon></view>
+										<text class="mon-score-tag">实时巡检</text>
+									</view>
+									<view>
+										<text class="mon-score-v">{{ health }}</text>
+										<text class="mon-score-u">综合评分 / 100</text>
+									</view>
+									<view>
+										<view style="margin-top: 56rpx"><prox-progress :value="health" :color="cSuccess"></prox-progress></view>
+										<view class="mon-score-scale">
+											<text class="mon-score-scale-t">风险</text>
+											<text class="mon-score-scale-t">关注</text>
+											<text class="mon-score-scale-t">健康</text>
+										</view>
+										<text class="mon-score-note">{{ healthNote }}</text>
+									</view>
+								</view>
+							</view>
+							<view class="mon-col mon-w62">
+								<prox-card-head title="健康评分" sub="结合 CPU、内存、磁盘、网络与运行时信号，生成当前实例的巡检结论。" head-style="padding:0rpx">
+									<prox-status-pill variant="mon" :text="healthLabel" :color="healthPill"></prox-status-pill>
+								</prox-card-head>
+								<view class="mon-row" style="margin-top: 40rpx">
+									<view v-for="b in healthBlocks" :key="b.l" class="mon-col mon-w33" style="padding-bottom: 24rpx">
+										<view class="mon-block">
+											<text class="mon-block-l">{{ b.l }}</text>
+											<text class="mon-block-v">{{ b.v }}</text>
+										</view>
+									</view>
+								</view>
+								<view class="mon-row">
+									<view v-for="(a, i) in alerts" :key="i" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+										<view class="mon-alert"><text class="mon-alert-t">{{ a }}</text></view>
+									</view>
+								</view>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+
+				<view class="mon-col mon-w40">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="运行环境" sub="定位实例、系统版本与进程运行状态。" icon="server" color="#377DFF" head-style="padding:0rpx"></prox-card-head>
+						<view class="mon-row" style="margin-top: 40rpx">
+							<view v-for="b in envBlocks" :key="b.l" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+								<view class="mon-block">
+									<text class="mon-block-l">{{ b.l }}</text>
+									<text class="mon-block-v">{{ b.v }}</text>
+								</view>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+			</view>
+
+			<!-- 资源诊断 4 卡（prox-card + prox-card-head + prox-progress） -->
+			<view class="mon-row">
+				<view v-for="d in diags" :key="d.title" class="mon-col mon-w25">
+					<prox-card cls="mon-diag">
+						<prox-card-head :title="d.title" :sub="d.sub" head-style="padding:0rpx">
+							<prox-status-pill variant="mon" :text="d.pct + '.0%'" color="green"></prox-status-pill>
+						</prox-card-head>
+						<view class="mon-diag-val">
+							<text class="mon-diag-v">{{ d.pct }}%</text>
+							<text class="mon-diag-u">{{ d.unit }}</text>
+						</view>
+						<view style="margin-top: 32rpx"><prox-progress :value="d.pct" :color="d.color"></prox-progress></view>
+						<text class="mon-diag-note">{{ d.note }}</text>
+					</prox-card>
+				</view>
+			</view>
+
+			<!-- 磁盘分区 + 网络接口 -->
+			<view class="mon-row">
+				<view class="mon-col mon-w61">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="磁盘分区" sub="按挂载点查看空间使用，优先暴露高风险分区。" head-style="padding:0rpx">
+							<prox-status-pill variant="mon" :text="diskPct + '.0%'" color="green"></prox-status-pill>
+						</prox-card-head>
+						<view class="mon-list">
+							<view v-for="p in diskParts" :key="p.mount" class="mon-muted mon-disk mon-list-item">
+								<view class="mon-disk-top">
+									<view class="mon-disk-main">
+										<text class="mon-disk-nm">{{ p.mount }}</text>
+										<text class="mon-disk-sub">{{ p.fs }}</text>
+									</view>
+									<view>
+										<text class="mon-disk-amt">{{ p.used }} / {{ p.total }}</text>
+										<text class="mon-disk-free">可用 {{ p.free }}</text>
+									</view>
+								</view>
+								<view class="mon-disk-barrow">
+									<view class="mon-disk-bar"><prox-progress :value="p.pct" :color="resColor(p.pct)"></prox-progress></view>
+									<text class="mon-disk-pc">{{ p.pct }}%</text>
+								</view>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+
+				<view class="mon-col mon-w38">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="网络接口" sub="展示地址、协议族、内外网与累计流量。" head-style="padding:0rpx">
+							<prox-status-pill variant="mon" :text="nets.length + ' Up'" color="green"></prox-status-pill>
+						</prox-card-head>
+						<view class="mon-row" style="margin-top: 40rpx">
+							<view v-for="b in netBlocks" :key="b.l" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+								<view class="mon-block">
+									<text class="mon-block-l">{{ b.l }}</text>
+									<text class="mon-block-v">{{ b.v }}</text>
+								</view>
+							</view>
+						</view>
+						<view class="mon-list" style="margin-top: 16rpx">
+							<view v-for="n in nets" :key="n.name" class="mon-muted mon-net mon-list-item">
+								<view class="mon-net-top">
+									<text class="mon-net-nm">{{ n.name }}</text>
+									<prox-status-pill variant="mon" :text="n.scope" :color="n.scope == '外网' ? 'green' : 'gray'"></prox-status-pill>
+								</view>
+								<text class="mon-net-sub">{{ n.addr }} · {{ n.family }} · {{ n.mac }}</text>
+								<view class="mon-net-io">
+									<text class="mon-net-io-t">接收 {{ n.rx }}</text>
+									<text class="mon-net-io-t">发送 {{ n.tx }}</text>
+								</view>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+			</view>
+		</view>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 服务器监控：tick 每 2 秒推进 CPU/内存/堆与健康分；诊断文案按阈值切换（同复刻版）。
+	import { ref, computed, onMounted, onUnmounted } from 'vue'
+	import {
+		MonMetric, MonBlock,
+		C_PRIMARY, C_SUCCESS, C_WARNING, C_SECONDARY,
+		SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_SECONDARY,
+		DISK_PCT, DISK_PARTS, NETS,
+		nowText, cpuAt, memAt, heapAt, healthAt, healthLabelOf, healthPillOf, healthNoteOf,
+		resColor
+	} from './data.uts'
+
+	// 资源诊断卡本地类型
+	type DiagCard = {
+		title: string
+		sub: string
+		pct: number
+		unit: string
+		color: string
+		note: string
+	}
+
+	const tick = ref(0)
+	const diskParts = DISK_PARTS
+	const nets = NETS
+	const diskPct: number = DISK_PCT
+	const cSuccess: string = C_SUCCESS
+
+	// prox-stat-card monitor 底部统计对象
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot {
+		return { label: label, value: value }
+	}
+	// prox-page-header monitor 统计块（由 heroBlocks 映射）
+	type HeadBlock = { label: string, value: string, badge: string }
+
+	const now = computed((): string => nowText(tick.value))
+	const cpu = computed((): number => cpuAt(tick.value))
+	const mem = computed((): number => memAt(tick.value))
+	const heap = computed((): number => heapAt(tick.value))
+	const health = computed((): number => healthAt(tick.value))
+	const healthLabel = computed((): string => healthLabelOf(health.value))
+	const healthPill = computed((): string => healthPillOf(health.value))
+	const healthNote = computed((): string => healthNoteOf(health.value))
+
+	const cpuNote = computed((): string => cpu.value >= 85 ? 'CPU 占用偏高，建议结合负载均值排查热点请求。' : cpu.value >= 60 ? 'CPU 处于中高位运行区间，继续观察峰值时段。' : 'CPU 负载整体平稳，当前没有明显计算压力。')
+	const memNote = computed((): string => mem.value >= 85 ? '内存接近风险阈值，优先检查缓存、长连接和堆增长。' : mem.value >= 65 ? '内存处于关注区间，建议结合 Node RSS 继续跟踪。' : '整机内存与进程内存稳定，仍有承载余量。')
+	const diskNote = computed((): string => DISK_PCT >= 85 ? '磁盘整体占用偏高，优先排查日志、上传文件与临时目录。' : DISK_PARTS.length <= 1 ? '分区数量较少，建议重点关注单分区容量变化。' : '磁盘容量分布相对均衡，继续关注高使用率挂载点。')
+	const heapNote = computed((): string => heap.value >= 85 ? 'Node 堆使用率偏高，建议关注内存释放与大对象缓存。' : heap.value >= 65 ? 'Node 堆处于观察区间，可结合业务峰值继续跟踪。' : 'Node 进程内存状态平稳，当前堆空间压力较小。')
+	const alerts = computed((): string[] => [cpuNote.value, memNote.value, diskNote.value])
+
+	const heroBlocks: MonBlock[] = [
+		{ l: '主机', v: 'VM-0-4-opencloudos' },
+		{ l: '平台', v: 'OpenCloudOS 9.6' },
+		{ l: '系统运行', v: '26 天 4 小时' },
+		{ l: '进程 PID', v: '#12846' },
+	]
+	const heroHeadBlocks = computed((): HeadBlock[] => {
+		const out: HeadBlock[] = []
+		for (let i: number = 0; i < heroBlocks.length; i++) {
+			out.push({ label: heroBlocks[i].l, value: heroBlocks[i].v, badge: '' })
+		}
+		return out
+	})
+	const envBlocks: MonBlock[] = [
+		{ l: '主机名', v: 'VM-0-4-opencloudos' },
+		{ l: '平台版本', v: 'OpenCloudOS / 9.6' },
+		{ l: '系统架构', v: 'x86_64' },
+		{ l: 'Node 版本', v: 'v20.18.0' },
+		{ l: '系统运行时长', v: '26 天 4 小时' },
+		{ l: '进程运行时长', v: '6 天 12 小时' },
+	]
+	const netBlocks: MonBlock[] = [
+		{ l: '网卡数量', v: '' + NETS.length },
+		{ l: '外部地址', v: '1' },
+		{ l: '累计接收', v: '1.35 TB' },
+		{ l: '累计发送', v: '1.09 TB' },
+	]
+	const healthBlocks = computed((): MonBlock[] => [
+		{ l: '健康等级', v: healthLabel.value },
+		{ l: '告警数量', v: alerts.value.length + ' 条' },
+		{ l: '采样时间', v: now.value },
+	])
+
+	const metrics = computed((): MonMetric[] => [
+		{ label: 'CPU 使用率', value: '' + cpu.value, unit: '%', icon: 'activity', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: cpu.value, footL: '4 核', footLv: 'Intel Xeon', footR: '', footRv: '', overview: false, big: false },
+		{ label: '内存占用', value: '' + mem.value, unit: '%', icon: 'list', color: C_WARNING, soft: SOFT_WARNING, pct: mem.value, footL: '可用内存', footLv: '1.4 GB', footR: '', footRv: '', overview: false, big: false },
+		{ label: '磁盘占用', value: '' + DISK_PCT, unit: '%', icon: 'package', color: C_SECONDARY, soft: SOFT_SECONDARY, pct: DISK_PCT, footL: '总容量', footLv: '67 GB', footR: '', footRv: '', overview: false, big: false },
+		{ label: '网络接口', value: '' + NETS.length, unit: '', icon: 'globe', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '外部地址', footLv: '1 个', footR: '', footRv: '', overview: false, big: false },
+	])
+
+	const diags = computed((): DiagCard[] => [
+		{ title: 'CPU', sub: '负载均值 1 分钟 1.24 / 5 分钟 0.98 / 15 分钟 0.76', pct: cpu.value, unit: '4 核心', color: resColor(cpu.value), note: cpuNote.value },
+		{ title: '内存', sub: '已用 2.2 GB', pct: mem.value, unit: '总计 3.6 GB', color: resColor(mem.value), note: memNote.value },
+		{ title: '磁盘', sub: DISK_PARTS.length + ' 个分区', pct: DISK_PCT, unit: '可用 39.6 GB', color: resColor(DISK_PCT), note: diskNote.value },
+		{ title: 'Node 进程', sub: 'RSS 612 MB', pct: heap.value, unit: '堆 412 MB', color: resColor(heap.value), note: heapNote.value },
+	])
+
+	function refreshNow(): void {
+		tick.value++
+		uni.showToast({ title: '监控已刷新，监控数据已更新', icon: 'none' })
+	}
+
+	let timer: number = 0
+	onMounted(() => {
+		timer = setInterval(() => { tick.value++ }, 2000)
+	})
+	onUnmounted(() => {
+		clearInterval(timer)
+	})
+</script>
+
+<style>
+	@import './monitor.css';
+</style>

@@ -1,0 +1,488 @@
+<template>
+	<!-- 通知管理：可切换搜索卡 + 富表格（图标操作）+ 新增/编辑/复制/发布/撤回/删除 + 详情 -->
+	<prox-shell title="通知管理" crumb="通知" active-module="notice" active-page="/notification/manage">
+		<view class="nt-page">
+			<prox-search-card v-if="showSearch" :cols="3" :fields="searchFields"
+				@change="onSearchChange" @reset="resetFilter" @query="queryFilter"></prox-search-card>
+
+			<prox-card cls="nt-table-card">
+				<prox-rich-table :columns="tableCols" :rows="tableRows" :has-toolbar="true" empty-text="暂无通知"
+					:total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @cell-click="onCellClick" @page="goPageNo" @size="setPageSize">
+					<prox-btn cls="plain" text="新增通知" @click="openNotice(null)"></prox-btn>
+					<view class="nt-toolbar-gap"><prox-btn cls="plain" text="我的收件箱" @click="goInbox"></prox-btn></view>
+					<view class="nt-toolbar-sp"></view>
+					<prox-btn variant="icon" icon="search" @click="toggleSearch"></prox-btn>
+					<view class="nt-toolbar-gap"><prox-btn variant="icon" icon="refresh" @click="queryFilter"></prox-btn></view>
+				</prox-rich-table>
+			</prox-card>
+		</view>
+
+		<!-- 新增/编辑/复制通知（nt2-980） -->
+		<prox-form-dialog :model-value="editOpen" variant="legacy" wide :title="editId >= 0 ? '编辑通知' : '新增通知'" @close="closeEdit">
+			<view v-if="scopeLocked" class="nt-alert">
+				<view class="nt-alert-ic"><prox-icon name="info" :size="16" color="#377DFF"></prox-icon></view>
+				<text class="nt-alert-t">已发布通知仅允许调整标题、摘要、类型、正文与过期时间，发送范围请通过撤回后重建处理。</text>
+			</view>
+			<view class="nt-form">
+				<view class="nt-form-row">
+					<view class="nt-form-col">
+						<prox-field label="通知标题 *"><prox-input v-model="formTitle" :maxlength="150" placeholder="请输入通知标题"></prox-input></prox-field>
+					</view>
+					<view class="nt-form-col">
+						<prox-field label="通知类型 *"><prox-select v-model="formType" :options="typeOpts" placeholder="请选择通知类型"></prox-select></prox-field>
+					</view>
+				</view>
+				<view class="nt-form-gap">
+					<prox-field label="通知摘要" full>
+						<prox-textarea v-model="formSummary" :rows="3" :maxlength="255" placeholder="可选，用于通知弹窗的简短描述"></prox-textarea>
+						<text class="nt-count">{{ formSummary.length }} / 255</text>
+					</prox-field>
+				</view>
+				<view class="nt-form-row">
+					<view class="nt-form-col">
+						<prox-field label="推送范围 *">
+							<prox-radio-row :model-value="formScope" :options="scopeList" @update:model-value="setScope"></prox-radio-row>
+						</prox-field>
+					</view>
+					<view class="nt-form-col">
+						<prox-field label="过期时间"><prox-input v-model="formExpire" placeholder="为空表示永不过期"></prox-input></prox-field>
+					</view>
+				</view>
+				<view v-if="formScope == '按部门'" class="nt-form-gap">
+					<prox-field label="目标部门 *" full>
+						<prox-chip-group :options="deptList" :selected="formTargets" @toggle="toggleTarget"></prox-chip-group>
+					</prox-field>
+				</view>
+				<view v-else-if="formScope == '按角色'" class="nt-form-gap">
+					<prox-field label="目标角色 *" full>
+						<prox-chip-group :options="roleList" :selected="formTargets" @toggle="toggleTarget"></prox-chip-group>
+					</prox-field>
+				</view>
+				<view v-else-if="formScope == '指定用户'" class="nt-form-gap">
+					<prox-field label="指定用户 *" full>
+						<prox-input v-model="userKw" placeholder="请输入用户名搜索并选择"></prox-input>
+						<view style="margin-top: 20rpx">
+							<prox-chip-group v-if="userPool.length > 0" :options="userPool" :selected="formTargets" @toggle="toggleTarget"></prox-chip-group>
+							<text v-else class="nt-hint">没有匹配的用户</text>
+						</view>
+					</prox-field>
+				</view>
+				<view class="nt-form-gap">
+					<prox-field label="内容 *" full>
+						<prox-textarea v-model="formBody" :rows="10" placeholder="请输入通知内容"></prox-textarea>
+					</prox-field>
+				</view>
+				<prox-field v-if="!scopeLocked" label="发布状态">
+					<prox-radio-row v-model="publishMode" :options="publishModeOpts"></prox-radio-row>
+				</prox-field>
+			</view>
+			<template v-slot:footer>
+				<view class="nt-dialog-act"><prox-btn text="取消" @click="closeEdit"></prox-btn></view>
+				<view class="nt-dialog-act"><prox-btn cls="primary" text="提交" @click="saveNotice"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 通知详情（nt2-980） -->
+		<prox-form-dialog :model-value="detailOpen" variant="legacy" wide :title="detailNotice != null ? detailNotice.title : ''" :show-footer="false" @close="onDetailClosed">
+			<view class="nt-detail-head">
+				<view class="nt-detail-main">
+					<text class="nt-detail-t">{{ detailNotice.title }}</text>
+					<text class="nt-detail-meta">{{ detailNotice.publish == '—' ? '-' : detailNotice.publish }}</text>
+				</view>
+				<view class="nt-detail-acts">
+					<prox-btn text="返回" @click="closeDetail"></prox-btn>
+					<view class="nt-toolbar-gap"><prox-btn cls="plain" text="通知管理" @click="closeDetail"></prox-btn></view>
+				</view>
+			</view>
+			<view class="nt-tagrow">
+				<view class="nt-tag-gap"><prox-status-pill variant="wf" :text="detailNotice.type"></prox-status-pill></view>
+				<view class="nt-tag-gap"><prox-status-pill variant="wf" :text="detailNotice.status" :color="detailNotice.status == '已撤回' ? 'gray' : ''"></prox-status-pill></view>
+				<prox-status-pill variant="wf" :text="'发布人：' + (detailNotice.creator.length > 0 ? detailNotice.creator : '系统')" color="gray"></prox-status-pill>
+			</view>
+			<view v-if="detailNotice.summary.length > 0" class="nt-summarybox">
+				<text class="nt-summarybox-t">{{ detailNotice.summary }}</text>
+			</view>
+			<text class="nt-body">{{ detailNotice.body }}</text>
+		</prox-form-dialog>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 通知管理：照复刻版 manage 分支（nt2 层）。
+	import { ref, computed } from 'vue'
+	import { rtCell, rtPill, rtIBtn, rtRow, rtCol } from '../../components/prox-rich-table/types.uts'
+	import type { RtCell, RtCol, RtRow } from '../../components/prox-rich-table/types.uts'
+	import {
+		getManage, setManage, noticeTypes, noticeStatuses, noticeScopes,
+		ntDepts, ntRoles, ntUsers, scopeText, receiveOf, pushInbox
+	} from './data.uts'
+	import type { NtNotice } from './data.uts'
+
+	type SelOpt = { label: string, value: string }
+	type SearchField = {
+		label: string, key: string, type: string, placeholder: string, value: string,
+		key2: string, placeholder2: string, value2: string, options: SelOpt[]
+	}
+	function selOpts(list: string[], allLabel: string): SelOpt[] {
+		const out: SelOpt[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function toast(title: string): void {
+		uni.showToast({ title: title, icon: 'none' })
+	}
+
+	const notices = ref<NtNotice[]>(getManage())
+	const tick = ref(0)
+	const showSearch = ref(false)
+	const keyword = ref('')
+	const fType = ref('')
+	const fStatus = ref('')
+	const fScope = ref('')
+	const fStart = ref('')
+	const fEnd = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const detailId = ref(-1)
+	const detailOpen = ref(false) // 受控关闭：先置 false 播离场动画，detailId 留到 @close 再清
+	const editOpen = ref(false)
+	const editId = ref(-1)
+	const formTitle = ref('')
+	const formType = ref('系统通知')
+	const formSummary = ref('')
+	const formScope = ref('全员')
+	const formTargets = ref<string[]>([])
+	const formExpire = ref('')
+	const formBody = ref('')
+	const publishMode = ref('立即发布')
+	const scopeLocked = ref(false)
+	const userKw = ref('')
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmKind = ref('')
+	const confirmTargetId = ref(-1)
+
+	const scopeList: string[] = noticeScopes
+	const deptList: string[] = ntDepts
+	const roleList: string[] = ntRoles
+	const publishModeOpts: string[] = ['立即发布', '保存草稿']
+	const typeOpts = computed<SelOpt[]>(() => {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < noticeTypes.length; i++) out.push({ label: noticeTypes[i], value: noticeTypes[i] })
+		return out
+	})
+	const userPool = computed<string[]>(() => {
+		const k: string = userKw.value.trim()
+		const out: string[] = []
+		for (let i: number = 0; i < ntUsers.length; i++) {
+			if (k.length == 0 || ntUsers[i].indexOf(k) >= 0) out.push(ntUsers[i])
+		}
+		return out
+	})
+
+	function inRange(time: string): boolean {
+		const start: string = fStart.value.replace('T', ' ')
+		const end: string = fEnd.value.replace('T', ' ')
+		if (time.length == 0 || time == '—') return start.length == 0 && end.length == 0
+		if (start.length > 0 && time < start) return false
+		if (end.length > 0 && time > end) return false
+		return true
+	}
+	const filtered = computed<NtNotice[]>(() => {
+		const k: string = keyword.value.trim()
+		const out: NtNotice[] = []
+		for (let i: number = 0; i < notices.value.length; i++) {
+			const n: NtNotice = notices.value[i]
+			const hitKw: boolean = k.length == 0 || n.title.indexOf(k) >= 0 || n.summary.indexOf(k) >= 0
+			if (hitKw
+				&& (fType.value.length == 0 || n.type == fType.value)
+				&& (fStatus.value.length == 0 || n.status == fStatus.value)
+				&& (fScope.value.length == 0 || n.scope == fScope.value)
+				&& inRange(n.updated)) out.push(n)
+		}
+		return out
+	})
+	const pagedList = computed<NtNotice[]>(() => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: NtNotice[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const searchFields = computed<SearchField[]>(() => [
+		{ label: '关键词', key: 'keyword', type: '', placeholder: '请输入通知标题或摘要', value: keyword.value, key2: '', placeholder2: '', value2: '', options: [] as SelOpt[] },
+		{ label: '通知类型', key: 'type', type: 'select', placeholder: '请选择通知类型', value: fType.value, key2: '', placeholder2: '', value2: '', options: selOpts(noticeTypes, '全部通知类型') },
+		{ label: '通知状态', key: 'status', type: 'select', placeholder: '请选择通知状态', value: fStatus.value, key2: '', placeholder2: '', value2: '', options: selOpts(noticeStatuses, '全部通知状态') },
+		{ label: '发送范围', key: 'scope', type: 'select', placeholder: '请选择发送范围', value: fScope.value, key2: '', placeholder2: '', value2: '', options: selOpts(noticeScopes, '全部发送范围') },
+		{ label: '创建时间', key: 'start', type: 'range', placeholder: '开始时间', value: fStart.value, key2: 'end', placeholder2: '结束时间', value2: fEnd.value, options: [] as SelOpt[] }
+	])
+	function onSearchChange(key: string, value: string): void {
+		if (key == 'keyword') keyword.value = value
+		else if (key == 'type') fType.value = value
+		else if (key == 'status') fStatus.value = value
+		else if (key == 'scope') fScope.value = value
+		else if (key == 'start') fStart.value = value
+		else if (key == 'end') fEnd.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		keyword.value = ''
+		fType.value = ''
+		fStatus.value = ''
+		fScope.value = ''
+		fStart.value = ''
+		fEnd.value = ''
+		pageNo.value = 1
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+	}
+	function toggleSearch(): void {
+		showSearch.value = !showSearch.value
+	}
+	function goInbox(): void {
+		uni.navigateTo({ url: '/pages/notice/inbox' })
+	}
+
+	const tableCols = computed<RtCol[]>(() => [
+		rtCol('idx', '序号', 60), rtCol('title', '通知标题', 180), rtCol('type', '通知类型', 110),
+		rtCol('scope', '发送范围', 130), rtCol('status', '状态', 90), rtCol('receive', '接收人数', 100),
+		rtCol('read', '已读人数', 100), rtCol('creator', '创建人', 100), rtCol('publish', '发布时间', 150),
+		rtCol('updated', '更新时间', 150), rtCol('ops', '操作', 220)
+	])
+	const tableRows = computed<RtRow[]>(() => {
+		const out: RtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const n: NtNotice = pagedList.value[i]
+			const title: RtCell = rtCell('title', 'main', n.title.length > 0 ? n.title : '-')
+			title.lines = [n.summary.length > 0 ? n.summary : '-']
+			title.clickable = true
+			const type: RtCell = rtCell('type', 'pills', '')
+			type.pills = [rtPill(n.type, '')]
+			const status: RtCell = rtCell('status', 'pills', '')
+			status.pills = [rtPill(n.status, n.status == '已撤回' ? 'gray' : '')]
+			const receive: RtCell = rtCell('receive', 'text', '' + n.receive)
+			receive.center = true
+			const read: RtCell = rtCell('read', 'text', '' + n.read)
+			read.center = true
+			const ops: RtCell = rtCell('ops', 'ibtns', '')
+			ops.acts = [rtIBtn('view', 'eye', '#909399', 'rgba(144,147,153,0.12)')]
+			if (n.status != '已撤回') ops.acts.push(rtIBtn('edit', 'edit', '#7C5CD6', 'rgba(124,92,214,0.12)'))
+			ops.acts.push(rtIBtn('copy', 'copy', '#377DFF', 'rgba(55,125,255,0.12)'))
+			if (n.status == '草稿') ops.acts.push(rtIBtn('publish', 'send', '#0E9F6E', 'rgba(19,185,129,0.12)'))
+			if (n.status == '已发布') ops.acts.push(rtIBtn('revoke', 'alert', '#E8930C', 'rgba(255,174,31,0.14)'))
+			if (n.status != '已发布') ops.acts.push(rtIBtn('delete', 'trash', '#FF4D4F', 'rgba(255,77,79,0.12)'))
+			out.push(rtRow(n.id, [
+				rtCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				title, type, rtCell('scope', 'text', scopeText(n)), status, receive, read,
+				rtCell('creator', 'text', n.creator.length > 0 ? n.creator : '-'),
+				rtCell('publish', 'text', n.publish == '—' ? '-' : n.publish),
+				rtCell('updated', 'text', n.updated.length > 0 ? n.updated : '-'),
+				ops
+			]))
+		}
+		return out
+	})
+	function findNotice(id: number): NtNotice | null {
+		for (let i: number = 0; i < notices.value.length; i++) if (notices.value[i].id == id) return notices.value[i]
+		return null
+	}
+	function onCellClick(id: number, key: string): void {
+		if (key == 'title') { detailId.value = id; detailOpen.value = true }
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const n: NtNotice | null = findNotice(id)
+		if (n == null) return
+		if (actKey == 'view') { detailId.value = n.id; detailOpen.value = true }
+		else if (actKey == 'edit') openNotice(n)
+		else if (actKey == 'copy') copyNotice(n)
+		else if (actKey == 'publish') askConfirm('publish', '发布确认', '确定发布通知“' + n.title + '”吗？发布后会立即推送给目标用户。', n)
+		else if (actKey == 'revoke') askConfirm('revoke', '撤回确认', '确定撤回通知“' + n.title + '”吗？撤回后用户将不再收到该通知。', n)
+		else if (actKey == 'delete') askConfirm('delete', '删除确认', '确定删除通知“' + n.title + '”吗？删除后将无法恢复。', n)
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function syncNotices(): void {
+		setManage(notices.value)
+		tick.value = tick.value + 1
+	}
+
+	// 详情
+	const detailNotice = computed<NtNotice | null>(() => {
+		const _t: number = tick.value
+		if (detailId.value < 0) return null
+		return findNotice(detailId.value)
+	})
+	function closeDetail(): void {
+		detailOpen.value = false
+	}
+	function onDetailClosed(): void {
+		detailOpen.value = false
+		detailId.value = -1
+	}
+
+	// 新增/编辑/复制
+	function fillForm(n: NtNotice): void {
+		formTitle.value = n.title
+		formType.value = n.type
+		formSummary.value = n.summary
+		formScope.value = n.scope
+		const targets: string[] = []
+		for (let i: number = 0; i < n.targets.length; i++) targets.push(n.targets[i])
+		formTargets.value = targets
+		formExpire.value = n.expire == '长期有效' ? '' : n.expire.replace(' ', 'T')
+		formBody.value = n.body
+		userKw.value = ''
+	}
+	function openNotice(n: NtNotice | null): void {
+		if (n != null) {
+			editId.value = n.id
+			fillForm(n)
+			publishMode.value = n.status == '草稿' ? '保存草稿' : '立即发布'
+			scopeLocked.value = n.status == '已发布'
+		} else {
+			editId.value = -1
+			formTitle.value = ''
+			formType.value = '系统通知'
+			formSummary.value = ''
+			formScope.value = '全员'
+			formTargets.value = [] as string[]
+			formExpire.value = ''
+			formBody.value = ''
+			publishMode.value = '立即发布'
+			scopeLocked.value = false
+			userKw.value = ''
+		}
+		editOpen.value = true
+	}
+	function copyNotice(n: NtNotice): void {
+		editId.value = -1
+		fillForm(n)
+		publishMode.value = '立即发布'
+		scopeLocked.value = false
+		editOpen.value = true
+	}
+	function setScope(v: string): void {
+		if (scopeLocked.value) return
+		formScope.value = v
+		formTargets.value = [] as string[]
+	}
+	function toggleTarget(o: string): void {
+		const next: string[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < formTargets.value.length; i++) {
+			if (formTargets.value[i] == o) found = true
+			else next.push(formTargets.value[i])
+		}
+		if (!found) next.push(o)
+		formTargets.value = next
+	}
+	function closeEdit(): void {
+		editOpen.value = false
+	}
+	function saveNotice(): void {
+		if (formTitle.value.trim().length == 0) {
+			toast('请输入通知标题')
+			return
+		}
+		if (formScope.value != '全员' && formTargets.value.length == 0) {
+			toast('请补充当前发送范围的目标对象')
+			return
+		}
+		if (formBody.value.trim().length == 0) {
+			toast('请输入通知内容')
+			return
+		}
+		const status: string = scopeLocked.value ? '已发布' : publishMode.value == '保存草稿' ? '草稿' : '已发布'
+		const expire: string = formExpire.value.trim().length == 0 ? '长期有效' : formExpire.value.trim().replace('T', ' ')
+		const targets: string[] = []
+		for (let i: number = 0; i < formTargets.value.length; i++) targets.push(formTargets.value[i])
+		if (editId.value >= 0) {
+			const n: NtNotice | null = findNotice(editId.value)
+			if (n == null) return
+			const wasPublished: boolean = n.status == '已发布'
+			n.title = formTitle.value.trim()
+			n.type = formType.value
+			n.summary = formSummary.value
+			n.scope = formScope.value
+			n.targets = targets
+			n.status = status
+			n.publish = status == '草稿' ? '—' : wasPublished ? n.publish : '2026-12-19 06:40'
+			n.expire = expire
+			n.body = formBody.value
+			n.receive = status == '草稿' && !wasPublished ? 0 : receiveOf(n.scope, n.targets)
+			n.updated = '2026-12-19 06:40'
+			syncNotices()
+			if (status == '已发布' && !wasPublished) pushInbox(n)
+		} else {
+			const n: NtNotice = {
+				id: Date.now(), title: formTitle.value.trim(), summary: formSummary.value, type: formType.value,
+				scope: formScope.value, targets: targets, status: status,
+				receive: status == '草稿' ? 0 : receiveOf(formScope.value, targets), read: 0, creator: '萧亦',
+				publish: status == '草稿' ? '—' : '2026-12-19 06:40', updated: '2026-12-19 06:40',
+				expire: expire, body: formBody.value
+			}
+			const next: NtNotice[] = [n]
+			for (let i: number = 0; i < notices.value.length; i++) next.push(notices.value[i])
+			notices.value = next
+			pageNo.value = 1
+			syncNotices()
+			if (status == '已发布') pushInbox(n)
+		}
+		editOpen.value = false
+	}
+
+	// 发布/撤回/删除确认
+	function askConfirm(kind: string, title: string, desc: string, n: NtNotice): void {
+		confirmKind.value = kind
+		confirmTitle.value = title
+		confirmDesc.value = desc
+		confirmTargetId.value = n.id
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed<ConfirmInfo>(() => ({
+		title: confirmTitle.value, desc: confirmDesc.value, okText: '确定', primary: true
+	}))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		const n: NtNotice | null = findNotice(confirmTargetId.value)
+		if (n != null) {
+			if (confirmKind.value == 'publish') {
+				n.status = '已发布'
+				n.publish = '2026-12-19 06:40'
+				n.updated = '2026-12-19 06:40'
+				if (n.receive == 0) n.receive = receiveOf(n.scope, n.targets)
+				syncNotices()
+				pushInbox(n)
+			} else if (confirmKind.value == 'revoke') {
+				n.status = '已撤回'
+				n.updated = '2026-12-19 06:40'
+				syncNotices()
+				toast('通知已撤回')
+			} else if (confirmKind.value == 'delete') {
+				const next: NtNotice[] = []
+				for (let i: number = 0; i < notices.value.length; i++) {
+					if (notices.value[i].id != n.id) next.push(notices.value[i])
+				}
+				notices.value = next
+				syncNotices()
+			}
+		}
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './notice.css';
+</style>

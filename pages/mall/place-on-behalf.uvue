@@ -1,0 +1,523 @@
+<template>
+	<!-- 代客下单：注意事项 + 第1步选客户/全部商品/已选商品 + 第2步地址/配送支付/价格明细 + 粘性底栏 + 新增地址抽屉 -->
+	<prox-shell title="代客下单" crumb="商城" active-module="mall" active-page="/mall/order-mgmt/place-on-behalf">
+		<view class="mp-page">
+			<prox-card cls="mp-card-pad">
+				<text class="mp-title-lg">代客下单</text>
+				<prox-mall-alert warn title="注意事项">
+					<text class="mp-note-line">1. 代客下单存在支付金额与用户自主下单金额不一致风险，请仔细核对订单金额，确保交易准确无误。</text>
+					<text class="mp-note-line">2. 订单支付完成后在商品后页面中进行付款。</text>
+					<text class="mp-note-line">3. 虚拟商品、卡密商品、付费内容、礼品卡只能单独购买，预约门店、预约到店、预售商品及周期购商品都不支持代客下单。</text>
+				</prox-mall-alert>
+				<prox-mall-steps :steps="stepOpts" :current="step" @select="onStepPick"></prox-mall-steps>
+			</prox-card>
+
+			<template v-if="step == 1">
+				<prox-card cls="mp-card-pad">
+					<prox-mall-sec-title title="选择客户" first></prox-mall-sec-title>
+					<template v-if="customerId == 0 && !customerOpen">
+						<view class="mp-dashed-btn" @click="customerOpen = true"><text class="mp-dashed-t">选择客户</text></view>
+					</template>
+					<template v-if="customerOpen">
+						<view class="mp-row">
+							<view class="mp-search-w2"><prox-input v-model="customerKw" placeholder="搜索姓名 / 手机号"></prox-input></view>
+						</view>
+						<prox-table title="客户列表" :columns="customerCols" :rows="customerRows" :selectable="false" :has-search="false"
+							empty-text="未找到匹配的客户" :total="-1" @action="onCustomerAction"></prox-table>
+					</template>
+					<template v-if="customerId > 0 && !customerOpen">
+						<prox-mall-alert :title="'已选择客户 · ' + customerName + '（会员）'">
+							<text class="mp-note-line">手机号：{{ customerPhone }} · 常用收货地址 1 个</text>
+							<text class="mp-note-line">{{ customerAddr }}</text>
+							<template v-slot:right>
+								<prox-btn cls="sm" text="重新选择" @click="customerOpen = true"></prox-btn>
+							</template>
+						</prox-mall-alert>
+					</template>
+				</prox-card>
+
+				<prox-card cls="mp-card-pad">
+					<prox-mall-sec-title title="全部商品" first></prox-mall-sec-title>
+					<view class="mp-row">
+						<view class="mp-search-w"><prox-select v-model="prodCat" :options="selOpts(catFilterOpts)" placeholder="全部分类"></prox-select></view>
+						<view class="mp-search-w2"><prox-input v-model="prodKw" placeholder="商品名称 / 编码"></prox-input></view>
+						<view class="mp-act"><prox-btn cls="primary" icon="search" text="搜索" @click="toast2('查询完成', '已按条件筛选商品')"></prox-btn></view>
+						<view class="mp-act"><prox-btn icon="refresh" text="重置" @click="resetProdFilter"></prox-btn></view>
+					</view>
+					<prox-table title="商品列表" :columns="prodCols" :rows="prodRows" :selectable="false" :has-search="false"
+						empty-text="暂无符合条件的商品" :total="-1" @action="onProdAction"></prox-table>
+					<template v-if="specProductId > 0">
+						<prox-mall-sec-title title="选择规格"></prox-mall-sec-title>
+						<view class="mp-row">
+							<prox-mall-prod-cell :name="specProductName" :sub="specProductCode" :icon="specProductIcon" :bg="specProductG"></prox-mall-prod-cell>
+							<text class="mp-meta">默认规格 · 库存 {{ specProductStock }}</text>
+							<view class="mp-act"><prox-btn text="取消选择" @click="specProductId = 0"></prox-btn></view>
+							<view class="mp-act"><prox-btn cls="primary" text="选择" @click="confirmSpec"></prox-btn></view>
+						</view>
+					</template>
+				</prox-card>
+
+				<prox-card cls="mp-card-pad">
+					<view class="mp-filter-head">
+						<text class="mp-filter-title">已选商品（{{ cart.length }}）</text>
+						<view class="mp-filter-head-right">
+							<prox-btn cls="sm" text="清空" @click="clearCart"></prox-btn>
+						</view>
+					</view>
+					<view v-if="cart.length == 0" class="mp-empty"><text class="mp-empty-t">尚未选择商品</text></view>
+					<view v-else>
+						<view v-for="(it, i) in cart" :key="it.id" class="mp-cart-row">
+							<text class="mp-cart-idx">{{ i + 1 }}</text>
+							<view class="mp-flex1"><prox-mall-prod-cell :name="it.name" :sub="it.code" :icon="it.icon" :bg="it.g"></prox-mall-prod-cell></view>
+							<text class="mp-cart-price">{{ money(it.price) }}</text>
+							<prox-mall-qty :value="it.qty" @change="onQtyChange(it.id, $event)"></prox-mall-qty>
+							<text class="mp-cart-sub">{{ money(it.price * it.qty) }}</text>
+							<view class="mp-act"><prox-btn cls="sm danger-plain" text="移除" @click="removeCart(it.id)"></prox-btn></view>
+						</view>
+					</view>
+				</prox-card>
+			</template>
+
+			<template v-if="step == 2">
+				<prox-card cls="mp-card-pad">
+					<view class="mp-filter-head">
+						<text class="mp-filter-title">收货地址</text>
+						<view class="mp-filter-head-right">
+							<prox-btn cls="primary" icon="plus" text="新增收货地址" @click="openAddrDlg"></prox-btn>
+						</view>
+					</view>
+					<view v-if="addrList.length == 0" class="mp-empty"><text class="mp-empty-t">全部为虚拟商品，无需填写收货地址</text></view>
+					<prox-mall-addr-grid v-else :addrs="addrList" :current="selAddr" @select="onAddrSelect" @add="openAddrDlg"></prox-mall-addr-grid>
+				</prox-card>
+				<prox-card cls="mp-card-pad">
+					<prox-mall-sec-title title="配送与支付" first></prox-mall-sec-title>
+					<view class="mp-form-grid">
+						<view class="mp-form-col"><prox-field label="配送方式"><prox-seg v-model="delivery" :options="selOpts(deliveryOpts)"></prox-seg></prox-field></view>
+						<view class="mp-form-col"><prox-field label="支付方式"><prox-seg v-model="payWay" :options="selOpts(payOpts)"></prox-seg></prox-field></view>
+						<view class="mp-form-col"><prox-field label="运费"><prox-input v-model="freight" type="number" placeholder="请输入运费"></prox-input></prox-field></view>
+						<view class="mp-form-col"><prox-field label="整单优惠"><prox-input v-model="discount" type="number" placeholder="请输入整单优惠"></prox-input></prox-field></view>
+						<view class="mp-form-full"><prox-field label="订单备注"><prox-input v-model="remark" placeholder="请输入订单备注（可选）"></prox-input></prox-field></view>
+					</view>
+					<prox-mall-sec-title title="已选商品"></prox-mall-sec-title>
+					<view v-for="(it, i) in cart" :key="it.id" class="mp-cart-row">
+						<view class="mp-flex1"><prox-mall-prod-cell :name="it.name" :sub="it.code" :icon="it.icon" :bg="it.g"></prox-mall-prod-cell></view>
+						<text class="mp-cart-price">{{ money(it.price) }}</text>
+						<text class="mp-cart-qty">× {{ it.qty }}</text>
+						<text class="mp-cart-sub">{{ money(it.price * it.qty) }}</text>
+					</view>
+					<view class="mp-summary-wrap">
+						<prox-mall-summary :rows="summaryRows" total-label="应付金额" :total-value="money(totalAmount)"></prox-mall-summary>
+					</view>
+				</prox-card>
+			</template>
+
+			<view class="mp-sticky">
+				<view class="mp-row">
+					<view v-if="step == 2" class="mp-act"><prox-btn text="返回选品" @click="step = 1"></prox-btn></view>
+					<view class="mp-act"><prox-btn text="重置" @click="askReset"></prox-btn></view>
+				</view>
+				<view class="mp-row">
+					<text class="mp-meta">应付金额</text>
+					<text class="mp-pay-amt">{{ money(totalAmount) }}</text>
+					<view v-if="step == 1" class="mp-act"><prox-btn cls="primary" text="下一步：结算" @click="goStep2"></prox-btn></view>
+					<view v-else class="mp-act"><prox-btn cls="primary" text="提交订单" @click="submitOrder"></prox-btn></view>
+				</view>
+			</view>
+		</view>
+
+		<prox-drawer-form :model-value="dlg == 'addr'" variant="legacy" title="新增收货地址" @close="closeDlg">
+			<view class="mp-form-grid">
+				<view class="mp-form-col"><prox-field label="收货人 *"><prox-input v-model="addrName" placeholder="请输入收货人"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="手机号码 *"><prox-input v-model="addrPhone" placeholder="请输入手机号码"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="所在地区"><prox-input v-model="addrRegion" placeholder="请输入所在地区"></prox-input></prox-field></view>
+				<view class="mp-form-full"><prox-field label="详细地址 *"><prox-input v-model="addrDetail" placeholder="请输入详细地址"></prox-input></prox-field></view>
+			</view>
+			<template v-slot:footer>
+				<view class="mp-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn cls="primary" text="保存" @click="saveAddr"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 代客下单：选客户/选品/结算/提交口径照复刻版 placeOrderPage10_*（购物车结构 bug 已修正为扁平商品+qty）
+	import { ref, computed } from 'vue'
+	import { ptCell, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	import { mallAmount } from '../../components/prox-mall-kv/types.uts'
+	import type { MallAmount } from '../../components/prox-mall-kv/types.uts'
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function toast2(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+	function fmt(n: number): string {
+		const s: string = Math.round(Math.abs(n)).toString()
+		let out: string = ''
+		for (let i: number = 0; i < s.length; i++) {
+			if (i > 0 && (s.length - i) % 3 == 0) out += ','
+			out += s.charAt(i)
+		}
+		return (n < 0 ? '-' : '') + out
+	}
+	function money(n: number): string {
+		const v: number = Math.round(n * 100) / 100
+		const intPart: number = Math.floor(Math.abs(v))
+		const cents: number = Math.round((Math.abs(v) - intPart) * 100)
+		return (v < 0 ? '-¥' : '¥') + fmt(intPart) + '.' + (cents < 10 ? '0' + cents.toString() : cents.toString())
+	}
+	function num(s: string): number {
+		const v: number = parseFloat(s)
+		return isNaN(v) ? 0 : v
+	}
+
+	type Customer = { id: number, name: string, phone: string, level: string, spent: number, orders: number, addr: string }
+	type Product = {
+		id: number, name: string, code: string, cat: string, brand: string, price: number,
+		market: number, cost: number, stock: number, sales: number, on: boolean, sort: number,
+		created: string, updated: string, detail: string, state: string, g: string, icon: string
+	}
+	type CartItem = { id: number, name: string, code: string, price: number, qty: number, g: string, icon: string }
+	type MallAddr = { name: string, phone: string, addr: string }
+	type Order = {
+		id: number, no: string, buyer: string, phone: string, product: string, qty: number,
+		amount: number, goodsAmount: number, discount: number, freight: number, pay: string,
+		status: string, time: string, addr: string, remark: string, express: string,
+		tracking: string, g: string, icon: string
+	}
+	// 演示数据逐字复制自复刻版 MallPage.vue customers（6 条）/ products（12 条）/ orders（10 条）
+	function createCustomers(): Customer[] {
+		return [
+			{ id: 1, name: '陈小雨', phone: '138****1024', level: '金卡会员', spent: 12860, orders: 46, addr: '湖北省武汉市武昌区中南路 12 号' },
+			{ id: 2, name: '刘子豪', phone: '139****8830', level: '银卡会员', spent: 6420, orders: 23, addr: '湖北省武汉市江汉区解放大道 688 号' },
+			{ id: 3, name: '王思琪', phone: '136****5521', level: '钻石会员', spent: 28450, orders: 89, addr: '湖南省长沙市岳麓区麓山南路 2 号' },
+			{ id: 4, name: '赵天宇', phone: '137****9912', level: '普通会员', spent: 1280, orders: 5, addr: '广东省深圳市南山区科技园路 8 号' },
+			{ id: 5, name: '周雅婷', phone: '135****3345', level: '金卡会员', spent: 9640, orders: 37, addr: '四川省成都市武侯区天府大道 66 号' },
+			{ id: 6, name: '吴俊杰', phone: '131****7760', level: '银卡会员', spent: 5210, orders: 19, addr: '浙江省杭州市西湖区文三路 90 号' }
+		]
+	}
+	function createProducts(): Product[] {
+		return [
+			{ id: 1, name: '无线蓝牙耳机 Pro', code: 'SPU-1001', cat: '数码家电', brand: '云栖', price: 299, market: 459, cost: 168, stock: 1286, sales: 8420, on: true, sort: 1, created: '2026-11-02 10:24', g: 'linear-gradient(135deg,var(--brand),#22C3E6)', icon: 'zap', state: '', updated: '', detail: '' },
+			{ id: 2, name: '智能手表 S2 运动版', code: 'SPU-1002', cat: '数码家电', brand: '极光', price: 899, market: 1299, cost: 520, stock: 642, sales: 5130, on: true, sort: 2, created: '2026-11-05 14:08', g: 'linear-gradient(135deg,#7C5CD6,#EC6FA5)', icon: 'clock', state: '', updated: '', detail: '' },
+			{ id: 3, name: '纯棉连帽卫衣', code: 'SPU-1003', cat: '服饰鞋包', brand: '素言', price: 189, market: 299, cost: 86, stock: 2310, sales: 12640, on: true, sort: 3, created: '2026-11-08 09:41', g: 'linear-gradient(135deg,#F2604C,#F59E0B)', icon: 'tag', state: '', updated: '', detail: '' },
+			{ id: 4, name: '北欧实木边几', code: 'SPU-1004', cat: '家居生活', brand: '木棉', price: 459, market: 699, cost: 260, stock: 318, sales: 1920, on: true, sort: 4, created: '2026-11-12 16:33', g: 'linear-gradient(135deg,#0D9488,#2DD4BF)', icon: 'home', state: '', updated: '', detail: '' },
+			{ id: 5, name: '玻尿酸保湿面膜 10 片', code: 'SPU-1005', cat: '美妆个护', brand: '星野', price: 79, market: 129, cost: 32, stock: 8640, sales: 28450, on: true, sort: 5, created: '2026-11-15 11:20', g: 'linear-gradient(135deg,#EC6FA5,#F59E0B)', icon: 'sparkles', state: '', updated: '', detail: '' },
+			{ id: 6, name: '有机五常大米 5kg', code: 'SPU-1006', cat: '食品生鲜', brand: '蓝鲸', price: 68, market: 89, cost: 44, stock: 1520, sales: 9310, on: true, sort: 6, created: '2026-11-18 08:15', g: 'linear-gradient(135deg,#13B981,#84CC16)', icon: 'package', state: '', updated: '', detail: '' },
+			{ id: 7, name: '碳纤维登山杖', code: 'SPU-1007', cat: '运动户外', brand: '极光', price: 159, market: 239, cost: 78, stock: 18, sales: 1240, on: false, state: '待完善', sort: 7, created: '2026-11-21 15:47', g: 'linear-gradient(135deg,#334155,#64748B)', icon: 'flag', updated: '', detail: '' },
+			{ id: 8, name: '机械键盘 K87 青轴', code: 'SPU-1008', cat: '数码家电', brand: '云栖', price: 349, market: 499, cost: 198, stock: 0, sales: 6780, on: false, sort: 8, created: '2026-11-25 13:02', g: 'linear-gradient(135deg,#1E3A8A,var(--brand))', icon: 'terminal', state: '', updated: '', detail: '' },
+			{ id: 9, name: '羊毛针织开衫', code: 'SPU-1009', cat: '服饰鞋包', brand: '素言', price: 269, market: 399, cost: 132, stock: 745, sales: 3210, on: true, sort: 9, created: '2026-12-01 10:36', g: 'linear-gradient(135deg,#B45309,#F59E0B)', icon: 'heart', state: '', updated: '', detail: '' },
+			{ id: 10, name: '香薰蜡烛礼盒', code: 'SPU-1010', cat: '家居生活', brand: '木棉', price: 129, market: 189, cost: 56, stock: 1120, sales: 4560, on: false, state: '草稿', sort: 10, created: '2026-12-04 17:58', g: 'linear-gradient(135deg,#92400E,#EC6FA5)', icon: 'flame', updated: '', detail: '' },
+			{ id: 11, name: '维生素 C 泡腾片', code: 'SPU-1011', cat: '食品生鲜', brand: '星野', price: 45, market: 65, cost: 19, stock: 5230, sales: 15890, on: true, sort: 11, created: '2026-12-07 09:12', g: 'linear-gradient(135deg,#F59E0B,#FDE68A)', icon: 'zap', state: '', updated: '', detail: '' },
+			{ id: 12, name: '瑜伽垫 Pro 6mm', code: 'SPU-1012', cat: '运动户外', brand: '蓝鲸', price: 119, market: 179, cost: 52, stock: 1880, sales: 7240, on: true, sort: 12, created: '2026-12-10 14:44', g: 'linear-gradient(135deg,#0EA5E9,#2DD4BF)', icon: 'activity', state: '', updated: '', detail: '' }
+		]
+	}
+	function createOrders(): Order[] {
+		return [
+			{ id: 1, no: 'LM202612190001', buyer: '陈小雨', phone: '138****1024', product: '无线蓝牙耳机 Pro', qty: 1, amount: 299, pay: '微信支付', status: '待发货', time: '2026-12-19 05:12', addr: '湖北省武汉市武昌区中南路 12 号', g: 'linear-gradient(135deg,var(--brand),#22C3E6)', icon: 'zap', goodsAmount: 0, discount: 0, freight: 0, remark: '', express: '', tracking: '' },
+			{ id: 2, no: 'LM202612190002', buyer: '刘子豪', phone: '139****8830', product: '智能手表 S2 运动版', qty: 1, amount: 899, pay: '支付宝', status: '待付款', time: '2026-12-19 04:48', addr: '湖北省武汉市江汉区解放大道 688 号', g: 'linear-gradient(135deg,#7C5CD6,#EC6FA5)', icon: 'clock', goodsAmount: 0, discount: 0, freight: 0, remark: '', express: '', tracking: '' },
+			{ id: 3, no: 'LM202612180156', buyer: '王思琪', phone: '136****5521', product: '纯棉连帽卫衣', qty: 2, amount: 378, pay: '微信支付', status: '已发货', time: '2026-12-18 21:36', addr: '湖南省长沙市岳麓区麓山南路 2 号', g: 'linear-gradient(135deg,#F2604C,#F59E0B)', icon: 'tag', express: '顺丰速运', tracking: 'SF1428579036', goodsAmount: 0, discount: 0, freight: 0, remark: '' },
+			{ id: 4, no: 'LM202612180142', buyer: '赵天宇', phone: '137****9912', product: '玻尿酸保湿面膜 10 片', qty: 3, amount: 237, pay: '余额支付', status: '已完成', time: '2026-12-18 19:20', addr: '广东省深圳市南山区科技园路 8 号', g: 'linear-gradient(135deg,#EC6FA5,#F59E0B)', icon: 'sparkles', express: '中通快递', tracking: 'ZT7312048851', goodsAmount: 0, discount: 0, freight: 0, remark: '' },
+			{ id: 5, no: 'LM202612180128', buyer: '周雅婷', phone: '135****3345', product: '北欧实木边几', qty: 1, amount: 459, pay: '银联支付', status: '待发货', time: '2026-12-18 17:04', addr: '四川省成都市武侯区天府大道 66 号', g: 'linear-gradient(135deg,#0D9488,#2DD4BF)', icon: 'home', goodsAmount: 0, discount: 0, freight: 0, remark: '', express: '', tracking: '' },
+			{ id: 6, no: 'LM202612180097', buyer: '吴俊杰', phone: '131****7760', product: '机械键盘 K87 青轴', qty: 1, amount: 349, pay: '支付宝', status: '售后中', time: '2026-12-18 14:52', addr: '浙江省杭州市西湖区文三路 90 号', g: 'linear-gradient(135deg,#1E3A8A,var(--brand))', icon: 'terminal', express: '京东物流', tracking: 'JD0098127364', goodsAmount: 0, discount: 0, freight: 0, remark: '' },
+			{ id: 7, no: 'LM202612180061', buyer: '郑欣怡', phone: '132****4419', product: '有机五常大米 5kg', qty: 2, amount: 136, pay: '微信支付', status: '已完成', time: '2026-12-18 11:18', addr: '湖北省武汉市洪山区珞喻路 1037 号', g: 'linear-gradient(135deg,#13B981,#84CC16)', icon: 'package', express: '圆通速递', tracking: 'YT8827364510', goodsAmount: 0, discount: 0, freight: 0, remark: '' },
+			{ id: 8, no: 'LM202612180033', buyer: '孙浩然', phone: '133****2087', product: '碳纤维登山杖', qty: 1, amount: 159, pay: '微信支付', status: '已取消', time: '2026-12-18 09:41', addr: '陕西省西安市雁塔区小寨东路 5 号', g: 'linear-gradient(135deg,#334155,#64748B)', icon: 'flag', goodsAmount: 0, discount: 0, freight: 0, remark: '', express: '', tracking: '' },
+			{ id: 9, no: 'LM202612170208', buyer: '胡佳怡', phone: '134****6632', product: '羊毛针织开衫', qty: 1, amount: 269, pay: '支付宝', status: '已发货', time: '2026-12-17 22:15', addr: '江苏省南京市鼓楼区中山路 321 号', g: 'linear-gradient(135deg,#B45309,#F59E0B)', icon: 'heart', express: '韵达快递', tracking: 'YD4612098375', goodsAmount: 0, discount: 0, freight: 0, remark: '' },
+			{ id: 10, no: 'LM202612170176', buyer: '郭子睿', phone: '150****1198', product: '瑜伽垫 Pro 6mm', qty: 1, amount: 119, pay: '余额支付', status: '已完成', time: '2026-12-17 18:33', addr: '湖北省武汉市江岸区黄孝河路 18 号', g: 'linear-gradient(135deg,#0EA5E9,#2DD4BF)', icon: 'activity', express: '中通快递', tracking: 'ZT7312046602', goodsAmount: 0, discount: 0, freight: 0, remark: '' }
+		]
+	}
+	const stepOpts: string[] = ['选客户与商品', '结算']
+	const catFilterOpts: string[] = ['全部分类', '数码家电', '服饰鞋包', '家居生活', '美妆个护', '食品生鲜', '运动户外']
+	const deliveryOpts: string[] = ['快递物流', '到店自提', '同城配送']
+	const payOpts: string[] = ['在线支付', '线下支付']
+
+	const customers: Customer[] = createCustomers()
+	const products: Product[] = createProducts()
+	const orders = ref<Order[]>(createOrders())
+	const step = ref(1)
+	const customerId = ref(0)
+	const customerOpen = ref(false)
+	const customerKw = ref('')
+	const prodCat = ref('全部分类')
+	const prodKw = ref('')
+	const specProductId = ref(0)
+	const cart = ref<CartItem[]>([])
+	const addrList = ref<MallAddr[]>([])
+	const selAddr = ref(0)
+	const delivery = ref('快递物流')
+	const payWay = ref('在线支付')
+	const freight = ref('0')
+	const discount = ref('0')
+	const remark = ref('')
+	const dlg = ref('')
+	const addrName = ref('')
+	const addrPhone = ref('')
+	const addrRegion = ref('')
+	const addrDetail = ref('')
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmKind = ref('')
+
+	function findCustomer(id: number): Customer | null {
+		for (let i: number = 0; i < customers.length; i++) {
+			if (customers[i].id == id) return customers[i]
+		}
+		return null
+	}
+	function findProduct(id: number): Product | null {
+		for (let i: number = 0; i < products.length; i++) {
+			if (products[i].id == id) return products[i]
+		}
+		return null
+	}
+	const customer = computed((): Customer | null => findCustomer(customerId.value))
+	const customerName = computed((): string => { const c: Customer | null = customer.value; return c != null ? c.name : '' })
+	const customerPhone = computed((): string => { const c: Customer | null = customer.value; return c != null ? c.phone : '' })
+	const customerAddr = computed((): string => { const c: Customer | null = customer.value; return c != null ? c.addr : '' })
+	const specProduct = computed((): Product | null => findProduct(specProductId.value))
+	const specProductName = computed((): string => { const p: Product | null = specProduct.value; return p != null ? p.name : '' })
+	const specProductCode = computed((): string => { const p: Product | null = specProduct.value; return p != null ? p.code : '' })
+	const specProductIcon = computed((): string => { const p: Product | null = specProduct.value; return p != null ? p.icon : 'package' })
+	const specProductG = computed((): string => { const p: Product | null = specProduct.value; return p != null ? p.g : '' })
+	const specProductStock = computed((): number => { const p: Product | null = specProduct.value; return p != null ? p.stock : 0 })
+	const goodsTotal = computed((): number => {
+		let n: number = 0
+		for (let i: number = 0; i < cart.value.length; i++) n += cart.value[i].price * cart.value[i].qty
+		return n
+	})
+	const totalAmount = computed((): number => Math.max(0, goodsTotal.value + num(freight.value) - num(discount.value)))
+	const summaryRows = computed((): MallAmount[] => [
+		mallAmount('商品总价', money(goodsTotal.value)),
+		mallAmount('商家配送', money(num(freight.value))),
+		mallAmount('整单优惠', '-' + money(num(discount.value)))
+	])
+	const filteredCustomers = computed((): Customer[] => {
+		const out: Customer[] = []
+		for (let i: number = 0; i < customers.length; i++) {
+			const c: Customer = customers[i]
+			if (customerKw.value.length == 0 || (c.name + c.phone).indexOf(customerKw.value) >= 0) out.push(c)
+		}
+		return out
+	})
+	const filteredProducts = computed((): Product[] => {
+		const out: Product[] = []
+		for (let i: number = 0; i < products.length; i++) {
+			const p: Product = products[i]
+			let hit: boolean = true
+			if (prodCat.value != '全部分类' && p.cat != prodCat.value) hit = false
+			if (prodKw.value.length > 0 && (p.name + p.code).indexOf(prodKw.value) < 0) hit = false
+			if (hit) out.push(p)
+		}
+		return out
+	})
+
+	const customerCols: PtCol[] = [
+		ptCol('name', '客户', 160), ptCol('phone', '手机号', 150), ptCol('level', '会员等级', 120),
+		ptCol('spent', '累计消费', 130), ptCol('orders', '历史订单', 110), ptCol('ops', '操作', 120)
+	]
+	const prodCols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('info', '商品', 320), ptCol('price', '售价', 120),
+		ptCol('stock', '库存', 100), ptCol('ops', '操作', 180)
+	]
+	function actCell(acts: string[], labels: string[]): PtCell {
+		const c: PtCell = ptCell('ops', 'actions', '')
+		for (let i: number = 0; i < acts.length; i++) {
+			const a = ptAct(acts[i], '', '#377DFF', 'rgba(55,125,255,0.12)')
+			a.label = labels[i]
+			c.acts.push(a)
+		}
+		return c
+	}
+	const customerRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < filteredCustomers.value.length; i++) {
+			const c: Customer = filteredCustomers.value[i]
+			out.push(ptRow(c.id, [
+				ptCell('name', 'person', c.name),
+				ptCell('phone', 'text', c.phone),
+				ptCell('level', 'text', c.level),
+				ptCell('spent', 'text', money(c.spent)),
+				ptCell('orders', 'text', '' + c.orders),
+				actCell(['pick'], ['选择客户'])
+			]))
+		}
+		return out
+	})
+	const prodRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < filteredProducts.value.length; i++) {
+			const p: Product = filteredProducts.value[i]
+			const info: PtCell = ptCell('info', 'main', p.name)
+			info.sub = p.code + ' · ' + p.cat
+			out.push(ptRow(p.id, [
+				ptCell('idx', 'text', '' + (i + 1)),
+				info,
+				ptCell('price', 'text', money(p.price)),
+				ptCell('stock', 'text', '' + p.stock),
+				actCell(['spec', 'pick'], ['选择规格', '选择'])
+			]))
+		}
+		return out
+	})
+	function onStepPick(n: number): void {
+		if (n == 2) goStep2()
+		else step.value = 1
+	}
+	function onCustomerAction(id: number, actKey: string): void {
+		if (actKey != 'pick') return
+		const c: Customer | null = findCustomer(id)
+		if (c == null) return
+		customerId.value = c.id
+		customerOpen.value = false
+		addrList.value = [{ name: c.name, phone: c.phone, addr: c.addr }]
+		selAddr.value = 0
+		toast2('已选择客户', c.name)
+	}
+	function onProdAction(id: number, actKey: string): void {
+		if (actKey == 'spec') specProductId.value = id
+		else if (actKey == 'pick') addToCart(id)
+	}
+	function confirmSpec(): void {
+		if (specProductId.value > 0) addToCart(specProductId.value)
+		specProductId.value = 0
+	}
+	function addToCart(id: number): void {
+		const p: Product | null = findProduct(id)
+		if (p == null) return
+		const next: CartItem[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < cart.value.length; i++) {
+			const it: CartItem = cart.value[i]
+			if (it.id == p.id) {
+				next.push({ id: it.id, name: it.name, code: it.code, price: it.price, qty: it.qty + 1, g: it.g, icon: it.icon })
+				found = true
+			} else next.push(it)
+		}
+		if (!found) next.push({ id: p.id, name: p.name, code: p.code, price: p.price, qty: 1, g: p.g, icon: p.icon })
+		cart.value = next
+		toast2('已添加商品', p.name)
+	}
+	function onQtyChange(id: number, qty: number): void {
+		const next: CartItem[] = []
+		for (let i: number = 0; i < cart.value.length; i++) {
+			const it: CartItem = cart.value[i]
+			if (it.id == id) next.push({ id: it.id, name: it.name, code: it.code, price: it.price, qty: qty, g: it.g, icon: it.icon })
+			else next.push(it)
+		}
+		cart.value = next
+	}
+	function removeCart(id: number): void {
+		const next: CartItem[] = []
+		for (let i: number = 0; i < cart.value.length; i++) {
+			if (cart.value[i].id != id) next.push(cart.value[i])
+		}
+		cart.value = next
+	}
+	function clearCart(): void {
+		cart.value = []
+		toast2('已清空已选商品', '')
+	}
+	function resetProdFilter(): void {
+		prodCat.value = '全部分类'
+		prodKw.value = ''
+		toast2('筛选已重置', '')
+	}
+	function onAddrSelect(i: number): void { selAddr.value = i }
+	function openAddrDlg(): void {
+		addrName.value = ''
+		addrPhone.value = ''
+		addrRegion.value = ''
+		addrDetail.value = ''
+		dlg.value = 'addr'
+	}
+	function closeDlg(): void { dlg.value = '' }
+	function saveAddr(): void {
+		if (addrName.value.trim().length == 0 || addrPhone.value.trim().length == 0 || addrDetail.value.trim().length == 0) {
+			toast2('请填写收货人、手机号码和详细地址', '')
+			return
+		}
+		const next: MallAddr[] = []
+		for (let i: number = 0; i < addrList.value.length; i++) next.push(addrList.value[i])
+		next.push({ name: addrName.value, phone: addrPhone.value, addr: addrRegion.value + addrDetail.value })
+		addrList.value = next
+		selAddr.value = next.length - 1
+		dlg.value = ''
+		toast2('已添加收货地址（本次下单生效）', addrName.value)
+	}
+	function goStep2(): void {
+		if (customerId.value == 0) {
+			toast2('请先选择客户', '')
+			return
+		}
+		if (cart.value.length == 0) {
+			toast2('请先选择商品', '')
+			return
+		}
+		step.value = 2
+	}
+	function askReset(): void {
+		confirmKind.value = 'reset'
+		confirmTitle.value = '重置代客下单'
+		confirmDesc.value = '确认重置代客下单信息吗？已选客户与商品将被清空。'
+		confirmOk.value = '确认重置'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: true }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		if (confirmKind.value == 'reset') {
+			cart.value = []
+			customerId.value = 0
+			customerOpen.value = false
+			step.value = 1
+			discount.value = '0'
+			freight.value = '0'
+			remark.value = ''
+			toast2('已重置代客下单信息', '')
+		}
+		closeConfirm()
+	}
+	function submitOrder(): void {
+		const c: Customer | null = customer.value
+		if (c == null) {
+			toast2('请先选择客户', '')
+			return
+		}
+		if (cart.value.length == 0) {
+			toast2('请先选择商品', '')
+			return
+		}
+		let qty: number = 0
+		for (let i: number = 0; i < cart.value.length; i++) qty += cart.value[i].qty
+		const addr: string = addrList.value.length > 0 && selAddr.value < addrList.value.length ? addrList.value[selAddr.value].addr : c.addr
+		const total: number = totalAmount.value
+		const next: Order[] = [{
+			id: Date.now(), no: 'LM' + Date.now(), buyer: c.name, phone: c.phone,
+			product: cart.value[0].name, qty: qty, amount: total, goodsAmount: goodsTotal.value,
+			discount: num(discount.value), freight: num(freight.value), pay: payWay.value,
+			status: '待付款', time: '2026-12-19 06:12', addr: addr, remark: remark.value,
+			express: '', tracking: '', g: 'linear-gradient(135deg,var(--brand),#22C3E6)', icon: 'package'
+		}]
+		for (let i: number = 0; i < orders.value.length; i++) next.push(orders.value[i])
+		orders.value = next
+		cart.value = []
+		step.value = 1
+		toast2('代客下单成功', '应付金额 ' + money(total))
+	}
+</script>
+
+<style>
+	@import './mall.css';
+</style>

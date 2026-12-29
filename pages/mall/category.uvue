@@ -1,0 +1,353 @@
+<template>
+	<!-- 商品分类：关键字/状态筛选 + 树形表格（展开收起/新增子类）+ 新增/编辑抽屉（父级/封面/默认品牌模板/SEO）+ 删除确认 -->
+	<prox-shell title="商品分类" crumb="商城" active-module="mall" active-page="/mall/product-mgmt/category">
+		<view class="mp-page">
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="mp-table-card">
+				<prox-table title="分类列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无符合条件的分类" :total="flatList.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @tree="onTreeToggle" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增分类" @click="openCategory(null, '')"></prox-btn>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<prox-drawer-form :model-value="dlg == 'category'" variant="legacy" :title="editId > 0 ? '编辑分类' : '新增分类'" @close="closeDlg">
+			<view class="mp-form-grid">
+				<view class="mp-form-col"><prox-field label="父级分类"><prox-select v-model="formParent" :options="selOpts(parentOpts)" placeholder="请选择父级分类"></prox-select></prox-field></view>
+				<view class="mp-form-col"><prox-field label="分类名称 *"><prox-input v-model="formName" placeholder="请输入分类名称"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="排序"><prox-input v-model="formSort" type="number"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="状态"><prox-switch v-model="formOn" :label="formOn ? '启用' : '停用'"></prox-switch></prox-field></view>
+				<view class="mp-form-full"><prox-field label="封面图"><prox-mall-upload-btn small text="选择分类封面" @click="toast2('选择分类封面', '图片选择（演示）')"></prox-mall-upload-btn></prox-field></view>
+				<view class="mp-form-col"><prox-field label="默认品牌"><prox-select v-model="formDefBrand" :options="selOpts(brandOpts)" placeholder="请选择默认品牌"></prox-select></prox-field></view>
+				<view class="mp-form-col"><prox-field label="默认属性模板"><prox-select v-model="formAttrTpl" :options="selOpts(attrTplOpts)" placeholder="请选择默认属性模板"></prox-select></prox-field></view>
+				<view class="mp-form-col"><prox-field label="默认运费模板"><prox-select v-model="formShipTpl" :options="selOpts(shipTplOpts)" placeholder="请选择默认运费模板"></prox-select></prox-field></view>
+				<view class="mp-form-col"><prox-field label="SEO 标题"><prox-input v-model="formSeoTitle" placeholder="请输入 SEO 标题（可选）"></prox-input></prox-field></view>
+				<view class="mp-form-full"><prox-field label="SEO 描述"><prox-input v-model="formSeoDesc" placeholder="请输入 SEO 描述（可选）"></prox-input></prox-field></view>
+				<view class="mp-form-full"><prox-field label="备注"><prox-input v-model="formRemark" placeholder="请输入备注（可选）"></prox-input></prox-field></view>
+			</view>
+			<template v-slot:footer>
+				<view class="mp-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn cls="primary" text="保存" @click="saveCategory"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 商品分类：树展开/筛选/保存/删除口径照复刻版 categoryPage3_rows、openCategory、saveCategory、m2DeleteRow
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function toast2(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+
+	type Category = {
+		id: number, name: string, icon: string, count: number, sort: number, on: boolean,
+		open: boolean, code: string, remark: string, updated: string, kids: Category[]
+	}
+	type FlatCat = { cat: Category, depth: number }
+	// 演示数据逐字复制自复刻版 MallPage.vue categories（6 个一级分类含子类）
+	function createCategories(): Category[] {
+		return [
+			{ id: 1, name: '数码家电', icon: 'monitor', count: 486, sort: 1, on: true, open: true, code: '', remark: '', updated: '', kids: [
+				{ id: 11, name: '手机配件', icon: 'zap', count: 168, sort: 1, on: true, open: false, code: '', remark: '', updated: '', kids: [] },
+				{ id: 12, name: '智能穿戴', icon: 'clock', count: 92, sort: 2, on: true, open: false, code: '', remark: '', updated: '', kids: [] },
+				{ id: 13, name: '电脑办公', icon: 'terminal', count: 226, sort: 3, on: true, open: false, code: '', remark: '', updated: '', kids: [] }
+			] },
+			{ id: 2, name: '服饰鞋包', icon: 'tag', count: 732, sort: 2, on: true, open: true, code: '', remark: '', updated: '', kids: [
+				{ id: 21, name: '女装', icon: 'heart', count: 348, sort: 1, on: true, open: false, code: '', remark: '', updated: '', kids: [] },
+				{ id: 22, name: '男装', icon: 'user', count: 264, sort: 2, on: true, open: false, code: '', remark: '', updated: '', kids: [] },
+				{ id: 23, name: '鞋靴箱包', icon: 'briefcase', count: 120, sort: 3, on: false, open: false, code: '', remark: '', updated: '', kids: [] }
+			] },
+			{ id: 3, name: '家居生活', icon: 'home', count: 418, sort: 3, on: true, open: false, code: '', remark: '', updated: '', kids: [
+				{ id: 31, name: '家具', icon: 'layout', count: 156, sort: 1, on: true, open: false, code: '', remark: '', updated: '', kids: [] },
+				{ id: 32, name: '家纺布艺', icon: 'layers', count: 262, sort: 2, on: true, open: false, code: '', remark: '', updated: '', kids: [] }
+			] },
+			{ id: 4, name: '美妆个护', icon: 'sparkles', count: 356, sort: 4, on: true, open: false, code: '', remark: '', updated: '', kids: [
+				{ id: 41, name: '面部护理', icon: 'heart', count: 198, sort: 1, on: true, open: false, code: '', remark: '', updated: '', kids: [] },
+				{ id: 42, name: '彩妆香氛', icon: 'palette', count: 158, sort: 2, on: true, open: false, code: '', remark: '', updated: '', kids: [] }
+			] },
+			{ id: 5, name: '食品生鲜', icon: 'package', count: 294, sort: 5, on: true, open: false, code: '', remark: '', updated: '', kids: [] },
+			{ id: 6, name: '运动户外', icon: 'activity', count: 187, sort: 6, on: false, open: false, code: '', remark: '', updated: '', kids: [] }
+		]
+	}
+	const brandOpts: string[] = ['云栖', '星野', '蓝鲸', '素言', '极光', '木棉']
+	const attrTplOpts: string[] = ['服饰尺码模板', '数码规格模板', '鞋类尺码模板', '美妆规格模板', '食品净含量模板']
+	const shipTplOpts: string[] = ['全国包邮模板', '偏远地区模板', '大件家具模板', '生鲜冷链模板']
+
+	const categories = ref<Category[]>(createCategories())
+	const kw = ref('')
+	const f1 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const dlg = ref('')
+	const editId = ref(0)
+	const formParent = ref('一级分类')
+	const formName = ref('')
+	const formSort = ref('1')
+	const formOn = ref(true)
+	const formDefBrand = ref('云栖')
+	const formAttrTpl = ref('数码规格模板')
+	const formShipTpl = ref('全国包邮模板')
+	const formSeoTitle = ref('')
+	const formSeoDesc = ref('')
+	const formRemark = ref('')
+	const searchBarOn = ref(true)
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmKind = ref('')
+	const confirmTargetId = ref(0)
+
+	const parentOpts = computed((): string[] => {
+		const out: string[] = ['一级分类']
+		for (let i: number = 0; i < categories.value.length; i++) out.push(categories.value[i].name)
+		return out
+	})
+	function matchCat(c: Category): boolean {
+		return (kw.value.length == 0 || c.name.indexOf(kw.value) >= 0) &&
+			(f1.value.length == 0 || (f1.value == '启用') == c.on)
+	}
+	const flatList = computed((): FlatCat[] => {
+		const out: FlatCat[] = []
+		for (let i: number = 0; i < categories.value.length; i++) {
+			const c: Category = categories.value[i]
+			if (!matchCat(c)) continue
+			out.push({ cat: c, depth: 0 })
+			if (c.open) {
+				for (let j: number = 0; j < c.kids.length; j++) {
+					if (matchCat(c.kids[j])) out.push({ cat: c.kids[j], depth: 1 })
+				}
+			}
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(flatList.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pagedList = computed((): FlatCat[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: FlatCat[] = []
+		for (let i: number = start; i < flatList.value.length && i < start + pageSize.value; i++) out.push(flatList.value[i])
+		return out
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('name', '分类名称', 240), ptCol('cover', '封面图', 140),
+		ptCol('code', '分类编码', 120), ptCol('state', '状态', 100), ptCol('sort', '排序', 80),
+		ptCol('remark', '备注', 180), ptCol('updated', '更新时间', 160), ptCol('ops', '操作', 230)
+	])
+	function actCell(acts: string[], labels: string[]): PtCell {
+		const c: PtCell = ptCell('ops', 'actions', '')
+		for (let i: number = 0; i < acts.length; i++) {
+			const danger: boolean = acts[i] == 'delete'
+			const a = ptAct(acts[i], '', danger ? '#FF4D4F' : '#377DFF', danger ? 'rgba(245,108,108,0.12)' : 'rgba(55,125,255,0.12)')
+			a.label = labels[i]
+			c.acts.push(a)
+		}
+		return c
+	}
+	function pad4(n: number): string {
+		const s: string = '' + n
+		return s.length >= 4 ? s : ('0000' + s).substring(s.length)
+	}
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const f: FlatCat = pagedList.value[i]
+			const c: Category = f.cat
+			const cover: PtCell = ptCell('cover', 'file', '暂无封面')
+			cover.icon = c.icon
+			cover.color = '#377DFF'
+			cover.bg = 'rgba(55,125,255,0.12)'
+			const row: PtRow = ptRow(c.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('name', 'tree', c.name),
+				cover,
+				ptCell('code', 'mono', c.code.length > 0 ? c.code : 'CAT-' + pad4(c.id)),
+				ptPill('state', c.on ? '启用' : '停用', c.on ? 'green' : 'gray'),
+				ptCell('sort', 'text', '' + c.sort),
+				ptCell('remark', 'text', c.remark.length > 0 ? c.remark : '—'),
+				ptCell('updated', 'text', c.updated.length > 0 ? c.updated : '2026-12-18 10:00'),
+				actCell(['addChild', 'edit', 'delete'], ['新增子类', '编辑', '删除'])
+			])
+			row.depth = f.depth
+			row.hasKids = c.kids.length > 0
+			row.open = c.open
+			out.push(row)
+		}
+		return out
+	})
+	function findCat(list: Category[], id: number): Category | null {
+		for (let i: number = 0; i < list.length; i++) {
+			if (list[i].id == id) return list[i]
+			const hit: Category | null = findCat(list[i].kids, id)
+			if (hit != null) return hit
+		}
+		return null
+	}
+	function cloneCats(list: Category[]): Category[] {
+		const out: Category[] = []
+		for (let i: number = 0; i < list.length; i++) {
+			const c: Category = list[i]
+			out.push({ id: c.id, name: c.name, icon: c.icon, count: c.count, sort: c.sort, on: c.on, open: c.open, code: c.code, remark: c.remark, updated: c.updated, kids: cloneCats(c.kids) })
+		}
+		return out
+	}
+	function onTreeToggle(id: number): void {
+		const next: Category[] = cloneCats(categories.value)
+		const hit: Category | null = findCat(next, id)
+		if (hit != null) hit.open = !hit.open
+		categories.value = next
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const c: Category | null = findCat(categories.value, id)
+		if (c == null) return
+		if (actKey == 'addChild') openCategory(null, c.name)
+		else if (actKey == 'edit') openCategory(c, '')
+		else if (actKey == 'delete') askDelete(c)
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索分类名称 / 编码', value: kw.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'f1', type: 'select', placeholder: '请选择状态', value: f1.value, options: [{ label: '全部状态', value: '' }, { label: '启用', value: '启用' }, { label: '停用', value: '停用' }] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		pageNo.value = 1
+		toast2('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openCategory(c: Category | null, parentName: string): void {
+		if (c != null) {
+			editId.value = c.id
+			formParent.value = '一级分类'
+			formName.value = c.name
+			formSort.value = '' + c.sort
+			formOn.value = c.on
+			formRemark.value = c.remark
+		} else {
+			editId.value = 0
+			formParent.value = parentName.length > 0 ? parentName : '一级分类'
+			formName.value = ''
+			formSort.value = '1'
+			formOn.value = true
+			formRemark.value = ''
+		}
+		formDefBrand.value = '云栖'
+		formAttrTpl.value = '数码规格模板'
+		formShipTpl.value = '全国包邮模板'
+		formSeoTitle.value = ''
+		formSeoDesc.value = ''
+		dlg.value = 'category'
+	}
+	function closeDlg(): void { dlg.value = '' }
+	function saveCategory(): void {
+		if (formName.value.trim().length == 0) {
+			toast2('请填写分类名称', '')
+			return
+		}
+		const sortNum: number = parseInt(formSort.value)
+		const next: Category[] = cloneCats(categories.value)
+		if (editId.value > 0) {
+			const hit: Category | null = findCat(next, editId.value)
+			if (hit != null) {
+				hit.name = formName.value
+				hit.sort = isNaN(sortNum) ? hit.sort : sortNum
+				hit.on = formOn.value
+				hit.remark = formRemark.value
+			}
+			categories.value = next
+			toast2('分类已更新', formName.value)
+		} else {
+			const node: Category = {
+				id: Date.now(), name: formName.value, icon: 'tag', count: 0,
+				sort: isNaN(sortNum) ? 1 : sortNum, on: formOn.value, open: false,
+				code: 'CAT-' + (Date.now() % 100000), remark: formRemark.value, updated: '', kids: [] as Category[]
+			}
+			let placed: boolean = false
+			if (formParent.value != '一级分类') {
+				for (let i: number = 0; i < next.length; i++) {
+					if (next[i].name == formParent.value) {
+						next[i].kids.push(node)
+						next[i].open = true
+						placed = true
+					}
+				}
+			}
+			if (!placed) next.push(node)
+			categories.value = next
+			toast2('分类已新增', formName.value)
+		}
+		dlg.value = ''
+	}
+	function askDelete(c: Category): void {
+		confirmKind.value = 'delete'
+		confirmTargetId.value = c.id
+		confirmTitle.value = '删除分类'
+		confirmDesc.value = '确认删除分类“' + c.name + '”吗？删除后无法恢复。'
+		confirmOk.value = '确认删除'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: false }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function removeCat(list: Category[], id: number): Category[] {
+		const out: Category[] = []
+		for (let i: number = 0; i < list.length; i++) {
+			if (list[i].id == id) continue
+			const c: Category = list[i]
+			out.push({ id: c.id, name: c.name, icon: c.icon, count: c.count, sort: c.sort, on: c.on, open: c.open, code: c.code, remark: c.remark, updated: c.updated, kids: removeCat(c.kids, id) })
+		}
+		return out
+	}
+	function doConfirm(): void {
+		const c: Category | null = findCat(categories.value, confirmTargetId.value)
+		if (c != null && confirmKind.value == 'delete') {
+			categories.value = removeCat(categories.value, c.id)
+			toast2('分类已删除', c.name)
+			if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+		}
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './mall.css';
+</style>

@@ -1,0 +1,468 @@
+<template>
+	<!-- 部门管理：筛选卡（工具栏搜索图标切换）+ 树表默认收起/展开收起 + 新增子部门/编辑/删除（根不可删）+ 部门弹窗 -->
+	<prox-shell title="部门管理" crumb="系统" active-module="system" active-page="/system/department">
+		<view class="sys-page">
+			<!-- 筛选卡（prox-filter-card 自动渲染，change 写回原筛选状态） -->
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<!-- 部门列表（树表） -->
+			<prox-card cls="sys-table-card">
+				<prox-card-head title="部门列表" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2);"></prox-card-head>
+				<prox-table title="部门列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true" :search-default="false"
+					empty-text="暂无符合条件的部门" :total="-1"
+					@action="onTableAction" @search-toggle="onSearchToggle" @tree="onTableTree">
+					<prox-btn cls="plain" text="新增部门" @click="openDeptNewRoot"></prox-btn>
+					<view style="margin-left: 20rpx"><prox-btn :text="treeOpen ? '收起' : '展开'" @click="toggleTreeAll"></prox-btn></view>
+					<view style="margin-left: 24rpx"><prox-status-pill color="gray" :text="'当前显示 ' + (rows.length) + ' 条'"></prox-status-pill></view>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 新增/编辑部门弹窗 -->
+		<prox-form-dialog :model-value="dlg == 'dept'" variant="legacy" wide :title="editId > 0 ? '编辑部门' : '新增部门'" @close="closeDlg">
+					<view class="sys-form-grid">
+						<view class="sys-form-col">
+							<prox-field label="上级部门"><prox-select v-model="formParent" :options="selOpts(allDeptNames)" placeholder="请选择"></prox-select></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="部门名称"><prox-input v-model="formName" placeholder="请输入部门名称"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="部门编码"><prox-input v-model="formCode" placeholder="请输入部门编码"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="负责人"><prox-input v-model="formLeader" placeholder="请输入负责人"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="联系电话"><prox-input v-model="formPhone" placeholder="请输入联系电话"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="邮箱"><prox-input v-model="formMail" placeholder="请输入邮箱"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="菜单排序"><prox-stepper v-model="formSort" :min="0" :max="999"></prox-stepper></prox-field>
+							<text class="sys-mini-hint" style="margin-top: 12rpx">按升序排列，数字越小越靠前</text>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="组件路径"><prox-input v-model="formComponent" placeholder="如：/system/user"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="label"><prox-input v-model="formLabel" placeholder="如：User"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="文本徽章"><prox-input v-model="formBadge" placeholder="如：New、Hot"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="激活路径"><prox-input v-model="formActivePath" placeholder="用于详情页等隐藏菜单"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-full">
+							<view style="flex-direction: row; flex-wrap: wrap">
+								<view v-for="(sw, i) in switchNames" :key="sw" style="width: var(--prox-w4, 25%); padding-bottom: 32rpx">
+									<view class="sys-rowacts" style="justify-content: space-between; padding-right: 40rpx">
+										<text class="sys-td-t">{{ sw }}</text>
+										<prox-switch variant="u" :model-value="formSwitches[i]" @update:model-value="toggleFormSwitch(i)"></prox-switch>
+									</view>
+								</view>
+							</view>
+						</view>
+						<view class="sys-form-full">
+							<prox-field label="备注"><prox-textarea v-model="formRemark" placeholder="请输入备注"></prox-textarea></prox-field>
+						</view>
+					</view>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="提交" @click="saveDept"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 删除确认 -->
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 部门管理：树表默认收起（同复刻版 collapseTree），筛选时剪枝并展开命中路径；
+	// 新增子部门/编辑/删除（根部门不可删）只改本地树，弹窗字段照复刻版 dept 段。
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+
+	type DeptNode = {
+		id: number
+		name: string
+		code: string
+		leader: string
+		phone: string
+		mail: string
+		sort: number
+		on: boolean
+		updated: string
+		open: boolean
+		kids: DeptNode[]
+	}
+	type DeptRow = {
+		node: DeptNode
+		depth: number
+	}
+
+	const statusOpts: string[] = ['启用', '禁用']
+	// 弹窗开关组照复刻版顺序：是否启用/页面缓存/隐藏菜单/显示徽章/固定标签/标签隐藏/全屏页面/新标签打开
+	const switchNames: string[] = ['是否启用', '页面缓存', '隐藏菜单', '显示徽章', '固定标签', '标签隐藏', '全屏页面', '新标签打开']
+
+	// 演示数据逐字复制自复刻版 src/utils/sysData.js depts（13 节点树，open 初始一律收起）
+	function createDepts(): DeptNode[] {
+		return [
+			{
+				id: 1, name: 'Lingmeng 科技', code: 'ROOT', leader: '萧亦', phone: '135****6074', mail: 'root@lingmeng.cn', sort: 1, on: true, updated: '2026-12-18 10:02', open: false, kids: [
+					{
+						id: 2, name: '技术研发部', code: 'TECH', leader: '刘洋', phone: '137****9912', mail: 'tech@lingmeng.cn', sort: 1, on: true, updated: '2026-12-17 15:20', open: false, kids: [
+							{ id: 3, name: '前端组', code: 'TECH-FE', leader: '赵磊', phone: '131****7760', mail: 'fe@lingmeng.cn', sort: 1, on: true, updated: '2026-12-16 11:08', open: false, kids: [] },
+							{ id: 4, name: '后端组', code: 'TECH-BE', leader: '吴昊', phone: '133****2087', mail: 'be@lingmeng.cn', sort: 2, on: true, updated: '2026-12-16 11:12', open: false, kids: [] },
+							{ id: 5, name: '移动端组', code: 'TECH-MB', leader: '郭亮', phone: '152****3076', mail: 'mb@lingmeng.cn', sort: 3, on: false, updated: '2026-12-10 09:31', open: false, kids: [] },
+						]
+					},
+					{
+						id: 6, name: '产品设计部', code: 'PROD', leader: '张伟', phone: '138****1024', mail: 'prod@lingmeng.cn', sort: 2, on: true, updated: '2026-12-15 14:26', open: false, kids: [
+							{ id: 7, name: '视觉设计组', code: 'PROD-UI', leader: '李娜', phone: '136****5521', mail: 'ui@lingmeng.cn', sort: 1, on: true, updated: '2026-12-15 14:30', open: false, kids: [] },
+						]
+					},
+					{ id: 8, name: '市场运营部', code: 'MKT', leader: '陈静', phone: '135****3345', mail: 'mkt@lingmeng.cn', sort: 3, on: true, updated: '2026-12-14 09:51', open: false, kids: [] },
+					{ id: 9, name: '销售一部', code: 'SALES-1', leader: '胡敏', phone: '151****8854', mail: 'sales@lingmeng.cn', sort: 4, on: true, updated: '2026-12-12 17:38', open: false, kids: [] },
+					{ id: 10, name: '客户成功部', code: 'CS', leader: '周婷', phone: '132****4419', mail: 'cs@lingmeng.cn', sort: 5, on: true, updated: '2026-12-11 11:20', open: false, kids: [] },
+					{ id: 11, name: '财务部', code: 'FIN', leader: '王芳', phone: '139****8830', mail: 'fin@lingmeng.cn', sort: 6, on: true, updated: '2026-12-09 15:47', open: false, kids: [] },
+					{ id: 12, name: '人力资源部', code: 'HR', leader: '郑爽', phone: '134****6632', mail: 'hr@lingmeng.cn', sort: 7, on: true, updated: '2026-12-06 10:15', open: false, kids: [] },
+					{ id: 13, name: '仓储物流部', code: 'WH', leader: '孙鹏', phone: '150****1198', mail: 'wh@lingmeng.cn', sort: 8, on: true, updated: '2026-12-04 13:02', open: false, kids: [] },
+				]
+			},
+		]
+	}
+
+	const depts = ref<DeptNode[]>(createDepts())
+	const kw = ref('')
+	const f1 = ref('')
+	const searchBarOn = ref(false)
+	const treeOpen = ref(false)
+	const dlg = ref('')
+	const editId = ref(0)
+	const formParent = ref('')
+	const formName = ref('')
+	const formCode = ref('')
+	const formLeader = ref('')
+	const formPhone = ref('')
+	const formMail = ref('')
+	const formSort = ref(1)
+	const formComponent = ref('')
+	const formLabel = ref('')
+	const formBadge = ref('')
+	const formActivePath = ref('')
+	const formRemark = ref('')
+	// [on, keepAlive, hide, showBadge, fixedTab, hideTab, fullPage, newTab]
+	const formSwitches = ref<boolean[]>([true, false, false, false, false, false, false, false])
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmTargetId = ref(0)
+	const confirmTargetName = ref('')
+
+	function cloneNode(n: DeptNode, kids: DeptNode[]): DeptNode {
+		return { id: n.id, name: n.name, code: n.code, leader: n.leader, phone: n.phone, mail: n.mail, sort: n.sort, on: n.on, updated: n.updated, open: n.open, kids: kids }
+	}
+	function flatTree(nodes: DeptNode[], depth: number, out: DeptRow[]): void {
+		for (let i: number = 0; i < nodes.length; i++) {
+			out.push({ node: nodes[i], depth: depth })
+			if (nodes[i].open && nodes[i].kids.length > 0) flatTree(nodes[i].kids, depth + 1, out)
+		}
+	}
+	function flatAll(nodes: DeptNode[], out: DeptNode[]): void {
+		for (let i: number = 0; i < nodes.length; i++) {
+			out.push(nodes[i])
+			flatAll(nodes[i].kids, out)
+		}
+	}
+	// 筛选剪枝照复刻版 pruneTree：命中或子孙命中保留并展开
+	function pruneTree(nodes: DeptNode[]): DeptNode[] {
+		const out: DeptNode[] = []
+		for (let i: number = 0; i < nodes.length; i++) {
+			const n: DeptNode = nodes[i]
+			const kids: DeptNode[] = pruneTree(n.kids)
+			const hay: string = n.name + n.code + n.leader + n.phone + n.mail
+			const match: boolean = (kw.value.length == 0 || hay.indexOf(kw.value) >= 0) && (f1.value.length == 0 || (f1.value == '启用') == n.on)
+			if (match || kids.length > 0) {
+				const c: DeptNode = cloneNode(n, kids)
+				c.open = true
+				out.push(c)
+			}
+		}
+		return out
+	}
+	const rows = computed((): DeptRow[] => {
+		const tree: DeptNode[] = kw.value.length == 0 && f1.value.length == 0 ? depts.value : pruneTree(depts.value)
+		const out: DeptRow[] = []
+		flatTree(tree, 0, out)
+		return out
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('name', '部门名称', 260), ptCol('code', '部门编码', 130), ptCol('leader', '负责人', 110),
+		ptCol('phone', '联系电话', 140), ptCol('mail', '邮箱', 210), ptCol('sort', '排序', 80),
+		ptCol('status', '状态', 90), ptCol('updated', '更新时间', 120), ptCol('ops', '操作', 140)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < rows.value.length; i++) {
+			const x: DeptRow = rows.value[i]
+			const n: DeptNode = x.node
+			const nameCell: PtCell = ptCell('name', 'tree', n.name)
+			nameCell.icon = 'users'
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('add', 'plus', '#606266', 'rgba(144,147,153,0.12)'), ptAct('edit', 'edit', '#377DFF', 'rgba(55,125,255,0.12)'), ptAct('delete', 'trash', '#FF4D4F', 'rgba(245,108,108,0.12)')]
+			const r: PtRow = ptRow(n.id, [
+				nameCell, ptCell('code', 'mono', n.code), ptCell('leader', 'text', n.leader),
+				ptCell('phone', 'text', n.phone), ptCell('mail', 'text', n.mail), ptCell('sort', 'text', '' + n.sort),
+				ptPill('status', n.on ? '启用' : '禁用', n.on ? 'green' : 'gray'),
+				ptCell('updated', 'text', n.updated.substring(0, 10)), ops
+			])
+			r.depth = x.depth
+			r.hasKids = n.kids.length > 0
+			r.open = n.open
+			out.push(r)
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		const n: DeptNode | null = findDept(depts.value, id)
+		if (n == null) return
+		if (actKey == 'add') openDeptChild(n)
+		else if (actKey == 'edit') openDeptEdit(n)
+		else if (actKey == 'delete') askDeleteDept(n)
+	}
+	function onTableTree(id: number): void {
+		toggleNode(id)
+	}
+	const allDeptNames = computed((): string[] => {
+		const all: DeptNode[] = []
+		flatAll(depts.value, all)
+		const out: string[] = []
+		for (let i: number = 0; i < all.length; i++) out.push(all[i].name)
+		return out
+	})
+	function findDept(nodes: DeptNode[], id: number): DeptNode | null {
+		for (let i: number = 0; i < nodes.length; i++) {
+			if (nodes[i].id == id) return nodes[i]
+			const r: DeptNode | null = findDept(nodes[i].kids, id)
+			if (r != null) return r
+		}
+		return null
+	}
+	function findDeptByName(nodes: DeptNode[], name: string): DeptNode | null {
+		for (let i: number = 0; i < nodes.length; i++) {
+			if (nodes[i].name == name) return nodes[i]
+			const r: DeptNode | null = findDeptByName(nodes[i].kids, name)
+			if (r != null) return r
+		}
+		return null
+	}
+
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	// prox-filter-card 字段（value 随原筛选状态，change 写回原 ref）
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键词', key: 'kw', type: '', placeholder: '请输入部门名称、编码、负责人、电话或邮箱', value: kw.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'f1', type: 'select', placeholder: '请选择状态', value: f1.value, options: filterOpts(statusOpts, '全部状态') },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	// 展开/收起单个节点：重建树保证响应式
+	function rebuildToggle(nodes: DeptNode[], id: number): DeptNode[] {
+		const out: DeptNode[] = []
+		for (let i: number = 0; i < nodes.length; i++) {
+			const c: DeptNode = cloneNode(nodes[i], rebuildToggle(nodes[i].kids, id))
+			if (c.id == id) c.open = !c.open
+			out.push(c)
+		}
+		return out
+	}
+	function toggleNode(id: number): void {
+		depts.value = rebuildToggle(depts.value, id)
+	}
+	function rebuildSetOpen(nodes: DeptNode[], v: boolean): DeptNode[] {
+		const out: DeptNode[] = []
+		for (let i: number = 0; i < nodes.length; i++) {
+			const c: DeptNode = cloneNode(nodes[i], rebuildSetOpen(nodes[i].kids, v))
+			c.open = v
+			out.push(c)
+		}
+		return out
+	}
+	function toggleTreeAll(): void {
+		treeOpen.value = !treeOpen.value
+		depts.value = rebuildSetOpen(depts.value, treeOpen.value)
+	}
+	function resetFormExtra(): void {
+		formComponent.value = ''
+		formLabel.value = ''
+		formBadge.value = ''
+		formActivePath.value = ''
+		formRemark.value = ''
+	}
+	function openDeptNew(parent: DeptNode): void {
+		editId.value = 0
+		formName.value = ''
+		formCode.value = ''
+		formLeader.value = ''
+		formPhone.value = ''
+		formMail.value = ''
+		formSort.value = 1
+		formParent.value = parent.name
+		formSwitches.value = [true, false, false, false, false, false, false, false]
+		resetFormExtra()
+		dlg.value = 'dept'
+	}
+	function openDeptNewRoot(): void {
+		openDeptNew(depts.value[0])
+	}
+	function openDeptChild(parent: DeptNode): void {
+		openDeptNew(parent)
+	}
+	function openDeptEdit(node: DeptNode): void {
+		editId.value = node.id
+		formName.value = node.name
+		formCode.value = node.code
+		formLeader.value = node.leader
+		formPhone.value = node.phone
+		formMail.value = node.mail
+		formSort.value = node.sort
+		formParent.value = ''
+		formSwitches.value = [node.on, false, false, false, false, false, false, false]
+		resetFormExtra()
+		dlg.value = 'dept'
+	}
+	function toggleFormSwitch(i: number): void {
+		const next: boolean[] = []
+		for (let j: number = 0; j < formSwitches.value.length; j++) next.push(j == i ? !formSwitches.value[j] : formSwitches.value[j])
+		formSwitches.value = next
+	}
+	function rebuildEdit(nodes: DeptNode[]): DeptNode[] {
+		const out: DeptNode[] = []
+		for (let i: number = 0; i < nodes.length; i++) {
+			const n: DeptNode = nodes[i]
+			if (n.id == editId.value) {
+				let sort: number = formSort.value
+				if (isNaN(sort) || sort == 0) sort = 1
+				out.push({ id: n.id, name: formName.value, code: formCode.value, leader: formLeader.value, phone: formPhone.value, mail: formMail.value, sort: sort, on: formSwitches.value[0], updated: '2026-12-19 12:40', open: n.open, kids: n.kids })
+			} else {
+				out.push(cloneNode(n, rebuildEdit(n.kids)))
+			}
+		}
+		return out
+	}
+	function rebuildAdd(nodes: DeptNode[], parentId: number, child: DeptNode): DeptNode[] {
+		const out: DeptNode[] = []
+		for (let i: number = 0; i < nodes.length; i++) {
+			const n: DeptNode = nodes[i]
+			if (n.id == parentId) {
+				const kids: DeptNode[] = []
+				for (let j: number = 0; j < n.kids.length; j++) kids.push(n.kids[j])
+				kids.push(child)
+				const c: DeptNode = cloneNode(n, kids)
+				c.open = true
+				out.push(c)
+			} else {
+				out.push(cloneNode(n, rebuildAdd(n.kids, parentId, child)))
+			}
+		}
+		return out
+	}
+	function saveDept(): void {
+		if (formName.value.trim().length == 0) {
+			uni.showToast({ title: '请填写部门名称', icon: 'none' })
+			return
+		}
+		if (editId.value > 0) {
+			depts.value = rebuildEdit(depts.value)
+			uni.showToast({ title: '部门已更新 ' + formName.value, icon: 'none' })
+		} else {
+			let parent: DeptNode | null = findDeptByName(depts.value, formParent.value)
+			if (parent == null) parent = depts.value[0]
+			let sort: number = formSort.value
+			if (isNaN(sort) || sort == 0) sort = 1
+			const child: DeptNode = {
+				id: Date.now(),
+				name: formName.value,
+				code: formCode.value.length > 0 ? formCode.value : 'NEW',
+				leader: formLeader.value.length > 0 ? formLeader.value : '待定',
+				phone: formPhone.value,
+				mail: formMail.value,
+				sort: sort,
+				on: formSwitches.value[0],
+				updated: '2026-12-19 12:40',
+				open: false,
+				kids: [],
+			}
+			depts.value = rebuildAdd(depts.value, parent.id, child)
+			uni.showToast({ title: '部门已新增 ' + formName.value + '（上级：' + parent.name + '）', icon: 'none' })
+		}
+		dlg.value = ''
+	}
+	function askDeleteDept(node: DeptNode): void {
+		if (node.id == 1) {
+			uni.showToast({ title: '根部门不可删除', icon: 'none' })
+			return
+		}
+		confirmTargetId.value = node.id
+		confirmTargetName.value = node.name
+		confirmTitle.value = '确认删除'
+		confirmDesc.value = '确定要删除「' + node.name + '」吗？删除后不可恢复。'
+	}
+	function rebuildRemove(nodes: DeptNode[], id: number): DeptNode[] {
+		const out: DeptNode[] = []
+		for (let i: number = 0; i < nodes.length; i++) {
+			if (nodes[i].id == id) continue
+			out.push(cloneNode(nodes[i], rebuildRemove(nodes[i].kids, id)))
+		}
+		return out
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '删除', primary: false }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+	}
+	function doConfirm(): void {
+		depts.value = rebuildRemove(depts.value, confirmTargetId.value)
+		uni.showToast({ title: '已删除部门 ' + confirmTargetName.value, icon: 'none' })
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './system.css';
+</style>

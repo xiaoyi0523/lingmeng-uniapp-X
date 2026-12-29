@@ -1,0 +1,577 @@
+<template>
+	<!-- 安全审计：Hero 计数 + 4 指标 + 待处理风险分布/高风险 IP + 最近高风险事件 + 筛选处置列表 + 详情抽屉/处置弹窗 -->
+	<prox-shell title="安全审计" crumb="监控" active-module="monitor" active-page="/monitor/security-audit">
+		<view class="mon-page">
+			<!-- Hero 页头（prox-page-header monitor） -->
+			<prox-page-header variant="monitor" title="安全审计中心" desc="将登录风险、权限变更、审计日志修改和敏感操作失败统一沉淀为可处置事件，便于上线前后巡检和留痕。" :blocks="heroHeadBlocks">
+				<template v-slot:actions>
+					<view class="mon-act"><prox-status-pill variant="mon" :text="auditStateLabel" :color="auditStateColor"></prox-status-pill></view>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">{{ now }}</text></view>
+					<view class="mon-act"><prox-btn cls="primary" text="刷新审计" @click="refreshNow"></prox-btn></view>
+				</template>
+			</prox-page-header>
+
+			<!-- 指标卡（prox-stat-card monitor） -->
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<prox-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, '')" :foot-r="foot('', m.footLv)"></prox-stat-card>
+				</view>
+			</view>
+
+			<!-- 待处理风险分布 + 高风险 IP -->
+			<view class="mon-row">
+				<view class="mon-col mon-w60">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="待处理风险分布" sub="按风险等级查看当前未关闭事件体量，优先处置严重与高危事件。" head-style="padding:0rpx">
+							<prox-status-pill variant="mon" :text="auditStateLabel" :color="auditStateColor"></prox-status-pill>
+						</prox-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -32rpx">
+							<view class="mon-col mon-w38">
+								<view class="mon-risk-box">
+									<view class="mon-risk-top">
+										<view class="mon-risk-ic" :style="softStyle(auditStateSoft, auditStateIconColor)"><prox-icon :name="auditStateIcon" :size="19" :color="auditStateIconColor"></prox-icon></view>
+										<text class="mon-risk-cap">待处理</text>
+									</view>
+									<view class="mon-risk-bigrow">
+										<text class="mon-risk-big">{{ openCount }}</text>
+										<text class="mon-risk-big-u">件未关闭</text>
+									</view>
+									<text class="mon-risk-desc">{{ auditStateDesc }}</text>
+									<view class="mon-stack">
+										<view v-for="l in levels" :key="l.name" class="mon-stack-seg" :style="barStyle(l.stackPct, l.color)"></view>
+									</view>
+									<view class="mon-stack-scale">
+										<text class="mon-stack-scale-t">严重 {{ severeOpen }}</text>
+										<text class="mon-stack-scale-t">高危 {{ highCount }}</text>
+										<text class="mon-stack-scale-t">总量 {{ openCount }}</text>
+									</view>
+									<view class="mon-risk-foot">
+										<view>
+											<text class="mon-risk-foot-l">优先处置</text>
+											<text class="mon-risk-foot-v">{{ auditStateFocus }}</text>
+										</view>
+										<prox-status-pill variant="mon" :text="auditStateLabel" :color="auditStateColor"></prox-status-pill>
+									</view>
+								</view>
+							</view>
+							<view class="mon-col mon-w62">
+								<view class="mon-row">
+									<view v-for="l in levels" :key="l.name" class="mon-col mon-w25" style="padding-bottom: 24rpx">
+										<view class="mon-block">
+											<text class="mon-block-l">{{ l.name }}</text>
+											<text class="mon-block-v">{{ l.count }}</text>
+										</view>
+									</view>
+								</view>
+								<view style="margin-top: 16rpx">
+									<view v-for="l in levels" :key="l.name" class="mon-level-row">
+										<view class="mon-level-hd">
+											<prox-status-pill variant="mon" :text="l.name" :color="l.pillCls"></prox-status-pill>
+											<text class="mon-level-ct">{{ l.count }}</text>
+										</view>
+										<view class="mon-level-bar"><prox-progress :value="l.pct" :color="l.color"></prox-progress></view>
+									</view>
+								</view>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+
+				<view class="mon-col mon-w40">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="高风险 IP" sub="短时间内重复触发事件的来源地址。" head-style="padding:0rpx"></prox-card-head>
+						<view v-if="topIps.length > 0" class="mon-list">
+							<view v-for="x in topIps" :key="x.id" class="mon-block mon-iprow mon-list-item">
+								<view class="mon-iprow-top">
+									<text class="mon-iprow-ip">{{ x.ip }}</text>
+									<prox-status-pill variant="mon" :text="'风险 ' + x.score" color="red"></prox-status-pill>
+								</view>
+								<text class="mon-iprow-d">{{ x.related }} 次关联 · {{ x.title }}</text>
+							</view>
+						</view>
+						<prox-empty v-else text="暂无高风险 IP"></prox-empty>
+					</prox-section-card>
+				</view>
+			</view>
+
+			<!-- 最近高风险事件 -->
+			<prox-section-card style="margin-bottom: 32rpx" cls="mon-sec">
+				<prox-card-head title="最近高风险事件" sub="优先查看高危和严重事件，快速确认是否需要处置。" head-style="padding:0rpx">
+					<prox-status-pill variant="mon" :text="recentHigh.length + ' 条'" color="red"></prox-status-pill>
+				</prox-card-head>
+				<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -32rpx">
+					<view v-for="x in recentHigh" :key="x.id" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+						<view class="mon-muted mon-recent-row">
+							<view class="mon-recent-top">
+								<text class="mon-recent-t">{{ x.title }}</text>
+								<prox-status-pill variant="mon" :text="x.level" :color="levelPill(x.level)"></prox-status-pill>
+							</view>
+							<text class="mon-recent-sub">{{ x.user }} · {{ x.ip }} · {{ x.last }}</text>
+							<view class="mon-recent-tags">
+								<prox-status-pill variant="mon" :text="x.status" :color="statusPill(x.status)"></prox-status-pill>
+								<text class="mon-recent-tag-t">风险分 {{ x.score }}</text>
+								<text class="mon-recent-tag-t">累计 {{ x.count }} 次</text>
+							</view>
+						</view>
+					</view>
+				</view>
+			</prox-section-card>
+
+			<!-- 筛选卡（prox-filter-card 自动渲染，触发时间为起止两个文本字段） -->
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<!-- 事件处置列表 -->
+			<prox-card cls="mon-table-card">
+				<view class="mon-table-head">
+					<prox-card-head title="事件处置列表" sub="聚合待处理、已确认和已关闭事件，支持按风险等级、来源与触发时间快速定位。" head-style="padding:0rpx">
+						<view class="mon-table-tags">
+							<view style="margin-left: 16rpx; margin-top: 8rpx"><prox-status-pill variant="mon" :text="'未关闭 ' + openCount" color="red"></prox-status-pill></view>
+							<view style="margin-left: 16rpx; margin-top: 8rpx"><prox-status-pill variant="mon" :text="'严重 ' + severeOpen" color="orange"></prox-status-pill></view>
+							<view style="margin-left: 16rpx; margin-top: 8rpx"><prox-status-pill variant="mon" :text="'当前页 ' + pagedList.length + ' 条'" color="gray"></prox-status-pill></view>
+						</view>
+					</prox-card-head>
+				</view>
+				<prox-table title="事件处置列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无符合条件的安全事件" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 审计详情抽屉（prox-drawer-form + prox-kv，载荷/日志为等宽文本块） -->
+		<prox-drawer-form :model-value="detailOpen" title="安全审计详情" :wide="true" :show-footer="false" @close="onDetailClosed">
+			<prox-kv :pairs="detailPairs"></prox-kv>
+			<text class="mon-pre-title">审计载荷</text>
+			<view class="mon-pre"><text class="mon-pre-t">{{ payloadText }}</text></view>
+			<text class="mon-pre-title">关联操作日志</text>
+			<view class="mon-pre"><text class="mon-pre-t">{{ opLogText }}</text></view>
+			<text class="mon-pre-title">关联登录日志</text>
+			<view class="mon-pre" style="margin-bottom: 40rpx"><text class="mon-pre-t">{{ loginLogText }}</text></view>
+		</prox-drawer-form>
+
+		<!-- 处置弹窗（prox-form-dialog + prox-field/prox-radio/prox-textarea） -->
+		<prox-form-dialog :model-value="statusTarget != null" title="处置审计事件" @close="closeStatus">
+			<prox-field label="处置状态">
+				<view class="mon-radio-row">
+					<view v-for="s in statusChoices" :key="s" class="mon-radio-gap">
+						<prox-radio v-model="statusForm" :value="s" :label="s"></prox-radio>
+					</view>
+				</view>
+			</prox-field>
+			<view style="margin-top: 32rpx">
+				<prox-field label="处置备注">
+					<prox-textarea v-model="remarkForm" :maxlength="500" :show-count="true" :rows="4" placeholder="请输入处置说明，便于后续审计追踪"></prox-textarea>
+				</prox-field>
+			</view>
+			<template v-slot:footer>
+				<view class="mon-act"><prox-btn text="取消" @click="closeStatus"></prox-btn></view>
+				<view class="mon-act"><prox-btn cls="primary" text="保存" @click="saveStatus"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 安全审计：未关闭口径=待处理+已确认（同复刻版）；处置保存回写状态/备注/处置人/时间，
+	// 风险分布、高风险 IP、最近高风险与指标随之重算。触发时间筛选按日期文本比较。
+	import { ref, computed } from 'vue'
+	import {
+		MonMetric, MonBlock, MonLevel, MonField, MonAudit, MonTopIp,
+		C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER,
+		SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_DANGER,
+		createAuditEvents, nowText,
+		barStyle, softStyle, levelPill, statusPill, isOpenEvent,
+		pagedAudits, pageCount
+	} from './data.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+
+	const tick = ref(0)
+	const events = ref(createAuditEvents())
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f3 = ref('')
+	const f4 = ref('')
+	const dateFrom = ref('')
+	const dateTo = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const detail = ref<MonAudit | null>(null)
+	const detailOpen = ref(false) // 受控关闭：先置 false 播离场动画，数据留到 @close 再清
+	const statusTarget = ref<MonAudit | null>(null)
+	const statusForm = ref('已确认')
+	const remarkForm = ref('')
+	const searchBarOn = ref(true)
+	const statusChoices: string[] = ['已确认', '已处理', '忽略', '重新打开']
+
+	// prox-stat-card monitor 底部统计对象
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot {
+		return { label: label, value: value }
+	}
+	// prox-page-header monitor 统计块 / prox-kv 键值对
+	type HeadBlock = { label: string, value: string, badge: string }
+	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
+	// prox-filter-card 字段模型（同 login-log 页口径）
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	function selectOptions(allLabel: string, values: string[]): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < values.length; i++) out.push({ label: values[i], value: values[i] })
+		return out
+	}
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键词', key: 'kw', type: '', placeholder: '编号、标题、用户、IP、路径', value: kw.value, options: [] as FilterOption[] },
+		{ label: '风险等级', key: 'f1', type: 'select', placeholder: '请选择风险等级', value: f1.value, options: selectOptions('全部等级', ['低', '中', '高', '严重']) },
+		{ label: '处置状态', key: 'f2', type: 'select', placeholder: '请选择处置状态', value: f2.value, options: selectOptions('全部状态', ['待处理', '已确认', '已处理', '忽略']) },
+		{ label: '事件类型', key: 'f3', type: 'select', placeholder: '请选择事件类型', value: f3.value, options: selectOptions('全部类型', ['疑似暴力破解', '新 IP 登录', '敏感操作失败', '高权限配置变更', '审计日志被修改', '管理员强制下线']) },
+		{ label: '范围', key: 'f4', type: 'select', placeholder: '全部事件', value: f4.value, options: [
+			{ label: '全部事件', value: '全部事件' }, { label: '仅未关闭', value: '仅未关闭' }
+		] as FilterOption[] },
+		{ label: '触发开始', key: 'dateFrom', type: '', placeholder: '开始日期 2026-12-19', value: dateFrom.value, options: [] as FilterOption[] },
+		{ label: '触发结束', key: 'dateTo', type: '', placeholder: '结束日期 2026-12-19', value: dateTo.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		else if (key == 'f3') f3.value = value
+		else if (key == 'f4') f4.value = value
+		else if (key == 'dateFrom') dateFrom.value = value
+		else if (key == 'dateTo') dateTo.value = value
+		pageNo.value = 1
+	}
+
+	const now = computed((): string => nowText(tick.value))
+	const openEvents = computed((): MonAudit[] => {
+		const out: MonAudit[] = []
+		for (let i: number = 0; i < events.value.length; i++) {
+			if (isOpenEvent(events.value[i])) out.push(events.value[i])
+		}
+		return out
+	})
+	const openCount = computed((): number => openEvents.value.length)
+	const severeOpen = computed((): number => countOpenLevel('严重'))
+	const highCount = computed((): number => countOpenLevel('高'))
+	function countOpenLevel(level: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < openEvents.value.length; i++) {
+			if (openEvents.value[i].level == level) n++
+		}
+		return n
+	}
+	const todayNew = computed((): number => {
+		let n: number = 0
+		for (let i: number = 0; i < events.value.length; i++) {
+			if (events.value[i].first.startsWith('2026-12-19')) n++
+		}
+		return n
+	})
+	const todayHandled = computed((): number => {
+		let n: number = 0
+		for (let i: number = 0; i < events.value.length; i++) {
+			if (events.value[i].handledAt.startsWith('2026-12-19')) n++
+		}
+		return n
+	})
+
+	// 审计态势四档（同复刻版 auditState）
+	const auditStateLabel = computed((): string => severeOpen.value > 0 ? '存在严重风险' : openCount.value > 5 ? '需要关注' : '整体安全')
+	const auditStateColor = computed((): string => severeOpen.value > 0 ? 'red' : openCount.value > 5 ? 'orange' : 'green')
+	const auditStateIcon = computed((): string => severeOpen.value > 0 || openCount.value > 5 ? 'alert' : 'shield')
+	const auditStateFocus = computed((): string => severeOpen.value > 0 ? '严重事件' : openCount.value > 5 ? '高危事件' : openCount.value > 0 ? '中低风险' : '暂无积压')
+	const auditStateDesc = computed((): string => severeOpen.value > 0
+		? '存在严重级别未关闭事件，建议立即确认影响范围并推进处置。'
+		: openCount.value > 5
+			? '高危事件仍在待处理队列中，建议优先完成确认和闭环。'
+			: openCount.value > 0
+				? '当前未关闭事件以中低风险为主，保持巡检节奏即可。'
+				: '当前没有未关闭审计事件，安全审计队列保持清爽。')
+	const auditStateSoft = computed((): string => auditStateColor.value == 'red' ? SOFT_DANGER : auditStateColor.value == 'orange' ? SOFT_WARNING : SOFT_SUCCESS)
+	const auditStateIconColor = computed((): string => auditStateColor.value == 'red' ? C_DANGER : auditStateColor.value == 'orange' ? C_WARNING : C_SUCCESS)
+
+	const heroBlocks = computed((): MonBlock[] => [
+		{ l: '未关闭', v: openCount.value + ' 件' },
+		{ l: '严重未处理', v: severeOpen.value + ' 件' },
+		{ l: '今日新增', v: todayNew.value + ' 件' },
+		{ l: '今日已处置', v: todayHandled.value + ' 件' },
+	])
+
+	const heroHeadBlocks = computed((): HeadBlock[] => {
+		const out: HeadBlock[] = []
+		for (let i: number = 0; i < heroBlocks.value.length; i++) {
+			out.push({ label: heroBlocks.value[i].l, value: heroBlocks.value[i].v, badge: '' })
+		}
+		return out
+	})
+
+	const metrics = computed((): MonMetric[] => [
+		{ label: '未关闭事件', value: '' + openCount.value, unit: '', icon: 'shield', color: C_WARNING, soft: SOFT_WARNING, pct: Math.min(100, openCount.value * 8), footL: '优先级', footLv: '仍需跟进的审计事件', footR: '', footRv: '', overview: false, big: false },
+		{ label: '严重未处理', value: '' + severeOpen.value, unit: '', icon: 'alert', color: C_DANGER, soft: SOFT_DANGER, pct: Math.min(100, severeOpen.value * 25), footL: '风险', footLv: '优先关注的严重级别事件', footR: '', footRv: '', overview: false, big: false },
+		{ label: '今日新增', value: '' + todayNew.value, unit: '', icon: 'target', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: Math.min(100, todayNew.value * 20), footL: '趋势', footLv: '当天新触发的安全审计事件', footR: '', footRv: '', overview: false, big: false },
+		{ label: '今日已处置', value: '' + todayHandled.value, unit: '', icon: 'check', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: Math.min(100, todayHandled.value * 20), footL: '效率', footLv: '当天完成确认或关闭的事件', footR: '', footRv: '', overview: false, big: false },
+	])
+
+	const levels = computed((): MonLevel[] => {
+		const names: string[] = ['严重', '高', '中', '低']
+		const colors: string[] = [C_DANGER, C_WARNING, C_PRIMARY, C_SUCCESS]
+		const pills: string[] = ['red', 'red', 'orange', 'gray']
+		const out: MonLevel[] = []
+		for (let i: number = 0; i < names.length; i++) {
+			const n: number = countOpenLevel(names[i])
+			let pct: number = 0
+			let stackPct: number = 0
+			if (openCount.value > 0) {
+				pct = n / openCount.value * 100
+				if (n > 0 && pct < 8) pct = 8
+				stackPct = n / openCount.value * 100
+				if (n > 0 && stackPct < 6) stackPct = 6
+			}
+			out.push({ name: names[i], color: colors[i], pillCls: pills[i], count: n, pct: pct, stackPct: stackPct })
+		}
+		return out
+	})
+
+	// 高风险 IP：未关闭事件按风险分降序、IP 去重取前 5，关联次数为该 IP 全部事件触发和
+	const topIps = computed((): MonTopIp[] => {
+		const sorted: MonAudit[] = []
+		for (let i: number = 0; i < openEvents.value.length; i++) sorted.push(openEvents.value[i])
+		for (let a: number = 0; a < sorted.length; a++) {
+			for (let b: number = a + 1; b < sorted.length; b++) {
+				if (sorted[b].score > sorted[a].score) {
+					const tmp: MonAudit = sorted[a]
+					sorted[a] = sorted[b]
+					sorted[b] = tmp
+				}
+			}
+		}
+		const seen: string[] = []
+		const out: MonTopIp[] = []
+		for (let i: number = 0; i < sorted.length && out.length < 5; i++) {
+			const e: MonAudit = sorted[i]
+			if (seen.indexOf(e.ip) >= 0) continue
+			seen.push(e.ip)
+			let related: number = 0
+			for (let j: number = 0; j < events.value.length; j++) {
+				if (events.value[j].ip == e.ip) related += events.value[j].count
+			}
+			out.push({ id: e.id, ip: e.ip, score: e.score, title: e.title, related: related })
+		}
+		return out
+	})
+
+	// 最近高风险：严重/高按最近触发降序取前 4（日期文本可直接字典序比较）
+	const recentHigh = computed((): MonAudit[] => {
+		const list: MonAudit[] = []
+		for (let i: number = 0; i < events.value.length; i++) {
+			const e: MonAudit = events.value[i]
+			if (e.level == '严重' || e.level == '高') list.push(e)
+		}
+		for (let a: number = 0; a < list.length; a++) {
+			for (let b: number = a + 1; b < list.length; b++) {
+				if (list[b].last > list[a].last) {
+					const tmp: MonAudit = list[a]
+					list[a] = list[b]
+					list[b] = tmp
+				}
+			}
+		}
+		const out: MonAudit[] = []
+		let i: number = 0
+		while (i < list.length && i < 4) {
+			out.push(list[i])
+			i++
+		}
+		return out
+	})
+
+	const filtered = computed((): MonAudit[] => {
+		const k: string = kw.value.trim()
+		const kLower: string = k.toLowerCase()
+		const out: MonAudit[] = []
+		for (let i: number = 0; i < events.value.length; i++) {
+			const e: MonAudit = events.value[i]
+			const hitKw: boolean = k.length == 0
+				|| e.code.toLowerCase().indexOf(kLower) >= 0
+				|| e.title.indexOf(k) >= 0
+				|| e.user.indexOf(k) >= 0
+				|| e.ip.indexOf(kLower) >= 0
+				|| e.path.toLowerCase().indexOf(kLower) >= 0
+			const hitF1: boolean = f1.value.length == 0 || e.level == f1.value
+			const hitF2: boolean = f2.value.length == 0 || e.status == f2.value
+			const hitF3: boolean = f3.value.length == 0 || e.type == f3.value
+			const hitF4: boolean = f4.value.length == 0 || f4.value == '全部事件' || isOpenEvent(e)
+			const day: string = e.last.substring(0, 10)
+			const hitFrom: boolean = dateFrom.value.trim().length == 0 || day >= dateFrom.value.trim()
+			const hitTo: boolean = dateTo.value.trim().length == 0 || day <= dateTo.value.trim()
+			if (hitKw && hitF1 && hitF2 && hitF3 && hitF4 && hitFrom && hitTo) out.push(e)
+		}
+		return out
+	})
+	const pagedList = computed((): MonAudit[] => pagedAudits(filtered.value, pageNo.value, pageSize.value))
+	const totalPages = computed((): number => pageCount(filtered.value.length, pageSize.value))
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('code', '事件编号', 170), ptCol('title', '事件标题', 210), ptCol('level', '风险等级', 92),
+		ptCol('status', '处置状态', 92), ptCol('score', '风险分', 76), ptCol('user', '关联用户', 160),
+		ptCol('ip', '来源 IP', 140), ptCol('count', '触发次数', 92), ptCol('last', '最近触发', 150),
+		ptCol('ops', '操作', 92)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const e: MonAudit = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)'), ptAct('status', 'edit', '#377DFF', 'rgba(55,125,255,0.12)')]
+			const r: PtRow = ptRow(e.id, [
+				ptCell('code', 'mono', e.code), ptCell('title', 'text', e.title),
+				ptPill('level', e.level, levelPill(e.level)), ptPill('status', e.status, statusPill(e.status)),
+				ptCell('score', 'text', '' + e.score), ptCell('user', 'text', e.user),
+				ptCell('ip', 'text', e.ip), ptCell('count', 'text', '' + e.count),
+				ptCell('last', 'text', e.last), ops
+			])
+			out.push(r)
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < events.value.length; i++) {
+			if (events.value[i].id == id) {
+				if (actKey == 'view') openAudit(events.value[i])
+				else if (actKey == 'status') openStatus(events.value[i])
+			}
+		}
+	}
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	const detailFields = computed((): MonField[] => {
+		const e: MonAudit | null = detail.value
+		if (e == null) return []
+		return [
+			{ l: '事件编号', v: e.code, span: false },
+			{ l: '事件类型', v: e.type, span: false },
+			{ l: '风险等级', v: e.level, span: false },
+			{ l: '处置状态', v: e.status, span: false },
+			{ l: '风险分', v: '' + e.score, span: false },
+			{ l: '累计触发', v: e.count + ' 次', span: false },
+			{ l: '关联用户', v: e.user, span: false },
+			{ l: '来源 IP', v: e.ip, span: false },
+			{ l: '模块', v: e.module, span: false },
+			{ l: '请求', v: e.method + ' ' + e.path, span: false },
+			{ l: '首次触发', v: e.first, span: false },
+			{ l: '最近触发', v: e.last, span: false },
+			{ l: '处置人', v: e.handler, span: false },
+			{ l: '处置时间', v: e.handledAt, span: false },
+			{ l: '处置备注', v: e.note, span: true },
+			{ l: '事件描述', v: e.desc, span: true },
+		]
+	})
+	const detailPairs = computed((): KvPair[] => {
+		const out: KvPair[] = []
+		for (let i: number = 0; i < detailFields.value.length; i++) {
+			out.push({ label: detailFields.value[i].l, value: detailFields.value[i].v, pill: '', color: '', mono: '' })
+		}
+		return out
+	})
+	const payloadText = computed((): string => {
+		const e: MonAudit | null = detail.value
+		if (e == null) return ''
+		return '{\n  "auditNo": "' + e.code + '",\n  "eventType": "' + e.type + '",\n  "severity": "' + e.level + '",\n  "riskScore": ' + e.score + ',\n  "username": "' + e.user + '",\n  "ip": "' + e.ip + '",\n  "occurrenceCount": ' + e.count + ',\n  "description": "' + e.desc + '"\n}'
+	})
+	const opLogText = computed((): string => {
+		const e: MonAudit | null = detail.value
+		if (e == null) return ''
+		return e.method + ' ' + e.path + ' · ' + e.module + ' · ' + e.last
+	})
+	const loginLogText = computed((): string => {
+		const e: MonAudit | null = detail.value
+		if (e == null) return ''
+		return e.user + ' · ' + e.ip + ' · ' + e.first
+	})
+
+	function refreshNow(): void {
+		tick.value++
+		uni.showToast({ title: '审计已刷新，监控数据已更新', icon: 'none' })
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		f3.value = ''
+		f4.value = ''
+		dateFrom.value = ''
+		dateTo.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openAudit(e: MonAudit): void {
+		detail.value = e
+		detailOpen.value = true
+	}
+	function closeDetail(): void {
+		detailOpen.value = false
+	}
+	function onDetailClosed(): void {
+		detailOpen.value = false
+		detail.value = null
+	}
+	function openStatus(e: MonAudit): void {
+		statusTarget.value = e
+		statusForm.value = e.status == '待处理' ? '已确认' : e.status
+		remarkForm.value = e.note == '-' ? '' : e.note
+	}
+	function closeStatus(): void {
+		statusTarget.value = null
+	}
+	function saveStatus(): void {
+		const target: MonAudit | null = statusTarget.value
+		if (target == null) return
+		const newStatus: string = statusForm.value == '重新打开' ? '待处理' : statusForm.value
+		const newNote: string = remarkForm.value.trim().length > 0 ? remarkForm.value.trim() : '-'
+		const handledAt: string = nowText(tick.value).substring(0, 16)
+		const next: MonAudit[] = []
+		for (let i: number = 0; i < events.value.length; i++) {
+			const e: MonAudit = events.value[i]
+			if (e.id == target.id) {
+				next.push({
+					id: e.id, code: e.code, title: e.title, type: e.type, level: e.level,
+					status: newStatus, score: e.score, user: e.user, ip: e.ip, count: e.count,
+					first: e.first, last: e.last, module: e.module, method: e.method, path: e.path,
+					handler: '萧亦 admin', handledAt: handledAt, note: newNote, desc: e.desc
+				})
+			} else {
+				next.push(e)
+			}
+		}
+		events.value = next
+		// 详情抽屉若正打开同一事件，同步为处置后版本
+		const curDetail: MonAudit | null = detail.value
+		if (curDetail != null && curDetail.id == target.id) {
+			for (let i: number = 0; i < next.length; i++) {
+				if (next[i].id == target.id) detail.value = next[i]
+			}
+		}
+		closeStatus()
+		uni.showToast({ title: '处置已保存 ' + target.code + ' · ' + newStatus, icon: 'none' })
+	}
+</script>
+
+<style>
+	@import './monitor.css';
+</style>

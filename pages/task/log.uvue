@@ -1,0 +1,375 @@
+<template>
+	<!-- 任务日志：筛选卡（工具栏搜索图标切换）+ prox-table 可勾选 + 详情抽屉（描述网格 + 执行结果） -->
+	<prox-shell title="任务日志" crumb="任务" active-module="scheduler" active-page="/scheduler/log">
+		<view class="tsk-page">
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<prox-card cls="tsk-table-card">
+				<prox-table title="任务日志" :columns="tableCols" :rows="tableRows" :selectable="true" :has-search="true" :search-default="false"
+					empty-text="暂无任务日志" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @toggle="toggleSel" @toggle-all="onToggleAll" @page="goPageNo" @size="setPageSize"
+					@search-toggle="onSearchToggle">
+					<prox-btn cls="danger-plain" text="删除" :disabled="selCount == 0" @click="askDeleteSelected"></prox-btn>
+					<view class="tsk-toolbar-gap"><prox-btn cls="danger-plain" text="清空" :disabled="filtered.length == 0" @click="askClear"></prox-btn></view>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 任务日志详情抽屉（nt2-drawer760，prox-drawer-form wide=720） -->
+		<prox-drawer-form :model-value="detailOpen" variant="legacy" wide title="任务日志详情" @close="onDetailClosed">
+			<prox-desc-grid :items="detailItems"></prox-desc-grid>
+			<text class="tsk-sec-title2">执行结果</text>
+			<prox-code-block :text="resultJson"></prox-code-block>
+			<template v-slot:footer>
+				<view v-if="detail != null && detail.status == '失败'" class="tsk-dialog-act">
+					<prox-btn icon="refresh" text="重试任务" @click="retryDetail"></prox-btn>
+				</view>
+				<view class="tsk-dialog-act"><prox-btn cls="primary" text="关闭" @click="closeDetail"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 任务日志：数据/筛选/删除清空重试照复刻版 NoticeTaskPage.vue 的 scheduler/log 分支，
+	// 与定时任务页共用 data.uts 共享缓存（执行产生的新日志、带过来的编码关键字）。
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	import { handlers, handlerLabel, sharedLogs, setSharedLogs, sharedTasks, setSharedTasks, sharedLogKeyword, setSharedLogKeyword } from './data.uts'
+	import type { LogItem, TaskItem } from './data.uts'
+
+	function toast(title: string): void {
+		uni.showToast({ title: title, icon: 'none' })
+	}
+
+	const logs = ref<LogItem[]>(sharedLogs())
+	const searchBarOn = ref(false)
+	const kw = ref(sharedLogKeyword())
+	const fHandler = ref('')
+	const fTrigger = ref('')
+	const fStatus = ref('')
+	const fRange = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const selIds = ref<number[]>([])
+	const detail = ref<LogItem | null>(null)
+	const detailOpen = ref(false) // 受控关闭：先置 false 播离场动画，数据留到 @close 再清
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmKind = ref('') // single / batch / clear
+	const confirmTargetId = ref(0)
+
+	function inRange(time: string, range: string): boolean {
+		const r: string = range.trim()
+		if (r.length == 0) return true
+		const parts: string[] = r.split(' - ')
+		if (parts.length == 2) {
+			const start: string = parts[0].trim().replace('T', ' ')
+			const end: string = parts[1].trim().replace('T', ' ')
+			if (start.length > 0 && time < start) return false
+			if (end.length > 0 && time > end) return false
+			return true
+		}
+		return time.indexOf(r.replace('T', ' ')) == 0
+	}
+	const selCount = computed<number>(() => selIds.value.length)
+	const filtered = computed<LogItem[]>(() => {
+		const k: string = kw.value.trim().toLowerCase()
+		const out: LogItem[] = []
+		for (let i: number = 0; i < logs.value.length; i++) {
+			const l: LogItem = logs.value[i]
+			const hit: boolean = (k.length == 0 || l.task.toLowerCase().indexOf(k) >= 0 || l.code.toLowerCase().indexOf(k) >= 0 || l.logNo.toLowerCase().indexOf(k) >= 0)
+				&& (fHandler.value.length == 0 || l.handler == fHandler.value)
+				&& (fTrigger.value.length == 0 || l.trigger == fTrigger.value)
+				&& (fStatus.value.length == 0 || l.status == fStatus.value)
+				&& inRange(l.start, fRange.value)
+			if (hit) out.push(l)
+		}
+		return out
+	})
+	const totalPages = computed<number>(() => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
+	const pagedList = computed<LogItem[]>(() => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: LogItem[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const allPageSel = computed<boolean>(() => {
+		if (pagedList.value.length == 0) return false
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			if (!isSel(pagedList.value[i].id)) return false
+		}
+		return true
+	})
+	const tableCols = computed<PtCol[]>(() => [
+		ptCol('logNo', '日志编号', 180), ptCol('task', '任务名称', 150), ptCol('handler', '处理器', 150),
+		ptCol('trigger', '触发方式', 100), ptCol('status', '执行状态', 100), ptCol('start', '开始时间', 170),
+		ptCol('cost', '耗时', 90), ptCol('desc', '执行说明', 220), ptCol('ops', '操作', 130)
+	])
+	function statusColor(s: string): string {
+		if (s == '成功') return 'green'
+		if (s == '失败') return 'red'
+		if (s == '运行中') return 'blue'
+		return 'gray'
+	}
+	const tableRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const l: LogItem = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)')]
+			if (l.status == '失败') ops.acts.push(ptAct('retry', 'refresh', '#0E9F6E', 'rgba(19,185,129,0.12)'))
+			ops.acts.push(ptAct('delete', 'trash', '#FF4D4F', 'rgba(255,77,79,0.12)'))
+			const r: PtRow = ptRow(l.id, [
+				ptCell('logNo', 'mono', l.logNo), ptCell('task', 'bold', l.task),
+				ptCell('handler', 'text', handlerLabel(l.handler)), ptCell('trigger', 'text', l.trigger),
+				ptPill('status', l.status, statusColor(l.status)), ptCell('start', 'text', l.start),
+				ptCell('cost', 'text', l.costMs < 0 ? '-' : l.costMs.toString() + ' ms'),
+				ptCell('desc', 'text', l.desc), ops
+			])
+			r.checked = isSel(l.id)
+			out.push(r)
+		}
+		return out
+	})
+
+	// 筛选卡
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => {
+		const handlerOpts: FilterOption[] = [{ label: '全部处理器', value: '' }]
+		for (let i: number = 0; i < handlers.length; i++) handlerOpts.push({ label: handlers[i].label, value: handlers[i].value })
+		return [
+			{ label: '任务关键字', key: 'kw', type: '', placeholder: '请输入任务名称、编码或日志编号', value: kw.value, options: [] as FilterOption[] },
+			{ label: '处理器', key: 'handler', type: 'select', placeholder: '请选择处理器', value: fHandler.value, options: handlerOpts },
+			{ label: '触发方式', key: 'trigger', type: 'select', placeholder: '请选择触发方式', value: fTrigger.value, options: [{ label: '全部触发方式', value: '' }, { label: '定时触发', value: '定时触发' }, { label: '手动触发', value: '手动触发' }] as FilterOption[] },
+			{ label: '执行状态', key: 'status', type: 'select', placeholder: '请选择执行状态', value: fStatus.value, options: [{ label: '全部状态', value: '' }, { label: '运行中', value: '运行中' }, { label: '成功', value: '成功' }, { label: '失败', value: '失败' }, { label: '跳过', value: '跳过' }] as FilterOption[] },
+			{ label: '执行时间', key: 'range', type: 'date', placeholder: '开始时间 - 结束时间', value: fRange.value, options: [] as FilterOption[] },
+		] as FilterField[]
+	})
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'handler') fHandler.value = value
+		else if (key == 'trigger') fTrigger.value = value
+		else if (key == 'status') fStatus.value = value
+		else if (key == 'range') fRange.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		fHandler.value = ''
+		fTrigger.value = ''
+		fStatus.value = ''
+		fRange.value = ''
+		setSharedLogKeyword('')
+		pageNo.value = 1
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+	}
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function replaceLogs(next: LogItem[]): void {
+		logs.value = next
+		setSharedLogs(next)
+	}
+	function findLog(id: number): LogItem | null {
+		for (let i: number = 0; i < logs.value.length; i++) {
+			if (logs.value[i].id == id) return logs.value[i]
+		}
+		return null
+	}
+	function isSel(id: number): boolean {
+		return selIds.value.indexOf(id) >= 0
+	}
+	function toggleSel(id: number): void {
+		const next: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < selIds.value.length; i++) {
+			if (selIds.value[i] == id) found = true
+			else next.push(selIds.value[i])
+		}
+		if (!found) next.push(id)
+		selIds.value = next
+	}
+	function onToggleAll(v: boolean): void {
+		if (v == allPageSel.value) return
+		if (allPageSel.value) {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) {
+				let inPage: boolean = false
+				for (let j: number = 0; j < pagedList.value.length; j++) {
+					if (pagedList.value[j].id == selIds.value[i]) inPage = true
+				}
+				if (!inPage) next.push(selIds.value[i])
+			}
+			selIds.value = next
+		} else {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) next.push(selIds.value[i])
+			for (let j: number = 0; j < pagedList.value.length; j++) {
+				if (next.indexOf(pagedList.value[j].id) < 0) next.push(pagedList.value[j].id)
+			}
+			selIds.value = next
+		}
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const l: LogItem | null = findLog(id)
+		if (l == null) return
+		if (actKey == 'view') { detail.value = l; detailOpen.value = true }
+		else if (actKey == 'retry') retryLog(l)
+		else if (actKey == 'delete') askDelete(l)
+	}
+
+	// 详情抽屉
+	type DescItem = { label: string, value: string, pill: string, color: string, span: boolean }
+	function descItem(label: string, value: string, span: boolean): DescItem {
+		return { label: label, value: value, pill: '', color: '', span: span }
+	}
+	const detailItems = computed<DescItem[]>(() => {
+		const l: LogItem | null = detail.value
+		if (l == null) return [] as DescItem[]
+		return [
+			descItem('日志编号', l.logNo.length > 0 ? l.logNo : '-', false),
+			descItem('任务名称', l.task.length > 0 ? l.task : '-', false),
+			descItem('任务编码', l.code.length > 0 ? l.code : '-', false),
+			descItem('处理器', handlerLabel(l.handler), false),
+			descItem('触发方式', l.trigger, false),
+			{ label: '执行状态', value: '', pill: l.status, color: statusColor(l.status), span: false } as DescItem,
+			descItem('开始时间', l.start, false),
+			descItem('结束时间', l.end.length > 0 ? l.end : '-', false),
+			descItem('耗时', l.costMs < 0 ? '-' : l.costMs.toString() + ' ms', false),
+			descItem('操作人', l.operator.length > 0 ? l.operator : '-', false),
+			descItem('执行说明', l.desc.length > 0 ? l.desc : '-', true),
+			descItem('错误信息', l.error.length > 0 ? l.error : '-', true),
+		] as DescItem[]
+	})
+	const resultJson = computed<string>(() => {
+		const l: LogItem | null = detail.value
+		if (l == null) return '{}'
+		const triggerType: string = l.trigger == '手动触发' ? 'MANUAL' : 'SCHEDULED'
+		const duration: string = l.costMs < 0 ? 'null' : l.costMs.toString()
+		return '{\n  "handler": "' + l.handler + '",\n  "triggerType": "' + triggerType + '",\n  "durationMs": ' + duration + ',\n  "message": "' + l.desc + '"\n}'
+	})
+	function closeDetail(): void {
+		detailOpen.value = false
+	}
+	function onDetailClosed(): void {
+		detailOpen.value = false
+		detail.value = null
+	}
+	function retryDetail(): void {
+		const l: LogItem | null = detail.value
+		if (l != null) retryLog(l)
+		closeDetail()
+	}
+	function retryLog(l: LogItem): void {
+		const next: LogItem[] = []
+		for (let i: number = 0; i < logs.value.length; i++) {
+			const x: LogItem = logs.value[i]
+			if (x.id == l.id) {
+				next.push({
+					id: x.id, logNo: x.logNo, task: x.task, code: x.code, handler: x.handler,
+					trigger: '手动触发', status: '成功', start: x.start, end: '2026-12-19 06:40:01',
+					cost: '1.36s', costMs: 1360, desc: '重试执行成功，原失败原因已处理', operator: x.operator,
+					output: x.output + '\n[06:40:00] 手动重试，操作人 萧亦\n[06:40:01] 重试执行完成，耗时 1.36s', error: ''
+				})
+			} else next.push(x)
+		}
+		replaceLogs(next)
+		const tasks: TaskItem[] = sharedTasks()
+		const nextTasks: TaskItem[] = []
+		for (let i: number = 0; i < tasks.length; i++) {
+			const t: TaskItem = tasks[i]
+			if (t.code == l.code) {
+				nextTasks.push({ id: t.id, name: t.name, code: t.code, handler: t.handler, cron: t.cron, cronDesc: t.cronDesc, tz: t.tz, sort: t.sort, on: t.on, overlap: t.overlap, remark: t.remark, params: t.params, lastResult: '成功', lastCost: '1.36s', lastTime: '2026-12-19 06:40', nextTime: t.nextTime })
+			} else nextTasks.push(t)
+		}
+		setSharedTasks(nextTasks)
+		toast('重试成功')
+	}
+
+	// 删除 / 批量删除 / 清空确认
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed<ConfirmInfo>(() => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '确定', primary: false }))
+	function askDelete(l: LogItem): void {
+		confirmKind.value = 'single'
+		confirmTargetId.value = l.id
+		confirmTitle.value = '删除任务日志'
+		confirmDesc.value = '确定删除这条任务日志吗？'
+	}
+	function askDeleteSelected(): void {
+		if (selCount.value == 0) return
+		confirmKind.value = 'batch'
+		confirmTitle.value = '批量删除任务日志'
+		confirmDesc.value = '确定删除选中的 ' + selCount.value.toString() + ' 条任务日志吗？'
+	}
+	function askClear(): void {
+		if (filtered.value.length == 0) return
+		confirmKind.value = 'clear'
+		confirmTitle.value = '清空任务日志'
+		confirmDesc.value = '确定按当前筛选条件清空任务日志吗？该操作不可恢复。'
+	}
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		if (confirmKind.value == 'single') {
+			const next: LogItem[] = []
+			for (let i: number = 0; i < logs.value.length; i++) {
+				if (logs.value[i].id != confirmTargetId.value) next.push(logs.value[i])
+			}
+			replaceLogs(next)
+			const nextSel: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) {
+				if (selIds.value[i] != confirmTargetId.value) nextSel.push(selIds.value[i])
+			}
+			selIds.value = nextSel
+			const cur: LogItem | null = detail.value
+			if (cur != null && cur.id == confirmTargetId.value) closeDetail()
+			toast('删除成功')
+		} else if (confirmKind.value == 'batch') {
+			const next: LogItem[] = []
+			for (let i: number = 0; i < logs.value.length; i++) {
+				if (!isSel(logs.value[i].id)) next.push(logs.value[i])
+			}
+			replaceLogs(next)
+			selIds.value = []
+			pageNo.value = 1
+			toast('删除成功')
+		} else if (confirmKind.value == 'clear') {
+			const ids: number[] = []
+			for (let i: number = 0; i < filtered.value.length; i++) ids.push(filtered.value[i].id)
+			const next: LogItem[] = []
+			for (let i: number = 0; i < logs.value.length; i++) {
+				if (ids.indexOf(logs.value[i].id) < 0) next.push(logs.value[i])
+			}
+			replaceLogs(next)
+			selIds.value = []
+			pageNo.value = 1
+			toast('清空成功')
+		}
+		closeConfirm()
+		if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+	}
+</script>
+
+<style>
+	@import './task.css';
+</style>

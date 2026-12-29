@@ -1,0 +1,394 @@
+<template>
+	<!-- 意见反馈：4 统计卡 + 状态分布/最新反馈 + 筛选 + 表格 + 详情/处理弹窗 -->
+	<prox-shell title="意见反馈" crumb="系统" active-module="system" active-page="/system/feedback">
+		<view class="sys-page">
+			<!-- 统计卡 -->
+			<view class="sys-row">
+				<view v-for="s in stats" :key="s.label" class="sys-col sys-w25">
+					<prox-kpi :label="s.label" :value="s.value" :icon="s.icon" :color="s.color" :foot="s.desc"></prox-kpi>
+				</view>
+			</view>
+
+			<!-- 状态分布 + 最新反馈 -->
+			<view class="sys-row">
+				<view class="sys-col sys-w50">
+					<prox-section-card variant="demo" title="反馈状态分布" desc="优先关注待处理和处理中反馈，缩短外部体验闭环。">
+						<view class="sys-dist-grid" >
+							<view v-for="d in dist" :key="d.name" class="sys-dist-col">
+								<prox-stat-card variant="mini" :value="'' + d.count" :label="'当前处于 ' + d.name + ' 的反馈量'"></prox-stat-card>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+				<view class="sys-col sys-w50">
+					<prox-section-card variant="demo" title="最新反馈" desc="快速查看刚刚收到的问题，决定是否需要优先处理。">
+						<view v-if="feedbacks.length > 0" style="margin-top: 32rpx">
+							<text class="sys-bold">{{ feedbacks[0].title }}</text>
+							<text class="sys-mini-hint">{{ feedbacks[0].by }} · {{ feedbacks[0].time }}</text>
+							<text class="sys-dialog-desc" style="margin-top: 20rpx">{{ feedbacks[0].content }}</text>
+							<view style="margin-top: 28rpx; align-self: flex-start"><prox-btn cls="primary sm" text="查看" @click="openDetail(feedbacks[0])"></prox-btn></view>
+						</view>
+						<view v-else><prox-empty text="暂无反馈"></prox-empty></view>
+					</prox-section-card>
+				</view>
+			</view>
+
+			<!-- 筛选卡（prox-filter-card 自动渲染，change 写回原筛选状态） -->
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<!-- 反馈列表 -->
+			<prox-card cls="sys-table-card">
+				<prox-card-head title="反馈列表" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2);"></prox-card-head>
+				<prox-table title="反馈列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无符合条件的反馈" :total="filtered.length" :page="pageNo" :size="pageSize" :page-sizes="sizeOptions"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 反馈详情（宽弹窗） -->
+		<prox-form-dialog :model-value="dlg == 'detail'" variant="legacy" wide title="反馈详情" @close="closeDlg">
+					<view class="sys-row">
+						<view class="sys-col sys-w50" style="padding-bottom: 0rpx">
+							<prox-kv :pairs="detailPairsA"></prox-kv>
+						</view>
+						<view class="sys-col sys-w50" style="padding-bottom: 0rpx">
+							<prox-kv :pairs="detailPairsB"></prox-kv>
+						</view>
+					</view>
+					<text class="sys-pre-title">详细描述</text>
+					<text class="sys-dialog-desc">{{ cur.content }}</text>
+					<view v-if="cur.reply.length > 0">
+						<text class="sys-pre-title">处理备注</text>
+						<text class="sys-dialog-desc">{{ cur.reply }}</text>
+					</view>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="关闭" @click="closeDlg"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 处理反馈 -->
+		<prox-form-dialog :model-value="dlg == 'edit'" variant="legacy" small title="处理反馈" @close="closeDlg">
+					<prox-field label="处理状态"><prox-select v-model="fbStatus" :options="selOpts(statusOptions)"></prox-select></prox-field>
+					<view style="margin-top: 32rpx"><prox-field label="优先级"><prox-select v-model="fbLevel" :options="selOpts(levelOptions)"></prox-select></prox-field></view>
+					<view style="margin-top: 32rpx"><prox-field label="处理备注"><prox-textarea v-model="fbRemark" placeholder="记录问题分析结果、处理动作或暂不处理原因，方便后续追踪" :maxlength="1000" :show-count="true"></prox-textarea></prox-field></view>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="保存" @click="saveFeedback"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 意见反馈：数据逐字照复刻版 sysData.js feedbacks（12 条），筛选实时生效，
+	// 处理保存改本地状态/优先级/备注并回填处理人与处理时间。
+	// handler/handledAt 原数据无此字段（复刻版显示「-」），此处以空串建模。
+	import { ref, computed } from 'vue'
+	import { ptCell, ptCol, ptRow, ptAct, ptPill } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	type KvPair = {
+		label: string
+		value: string
+		pill: boolean
+		color: string
+		mono: boolean
+	}
+	function kvPair(label: string, value: string): KvPair {
+		return { label: label, value: value, pill: false, color: '', mono: false }
+	}
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+
+	type Feedback = {
+		id: number
+		title: string
+		type: string
+		by: string
+		contact: string
+		level: string
+		status: string
+		path: string
+		time: string
+		content: string
+		reply: string
+		handler: string
+		handledAt: string
+	}
+	type StatCard = {
+		label: string
+		value: string
+		icon: string
+		color: string
+		soft: string
+		desc: string
+	}
+	type DistItem = {
+		name: string
+		count: number
+	}
+
+	function createFeedbacks(): Feedback[] {
+		return [
+			{ id: 1, title: '订单导出 Excel 列顺序想自定义', type: '功能建议', by: '胡敏', contact: 'humin@lingmeng.cn', level: '中', status: '待处理', path: '/mall/order-mgmt/order', time: '2026-12-18 20:14', content: '每次导出都要手动调整列顺序，希望能保存自己的导出模板，下次直接用。', reply: '', handler: '', handledAt: '' },
+			{ id: 2, title: '移动端表格卡片操作按钮太小', type: '体验问题', by: '周婷', contact: '132****4419', level: '高', status: '处理中', path: '/system/user', time: '2026-12-18 16:02', content: '手机上点编辑经常误触删除，按钮间距希望再大一点。', reply: '已排期，下个版本加大触控区域。', handler: '', handledAt: '' },
+			{ id: 3, title: '文件中心大视频上传很慢', type: 'Bug 反馈', by: '何佳', contact: 'hejia@lingmeng.cn', level: '高', status: '待处理', path: '/system/file-center', time: '2026-12-18 11:37', content: '412MB 的直播回放上传了四十多分钟还没好，又超过大小限制。', reply: '', handler: '', handledAt: '' },
+			{ id: 4, title: '希望增加深色主题定时切换', type: '功能建议', by: '赵磊', contact: 'zhaolei@lingmeng.cn', level: '低', status: '已解决', path: '/dashboard/console', time: '2026-12-17 22:48', content: '晚上自动切深色、早上切回来，护眼又省事。', reply: '主题面板已支持跟随系统，定时切换已加入需求池。', handler: '', handledAt: '' },
+			{ id: 5, title: '审批待办没有声音提醒', type: '体验问题', by: '张伟', contact: '138****1024', level: '中', status: '已解决', path: '/workflow/task', time: '2026-12-17 15:20', content: '新待办来了页面没动静，经常漏看。', reply: '已开启顶栏通知红点，声音提醒可在通知设置里打开。', handler: '', handledAt: '' },
+			{ id: 6, title: '字典管理想批量导入', type: '功能建议', by: '刘洋', contact: 'liuyang@lingmeng.cn', level: '中', status: '处理中', path: '/system/dict', time: '2026-12-17 10:06', content: '新业务字典几十项，逐个新增太慢，希望支持粘贴导入。', reply: '正在开发批量粘贴导入，预计本周上线。', handler: '', handledAt: '' },
+			{ id: 7, title: '登录验证码偶尔刷不出来', type: 'Bug 反馈', by: '孙鹏', contact: '150****1198', level: '高', status: '已关闭', path: '/login', time: '2026-12-16 08:44', content: '夜班登录时验证码图片空白，刷新几次才好。', reply: '已修复验证码缓存问题，感谢反馈。', handler: '', handledAt: '' },
+			{ id: 8, title: '商品列表支持按库存排序', type: '功能建议', by: '陈静', contact: 'chenjing@lingmeng.cn', level: '低', status: '待处理', path: '/mall/product-mgmt/product', time: '2026-12-15 19:31', content: '盘点前想快速看到库存最低的商品。', reply: '', handler: '', handledAt: '' },
+			{ id: 9, title: '通知模板变量说明不够清楚', type: '体验问题', by: '郑爽', contact: 'zhengshuang@lingmeng.cn', level: '低', status: '已关闭', path: '/notification/manage', time: '2026-12-15 14:12', content: '变量名和含义对不上，试了几次才对。', reply: '已补变量字典对照表。', handler: '', handledAt: '' },
+			{ id: 10, title: '角色权限树希望能搜索', type: '功能建议', by: '萧亦', contact: 'admin@lingmeng.cn', level: '中', status: '处理中', path: '/system/role', time: '2026-12-14 21:57', content: '权限项多了之后找起来费劲，加个搜索框。', reply: '已在系统管理改版中一并处理。', handler: '', handledAt: '' },
+			{ id: 11, title: '导出日志文件名带日期', type: '体验问题', by: '王芳', contact: 'wangfang@lingmeng.cn', level: '低', status: '已解决', path: '/system/operation-log', time: '2026-12-14 11:23', content: '多次导出同名覆盖，文件名带上日期更好。', reply: '已调整为「名称-日期」格式。', handler: '', handledAt: '' },
+			{ id: 12, title: '部门人数与实际对不上', type: 'Bug 反馈', by: '郭亮', contact: 'guoliang@lingmeng.cn', level: '中', status: '待处理', path: '/system/department', time: '2026-12-13 16:40', content: '移动端组显示 6 人，实际 5 人，离职的没扣除。', reply: '', handler: '', handledAt: '' },
+		]
+	}
+
+	const feedbacks = ref(createFeedbacks())
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f3 = ref('')
+	const f8 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const dlg = ref('') // detail / edit
+	const editId = ref(0)
+	const fbStatus = ref('')
+	const fbLevel = ref('')
+	const fbRemark = ref('')
+	const searchBarOn = ref(true)
+	const typeOptions: string[] = ['Bug 反馈', '功能建议', '体验问题', '性能问题', '其他']
+	const statusOptions: string[] = ['待处理', '分析中', '已规划', '处理中', '已解决', '已关闭']
+	const levelOptions: string[] = ['低', '中', '高', '紧急']
+	const sizeOptions: number[] = [10, 20, 30, 50]
+
+	// 照复刻版 UStatusPill 映射：待处理橙、处理中蓝、已关闭灰，其余默认蓝
+	function statusColor(status: string): string {
+		if (status == '待处理') return 'orange'
+		if (status == '已关闭') return 'gray'
+		return 'blue'
+	}
+	function levelColor(level: string): string {
+		if (level == '紧急' || level == '高') return 'red'
+		if (level == '中') return 'orange'
+		return 'gray'
+	}
+	function hitDate(time: string, range: string): boolean {
+		const r: string = range.trim()
+		if (r.length == 0) return true
+		const parts: string[] = r.split(' - ')
+		if (parts.length == 2 && parts[0].trim().length >= 10 && parts[1].trim().length >= 10) {
+			const d: string = time.substring(0, 10)
+			return d >= parts[0].trim().substring(0, 10) && d <= parts[1].trim().substring(0, 10)
+		}
+		return time.startsWith(r)
+	}
+	function countStatusIn(list: string[]): number {
+		let n: number = 0
+		for (let i: number = 0; i < feedbacks.value.length; i++) {
+			if (list.indexOf(feedbacks.value[i].status) >= 0) n++
+		}
+		return n
+	}
+
+	const stats = computed((): StatCard[] => {
+		let today: number = 0
+		for (let i: number = 0; i < feedbacks.value.length; i++) {
+			if (feedbacks.value[i].time.startsWith('2026-12-19')) today++
+		}
+		return [
+			{ label: '反馈总量', value: '' + feedbacks.value.length, icon: 'message', color: '#377DFF', soft: 'rgba(55,125,255,0.12)', desc: '累计收到的全部用户反馈' },
+			{ label: '待推进', value: '' + countStatusIn(['待处理', '分析中', '已规划', '处理中']), icon: 'layers', color: '#F59E0B', soft: 'rgba(245,158,11,0.12)', desc: '待处理、分析中、已规划、处理中' },
+			{ label: '今日新增', value: '' + today, icon: 'sparkles', color: '#8B7CF6', soft: 'rgba(139,124,246,0.12)', desc: '今天新收到的体验反馈' },
+			{ label: '已闭环', value: '' + countStatusIn(['已解决', '已关闭']), icon: 'check', color: '#12B76A', soft: 'rgba(18,183,106,0.12)', desc: '已解决或已关闭的反馈' },
+		]
+	})
+	const dist = computed((): DistItem[] => {
+		const out: DistItem[] = []
+		for (let i: number = 0; i < statusOptions.length; i++) {
+			let n: number = 0
+			for (let j: number = 0; j < feedbacks.value.length; j++) {
+				if (feedbacks.value[j].status == statusOptions[i]) n++
+			}
+			out.push({ name: statusOptions[i], count: n })
+		}
+		return out
+	})
+	const filtered = computed((): Feedback[] => {
+		const k: string = kw.value.trim()
+		const out: Feedback[] = []
+		for (let i: number = 0; i < feedbacks.value.length; i++) {
+			const f: Feedback = feedbacks.value[i]
+			const hay: string = 'FB-' + (3000 + f.id) + f.title + f.content + f.contact + f.path
+			const hit: boolean = (k.length == 0 || hay.indexOf(k) >= 0)
+				&& (f1.value.length == 0 || f.type == f1.value)
+				&& (f2.value.length == 0 || f.status == f2.value)
+				&& (f3.value.length == 0 || f.level == f3.value)
+				&& hitDate(f.time, f8.value)
+			if (hit) out.push(f)
+		}
+		return out
+	})
+	const totalPages = computed((): number => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
+	const pageNums = computed((): number[] => {
+		const out: number[] = []
+		for (let p: number = 1; p <= totalPages.value; p++) out.push(p)
+		return out
+	})
+	const pagedList = computed((): Feedback[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: Feedback[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			out.push(filtered.value[i])
+		}
+		return out
+	})
+	const cur = computed((): Feedback => {
+		for (let i: number = 0; i < feedbacks.value.length; i++) {
+			if (feedbacks.value[i].id == editId.value) return feedbacks.value[i]
+		}
+		return { id: 0, title: '', type: '', by: '', contact: '', level: '', status: '', path: '', time: '', content: '', reply: '', handler: '', handledAt: '' }
+	})
+	const detailPairsA = computed((): KvPair[] => {
+		const c = cur.value
+		return [
+			kvPair('反馈编号', 'FB-' + (3000 + c.id)),
+			{ label: '反馈类型', value: c.type, pill: true, color: 'purple', mono: false },
+			{ label: '处理状态', value: c.status, pill: true, color: statusColor(c.status), mono: false },
+			{ label: '优先级', value: c.level, pill: true, color: levelColor(c.level), mono: false },
+			kvPair('提交账号', c.by),
+			kvPair('联系人', c.by + ' / ' + c.contact),
+			kvPair('页面标题', c.title)
+		]
+	})
+	const detailPairsB = computed((): KvPair[] => {
+		const c = cur.value
+		return [
+			kvPair('页面路径', c.path),
+			kvPair('浏览器环境', 'Chrome / Windows'),
+			kvPair('来源 IP', '183.95.12.66'),
+			kvPair('提交时间', c.time),
+			kvPair('处理人', c.handler.length > 0 ? c.handler : '-'),
+			kvPair('处理时间', c.handledAt.length > 0 ? c.handledAt : '-'),
+			kvPair('标题', c.title)
+		]
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('code', '反馈编号', 180), ptCol('title', '标题', 220), ptCol('type', '类型', 110),
+		ptCol('status', '状态', 100), ptCol('level', '优先级', 90), ptCol('by', '联系人', 110),
+		ptCol('path', '页面路径', 220), ptCol('time', '提交时间', 170), ptCol('ops', '操作', 110)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const f: Feedback = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)'), ptAct('edit', 'edit', '#377DFF', 'rgba(55,125,255,0.12)')]
+			out.push(ptRow(f.id, [
+				ptCell('code', 'mono', 'FB-' + (3000 + f.id)), ptCell('title', 'bold', f.title),
+				ptPill('type', f.type, 'purple'),
+				ptPill('status', f.status, statusColor(f.status)),
+				ptPill('level', f.level, levelColor(f.level)),
+				ptCell('by', 'text', f.by), ptCell('path', 'mono', f.path),
+				ptCell('time', 'text', f.time), ops
+			]))
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < feedbacks.value.length; i++) {
+			if (feedbacks.value[i].id == id) {
+				if (actKey == 'view') openDetail(feedbacks.value[i])
+				else if (actKey == 'edit') openEdit(feedbacks.value[i])
+			}
+		}
+	}
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+
+	// prox-filter-card 字段（value 随原筛选状态，change 写回原 ref 并回第一页）
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键词', key: 'kw', type: '', placeholder: '编号 / 标题 / 描述 / 联系方式 / 页面路径', value: kw.value, options: [] as FilterOption[] },
+		{ label: '反馈类型', key: 'f1', type: 'select', placeholder: '请选择', value: f1.value, options: filterOpts(typeOptions, '全部类型') },
+		{ label: '处理状态', key: 'f2', type: 'select', placeholder: '请选择', value: f2.value, options: filterOpts(statusOptions, '全部状态') },
+		{ label: '优先级', key: 'f3', type: 'select', placeholder: '请选择', value: f3.value, options: filterOpts(levelOptions, '全部优先级') },
+		{ label: '提交时间', key: 'f8', type: 'date', placeholder: '开始时间 - 结束时间', value: f8.value, options: [] as FilterOption[] },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		else if (key == 'f3') f3.value = value
+		else if (key == 'f8') f8.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		f3.value = ''
+		f8.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openDetail(f: Feedback): void {
+		editId.value = f.id
+		dlg.value = 'detail'
+	}
+	function openEdit(f: Feedback): void {
+		editId.value = f.id
+		fbStatus.value = f.status
+		fbLevel.value = f.level
+		fbRemark.value = f.reply
+		dlg.value = 'edit'
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+	function saveFeedback(): void {
+		for (let i: number = 0; i < feedbacks.value.length; i++) {
+			if (feedbacks.value[i].id == editId.value) {
+				feedbacks.value[i].status = fbStatus.value
+				feedbacks.value[i].level = fbLevel.value
+				feedbacks.value[i].reply = fbRemark.value
+				feedbacks.value[i].handler = '萧亦'
+				feedbacks.value[i].handledAt = '2026-12-19 12:40'
+				uni.showToast({ title: '反馈已保存 ' + feedbacks.value[i].title, icon: 'none' })
+			}
+		}
+		closeDlg()
+	}
+</script>
+
+<style>
+	@import './system.css';
+</style>

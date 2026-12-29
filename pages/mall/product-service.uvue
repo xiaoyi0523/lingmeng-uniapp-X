@@ -1,0 +1,280 @@
+<template>
+	<!-- 商品服务：关键字/启用状态筛选 + 表格分页 + 新增/编辑抽屉（图标/简介/是否默认）+ 启停/删除确认 -->
+	<prox-shell title="商品服务" crumb="商城" active-module="mall" active-page="/mall/product-mgmt/product-service">
+		<view class="mp-page">
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="mp-table-card">
+				<prox-table title="商品服务列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无符合条件的商品服务" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增服务" @click="openService(null)"></prox-btn>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<prox-drawer-form :model-value="dlg == 'service'" variant="legacy" :title="editId > 0 ? '编辑商品服务' : '新增商品服务'" @close="closeDlg">
+			<view class="mp-form-grid">
+				<view class="mp-form-col"><prox-field label="服务名称 *"><prox-input v-model="formName" placeholder="请输入服务名称"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="排序"><prox-input v-model="formSort" type="number"></prox-input></prox-field></view>
+				<view class="mp-form-full"><prox-field label="图标"><prox-mall-upload-btn small text="选择服务图标" @click="toast2('选择服务图标', '图片选择（演示）')"></prox-mall-upload-btn></prox-field></view>
+				<view class="mp-form-full"><prox-field label="服务简介"><prox-input v-model="formDesc" placeholder="请输入服务简介（最长 500 字符）"></prox-input></prox-field></view>
+				<view class="mp-form-col">
+					<prox-field label="是否默认">
+						<prox-switch v-model="formDefault" :label="formDefault ? '默认' : '非默认'"></prox-switch>
+						<text class="mp-help">开启后，新建商品时默认勾选此服务</text>
+					</prox-field>
+				</view>
+				<view class="mp-form-col"><prox-field label="启用状态"><prox-switch v-model="formOn" :label="formOn ? '启用' : '停用'"></prox-switch></prox-field></view>
+			</view>
+			<template v-slot:footer>
+				<view class="mp-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn cls="primary" text="保存" @click="saveService"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 商品服务：筛选/启停/删除/保存口径照复刻版 servicePage6_list、m2ToggleOn、m2DeleteRow、saveService
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	function toast2(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+
+	type Service = {
+		id: number, name: string, icon: string, desc: string, scope: string,
+		on: boolean, sort: number, isDefault: boolean, updated: string
+	}
+	// 演示数据逐字复制自复刻版 MallPage.vue services（6 条）
+	function createServices(): Service[] {
+		return [
+			{ id: 1, name: '七天无理由退换', icon: 'refresh', desc: '签收后 7 天内未使用可退换', scope: '全店商品', on: true, sort: 1, isDefault: true, updated: '2026-12-18 15:30' },
+			{ id: 2, name: '正品保障', icon: 'shield', desc: '假一赔十，支持专柜验货', scope: '全店商品', on: true, sort: 2, isDefault: true, updated: '2026-12-18 15:30' },
+			{ id: 3, name: '极速退款', icon: 'zap', desc: '退货寄出后 2 小时内退款', scope: '信誉会员', on: true, sort: 3, isDefault: false, updated: '2026-12-18 15:30' },
+			{ id: 4, name: '两年质保', icon: 'award', desc: '核心部件两年免费保修', scope: '数码家电', on: true, sort: 4, isDefault: false, updated: '2026-12-18 15:30' },
+			{ id: 5, name: '送货入户', icon: 'truck', desc: '大件商品免费送货入户安装', scope: '家居生活', on: false, sort: 5, isDefault: false, updated: '2026-12-18 15:30' },
+			{ id: 6, name: '破损包赔', icon: 'package', desc: '运输破损免费补发或退款', scope: '食品生鲜', on: true, sort: 6, isDefault: false, updated: '2026-12-18 15:30' }
+		]
+	}
+
+	const services = ref<Service[]>(createServices())
+	const kw = ref('')
+	const f1 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const dlg = ref('')
+	const editId = ref(0)
+	const formName = ref('')
+	const formSort = ref('1')
+	const formDesc = ref('')
+	const formDefault = ref(false)
+	const formOn = ref(true)
+	const searchBarOn = ref(true)
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmKind = ref('')
+	const confirmTargetId = ref(0)
+
+	const filtered = computed((): Service[] => {
+		const out: Service[] = []
+		for (let i: number = 0; i < services.value.length; i++) {
+			const s: Service = services.value[i]
+			const hit: boolean =
+				(kw.value.length == 0 || s.name.indexOf(kw.value) >= 0 || s.desc.indexOf(kw.value) >= 0) &&
+				(f1.value.length == 0 || (f1.value == '启用') == s.on)
+			if (hit) out.push(s)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pagedList = computed((): Service[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: Service[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('icon', '图标', 80), ptCol('name', '服务名称', 180),
+		ptCol('desc', '简介', 320), ptCol('sort', '排序', 80), ptCol('isDefault', '是否默认', 110),
+		ptCol('state', '状态', 100), ptCol('updated', '更新时间', 160), ptCol('ops', '操作', 200)
+	])
+	function actCell(acts: string[], labels: string[]): PtCell {
+		const c: PtCell = ptCell('ops', 'actions', '')
+		for (let i: number = 0; i < acts.length; i++) {
+			const danger: boolean = acts[i] == 'delete'
+			const a = ptAct(acts[i], '', danger ? '#FF4D4F' : '#377DFF', danger ? 'rgba(245,108,108,0.12)' : 'rgba(55,125,255,0.12)')
+			a.label = labels[i]
+			c.acts.push(a)
+		}
+		return c
+	}
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const s: Service = pagedList.value[i]
+			const iconCell: PtCell = ptCell('icon', 'file', '')
+			iconCell.icon = s.icon
+			iconCell.color = '#377DFF'
+			iconCell.bg = 'rgba(55,125,255,0.12)'
+			out.push(ptRow(s.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				iconCell,
+				ptCell('name', 'bold', s.name),
+				ptCell('desc', 'text', s.desc),
+				ptCell('sort', 'text', '' + s.sort),
+				ptPill('isDefault', s.isDefault ? '默认' : '非默认', s.isDefault ? 'green' : 'gray'),
+				ptPill('state', s.on ? '启用' : '停用', s.on ? 'green' : 'gray'),
+				ptCell('updated', 'text', s.updated),
+				actCell(['edit', 'toggle', 'delete'], ['编辑', s.on ? '停用' : '启用', '删除'])
+			]))
+		}
+		return out
+	})
+	function findService(id: number): Service | null {
+		for (let i: number = 0; i < services.value.length; i++) {
+			if (services.value[i].id == id) return services.value[i]
+		}
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const s: Service | null = findService(id)
+		if (s == null) return
+		if (actKey == 'edit') openService(s)
+		else if (actKey == 'toggle') askToggle(s)
+		else if (actKey == 'delete') askDelete(s)
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索服务名称 / 简介', value: kw.value, options: [] as FilterOption[] },
+		{ label: '启用状态', key: 'f1', type: 'select', placeholder: '请选择状态', value: f1.value, options: [{ label: '全部状态', value: '' }, { label: '启用', value: '启用' }, { label: '停用', value: '停用' }] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		pageNo.value = 1
+		toast2('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openService(s: Service | null): void {
+		if (s != null) {
+			editId.value = s.id
+			formName.value = s.name
+			formSort.value = '' + s.sort
+			formDesc.value = s.desc
+			formDefault.value = s.isDefault
+			formOn.value = s.on
+		} else {
+			editId.value = 0
+			formName.value = ''
+			formSort.value = '' + (services.value.length + 1)
+			formDesc.value = ''
+			formDefault.value = false
+			formOn.value = true
+		}
+		dlg.value = 'service'
+	}
+	function closeDlg(): void { dlg.value = '' }
+	function saveService(): void {
+		if (formName.value.trim().length == 0) {
+			toast2('请填写服务名称', '')
+			return
+		}
+		const sortNum: number = parseInt(formSort.value)
+		if (editId.value > 0) {
+			const next: Service[] = []
+			for (let i: number = 0; i < services.value.length; i++) {
+				const x: Service = services.value[i]
+				if (x.id == editId.value) {
+					next.push({ id: x.id, name: formName.value, icon: x.icon, desc: formDesc.value, scope: x.scope, on: formOn.value, sort: isNaN(sortNum) ? x.sort : sortNum, isDefault: formDefault.value, updated: x.updated })
+				} else next.push(x)
+			}
+			services.value = next
+			toast2('服务已更新', formName.value)
+		} else {
+			const next: Service[] = [{ id: Date.now(), name: formName.value, icon: 'shield', desc: formDesc.value, scope: '全店商品', on: formOn.value, sort: isNaN(sortNum) ? services.value.length + 1 : sortNum, isDefault: formDefault.value, updated: '2026-12-19 06:10' }]
+			for (let i: number = 0; i < services.value.length; i++) next.push(services.value[i])
+			services.value = next
+			toast2('服务已新增', formName.value)
+		}
+		dlg.value = ''
+	}
+	function askToggle(s: Service): void {
+		const next: boolean = !s.on
+		confirmKind.value = 'toggle'
+		confirmTargetId.value = s.id
+		confirmTitle.value = (next ? '启用' : '停用') + '商品服务'
+		confirmDesc.value = '确认' + (next ? '启用' : '停用') + '商品服务“' + s.name + '”吗？'
+		confirmOk.value = next ? '确认启用' : '确认停用'
+	}
+	function askDelete(s: Service): void {
+		confirmKind.value = 'delete'
+		confirmTargetId.value = s.id
+		confirmTitle.value = '删除商品服务'
+		confirmDesc.value = '确认删除商品服务“' + s.name + '”吗？删除后无法恢复。'
+		confirmOk.value = '确认删除'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmKind.value == 'toggle' }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		const s: Service | null = findService(confirmTargetId.value)
+		if (s != null && confirmKind.value == 'toggle') {
+			const nextOn: boolean = !s.on
+			const next: Service[] = []
+			for (let i: number = 0; i < services.value.length; i++) {
+				const x: Service = services.value[i]
+				if (x.id == s.id) next.push({ id: x.id, name: x.name, icon: x.icon, desc: x.desc, scope: x.scope, on: nextOn, sort: x.sort, isDefault: x.isDefault, updated: x.updated })
+				else next.push(x)
+			}
+			services.value = next
+			toast2('商品服务' + (nextOn ? '已启用' : '已停用'), s.name)
+		} else if (s != null && confirmKind.value == 'delete') {
+			const next: Service[] = []
+			for (let i: number = 0; i < services.value.length; i++) {
+				if (services.value[i].id != s.id) next.push(services.value[i])
+			}
+			services.value = next
+			toast2('已删除商品服务', s.name)
+			if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+		}
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './mall.css';
+</style>

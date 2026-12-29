@@ -1,0 +1,532 @@
+<template>
+	<!-- 商品评价：页签（全部/晒单/置顶/隐藏）+ 九项筛选 + 勾选批量（隐藏/取消置顶/取消推荐）+ 新增/编辑宽抽屉 -->
+	<prox-shell title="商品评价" crumb="商城" active-module="mall" active-page="/mall/product-mgmt/review">
+		<view class="mp-page">
+			<prox-mall-tabs :options="tabOpts" :current="tab" @select="onTab"></prox-mall-tabs>
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="mp-table-card">
+				<prox-table title="评价列表" :columns="tableCols" :rows="tableRows" :selectable="true" :has-search="true"
+					empty-text="暂无符合条件的评价" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @toggle="onToggleRow" @toggle-all="onToggleAll" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增评价" @click="openReview(null)"></prox-btn>
+					<template v-if="selIds.length > 0">
+						<view class="mp-act"><prox-btn text="批量隐藏" @click="askBatch('batchHide')"></prox-btn></view>
+						<view class="mp-act"><prox-btn text="批量取消置顶" @click="askBatch('batchUnpin')"></prox-btn></view>
+						<view class="mp-act"><prox-btn text="批量取消推荐" @click="askBatch('batchUnrec')"></prox-btn></view>
+						<text class="mp-selinfo">已选 {{ selIds.length }} 项</text>
+					</template>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<prox-drawer-form :model-value="dlg == 'review'" variant="legacy" wide :title="editId > 0 ? '编辑评价' : '新增评价'" @close="closeDlg">
+			<view class="mp-form-grid">
+				<view class="mp-form-col">
+					<prox-field label="商品 *">
+						<prox-select v-model="formProduct" :options="selOpts(productOpts)" placeholder="请选择商品"></prox-select>
+						<text class="mp-help">货号：{{ formPidText }}</text>
+					</prox-field>
+				</view>
+				<view class="mp-form-col">
+					<prox-field label="会员">
+						<prox-select v-model="formMember" :options="selOpts(customerOpts)" placeholder="请选择会员（可选）" @update:model-value="onMemberPick"></prox-select>
+						<text class="mp-help">选择会员后自动带出会员名称，也可直接填写</text>
+					</prox-field>
+				</view>
+				<view class="mp-form-col"><prox-field label="会员名称 *"><prox-input v-model="formBuyer" placeholder="请输入会员名称"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="会员头像"><prox-mall-upload-btn small text="选择头像" @click="toast2('选择头像', '图片选择（演示）')"></prox-mall-upload-btn></prox-field></view>
+				<view class="mp-form-col"><prox-field label="评价星级"><prox-seg v-model="formStars" :options="selOpts(starOpts)"></prox-seg></prox-field></view>
+				<view class="mp-form-col"><prox-field label="评论日期"><prox-input v-model="formTime" placeholder="请输入评论日期"></prox-input></prox-field></view>
+				<view class="mp-form-full">
+					<prox-field label="评价标签">
+						<prox-mall-chip-group :options="tagOpts" :selected="formTags" @toggle="onTagToggle"></prox-mall-chip-group>
+						<text class="mp-help">可多选，前台评价列表展示</text>
+					</prox-field>
+				</view>
+				<view class="mp-form-full"><prox-field label="评论内容 *"><prox-textarea v-model="formContent" :rows="4" placeholder="请输入评论内容"></prox-textarea></prox-field></view>
+				<view class="mp-form-col">
+					<prox-field label="晒单图">
+						<prox-mall-upload-btn small text="上传晒单图" @click="onImgsAdd"></prox-mall-upload-btn>
+						<text class="mp-help">已选 {{ formImgs }} 张，最多 9 张</text>
+					</prox-field>
+				</view>
+				<view class="mp-form-col"><prox-field label="置顶"><prox-seg v-model="formPinned" :options="selOpts(yesNoOpts)"></prox-seg></prox-field></view>
+				<view class="mp-form-col"><prox-field label="推荐"><prox-seg v-model="formRec" :options="selOpts(yesNoOpts)"></prox-seg></prox-field></view>
+				<view class="mp-form-col"><prox-field label="显示"><prox-seg v-model="formShow" :options="selOpts(showOpts)"></prox-seg></prox-field></view>
+			</view>
+			<template v-slot:footer>
+				<view class="mp-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn cls="primary" text="保存" @click="saveReview"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 商品评价：页签/筛选/批量/单项状态/保存口径照复刻版 reviewPage7_list、m2BatchReview、saveReview
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function toast2(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+
+	type Review = {
+		id: number, product: string, buyer: string, stars: number, content: string, imgs: number,
+		time: string, show: boolean, replied: boolean, reply: string,
+		pid: number, tags: string[], pinned: boolean, rec: boolean, source: string
+	}
+	// 演示数据逐字复制自复刻版 MallPage.vue reviews（9 条）
+	function createReviews(): Review[] {
+		return [
+			{ id: 1, product: '无线蓝牙耳机 Pro', buyer: '小***鱼', stars: 5, content: '音质超出预期，降噪效果很好，续航也给力，已经推荐给同事了。', imgs: 3, time: '2026-12-18 21:14', show: true, replied: true, reply: '感谢支持，祝使用愉快！', pid: 0, tags: [], pinned: false, rec: false, source: '' },
+			{ id: 2, product: '纯棉连帽卫衣', buyer: '阿***杰', stars: 5, content: '面料厚实，做工走线都很整齐，尺码标准。', imgs: 2, time: '2026-12-18 19:42', show: true, replied: false, reply: '', pid: 0, tags: [], pinned: false, rec: false, source: '' },
+			{ id: 3, product: '智能手表 S2 运动版', buyer: '跑***者', stars: 4, content: '心率和 GPS 都准，就是表带有点硬，戴久了硌手。', imgs: 1, time: '2026-12-18 16:05', show: true, replied: true, reply: '已反馈给产品团队，感谢建议。', pid: 0, tags: [], pinned: false, rec: false, source: '' },
+			{ id: 4, product: '玻尿酸保湿面膜 10 片', buyer: '桃***子', stars: 5, content: '补水效果明显，敷完第二天上妆不卡粉。', imgs: 4, time: '2026-12-17 22:31', show: true, replied: false, reply: '', pid: 0, tags: [], pinned: false, rec: false, source: '' },
+			{ id: 5, product: '机械键盘 K87 青轴', buyer: '码***农', stars: 3, content: '手感不错但声音偏大，办公室用有点吵，键帽做工一般。', imgs: 0, time: '2026-12-17 15:18', show: true, replied: false, reply: '', pid: 0, tags: [], pinned: false, rec: false, source: '' },
+			{ id: 6, product: '有机五常大米 5kg', buyer: '王***姨', stars: 5, content: '米香浓郁，煮出来油亮，回购第三次了。', imgs: 1, time: '2026-12-16 20:47', show: true, replied: true, reply: '感谢回购，新米已上架。', pid: 0, tags: [], pinned: false, rec: false, source: '' },
+			{ id: 7, product: '碳纤维登山杖', buyer: '山***客', stars: 2, content: '锁扣有点松，用了两次需要重新拧紧，希望改进。', imgs: 2, time: '2026-12-16 11:26', show: true, replied: false, reply: '', pid: 0, tags: [], pinned: false, rec: false, source: '' },
+			{ id: 8, product: '香薰蜡烛礼盒', buyer: '林***晚', stars: 1, content: '收到时蜡烛有裂痕，包装防护不够，联系客服处理中。', imgs: 3, time: '2026-12-15 23:09', show: false, replied: true, reply: '非常抱歉，已安排补发。', pid: 0, tags: [], pinned: false, rec: false, source: '' },
+			{ id: 9, product: '瑜伽垫 Pro 6mm', buyer: '瑜***伽', stars: 4, content: '防滑性好，厚度适中，就是味道散了两天。', imgs: 0, time: '2026-12-15 08:52', show: true, replied: false, reply: '', pid: 0, tags: [], pinned: false, rec: false, source: '' }
+		]
+	}
+	const productOpts: string[] = ['无线蓝牙耳机 Pro', '智能手表 S2 运动版', '纯棉连帽卫衣', '北欧实木边几', '玻尿酸保湿面膜 10 片', '有机五常大米 5kg', '碳纤维登山杖', '机械键盘 K87 青轴', '羊毛针织开衫', '香薰蜡烛礼盒', '维生素 C 泡腾片', '瑜伽垫 Pro 6mm']
+	const customerOpts: string[] = ['陈小雨', '刘子豪', '王思琪', '赵天宇', '周雅婷', '吴俊杰']
+	const tabOpts: string[] = ['全部评价', '有晒单', '置顶评价', '隐藏评价']
+	const starOpts: string[] = ['5 星', '4 星', '3 星', '2 星', '1 星']
+	const tagOpts: string[] = ['好评', '物美价廉', '回购', '物流快', '包装精美', '客服耐心']
+	const yesNoOpts: string[] = ['是', '否']
+	const showOpts: string[] = ['展示', '隐藏']
+
+	const reviews = ref<Review[]>(createReviews())
+	const tab = ref('全部评价')
+	const kw = ref('')
+	const fPid = ref('')
+	const fStars = ref('')
+	const fSource = ref('')
+	const fImgs = ref('')
+	const fShow = ref('')
+	const fPinned = ref('')
+	const fRec = ref('')
+	const dateFrom = ref('')
+	const dateTo = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const selIds = ref<number[]>([])
+	const dlg = ref('')
+	const editId = ref(0)
+	const formProduct = ref('')
+	const formMember = ref('')
+	const formBuyer = ref('')
+	const formStars = ref('5 星')
+	const formTime = ref('2026-12-19 06:12')
+	const formTags = ref<string[]>([])
+	const formContent = ref('')
+	const formImgs = ref(0)
+	const formPinned = ref('否')
+	const formRec = ref('否')
+	const formShow = ref('展示')
+	const searchBarOn = ref(true)
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmKind = ref('')
+	const confirmTargetId = ref(0)
+
+	function pidOf(r: Review): number { return r.pid > 0 ? r.pid : 1000 + r.id }
+	function sourceOf(r: Review): string { return r.source.length > 0 ? r.source : (r.id % 3 == 0 ? '后台录入' : '前台评价') }
+	const filtered = computed((): Review[] => {
+		const out: Review[] = []
+		for (let i: number = 0; i < reviews.value.length; i++) {
+			const r: Review = reviews.value[i]
+			let hit: boolean = true
+			if (tab.value == '有晒单' && r.imgs == 0) hit = false
+			if (tab.value == '置顶评价' && !r.pinned) hit = false
+			if (tab.value == '隐藏评价' && r.show) hit = false
+			if (kw.value.length > 0 && (r.content + r.buyer + r.product).indexOf(kw.value) < 0) hit = false
+			if (fPid.value.length > 0 && ('' + pidOf(r)).indexOf(fPid.value) < 0) hit = false
+			if (fStars.value.length > 0 && (r.stars + ' 星') != fStars.value) hit = false
+			if (fSource.value.length > 0 && sourceOf(r) != fSource.value) hit = false
+			if (fImgs.value == '仅看带图' && r.imgs == 0) hit = false
+			if (fImgs.value == '无图' && r.imgs > 0) hit = false
+			if (fShow.value.length > 0 && (fShow.value == '展示') != r.show) hit = false
+			if (fPinned.value.length > 0 && (fPinned.value == '已置顶') != r.pinned) hit = false
+			if (fRec.value.length > 0 && (fRec.value == '已推荐') != r.rec) hit = false
+			const day: string = r.time.substring(0, 10)
+			if (dateFrom.value.length > 0 && day < dateFrom.value) hit = false
+			if (dateTo.value.length > 0 && day > dateTo.value) hit = false
+			if (hit) out.push(r)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pagedList = computed((): Review[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: Review[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const formPidText = computed((): string => {
+		for (let i: number = 0; i < productOpts.length; i++) {
+			if (productOpts[i] == formProduct.value) return 'SPU-' + (1001 + i)
+		}
+		return '—'
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('product', '商品信息', 240), ptCol('buyer', '用户', 120),
+		ptCol('stars', '星级', 130), ptCol('content', '评论内容', 320), ptCol('tags', '标签', 160),
+		ptCol('source', '来源', 110), ptCol('time', '评价时间', 150), ptCol('state', '状态', 150),
+		ptCol('ops', '操作', 340)
+	])
+	function actCell(acts: string[], labels: string[]): PtCell {
+		const c: PtCell = ptCell('ops', 'actions', '')
+		for (let i: number = 0; i < acts.length; i++) {
+			const danger: boolean = acts[i] == 'delete'
+			const a = ptAct(acts[i], '', danger ? '#FF4D4F' : '#377DFF', danger ? 'rgba(245,108,108,0.12)' : 'rgba(55,125,255,0.12)')
+			a.label = labels[i]
+			c.acts.push(a)
+		}
+		return c
+	}
+	function starText(n: number): string {
+		let s: string = ''
+		for (let i: number = 0; i < 5; i++) s += i < n ? '★' : '☆'
+		return s + ' ' + n
+	}
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const r: Review = pagedList.value[i]
+			const prod: PtCell = ptCell('product', 'main', r.product)
+			prod.sub = '商品 #' + pidOf(r) + (r.imgs > 0 ? ' · 晒单图 ' + r.imgs + ' 张' : '')
+			const flags: string[] = []
+			if (r.pinned) flags.push('置顶')
+			if (r.rec) flags.push('推荐')
+			const state: PtCell = ptCell('state', 'main', r.show ? '展示' : '隐藏')
+			state.sub = flags.length > 0 ? flags.join(' · ') : '—'
+			const row: PtRow = ptRow(r.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				prod,
+				ptCell('buyer', 'person', r.buyer),
+				ptCell('stars', 'text', starText(r.stars)),
+				ptCell('content', 'text', r.content),
+				ptCell('tags', 'text', r.tags.length > 0 ? r.tags.join('、') : '—'),
+				ptCell('source', 'text', sourceOf(r)),
+				ptCell('time', 'text', r.time),
+				state,
+				actCell(['edit', 'pin', 'rec', 'hide', 'delete'], ['编辑', r.pinned ? '取消置顶' : '置顶', r.rec ? '取消推荐' : '推荐', r.show ? '隐藏' : '显示', '删除'])
+			])
+			row.checked = selIds.value.indexOf(r.id) >= 0
+			out.push(row)
+		}
+		return out
+	})
+	function findReview(id: number): Review | null {
+		for (let i: number = 0; i < reviews.value.length; i++) {
+			if (reviews.value[i].id == id) return reviews.value[i]
+		}
+		return null
+	}
+	function cloneReview(r: Review): Review {
+		return { id: r.id, product: r.product, buyer: r.buyer, stars: r.stars, content: r.content, imgs: r.imgs, time: r.time, show: r.show, replied: r.replied, reply: r.reply, pid: r.pid, tags: r.tags, pinned: r.pinned, rec: r.rec, source: r.source }
+	}
+	function onTab(t: string): void {
+		tab.value = t
+		pageNo.value = 1
+	}
+	function onToggleRow(id: number): void {
+		const next: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < selIds.value.length; i++) {
+			if (selIds.value[i] == id) found = true
+			else next.push(selIds.value[i])
+		}
+		if (!found) next.push(id)
+		selIds.value = next
+	}
+	function onToggleAll(all: boolean): void {
+		if (!all) {
+			selIds.value = []
+			return
+		}
+		const next: number[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) next.push(pagedList.value[i].id)
+		selIds.value = next
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const r: Review | null = findReview(id)
+		if (r == null) return
+		if (actKey == 'edit') openReview(r)
+		else askSingle(r, actKey)
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function fopts(list: string[]): FilterOption[] {
+		const out: FilterOption[] = [{ label: '全部', value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索评价内容 / 用户名 / 商品名', value: kw.value, options: [] as FilterOption[] },
+		{ label: '商品 ID', key: 'pid', type: '', placeholder: '请输入商品 ID', value: fPid.value, options: [] as FilterOption[] },
+		{ label: '评价星级', key: 'stars', type: 'select', placeholder: '请选择星级', value: fStars.value, options: fopts(starOpts) },
+		{ label: '评价来源', key: 'source', type: 'select', placeholder: '请选择来源', value: fSource.value, options: fopts(['后台录入', '前台评价']) },
+		{ label: '带晒单图', key: 'imgs', type: 'select', placeholder: '请选择', value: fImgs.value, options: fopts(['仅看带图', '无图']) },
+		{ label: '是否显示', key: 'show', type: 'select', placeholder: '请选择', value: fShow.value, options: fopts(['展示', '隐藏']) },
+		{ label: '是否置顶', key: 'pinned', type: 'select', placeholder: '请选择', value: fPinned.value, options: fopts(['已置顶', '未置顶']) },
+		{ label: '是否推荐', key: 'rec', type: 'select', placeholder: '请选择', value: fRec.value, options: fopts(['已推荐', '未推荐']) },
+		{ label: '评价时间（起）', key: 'dateFrom', type: 'date', placeholder: '请选择开始日期', value: dateFrom.value, options: [] as FilterOption[] },
+		{ label: '评价时间（止）', key: 'dateTo', type: 'date', placeholder: '请选择结束日期', value: dateTo.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'pid') fPid.value = value
+		else if (key == 'stars') fStars.value = value
+		else if (key == 'source') fSource.value = value
+		else if (key == 'imgs') fImgs.value = value
+		else if (key == 'show') fShow.value = value
+		else if (key == 'pinned') fPinned.value = value
+		else if (key == 'rec') fRec.value = value
+		else if (key == 'dateFrom') dateFrom.value = value
+		else if (key == 'dateTo') dateTo.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		fPid.value = ''
+		fStars.value = ''
+		fSource.value = ''
+		fImgs.value = ''
+		fShow.value = ''
+		fPinned.value = ''
+		fRec.value = ''
+		dateFrom.value = ''
+		dateTo.value = ''
+		pageNo.value = 1
+		selIds.value = []
+		toast2('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openReview(r: Review | null): void {
+		if (r != null) {
+			editId.value = r.id
+			formProduct.value = r.product
+			formMember.value = ''
+			formBuyer.value = r.buyer
+			formStars.value = r.stars + ' 星'
+			formTime.value = r.time
+			formTags.value = r.tags.length > 0 ? r.tags : ['好评']
+			formContent.value = r.content
+			formImgs.value = r.imgs
+			formPinned.value = r.pinned ? '是' : '否'
+			formRec.value = r.rec ? '是' : '否'
+			formShow.value = r.show ? '展示' : '隐藏'
+		} else {
+			editId.value = 0
+			formProduct.value = ''
+			formMember.value = ''
+			formBuyer.value = ''
+			formStars.value = '5 星'
+			formTime.value = '2026-12-19 06:12'
+			formTags.value = []
+			formContent.value = ''
+			formImgs.value = 0
+			formPinned.value = '否'
+			formRec.value = '否'
+			formShow.value = '展示'
+		}
+		dlg.value = 'review'
+	}
+	function closeDlg(): void { dlg.value = '' }
+	function onMemberPick(v: string): void {
+		formMember.value = v
+		if (v.length > 0) formBuyer.value = v
+	}
+	function onTagToggle(t: string): void {
+		const next: string[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < formTags.value.length; i++) {
+			if (formTags.value[i] == t) found = true
+			else next.push(formTags.value[i])
+		}
+		if (!found) next.push(t)
+		formTags.value = next
+	}
+	function onImgsAdd(): void {
+		if (formImgs.value < 9) formImgs.value = formImgs.value + 1
+	}
+	function saveReview(): void {
+		if (formProduct.value.length == 0) {
+			toast2('请选择商品', '')
+			return
+		}
+		if (formBuyer.value.trim().length == 0) {
+			toast2('请填写会员名称', '')
+			return
+		}
+		if (formContent.value.trim().length == 0) {
+			toast2('请填写评论内容', '')
+			return
+		}
+		const stars: number = parseInt(formStars.value)
+		if (editId.value > 0) {
+			const next: Review[] = []
+			for (let i: number = 0; i < reviews.value.length; i++) {
+				const x: Review = reviews.value[i]
+				if (x.id == editId.value) {
+					const c: Review = cloneReview(x)
+					c.product = formProduct.value
+					c.buyer = formBuyer.value
+					c.stars = isNaN(stars) ? 5 : stars
+					c.content = formContent.value
+					c.imgs = formImgs.value
+					c.time = formTime.value
+					c.tags = formTags.value
+					c.pinned = formPinned.value == '是'
+					c.rec = formRec.value == '是'
+					c.show = formShow.value == '展示'
+					next.push(c)
+				} else next.push(x)
+			}
+			reviews.value = next
+		} else {
+			const next: Review[] = [{
+				id: Date.now(), product: formProduct.value, buyer: formBuyer.value,
+				stars: isNaN(stars) ? 5 : stars, content: formContent.value, imgs: formImgs.value,
+				time: formTime.value, show: formShow.value == '展示', replied: false, reply: '',
+				pid: 0, tags: formTags.value, pinned: formPinned.value == '是',
+				rec: formRec.value == '是', source: '后台录入'
+			}]
+			for (let i: number = 0; i < reviews.value.length; i++) next.push(reviews.value[i])
+			reviews.value = next
+		}
+		toast2('评价已保存', formBuyer.value)
+		dlg.value = ''
+	}
+	function askSingle(r: Review, actKey: string): void {
+		confirmKind.value = actKey
+		confirmTargetId.value = r.id
+		if (actKey == 'pin') {
+			confirmTitle.value = r.pinned ? '取消置顶评价' : '置顶评价'
+			confirmDesc.value = '确认' + (r.pinned ? '取消置顶' : '置顶') + '该评价吗？'
+			confirmOk.value = '确认'
+		} else if (actKey == 'rec') {
+			confirmTitle.value = r.rec ? '取消推荐评价' : '推荐评价'
+			confirmDesc.value = '确认' + (r.rec ? '取消推荐' : '推荐') + '该评价吗？'
+			confirmOk.value = '确认'
+		} else if (actKey == 'hide') {
+			confirmTitle.value = r.show ? '隐藏评价' : '显示评价'
+			confirmDesc.value = '确认' + (r.show ? '隐藏' : '显示') + '该评价吗？'
+			confirmOk.value = '确认'
+		} else if (actKey == 'delete') {
+			confirmTitle.value = '删除评价'
+			confirmDesc.value = '确认删除评价“' + r.buyer + '”吗？删除后无法恢复。'
+			confirmOk.value = '确认删除'
+		}
+	}
+	function askBatch(kind: string): void {
+		if (selIds.value.length == 0) {
+			toast2('请先选中需要操作的评价', '')
+			return
+		}
+		if (selIds.value.length > 200) {
+			toast2('单次批量操作不能超过 200 条', '')
+			return
+		}
+		confirmKind.value = kind
+		confirmTargetId.value = 0
+		if (kind == 'batchHide') {
+			confirmTitle.value = '批量隐藏评价'
+			confirmDesc.value = '确认隐藏选中的 ' + selIds.value.length + ' 条评价吗？'
+		} else if (kind == 'batchUnpin') {
+			confirmTitle.value = '批量取消置顶'
+			confirmDesc.value = '确认取消置顶选中的 ' + selIds.value.length + ' 条评价吗？'
+		} else {
+			confirmTitle.value = '批量取消推荐'
+			confirmDesc.value = '确认取消推荐选中的 ' + selIds.value.length + ' 条评价吗？'
+		}
+		confirmOk.value = '确认'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmKind.value != 'delete' }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		const kind: string = confirmKind.value
+		if (kind == 'delete') {
+			const r: Review | null = findReview(confirmTargetId.value)
+			const next: Review[] = []
+			for (let i: number = 0; i < reviews.value.length; i++) {
+				if (reviews.value[i].id != confirmTargetId.value) next.push(reviews.value[i])
+			}
+			reviews.value = next
+			toast2('已删除评价', r != null ? r.buyer : '')
+			if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+		} else if (kind == 'pin' || kind == 'rec' || kind == 'hide') {
+			const next: Review[] = []
+			for (let i: number = 0; i < reviews.value.length; i++) {
+				const x: Review = reviews.value[i]
+				if (x.id == confirmTargetId.value) {
+					const c: Review = cloneReview(x)
+					if (kind == 'pin') c.pinned = !c.pinned
+					else if (kind == 'rec') c.rec = !c.rec
+					else c.show = !c.show
+					next.push(c)
+				} else next.push(x)
+			}
+			reviews.value = next
+			toast2('评价状态已更新', '')
+		} else if (kind == 'batchHide' || kind == 'batchUnpin' || kind == 'batchUnrec') {
+			const n: number = selIds.value.length
+			const next: Review[] = []
+			for (let i: number = 0; i < reviews.value.length; i++) {
+				const x: Review = reviews.value[i]
+				if (selIds.value.indexOf(x.id) >= 0) {
+					const c: Review = cloneReview(x)
+					if (kind == 'batchHide') c.show = false
+					else if (kind == 'batchUnpin') c.pinned = false
+					else c.rec = false
+					next.push(c)
+				} else next.push(x)
+			}
+			reviews.value = next
+			selIds.value = []
+			toast2('批量操作完成', '已处理 ' + n + ' 条评价')
+		}
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './mall.css';
+</style>

@@ -1,0 +1,645 @@
+<template>
+	<!-- 文件中心：Hero + 模式 seg + 上传按钮 + 4 统计 + 筛选 5 无标签 + 左目录卡右表格 + 批量移动/删除 + 上传/移动弹窗 + 预览抽屉 -->
+	<prox-shell title="文件中心" crumb="系统" active-module="system" active-page="/system/file-center">
+		<view class="sys-page">
+			<!-- Hero + 统计 -->
+			<prox-page-head title="文件中心" desc="上传、整理目录并管理文件公开分发。" :show-fav="false">
+						<view class="sys-hero-act"><prox-seg v-model="fileMode" :options="selOpts(fileModeOpts)"></prox-seg></view>
+						<view class="sys-hero-act"><prox-btn cls="primary" text="上传文件" @click="openUpload"></prox-btn></view>
+								</prox-page-head>
+			<view class="sys-row" >
+					<view v-for="s in stats" :key="s.label" class="sys-col sys-w25">
+						<prox-kpi :label="s.label" :value="s.value" :icon="s.icon" :color="s.color" :foot="s.desc"></prox-kpi>
+					</view>
+				</view>
+
+			<!-- 筛选 5（无标签） -->
+			<prox-card v-if="searchBarOn" cls="sys-filter">
+				<view class="sys-filter-row">
+					<view class="sys-filter-col" :style="filterColStyle">
+						<prox-input v-model="kw" placeholder="搜索文件名、显示名、对象 Key"></prox-input>
+					</view>
+					<view class="sys-filter-col" :style="filterColStyle">
+						<prox-select :model-value="f1" @update:model-value="pickFilter1($event)" :options="selOptsAll(typeOptions, '全部类型')" placeholder="文件类型"></prox-select>
+					</view>
+					<view class="sys-filter-col" :style="filterColStyle">
+						<prox-select :model-value="f2" @update:model-value="pickFilter2($event)" :options="selOptsAll(visOptions, '全部可见性')" placeholder="可见性"></prox-select>
+					</view>
+					<view class="sys-filter-col" :style="filterColStyle">
+						<prox-select :model-value="f3" @update:model-value="pickFilter3($event)" :options="selOptsAll(vendorOptions, '全部厂商')" placeholder="云厂商"></prox-select>
+					</view>
+					<view class="sys-filter-col" :style="filterColStyle">
+						<prox-select :model-value="f4" @update:model-value="pickFilter4($event)" :options="selOptsAll(statusOptions, '全部状态')" placeholder="状态"></prox-select>
+					</view>
+				</view>
+				<view class="sys-filter-actions">
+					<view class="sys-filter-act"><prox-btn text="重置" @click="resetFilter"></prox-btn></view>
+					<view class="sys-filter-act"><prox-btn cls="primary" text="查询" @click="queryFilter"></prox-btn></view>
+				</view>
+			</prox-card>
+
+			<!-- 左目录 + 右表格 -->
+			<view class="sys-row">
+				<view class="sys-col" style="width: var(--prox-w-side, 28%)">
+					<prox-section-card variant="demo" title="目录管理" desc="目录只负责业务归类，不直接映射对象存储路径。"><template v-slot:actions><prox-btn cls="text" text="刷新" @click="refreshDirs"></prox-btn></template>
+						<view class="sys-row">
+							<view class="sys-col sys-w50" style="padding-bottom: 24rpx">
+								<prox-card cls="sys-block">
+									<text class="sys-block-l">目录数</text>
+									<text class="sys-block-v">{{ fileDirs.length - 1 }}</text></prox-card>
+							</view>
+							<view class="sys-col sys-w50" style="padding-bottom: 24rpx">
+								<prox-card cls="sys-block">
+									<text class="sys-block-l">当前目录</text>
+									<text class="sys-block-v">{{ dirName }}</text></prox-card>
+							</view>
+						</view>
+						<prox-tree :nodes="dirNodes" @select="onDirSelect"></prox-tree>
+					</prox-section-card>
+				</view>
+
+				<view class="sys-col" style="width: var(--prox-w-main, 72%)">
+					<prox-card style="margin-bottom: 0rpx" cls="sys-table-card">
+						<prox-card-head :title="dirName" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2);"></prox-card-head>
+					<prox-table :title="dirName" :columns="tableCols" :rows="tableRows" :selectable="true" :has-search="true"
+						empty-text="该目录暂无文件" :total="filtered.length" :page="pageNo" :size="pageSize" :page-sizes="filePageSizes"
+						@action="onTableAction" @toggle="toggleSel" @toggle-all="onToggleAll" @page="goPageNo" @size="setPageSize"
+						@search-toggle="onSearchToggle">
+						<prox-status-pill color="gray" :text="'当前目录：' + (dirName)"></prox-status-pill>
+						<view style="margin-left: 16rpx"><prox-status-pill color="gray" :text="'当前页 ' + (pagedList.length) + ' 条'"></prox-status-pill></view>
+						<view style="margin-left: 16rpx"><prox-status-pill color="blue" :text="'上传模式：' + (fileMode)"></prox-status-pill></view>
+						<view v-if="selCount > 0" style="margin-left: 24rpx"><prox-btn text="批量移动" @click="batchMoveFiles"></prox-btn></view>
+						<view v-if="selCount > 0" style="margin-left: 16rpx"><prox-btn cls="danger-plain" text="批量删除" @click="batchDelete"></prox-btn></view>
+					</prox-table>
+					</prox-card>
+				</view>
+			</view>
+		</view>
+
+		<!-- 上传弹窗 -->
+		<prox-form-dialog :model-value="dlg == 'upload'" variant="legacy" wide title="上传文件" @close="closeDlg">
+					<text style="margin-bottom: 24rpx; font-size: 28rpx; color: var(--prox-text2, #606266)">点击选择文件（可多选），上传到「{{ dirName }}」</text>
+					<view style="margin-bottom: 40rpx"><prox-upload :multiple="true" @change="demoUpload"></prox-upload></view>
+					<view class="sys-form-grid">
+						<view class="sys-form-col">
+							<prox-field label="可见性"><view style="align-self: flex-start"><prox-seg v-model="upVis" :options="selOpts(upVisOpts)"></prox-seg></view></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="存储厂商"><prox-select v-model="upVendor" :options="selOpts(vendorOptions)"></prox-select></prox-field>
+						</view>
+					</view>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="关闭" @click="closeDlg"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 移动弹窗 -->
+		<prox-form-dialog :model-value="dlg == 'moveFiles'" variant="legacy" small title="移动文件" @close="closeDlg">
+					<prox-field label="目标目录"><prox-select v-model="moveDir" :options="selOpts(moveOptions)" placeholder="请选择目标目录"></prox-select></prox-field>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="确认" @click="saveMoveFiles"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 预览抽屉 -->
+		<prox-drawer-form :model-value="drawerOpen" wide :title="drawer.name" :show-footer="false" @close="closeDrawer">
+				<text style="margin-bottom: 24rpx; font-size: 24rpx; color: var(--prox-text3, #909399)">{{ drawer.type }} · {{ drawer.size }}</text>
+					<prox-card cls="sys-muted" style="padding: 72rpx 32rpx; align-items: center; margin-bottom: 32rpx">
+						<prox-icon :name="fileIconName(drawer.type)" :size="44" :color="fileIconColor(drawer.type)"></prox-icon>
+						<text style="margin-top: 20rpx; font-size: 26rpx; color: var(--prox-text3, #909399)">点击下载获取原始文件内容</text>
+					</prox-card>
+					<view class="sys-row">
+						<view v-for="b in drawerBlocks" :key="b.l" class="sys-col sys-w50" style="padding-bottom: 24rpx">
+							<prox-card cls="sys-block">
+								<text class="sys-block-l">{{ b.l }}</text>
+								<text class="sys-block-v">{{ b.v }}</text></prox-card>
+						</view>
+					</view>
+					<text style="font-size: 30rpx; font-weight: 600; color: var(--prox-text, #303133); margin-top: 16rpx; margin-bottom: 12rpx">元数据</text>
+				<prox-kv :pairs="drawerPairs"></prox-kv>
+					<view style="flex-direction: row; flex-wrap: wrap; margin-top: 40rpx">
+						<prox-btn text="下载" @click="downloadDrawer"></prox-btn>
+						<view style="margin-left: 16rpx"><prox-btn text="公开链接" @click="copyDrawerLink"></prox-btn></view>
+						<view style="margin-left: 16rpx"><prox-btn cls="danger-plain" text="删除" @click="confirmDeleteDrawer"></prox-btn></view>
+					</view>
+		</prox-drawer-form>
+
+		<!-- 删除确认 -->
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 文件中心：演示数据照复刻版 sysData.js 逐字搬运（目录 6、文件 12，默认全部文件、后端中转）；
+	// 筛选实时生效，上传区点击演示新增文件，批量移动/删除、预览抽屉均改本地并 toast。
+	import { ref, computed, onUnmounted } from 'vue'
+
+	// 响应式宽度监听（ucss 无 @media，结构切换靠窗口宽；卸载注销）
+	const winW = ref<number>(1280)
+	function checkWinW(): void {
+		try { winW.value = uni.getWindowInfo().windowWidth } catch (_e: any) {}
+	}
+	const onWinResize = (): void => { checkWinW() }
+	checkWinW()
+	uni.onWindowResize(onWinResize)
+	onUnmounted((): void => { uni.offWindowResize(onWinResize) })
+	// 5 列筛选无对应壳子变量：桌面 20% 五列 / 平板 50% / 手机 100%
+	const filterColStyle = computed<string>(() => winW.value < 768 ? 'width: 100%' : (winW.value <= 1180 ? 'width: 50%' : 'width: 20%'))
+	import { ptCell, ptCol, ptRow, ptAct, ptPill } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	type KvPair = {
+		label: string
+		value: string
+		pill: boolean
+		color: string
+		mono: boolean
+	}
+	function kvPair(label: string, value: string): KvPair {
+		return { label: label, value: value, pill: false, color: '', mono: false }
+	}
+	import type { ProxTreeNode } from '../../components/prox-tree/types.uts'
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function selOptsAll(list: string[], allLabel: string): SelOpt[] {
+		const out: SelOpt[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+
+	type FileDir = {
+		id: number
+		name: string
+		icon: string
+	}
+	type FileItem = {
+		id: number
+		name: string
+		type: string
+		size: string
+		dir: string
+		vis: string
+		vendor: string
+		status: string
+		time: string
+	}
+	type Stat = {
+		label: string
+		value: string
+		icon: string
+		color: string
+		soft: string
+		desc: string
+	}
+	type Block = {
+		l: string
+		v: string
+	}
+
+	function createDirs(): FileDir[] {
+		return [
+			{ id: 1, name: '全部文件', icon: 'folder' },
+			{ id: 2, name: '产品图片', icon: 'image' },
+			{ id: 3, name: '运营素材', icon: 'sparkles' },
+			{ id: 4, name: '合同文档', icon: 'file' },
+			{ id: 5, name: '视频资料', icon: 'video' },
+			{ id: 6, name: '系统备份', icon: 'database' },
+		]
+	}
+	function createFiles(): FileItem[] {
+		return [
+			{ id: 1, name: '新品主图-耳机Pro.png', type: '图片', size: '2.4 MB', dir: '产品图片', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-18 17:32' },
+			{ id: 2, name: '年终大促海报.jpg', type: '图片', size: '4.8 MB', dir: '运营素材', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-18 16:18' },
+			{ id: 3, name: '供应商合同-云栖.pdf', type: '文档', size: '1.2 MB', dir: '合同文档', vis: '私有', vendor: '腾讯云 COS', status: '可用', time: '2026-12-18 15:04' },
+			{ id: 4, name: '产品演示视频.mp4', type: '视频', size: '86.5 MB', dir: '视频资料', vis: '公开', vendor: '七牛云', status: '上传中', time: '2026-12-18 11:47' },
+			{ id: 5, name: '12月销售报表.xlsx', type: '文档', size: '642 KB', dir: '运营素材', vis: '私有', vendor: '本地存储', status: '可用', time: '2026-12-17 18:22' },
+			{ id: 6, name: '智能手表详情图.webp', type: '图片', size: '1.8 MB', dir: '产品图片', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-17 14:09' },
+			{ id: 7, name: '员工手册v3.pdf', type: '文档', size: '3.6 MB', dir: '合同文档', vis: '私有', vendor: '本地存储', status: '可用', time: '2026-12-16 10:31' },
+			{ id: 8, name: '直播回放-双十二.mp4', type: '视频', size: '412 MB', dir: '视频资料', vis: '私有', vendor: '七牛云', status: '可用', time: '2026-12-15 23:58' },
+			{ id: 9, name: '素材包-圣诞活动.zip', type: '压缩包', size: '28.4 MB', dir: '运营素材', vis: '公开', vendor: '腾讯云 COS', status: '可用', time: '2026-12-15 16:44' },
+			{ id: 10, name: '数据库备份-1214.sql.gz', type: '压缩包', size: '156 MB', dir: '系统备份', vis: '私有', vendor: '本地存储', status: '可用', time: '2026-12-14 03:00' },
+			{ id: 11, name: '键盘K87白底图.png', type: '图片', size: '3.1 MB', dir: '产品图片', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-13 15:26' },
+			{ id: 12, name: '渠道合作协议.docx', type: '文档', size: '486 KB', dir: '合同文档', vis: '私有', vendor: '腾讯云 COS', status: '失败', time: '2026-12-12 11:13' },
+		]
+	}
+
+	const fileDirs = ref(createDirs())
+	const files = ref(createFiles())
+	const fileDir = ref(1)
+	const fileMode = ref('后端中转')
+	const fileModeOpts: string[] = ['直传云存储', '后端中转']
+	const upVisOpts: string[] = ['公开', '私有']
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f3 = ref('')
+	const f4 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(12)
+	const selIds = ref<number[]>([])
+	const dlg = ref('')
+	const upVis = ref('私有')
+	const upVendor = ref('本地存储')
+	const moveDir = ref('')
+	const drawerOpen = ref(false)
+	const drawer = ref<FileItem>({ id: 0, name: '', type: '', size: '', dir: '', vis: '', vendor: '', status: '', time: '' })
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmId = ref(0) // 0=批量删除，>0=单条文件 id
+	const confirmFromDrawer = ref(false)
+	const searchBarOn = ref(true)
+	const filePageSizes: number[] = [5, 12, 20]
+	const typeOptions: string[] = ['图片', '文档', '视频', '压缩包']
+	const visOptions: string[] = ['公开', '私有']
+	const vendorOptions: string[] = ['本地存储', '阿里云 OSS', '腾讯云 COS', '七牛云']
+	const statusOptions: string[] = ['上传中', '可用', '失败']
+	let nextId: number = 1000
+	let uploadCount: number = 0
+
+	function fileIconName(type: string): string {
+		if (type == '图片') return 'image'
+		if (type == '视频') return 'video'
+		if (type == '压缩包') return 'box'
+		return 'file'
+	}
+	function fileIconBg(type: string): string {
+		if (type == '图片') return '#E7F8F0'
+		if (type == '文档') return '#EEF4FF'
+		if (type == '视频') return '#F0EBFF'
+		if (type == '压缩包') return '#FFF4E0'
+		return '#F2F4F5'
+	}
+	function fileIconColor(type: string): string {
+		if (type == '图片') return '#13B981'
+		if (type == '文档') return '#377DFF'
+		if (type == '视频') return '#7C5CD6'
+		if (type == '压缩包') return '#E8930C'
+		return '#909399'
+	}
+
+	const dirName = computed((): string => {
+		for (let i: number = 0; i < fileDirs.value.length; i++) {
+			if (fileDirs.value[i].id == fileDir.value) return fileDirs.value[i].name
+		}
+		return '全部文件'
+	})
+	const selCount = computed((): number => selIds.value.length)
+	const stats = computed((): Stat[] => {
+		let priv: number = 0
+		let pub: number = 0
+		for (let i: number = 0; i < files.value.length; i++) {
+			if (files.value[i].vis == '私有') priv++
+			if (files.value[i].vis == '公开') pub++
+		}
+		const direct: boolean = fileMode.value == '直传云存储'
+		return [
+			{ label: '总文件数', value: '' + files.value.length, icon: 'folder', color: '#377DFF', soft: 'rgba(55,125,255,0.12)', desc: '当前筛选条件下的可访问资源数量' },
+			{ label: '私有文件', value: '' + priv, icon: 'lock', color: '#8B7CF6', soft: 'rgba(139,124,246,0.12)', desc: '默认安全边界内可追踪的内部资源' },
+			{ label: '公开文件', value: '' + pub, icon: 'globe', color: '#12B76A', soft: 'rgba(18,183,106,0.12)', desc: '已生成公开链接的对外分发资源' },
+			{ label: '当前模式', value: direct ? '直传' : '中转', icon: 'refresh', color: '#F59E0B', soft: 'rgba(245,158,11,0.14)', desc: direct ? '浏览器直达云存储' : '文件先进入业务服务' },
+		]
+	})
+	const filtered = computed((): FileItem[] => {
+		const out: FileItem[] = []
+		for (let i: number = 0; i < files.value.length; i++) {
+			const f: FileItem = files.value[i]
+			const hitDir: boolean = dirName.value == '全部文件' || f.dir == dirName.value
+			const hitKw: boolean = kw.value.length == 0 || f.name.indexOf(kw.value) >= 0
+			const hitF1: boolean = f1.value.length == 0 || f.type == f1.value
+			const hitF2: boolean = f2.value.length == 0 || f.vis == f2.value
+			const hitF3: boolean = f3.value.length == 0 || f.vendor == f3.value
+			const hitF4: boolean = f4.value.length == 0 || f.status == f4.value
+			if (hitDir && hitKw && hitF1 && hitF2 && hitF3 && hitF4) out.push(f)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pageNums = computed((): number[] => {
+		const out: number[] = []
+		for (let p: number = 1; p <= totalPages.value; p++) out.push(p)
+		return out
+	})
+	const pagedList = computed((): FileItem[] => {
+		const out: FileItem[] = []
+		const start: number = (pageNo.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const moveOptions = computed((): string[] => {
+		const out: string[] = []
+		for (let i: number = 0; i < fileDirs.value.length; i++) {
+			if (fileDirs.value[i].name != '全部文件') out.push(fileDirs.value[i].name)
+		}
+		return out
+	})
+		const drawerPairs = computed((): KvPair[] => {
+		const d = drawer.value
+		return [kvPair('MIME', d.type), kvPair('对象 Key', d.dir + '/' + d.name), kvPair('上传时间', d.time), kvPair('更新时间', d.time)]
+	})
+const drawerBlocks = computed((): Block[] => {
+		const f: FileItem = drawer.value
+		return [
+			{ l: 'Storage', v: f.vendor },
+			{ l: 'Size', v: f.size },
+			{ l: 'Kind', v: f.type },
+			{ l: 'Folder', v: f.dir },
+		]
+	})
+
+	const allSel = computed((): boolean => {
+		if (pagedList.value.length == 0) return false
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			if (selIds.value.indexOf(pagedList.value[i].id) < 0) return false
+		}
+		return true
+	})
+	const tableCols = computed((): PtCol[] => [
+		ptCol('file', '文件', 280), ptCol('type', '类型', 110), ptCol('size', '大小', 120),
+		ptCol('dir', '目录', 130), ptCol('vis', '可见性', 110), ptCol('time', '上传时间', 180),
+		ptCol('ops', '操作', 266)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const f: FileItem = pagedList.value[i]
+			const fileCell: PtCell = ptCell('file', 'file', f.name)
+			fileCell.icon = fileIconName(f.type)
+			fileCell.bg = fileIconBg(f.type)
+			fileCell.color = fileIconColor(f.type)
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)'),
+				ptAct('download', 'download', '#606266', 'rgba(144,147,153,0.12)'),
+				ptAct('copy', 'copy', '#377DFF', 'rgba(55,125,255,0.12)'),
+				ptAct('delete', 'trash', '#FF4D4F', 'rgba(245,108,108,0.12)')
+			]
+			const r: PtRow = ptRow(f.id, [
+				fileCell, ptCell('type', 'text', f.type), ptCell('size', 'text', f.size),
+				ptCell('dir', 'text', f.dir),
+				ptPill('vis', f.vis, f.vis == '公开' ? 'green' : 'orange'),
+				ptCell('time', 'text', f.time), ops
+			])
+			r.checked = isSel(f.id)
+			out.push(r)
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < files.value.length; i++) {
+			if (files.value[i].id == id) {
+				if (actKey == 'view') openDrawer(files.value[i])
+				else if (actKey == 'download') downloadFile(files.value[i])
+				else if (actKey == 'copy') copyFileLink(files.value[i])
+				else if (actKey == 'delete') confirmDelete(files.value[i])
+			}
+		}
+	}
+	function onToggleAll(v: boolean): void {
+		if (v != allSel.value) toggleSelAll()
+	}
+	function toggleSelAll(): void {
+		if (allSel.value) {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) {
+				let inPage: boolean = false
+				for (let j: number = 0; j < pagedList.value.length; j++) {
+					if (pagedList.value[j].id == selIds.value[i]) inPage = true
+				}
+				if (!inPage) next.push(selIds.value[i])
+			}
+			selIds.value = next
+		} else {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) next.push(selIds.value[i])
+			for (let j: number = 0; j < pagedList.value.length; j++) {
+				if (next.indexOf(pagedList.value[j].id) < 0) next.push(pagedList.value[j].id)
+			}
+			selIds.value = next
+		}
+	}
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+
+	function dirCount(name: string): number {
+		if (name == '全部文件') return files.value.length
+		let n: number = 0
+		for (let i: number = 0; i < files.value.length; i++) {
+			if (files.value[i].dir == name) n++
+		}
+		return n
+	}
+	const dirNodes = computed((): ProxTreeNode[] => {
+		const out: ProxTreeNode[] = []
+		for (let i: number = 0; i < fileDirs.value.length; i++) {
+			const d = fileDirs.value[i]
+			out.push({ id: '' + d.id, label: d.name, icon: d.icon, count: dirCount(d.name), checked: false, children: [] as ProxTreeNode[] })
+		}
+		return out
+	})
+	function onDirSelect(node: ProxTreeNode): void {
+		selectDir(parseInt(node.id))
+	}
+	function selectDir(id: number): void {
+		fileDir.value = id
+		pageNo.value = 1
+	}
+	function refreshDirs(): void {
+		uni.showToast({ title: '目录已刷新', icon: 'none' })
+	}
+	function pickFilter1(v: string): void {
+		f1.value = v
+		pageNo.value = 1
+	}
+	function pickFilter2(v: string): void {
+		f2.value = v
+		pageNo.value = 1
+	}
+	function pickFilter3(v: string): void {
+		f3.value = v
+		pageNo.value = 1
+	}
+	function pickFilter4(v: string): void {
+		f4.value = v
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		f3.value = ''
+		f4.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function isSel(id: number): boolean {
+		return selIds.value.indexOf(id) >= 0
+	}
+	function toggleSel(id: number): void {
+		const next: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < selIds.value.length; i++) {
+			if (selIds.value[i] == id) {
+				found = true
+			} else {
+				next.push(selIds.value[i])
+			}
+		}
+		if (!found) next.push(id)
+		selIds.value = next
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+
+	function openUpload(): void {
+		upVis.value = '私有'
+		upVendor.value = '本地存储'
+		dlg.value = 'upload'
+	}
+	function demoUpload(): void {
+		// uni-app x 无文件选择演示入口：点击上传区按当前可见性/厂商演示新增一个文件（同复刻版 pickFiles 落点）
+		uploadCount++
+		nextId++
+		const dir: string = dirName.value == '全部文件' ? '运营素材' : dirName.value
+		const nf: FileItem = { id: nextId, name: '演示上传文件' + uploadCount + '.png', type: '图片', size: '1.0 MB', dir: dir, vis: upVis.value, vendor: upVendor.value, status: '可用', time: '2026-12-19 12:40' }
+		const next: FileItem[] = [nf]
+		for (let i: number = 0; i < files.value.length; i++) next.push(files.value[i])
+		files.value = next
+		uni.showToast({ title: '上传成功，1 个文件已上传到「' + dirName.value + '」', icon: 'none' })
+		closeDlg()
+	}
+
+	function batchMoveFiles(): void {
+		if (selCount.value == 0) {
+			uni.showToast({ title: '请先选择文件', icon: 'none' })
+			return
+		}
+		moveDir.value = dirName.value == '全部文件' ? '运营素材' : dirName.value
+		dlg.value = 'moveFiles'
+	}
+	function saveMoveFiles(): void {
+		const picked: number = selCount.value
+		const next: FileItem[] = []
+		for (let i: number = 0; i < files.value.length; i++) {
+			const f: FileItem = files.value[i]
+			if (isSel(f.id)) {
+				next.push({ id: f.id, name: f.name, type: f.type, size: f.size, dir: moveDir.value, vis: f.vis, vendor: f.vendor, status: f.status, time: f.time })
+			} else {
+				next.push(f)
+			}
+		}
+		files.value = next
+		selIds.value = []
+		uni.showToast({ title: '文件已移动，' + picked + ' 个文件已移动到「' + moveDir.value + '」', icon: 'none' })
+		closeDlg()
+	}
+
+	function openDrawer(f: FileItem): void {
+		drawer.value = f
+		drawerOpen.value = true
+	}
+	function closeDrawer(): void {
+		drawerOpen.value = false
+	}
+	function downloadFile(f: FileItem): void {
+		uni.showToast({ title: '开始下载 ' + f.name, icon: 'none' })
+	}
+	function copyFileLink(f: FileItem): void {
+		const link: string = 'https://files.lingmeng.cn/' + f.dir + '/' + encodeURIComponent(f.name)
+		uni.setClipboardData({
+			data: link,
+			success: () => { uni.showToast({ title: '链接已复制 ' + link, icon: 'none' }) }
+		})
+	}
+	function downloadDrawer(): void {
+		downloadFile(drawer.value)
+	}
+	function copyDrawerLink(): void {
+		copyFileLink(drawer.value)
+	}
+
+	function confirmDelete(f: FileItem): void {
+		confirmId.value = f.id
+		confirmFromDrawer.value = false
+		confirmTitle.value = '确认删除'
+		confirmDesc.value = '确定要删除「' + f.name + '」吗？删除后不可恢复。'
+	}
+	function confirmDeleteDrawer(): void {
+		const f: FileItem = drawer.value
+		confirmId.value = f.id
+		confirmFromDrawer.value = true
+		confirmTitle.value = '确认删除'
+		confirmDesc.value = '确定要删除「' + f.name + '」吗？删除后不可恢复。'
+	}
+	function batchDelete(): void {
+		if (selCount.value == 0) {
+			uni.showToast({ title: '请先勾选文件', icon: 'none' })
+			return
+		}
+		confirmId.value = 0
+		confirmFromDrawer.value = false
+		confirmTitle.value = '批量删除'
+		confirmDesc.value = '确定删除已选的 ' + selCount.value + ' 项文件吗？'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '删除', primary: false }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+	}
+	function doConfirm(): void {
+		if (confirmId.value > 0) {
+			let name: string = ''
+			const next: FileItem[] = []
+			for (let i: number = 0; i < files.value.length; i++) {
+				if (files.value[i].id == confirmId.value) {
+					name = files.value[i].name
+				} else {
+					next.push(files.value[i])
+				}
+			}
+			files.value = next
+			if (confirmFromDrawer.value) {
+				// 同复刻版：抽屉内删除只关抽屉，不再 toast
+				drawerOpen.value = false
+			} else {
+				uni.showToast({ title: '已删除文件 ' + name, icon: 'none' })
+			}
+		} else {
+			const next: FileItem[] = []
+			for (let i: number = 0; i < files.value.length; i++) {
+				if (!isSel(files.value[i].id)) next.push(files.value[i])
+			}
+			files.value = next
+			selIds.value = []
+			uni.showToast({ title: '已删除所选文件', icon: 'none' })
+		}
+		closeConfirm()
+		if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+	}
+</script>
+
+<style>
+	@import './system.css';
+</style>

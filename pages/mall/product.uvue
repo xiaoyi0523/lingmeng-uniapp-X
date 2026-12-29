@@ -1,0 +1,1186 @@
+<template>
+	<!-- 商品列表：Hero+四统计+筛选（chips联动）+勾选批量（上下架/回收站/分配仓库/导出）+五步新增编辑抽屉+商品详情 -->
+	<prox-shell title="商品管理" crumb="商城" active-module="mall" active-page="/mall/product-mgmt/product">
+		<view class="mp-page">
+			<template v-if="detailId > 0">
+				<prox-mall-product-detail :product="detailInfo" :mode="detailMode"
+					@update:mode="onDetailMode" @back="closeDetail" @edit="onDetailEdit" @toggle-on="onDetailToggle" @toast="onDetailToast"></prox-mall-product-detail>
+			</template>
+			<template v-else>
+				<prox-mall-hero title="商品管理" desc="统一管理多类型商品、图文素材、规格 SKU、价格库存、物流配送、上下架与批量运营，覆盖从建品、销售到履约配置的完整商品经营链路。" :stats="heroStats">
+					<view class="mp-act"><prox-btn cls="primary" icon="plus" text="新增商品" @click="openProduct(null)"></prox-btn></view>
+					<view class="mp-act"><prox-btn icon="refresh" text="重置筛选" @click="resetFilter"></prox-btn></view>
+					<view class="mp-act"><prox-btn icon="refresh" text="刷新数据" @click="toast2('数据已刷新', '商品列表')"></prox-btn></view>
+				</prox-mall-hero>
+				<prox-mall-stat-row :stats="statCards"></prox-mall-stat-row>
+
+				<prox-card cls="mp-card-pad">
+					<view class="mp-filter-head">
+						<view class="mp-filter-main">
+							<text class="mp-filter-title">商品筛选</text>
+							<text class="mp-filter-sub">支持按商品名、分类、状态、库存和价格区间进行组合检索。</text>
+						</view>
+						<view class="mp-filter-head-right">
+							<view class="mp-pills">
+								<text class="mp-pill">总库存 {{ totalStock }}</text>
+								<text class="mp-pill">锁定库存 {{ lockedStock }}</text>
+								<text class="mp-pill">累计销量 {{ totalSales }}</text>
+							</view>
+						</view>
+					</view>
+					<prox-mall-chips :options="chipOpts" :current="chip" @select="onChip"></prox-mall-chips>
+				</prox-card>
+				<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+				<prox-card cls="mp-table-card">
+					<prox-table title="商品列表" :columns="tableCols" :rows="tableRows" :selectable="true" :has-search="true"
+						empty-text="暂无符合条件的商品" :total="filtered.length" :page="pageNo" :size="pageSize"
+						@action="onTableAction" @toggle="onToggleRow" @toggle-all="onToggleAll" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+						<prox-btn cls="primary" icon="plus" text="新增商品" @click="openProduct(null)"></prox-btn>
+						<template v-if="selIds.length > 0">
+							<view class="mp-act"><prox-btn text="批量上架" @click="askBatch('batchOn')"></prox-btn></view>
+							<view class="mp-act"><prox-btn text="批量下架" @click="askBatch('batchOff')"></prox-btn></view>
+							<view class="mp-act"><prox-btn text="批量移入回收站" @click="askBatch('batchRecycle')"></prox-btn></view>
+							<view class="mp-act"><prox-btn text="批量分配仓库" @click="openWarehouse"></prox-btn></view>
+							<view class="mp-act"><prox-btn text="批量导出" @click="exportSelected"></prox-btn></view>
+							<text class="mp-selinfo">已选 {{ selIds.length }} 项</text>
+						</template>
+						<view class="mp-tag-gap"><prox-status-pill :text="'在售 ' + countState('在售')" color="green"></prox-status-pill></view>
+						<view class="mp-tag-gap"><prox-status-pill :text="'待完善 ' + countState('待完善')" color="orange"></prox-status-pill></view>
+						<view class="mp-tag-gap"><prox-status-pill :text="'草稿 ' + countState('草稿')" color="gray"></prox-status-pill></view>
+						<view class="mp-tag-gap"><prox-status-pill :text="'已下架 ' + countState('已下架')" color="red"></prox-status-pill></view>
+					</prox-table>
+				</prox-card>
+			</template>
+		</view>
+
+		<!-- 五步新增/编辑抽屉 -->
+		<prox-drawer-form :model-value="dlg == 'product'" variant="legacy" wide :title="editId > 0 ? '编辑商品' : '新增商品'" @close="closeDlg">
+			<prox-mall-steps :steps="stepOpts" :current="step" @select="onStep"></prox-mall-steps>
+
+			<template v-if="step == 1">
+				<prox-mall-sec-title title="商品类型" first></prox-mall-sec-title>
+				<prox-mall-type-grid :types="typeOpts" :current="formType" @select="onTypePick"></prox-mall-type-grid>
+				<text class="mp-help mp-help-warn">不同商品类型可编辑的字段内容不同，商品类型一旦发布后将不可更改</text>
+				<prox-mall-sec-title title="商品媒体"></prox-mall-sec-title>
+				<view class="mp-form-grid">
+					<view class="mp-form-col">
+						<prox-field label="商品图片">
+							<prox-mall-upload-btn text="选择商品图片" @click="toast2('选择商品图片', '图片选择（演示）')"></prox-mall-upload-btn>
+							<text class="mp-help">最多上传 10 张，第一张为封面图，可拖拽调整顺序</text>
+						</prox-field>
+					</view>
+					<view class="mp-form-col">
+						<prox-field label="商品视频">
+							<view class="mp-row">
+								<view class="mp-act"><prox-btn icon="video" text="素材库" @click="toast2('素材库', '视频素材（演示）')"></prox-btn></view>
+								<view class="mp-act"><prox-btn text="清除" @click="toast2('已清除商品视频', '')"></prox-btn></view>
+							</view>
+							<text class="mp-help">支持从素材库选择视频，在商品详情页顶部播放</text>
+						</prox-field>
+					</view>
+				</view>
+				<prox-mall-sec-title title="基础资料"></prox-mall-sec-title>
+				<view class="mp-form-grid">
+					<view class="mp-form-col"><prox-field label="商品名称 *"><prox-input v-model="formName" placeholder="请输入商品名称"></prox-input></prox-field></view>
+					<view class="mp-form-col"><prox-field label="品牌"><prox-select v-model="formBrand" :options="selOpts(brandOpts)" placeholder="请选择品牌"></prox-select></prox-field></view>
+					<view class="mp-form-col"><prox-field label="分类"><prox-select v-model="formCat" :options="selOpts(catOpts)" placeholder="请选择分类"></prox-select></prox-field></view>
+					<view class="mp-form-col"><prox-field label="商品重量（kg）"><prox-input v-model="formWeight" type="number" placeholder="请输入商品重量"></prox-input></prox-field></view>
+					<view class="mp-form-col"><prox-field label="条码"><prox-input v-model="formBarcode" placeholder="请输入条码（可选）"></prox-input></prox-field></view>
+					<view class="mp-form-col"><prox-field label="商品编码"><prox-input v-model="formCode" :disabled="editId > 0" placeholder="请输入商品编码"></prox-input></prox-field></view>
+					<view class="mp-form-full"><prox-field label="搜索关键词"><prox-input v-model="formSeoKw" placeholder="请输入搜索关键词，多个以空格分隔"></prox-input></prox-field></view>
+					<view class="mp-form-full"><prox-field label="商品描述"><prox-textarea v-model="formSub" :rows="3" placeholder="请输入商品描述"></prox-textarea></prox-field></view>
+				</view>
+				<prox-mall-sec-title title="销售状态"></prox-mall-sec-title>
+				<view class="mp-form-grid">
+					<view class="mp-form-col"><prox-field label="上架方式"><prox-seg v-model="formSaleState" :options="selOpts(saleStateOpts)"></prox-seg></prox-field></view>
+					<view class="mp-form-col"><prox-field label="定时上架"><prox-input v-model="formOnAt" placeholder="请选择定时上架时间（可选）"></prox-input></prox-field></view>
+					<view class="mp-form-col"><prox-field label="定时下架"><prox-input v-model="formOffAt" placeholder="请选择定时下架时间（可选）"></prox-input></prox-field></view>
+				</view>
+				<text class="mp-help">定时上架/下架到点自动切换销售状态，留空表示不定时</text>
+			</template>
+
+			<template v-if="step == 2">
+				<prox-mall-sec-title title="销售模式" first></prox-mall-sec-title>
+				<prox-seg v-model="formSaleMode" :options="selOpts(saleModeOpts)"></prox-seg>
+				<view v-if="formSaleMode == '预售'" class="mp-form-grid mp-step-mt">
+					<view class="mp-form-col"><prox-field label="预售开始"><prox-input v-model="formPreStart" placeholder="请选择预售开始时间"></prox-input></prox-field></view>
+					<view class="mp-form-col"><prox-field label="预售结束"><prox-input v-model="formPreEnd" placeholder="请选择预售结束时间"></prox-input></prox-field></view>
+					<view class="mp-form-col"><prox-field label="预计发货"><prox-input v-model="formPreShip" placeholder="请选择预计发货时间"></prox-input></prox-field></view>
+				</view>
+				<prox-mall-sec-title title="属性模板"></prox-mall-sec-title>
+				<view class="mp-row">
+					<view class="mp-search-w"><prox-select v-model="formAttrTpl" :options="selOpts(attrTplOpts)" placeholder="请选择属性模板"></prox-select></view>
+					<view class="mp-act"><prox-btn text="重新应用模板" @click="applyAttrTpl"></prox-btn></view>
+				</view>
+				<text class="mp-help">应用模板将覆盖下方商品属性、销售规格与附加服务</text>
+				<prox-mall-section title="商品属性" add-text="添加属性" @add="addAttrRow">
+					<prox-mall-edit-rows :rows="formAttrs" ph-a="属性名，如：品牌" ph-b="属性值，如：云栖" empty-text="暂未添加商品属性" @update="onAttrsUpdate"></prox-mall-edit-rows>
+				</prox-mall-section>
+				<prox-mall-section title="销售规格" add-text="添加规格" @add="addSpecRow">
+					<prox-mall-spec-rows :specs="formSpecs" empty-text="暂未添加销售规格，将使用下方默认 SKU" @update="onSpecsUpdate"></prox-mall-spec-rows>
+				</prox-mall-section>
+				<prox-mall-section title="附加服务" add-text="添加服务" @add="addSvcRow">
+					<prox-mall-edit-rows :rows="formExtraSvcs" ph-a="服务名，如：包邮" ph-b="价格（元），如：0" empty-text="暂未添加附加服务" @update="onExtraSvcsUpdate"></prox-mall-edit-rows>
+				</prox-mall-section>
+				<prox-mall-section title="SKU 明细">
+					<template v-slot:head>
+						<text class="mp-meta">{{ formSkus.length }} 行</text>
+						<view class="mp-act"><prox-btn cls="sm" text="清空" @click="clearSkus"></prox-btn></view>
+						<view class="mp-act"><prox-btn cls="sm" text="应用到全部" @click="applyBatchSku"></prox-btn></view>
+					</template>
+					<view class="mp-form-grid">
+						<view class="mp-form-col"><prox-field label="批量一口价"><prox-input v-model="batchPrice" type="number" placeholder="请输入"></prox-input></prox-field></view>
+						<view class="mp-form-col"><prox-field label="批量库存"><prox-input v-model="batchStock" type="number" placeholder="请输入"></prox-input></prox-field></view>
+						<view class="mp-form-col"><prox-field label="批量市场价"><prox-input v-model="batchMarket" type="number" placeholder="请输入"></prox-input></prox-field></view>
+						<view class="mp-form-col"><prox-field label="批量成本价"><prox-input v-model="batchCost" type="number" placeholder="请输入"></prox-input></prox-field></view>
+						<view class="mp-form-col"><prox-field label="批量 SKU 编码"><prox-input v-model="batchCode" placeholder="请输入"></prox-input></prox-field></view>
+						<view class="mp-form-col"><prox-field label="批量条形码"><prox-input v-model="batchBarcode" placeholder="请输入"></prox-input></prox-field></view>
+					</view>
+					<view v-for="(sku, si) in formSkus" :key="si" class="mp-sku-row">
+						<view class="mp-sku-spec"><prox-field label="规格组合"><prox-input :model-value="sku.spec" placeholder="默认规格" @update:model-value="onSkuField(si, 'spec', $event)"></prox-input></prox-field></view>
+						<view class="mp-sku-num"><prox-field label="一口价"><prox-input :model-value="sku.price" type="number" @update:model-value="onSkuField(si, 'price', $event)"></prox-input></prox-field></view>
+						<view class="mp-sku-num"><prox-field label="库存"><prox-input :model-value="sku.stock" type="number" @update:model-value="onSkuField(si, 'stock', $event)"></prox-input></prox-field></view>
+						<view class="mp-sku-num"><prox-field label="市场价"><prox-input :model-value="sku.market" type="number" @update:model-value="onSkuField(si, 'market', $event)"></prox-input></prox-field></view>
+						<view class="mp-sku-num"><prox-field label="成本价"><prox-input :model-value="sku.cost" type="number" @update:model-value="onSkuField(si, 'cost', $event)"></prox-input></prox-field></view>
+						<view class="mp-sku-num"><prox-field label="SKU 编码"><prox-input :model-value="sku.code" @update:model-value="onSkuField(si, 'code', $event)"></prox-input></prox-field></view>
+						<view class="mp-sku-num"><prox-field label="条形码"><prox-input :model-value="sku.barcode" @update:model-value="onSkuField(si, 'barcode', $event)"></prox-input></prox-field></view>
+						<view class="mp-act"><prox-btn cls="sm danger-plain" text="删除" @click="removeSku(si)"></prox-btn></view>
+					</view>
+					<view class="mp-row mp-step-mt">
+						<view class="mp-act"><prox-btn icon="plus" text="新增 SKU 行" @click="addSkuRow"></prox-btn></view>
+					</view>
+					<text class="mp-help">规格组合由销售规格笛卡尔积生成，可逐行调整价格与库存</text>
+				</prox-mall-section>
+				<prox-mall-sec-title title="限购设置"></prox-mall-sec-title>
+				<view class="mp-form-grid">
+					<view class="mp-form-col">
+						<prox-field label="单次限购"><prox-input v-model="formMinBuy" type="number"></prox-input>
+							<text class="mp-help">单次下单最少购买数量</text></prox-field>
+					</view>
+					<view class="mp-form-col">
+						<prox-field label="单人限购"><prox-input v-model="formLimit" type="number"></prox-input>
+							<text class="mp-help">每个用户累计最多购买数量，0 表示不限购</text></prox-field>
+					</view>
+				</view>
+			</template>
+
+			<template v-if="step == 3">
+				<prox-mall-sec-title title="交付方式" first></prox-mall-sec-title>
+				<prox-seg v-model="formDeliveryMode" :options="selOpts(deliveryModeOpts)"></prox-seg>
+				<text class="mp-help">一次性发齐：全部商品备齐后统一发货；允许拆单发货：可分多个包裹发出</text>
+				<prox-mall-alert v-if="formType == '虚拟商品'" warn text="虚拟商品不需要物流配送，付款后自动发放虚拟权益。"></prox-mall-alert>
+				<template v-else>
+					<prox-mall-sec-title title="配送方式"></prox-mall-sec-title>
+					<prox-mall-chip-group :options="deliveryOpts" :selected="formDelivery" @toggle="onDeliveryToggle"></prox-mall-chip-group>
+					<text class="mp-help">至少选择一种配送方式</text>
+					<template v-if="formDelivery.indexOf('快递配送') >= 0">
+						<prox-mall-sec-title title="快递配送"></prox-mall-sec-title>
+						<view class="mp-form-grid">
+							<view class="mp-form-col"><prox-field label="计费模式"><prox-seg v-model="formFeeMode" :options="selOpts(feeModeOpts)"></prox-seg></prox-field></view>
+							<view v-if="formFeeMode == '固定运费'" class="mp-form-col"><prox-field label="固定运费（元）"><prox-input v-model="formFixedFee" type="number" placeholder="请输入固定运费"></prox-input></prox-field></view>
+							<view v-else class="mp-form-col"><prox-field label="运费模板"><prox-select v-model="formShipTpl" :options="selOpts(shipTplOpts)" placeholder="请选择运费模板"></prox-select></prox-field></view>
+							<view class="mp-form-col"><prox-field label="发货地"><prox-input v-model="formShipFrom" placeholder="请输入发货地"></prox-input></prox-field></view>
+							<view class="mp-form-col"><prox-field label="库存预警值"><prox-input v-model="formWarn" type="number"></prox-input></prox-field></view>
+						</view>
+						<text class="mp-help">运费模板按地区与重量计费，固定运费全场统一</text>
+					</template>
+					<template v-if="formDelivery.indexOf('到店自提') >= 0">
+						<prox-mall-section title="自提时段" add-text="新增时段" @add="addPickup">
+							<view v-for="(pk, pi) in formPickups" :key="pi" class="mp-row mp-pickup-row">
+								<view class="mp-search-w"><prox-select :model-value="pk.day" :options="selOpts(pickupDayOpts)" placeholder="请选择日期" @update:model-value="onPickupField(pi, 'day', $event)"></prox-select></view>
+								<view class="mp-sku-num"><prox-input :model-value="pk.start" placeholder="开始时间" @update:model-value="onPickupField(pi, 'start', $event)"></prox-input></view>
+								<view class="mp-sku-num"><prox-input :model-value="pk.end" placeholder="结束时间" @update:model-value="onPickupField(pi, 'end', $event)"></prox-input></view>
+								<view class="mp-act"><prox-btn cls="sm danger-plain" text="删除" @click="removePickup(pi)"></prox-btn></view>
+							</view>
+							<text v-if="formPickups.length == 0" class="mp-help">暂未添加自提时段</text>
+						</prox-mall-section>
+					</template>
+					<template v-if="formDelivery.indexOf('同城配送') >= 0">
+						<prox-mall-sec-title title="同城配送"></prox-mall-sec-title>
+						<view class="mp-form-grid">
+							<view class="mp-form-col"><prox-field label="服务区域"><prox-input v-model="formLocalArea" placeholder="请输入服务区域"></prox-input></prox-field></view>
+							<view class="mp-form-col"><prox-field label="起送价（元）"><prox-input v-model="formLocalMin" type="number" placeholder="请输入起送价"></prox-input></prox-field></view>
+							<view class="mp-form-col"><prox-field label="基础运费（元）"><prox-input v-model="formLocalFee" type="number" placeholder="请输入基础运费"></prox-input></prox-field></view>
+						</view>
+						<prox-mall-section title="区域叠加溢价" add-text="新增区域" @add="addPremium">
+							<view v-for="(pr, pri) in formPremiums" :key="pri" class="mp-row mp-pickup-row">
+								<view class="mp-search-w"><prox-input :model-value="pr.area" placeholder="区域名称" @update:model-value="onPremiumField(pri, 'area', $event)"></prox-input></view>
+								<view class="mp-sku-num"><prox-input :model-value="pr.fee" type="number" placeholder="溢价（元）" @update:model-value="onPremiumField(pri, 'fee', $event)"></prox-input></view>
+								<view class="mp-act"><prox-btn cls="sm danger-plain" text="删除" @click="removePremium(pri)"></prox-btn></view>
+							</view>
+							<text v-if="formPremiums.length == 0" class="mp-help">暂未添加区域溢价</text>
+						</prox-mall-section>
+					</template>
+				</template>
+			</template>
+
+			<template v-if="step == 4">
+				<prox-mall-sec-title title="图文详情" first></prox-mall-sec-title>
+				<text class="mp-help">支持拖拽排序，右侧实时预览移动端效果</text>
+				<view class="mp-detail-cols">
+					<view class="mp-detail-edit">
+						<view class="mp-row">
+							<view class="mp-act"><prox-btn icon="image" text="添加图片" @click="addBlock('image')"></prox-btn></view>
+							<view class="mp-act"><prox-btn icon="file" text="添加文本" @click="addBlock('text')"></prox-btn></view>
+						</view>
+						<view v-if="formBlocks.length == 0" class="mp-empty mp-step-mt"><text class="mp-empty-t">暂无详情内容，点击上方按钮添加图片或文本块</text></view>
+						<view v-for="(blk, bi) in formBlocks" :key="bi" class="mp-block">
+							<view class="mp-block-head">
+								<prox-icon name="list" :size="14" color="#909399"></prox-icon>
+								<text class="mp-block-title">{{ blk.kind == 'image' ? '图片' : '文本' }} · 第 {{ bi + 1 }} 块</text>
+								<view class="mp-act"><prox-btn cls="sm danger-plain" text="删除" @click="removeBlock(bi)"></prox-btn></view>
+							</view>
+							<view class="mp-block-body">
+								<template v-if="blk.kind == 'image'">
+									<view class="mp-block-img"><prox-icon name="image" :size="28" color="#C0C4CC"></prox-icon></view>
+									<view class="mp-row mp-step-mt">
+										<view class="mp-act"><prox-btn cls="sm" text="选择图片" @click="toast2('选择图片', '图片选择（演示）')"></prox-btn></view>
+										<view class="mp-act"><prox-btn cls="sm" text="更换图片" @click="toast2('更换图片', '图片选择（演示）')"></prox-btn></view>
+									</view>
+									<view class="mp-step-mt"><prox-input :model-value="blk.alt" placeholder="图片说明（alt）" @update:model-value="onBlockField(bi, 'alt', $event)"></prox-input></view>
+								</template>
+								<prox-textarea v-else :model-value="blk.text" :rows="4" placeholder="请输入详情文本" @update:model-value="onBlockField(bi, 'text', $event)"></prox-textarea>
+							</view>
+						</view>
+					</view>
+					<view class="mp-detail-preview">
+						<text class="mp-meta">移动端预览</text>
+						<view class="mp-phone">
+							<text class="mp-phone-name">{{ formName.length > 0 ? formName : '商品名称' }}</text>
+							<view v-for="(blk, bi) in formBlocks" :key="bi" class="mp-phone-blk">
+								<view v-if="blk.kind == 'image'" class="mp-block-img"><prox-icon name="image" :size="24" color="#C0C4CC"></prox-icon></view>
+								<text v-else class="mp-phone-text">{{ blk.text.length > 0 ? blk.text : '详情文本' }}</text>
+							</view>
+							<text v-if="formBlocks.length == 0" class="mp-meta">暂无详情内容</text>
+						</view>
+					</view>
+				</view>
+			</template>
+
+			<template v-if="step == 5">
+				<prox-mall-sec-title title="推荐位" first></prox-mall-sec-title>
+				<prox-mall-chip-group :options="recommendOpts" :selected="formRecommend" @toggle="onRecommendToggle"></prox-mall-chip-group>
+				<prox-mall-sec-title title="服务说明"></prox-mall-sec-title>
+				<prox-mall-chip-group :options="serviceOpts" :selected="formSvcs" @toggle="onSvcToggle"></prox-mall-chip-group>
+				<prox-mall-sec-title title="销量展示"></prox-mall-sec-title>
+				<view class="mp-form-grid">
+					<view class="mp-form-col">
+						<prox-field label="显示销量">
+							<prox-switch v-model="formShowSales" :label="formShowSales ? '展示' : '隐藏'"></prox-switch>
+							<text class="mp-help">关闭后前台不展示销量数字</text>
+						</prox-field>
+					</view>
+				</view>
+				<prox-mall-sec-title title="相关商品"></prox-mall-sec-title>
+				<prox-mall-chip-group :options="relatedOpts" :selected="formRelated" @toggle="onRelatedToggle"></prox-mall-chip-group>
+				<prox-mall-sec-title title="关联文章"></prox-mall-sec-title>
+				<prox-input v-model="formArticle" :disabled="true" placeholder="关联文章（演示数据暂未接入）"></prox-input>
+				<text class="mp-help">关联文章将在商品详情底部推荐展示</text>
+				<prox-mall-sec-title title="SEO 设置"></prox-mall-sec-title>
+				<view class="mp-form-grid">
+					<view class="mp-form-col"><prox-field label="SEO 标题"><prox-input v-model="formSeoTitle" placeholder="请输入 SEO 标题（可选）"></prox-input></prox-field></view>
+					<view class="mp-form-col"><prox-field label="SEO 关键词"><prox-input v-model="formSeoKw2" placeholder="请输入 SEO 关键词（可选）"></prox-input></prox-field></view>
+				</view>
+			</template>
+
+			<template v-slot:footer>
+				<view class="mp-act"><prox-btn :disabled="step <= 1" text="上一步" @click="prevStep"></prox-btn></view>
+				<view class="mp-act"><prox-btn :disabled="step >= 5" text="下一步" @click="nextStep"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn text="保存草稿" @click="saveProduct(true)"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn cls="primary" text="提交上架" @click="saveProduct(false)"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<!-- 批量分配仓库 -->
+		<prox-form-dialog :model-value="dlg == 'warehouse'" variant="legacy" title="批量分配仓库" @close="closeDlg">
+			<view class="mp-form-grid">
+				<view class="mp-form-full"><prox-field label="已选商品"><prox-input :model-value="selIds.length + ' 个商品'" :disabled="true"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="目标仓库"><prox-select v-model="whTarget" :options="selOpts(warehouseOpts)" placeholder="请选择目标仓库"></prox-select></prox-field></view>
+				<view class="mp-form-col"><prox-field label="库存策略"><prox-seg v-model="whStrategy" :options="selOpts(strategyOpts)"></prox-seg></prox-field></view>
+				<view class="mp-form-full"><text class="mp-help">{{ strategyDesc }}</text></view>
+				<view class="mp-form-col"><prox-field label="初始数量"><prox-input v-model="whQty" type="number" placeholder="请输入初始数量"></prox-input></prox-field></view>
+				<view class="mp-form-full"><prox-field label="备注"><prox-input v-model="whRemark" placeholder="请输入备注（可选）"></prox-input></prox-field></view>
+			</view>
+			<template v-slot:footer>
+				<view class="mp-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn cls="primary" text="确认分配" @click="confirmWarehouse"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 商品列表：筛选/chips/批量/复制/五步保存口径照复刻版 productPage2_list、m2BatchProduct、saveProduct
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	import { mallStat, mallStatTag } from '../../components/prox-mall-hero/types.uts'
+	import type { MallStat } from '../../components/prox-mall-hero/types.uts'
+	import { mallPair, mallSpec } from '../../components/prox-mall-edit-rows/types.uts'
+	import type { MallPair, MallSpec } from '../../components/prox-mall-edit-rows/types.uts'
+	import type { MallProductInfo } from '../../components/prox-mall-product-detail/types.uts'
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function toast2(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+	function fmt(n: number): string {
+		const s: string = Math.round(Math.abs(n)).toString()
+		let out: string = ''
+		for (let i: number = 0; i < s.length; i++) {
+			if (i > 0 && (s.length - i) % 3 == 0) out += ','
+			out += s.charAt(i)
+		}
+		return (n < 0 ? '-' : '') + out
+	}
+	function money(n: number): string {
+		const v: number = Math.round(n * 100) / 100
+		const intPart: number = Math.floor(Math.abs(v))
+		const cents: number = Math.round((Math.abs(v) - intPart) * 100)
+		return (v < 0 ? '-¥' : '¥') + fmt(intPart) + '.' + (cents < 10 ? '0' + cents.toString() : cents.toString())
+	}
+	function num(s: string): number {
+		const v: number = parseFloat(s)
+		return isNaN(v) ? 0 : v
+	}
+
+	type Product = {
+		id: number, name: string, code: string, cat: string, brand: string, price: number,
+		market: number, cost: number, stock: number, sales: number, on: boolean, sort: number,
+		created: string, updated: string, detail: string, state: string, g: string, icon: string
+	}
+	type SkuRow = { spec: string, price: string, stock: string, market: string, cost: string, code: string, barcode: string }
+	type Block = { kind: string, text: string, alt: string }
+	type Pickup = { day: string, start: string, end: string }
+	type Premium = { area: string, fee: string }
+	type MallType = { name: string, desc: string, disabled: boolean }
+	// 演示数据逐字复制自复刻版 MallPage.vue products（12 条）
+	function createProducts(): Product[] {
+		return [
+			{ id: 1, name: '无线蓝牙耳机 Pro', code: 'SPU-1001', cat: '数码家电', brand: '云栖', price: 299, market: 459, cost: 168, stock: 1286, sales: 8420, on: true, sort: 1, created: '2026-11-02 10:24', g: 'linear-gradient(135deg,var(--brand),#22C3E6)', icon: 'zap', state: '', updated: '', detail: '' },
+			{ id: 2, name: '智能手表 S2 运动版', code: 'SPU-1002', cat: '数码家电', brand: '极光', price: 899, market: 1299, cost: 520, stock: 642, sales: 5130, on: true, sort: 2, created: '2026-11-05 14:08', g: 'linear-gradient(135deg,#7C5CD6,#EC6FA5)', icon: 'clock', state: '', updated: '', detail: '' },
+			{ id: 3, name: '纯棉连帽卫衣', code: 'SPU-1003', cat: '服饰鞋包', brand: '素言', price: 189, market: 299, cost: 86, stock: 2310, sales: 12640, on: true, sort: 3, created: '2026-11-08 09:41', g: 'linear-gradient(135deg,#F2604C,#F59E0B)', icon: 'tag', state: '', updated: '', detail: '' },
+			{ id: 4, name: '北欧实木边几', code: 'SPU-1004', cat: '家居生活', brand: '木棉', price: 459, market: 699, cost: 260, stock: 318, sales: 1920, on: true, sort: 4, created: '2026-11-12 16:33', g: 'linear-gradient(135deg,#0D9488,#2DD4BF)', icon: 'home', state: '', updated: '', detail: '' },
+			{ id: 5, name: '玻尿酸保湿面膜 10 片', code: 'SPU-1005', cat: '美妆个护', brand: '星野', price: 79, market: 129, cost: 32, stock: 8640, sales: 28450, on: true, sort: 5, created: '2026-11-15 11:20', g: 'linear-gradient(135deg,#EC6FA5,#F59E0B)', icon: 'sparkles', state: '', updated: '', detail: '' },
+			{ id: 6, name: '有机五常大米 5kg', code: 'SPU-1006', cat: '食品生鲜', brand: '蓝鲸', price: 68, market: 89, cost: 44, stock: 1520, sales: 9310, on: true, sort: 6, created: '2026-11-18 08:15', g: 'linear-gradient(135deg,#13B981,#84CC16)', icon: 'package', state: '', updated: '', detail: '' },
+			{ id: 7, name: '碳纤维登山杖', code: 'SPU-1007', cat: '运动户外', brand: '极光', price: 159, market: 239, cost: 78, stock: 18, sales: 1240, on: false, state: '待完善', sort: 7, created: '2026-11-21 15:47', g: 'linear-gradient(135deg,#334155,#64748B)', icon: 'flag', updated: '', detail: '' },
+			{ id: 8, name: '机械键盘 K87 青轴', code: 'SPU-1008', cat: '数码家电', brand: '云栖', price: 349, market: 499, cost: 198, stock: 0, sales: 6780, on: false, sort: 8, created: '2026-11-25 13:02', g: 'linear-gradient(135deg,#1E3A8A,var(--brand))', icon: 'terminal', state: '', updated: '', detail: '' },
+			{ id: 9, name: '羊毛针织开衫', code: 'SPU-1009', cat: '服饰鞋包', brand: '素言', price: 269, market: 399, cost: 132, stock: 745, sales: 3210, on: true, sort: 9, created: '2026-12-01 10:36', g: 'linear-gradient(135deg,#B45309,#F59E0B)', icon: 'heart', state: '', updated: '', detail: '' },
+			{ id: 10, name: '香薰蜡烛礼盒', code: 'SPU-1010', cat: '家居生活', brand: '木棉', price: 129, market: 189, cost: 56, stock: 1120, sales: 4560, on: false, state: '草稿', sort: 10, created: '2026-12-04 17:58', g: 'linear-gradient(135deg,#92400E,#EC6FA5)', icon: 'flame', updated: '', detail: '' },
+			{ id: 11, name: '维生素 C 泡腾片', code: 'SPU-1011', cat: '食品生鲜', brand: '星野', price: 45, market: 65, cost: 19, stock: 5230, sales: 15890, on: true, sort: 11, created: '2026-12-07 09:12', g: 'linear-gradient(135deg,#F59E0B,#FDE68A)', icon: 'zap', state: '', updated: '', detail: '' },
+			{ id: 12, name: '瑜伽垫 Pro 6mm', code: 'SPU-1012', cat: '运动户外', brand: '蓝鲸', price: 119, market: 179, cost: 52, stock: 1880, sales: 7240, on: true, sort: 12, created: '2026-12-10 14:44', g: 'linear-gradient(135deg,#0EA5E9,#2DD4BF)', icon: 'activity', state: '', updated: '', detail: '' }
+		]
+	}
+	const catOpts: string[] = ['数码家电', '服饰鞋包', '家居生活', '美妆个护', '食品生鲜', '运动户外']
+	const brandOpts: string[] = ['云栖', '星野', '蓝鲸', '素言', '极光', '木棉']
+	const warehouseOpts: string[] = ['华中分拨仓', '华东中心仓', '华南前置仓', '华北中心仓']
+	const attrTplOpts: string[] = ['服饰尺码模板', '数码规格模板', '鞋类尺码模板', '美妆规格模板', '食品净含量模板']
+	const shipTplOpts: string[] = ['全国包邮模板', '偏远地区模板', '大件家具模板', '生鲜冷链模板']
+	const serviceOpts: string[] = ['七天无理由退换', '正品保障', '极速退款', '两年质保', '送货入户', '破损包赔']
+	const chipOpts: string[] = ['全部商品', '在售商品', '待完善', '草稿']
+	const stepOpts: string[] = ['基本信息', '销售信息', '配送信息', '图文详情', '高级设置']
+	const typeOpts: MallType[] = [
+		{ name: '普通商品', desc: '物流 / 自提 / 同城配送', disabled: false },
+		{ name: '虚拟商品', desc: '无需物流', disabled: false },
+		{ name: '卡密商品', desc: '无需物流', disabled: true },
+		{ name: '付费内容', desc: '无需物流', disabled: true },
+		{ name: '预约上门', desc: '无需物流', disabled: true },
+		{ name: '预约到店', desc: '无需物流', disabled: true },
+		{ name: '实体礼品卡', desc: '快递发货实物卡片', disabled: true },
+		{ name: '电子礼品卡', desc: '虚拟卡号，无实体卡片', disabled: true }
+	]
+	const saleStateOpts: string[] = ['立即上架', '暂不上架']
+	const saleModeOpts: string[] = ['现货销售', '预售']
+	const deliveryModeOpts: string[] = ['一次性发齐', '允许拆单发货']
+	const deliveryOpts: string[] = ['快递配送', '到店自提', '同城配送']
+	const feeModeOpts: string[] = ['固定运费', '运费模板']
+	const pickupDayOpts: string[] = ['每天', '工作日', '周末', '周一', '周二', '周三', '周四', '周五', '周六', '周日']
+	const recommendOpts: string[] = ['推荐', '新品', '热销']
+	const strategyOpts: string[] = ['保留现有库存', '覆盖为指定数量', '在原库存上追加']
+
+	const products = ref<Product[]>(createProducts())
+	const chip = ref('全部商品')
+	const kw = ref('')
+	const fCat = ref('')
+	const fState = ref('')
+	const fStock = ref('')
+	const fMin = ref('')
+	const fMax = ref('')
+	const dateFrom = ref('')
+	const dateTo = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const selIds = ref<number[]>([])
+	const detailId = ref(0)
+	const detailMode = ref('pc')
+	const dlg = ref('')
+	const step = ref(1)
+	const editId = ref(0)
+	const searchBarOn = ref(true)
+	// 表单状态（默认值照 openProduct）
+	const formType = ref('实物商品')
+	const formName = ref('')
+	const formBrand = ref('云栖')
+	const formCat = ref('数码家电')
+	const formWeight = ref('')
+	const formBarcode = ref('')
+	const formCode = ref('')
+	const formSeoKw = ref('')
+	const formSub = ref('')
+	const formSaleState = ref('立即上架')
+	const formOnAt = ref('')
+	const formOffAt = ref('')
+	const formSaleMode = ref('零售')
+	const formPreStart = ref('')
+	const formPreEnd = ref('')
+	const formPreShip = ref('')
+	const formAttrTpl = ref('数码规格模板')
+	const formAttrs = ref<MallPair[]>([])
+	const formSpecs = ref<MallSpec[]>([])
+	const formExtraSvcs = ref<MallPair[]>([])
+	const formSkus = ref<SkuRow[]>([])
+	const batchPrice = ref('')
+	const batchStock = ref('')
+	const batchMarket = ref('')
+	const batchCost = ref('')
+	const batchCode = ref('')
+	const batchBarcode = ref('')
+	const formMinBuy = ref('1')
+	const formLimit = ref('5')
+	const formDeliveryMode = ref('一次性发齐')
+	const formDelivery = ref<string[]>(['快递配送', '同城配送'])
+	const formFeeMode = ref('运费模板')
+	const formFixedFee = ref('')
+	const formShipTpl = ref('全国包邮模板')
+	const formShipFrom = ref('湖北武汉')
+	const formWarn = ref('100')
+	const formPickups = ref<Pickup[]>([])
+	const formLocalArea = ref('湖北省 / 武汉市 / 武昌区')
+	const formLocalMin = ref('')
+	const formLocalFee = ref('')
+	const formPremiums = ref<Premium[]>([])
+	const formBlocks = ref<Block[]>([])
+	const formRecommend = ref<string[]>([])
+	const formSvcs = ref<string[]>(['七天无理由退换', '正品保障'])
+	const formShowSales = ref(true)
+	const formRelated = ref<string[]>([])
+	const formArticle = ref('')
+	const formSeoTitle = ref('')
+	const formSeoKw2 = ref('')
+	const whTarget = ref('华中分拨仓')
+	const whStrategy = ref('保留现有库存')
+	const whQty = ref('')
+	const whRemark = ref('')
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmKind = ref('')
+	const confirmTargetId = ref(0)
+
+	function stateOf(p: Product): string {
+		return p.state.length > 0 ? p.state : (p.on ? '在售' : '已下架')
+	}
+	function stateColor(s: string): string {
+		if (s == '在售') return 'green'
+		if (s == '待完善') return 'orange'
+		if (s == '草稿') return 'gray'
+		return 'red'
+	}
+	function countState(s: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < products.value.length; i++) {
+			if (stateOf(products.value[i]) == s) n++
+		}
+		return n
+	}
+	const totalStock = computed((): number => {
+		let n: number = 0
+		for (let i: number = 0; i < products.value.length; i++) n += products.value[i].stock
+		return n
+	})
+	const lockedStock = computed((): number => Math.round(totalStock.value * 0.03))
+	const totalSales = computed((): number => {
+		let n: number = 0
+		for (let i: number = 0; i < products.value.length; i++) n += products.value[i].sales
+		return n
+	})
+	const warnCount = computed((): number => {
+		let n: number = 0
+		for (let i: number = 0; i < products.value.length; i++) {
+			if (products.value[i].stock <= 20) n++
+		}
+		return n
+	})
+	const heroStats = computed((): MallStat[] => [
+		mallStat('在售商品', '' + countState('在售'), '当前可购买商品数'),
+		mallStatTag('库存告警', '' + warnCount.value, '库存 ≤ 20 需补货', warnCount.value > 0 ? '需处理' : '正常', warnCount.value > 0 ? 'orange' : 'green'),
+		mallStat('累计销量', fmt(totalSales.value), '全部商品销量合计')
+	])
+	const statCards = computed((): MallStat[] => [
+		mallStat('商品总数 SPU', '' + products.value.length, '全部商品档案'),
+		mallStat('草稿商品', '' + countState('草稿'), '未发布，可继续编辑'),
+		mallStat('待完善商品', '' + countState('待完善'), '资料不完整待补充'),
+		mallStat('已下架商品', '' + countState('已下架'), '前台不可见')
+	])
+	const relatedOpts = computed((): string[] => {
+		const out: string[] = []
+		for (let i: number = 0; i < products.value.length && out.length < 6; i++) {
+			if (products.value[i].id != editId.value) out.push(products.value[i].name)
+		}
+		return out
+	})
+	const strategyDesc = computed((): string => {
+		if (whStrategy.value == '覆盖为指定数量') return 'OVERRIDE：目标仓库存覆盖为初始数量'
+		if (whStrategy.value == '在原库存上追加') return 'APPEND：在目标仓原库存上追加初始数量'
+		return 'PRESERVE：保留各商品现有库存，仅变更所属仓库'
+	})
+	const filtered = computed((): Product[] => {
+		const out: Product[] = []
+		for (let i: number = 0; i < products.value.length; i++) {
+			const p: Product = products.value[i]
+			let hit: boolean = true
+			if (kw.value.length > 0 && (p.name + p.code + p.brand).indexOf(kw.value) < 0) hit = false
+			if (fCat.value.length > 0 && p.cat != fCat.value) hit = false
+			if (fState.value.length > 0 && stateOf(p) != fState.value) hit = false
+			if (fStock.value == '售罄' && p.stock > 0) hit = false
+			if (fStock.value == '告警' && (p.stock <= 0 || p.stock > 20)) hit = false
+			if (fStock.value == '正常' && p.stock <= 20) hit = false
+			if (fMin.value.length > 0 && p.price < num(fMin.value)) hit = false
+			if (fMax.value.length > 0 && p.price > num(fMax.value)) hit = false
+			const day: string = p.created.substring(0, 10)
+			if (dateFrom.value.length > 0 && day < dateFrom.value) hit = false
+			if (dateTo.value.length > 0 && day > dateTo.value) hit = false
+			if (hit) out.push(p)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pagedList = computed((): Product[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: Product[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const detailProduct = computed((): Product | null => findProduct(detailId.value))
+	const detailInfo = computed((): MallProductInfo => {
+		const p: Product | null = detailProduct.value
+		if (p == null) {
+			return { id: 0, name: '', code: '', cat: '', brand: '', price: 0, market: 0, stock: 0, sales: 0, state: '', created: '', updated: '', detail: '', g: '', icon: 'package' }
+		}
+		return {
+			id: p.id, name: p.name, code: p.code, cat: p.cat, brand: p.brand, price: p.price,
+			market: p.market, stock: p.stock, sales: p.sales, state: stateOf(p), created: p.created,
+			updated: p.updated.length > 0 ? p.updated : p.created, detail: p.detail, g: p.g, icon: p.icon
+		}
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('info', '商品信息', 320), ptCol('price', '价格区间', 160),
+		ptCol('stock', '库存', 180), ptCol('updated', '更新时间', 160), ptCol('ops', '操作', 310)
+	])
+	function actCell(acts: string[], labels: string[]): PtCell {
+		const c: PtCell = ptCell('ops', 'actions', '')
+		for (let i: number = 0; i < acts.length; i++) {
+			const danger: boolean = acts[i] == 'delete'
+			const a = ptAct(acts[i], '', danger ? '#FF4D4F' : '#377DFF', danger ? 'rgba(245,108,108,0.12)' : 'rgba(55,125,255,0.12)')
+			a.label = labels[i]
+			c.acts.push(a)
+		}
+		return c
+	}
+	function stockState(p: Product): string {
+		if (p.stock <= 0) return '售罄'
+		if (p.stock <= 20) return '库存告警'
+		return '库存正常'
+	}
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const p: Product = pagedList.value[i]
+			const info: PtCell = ptCell('info', 'main', p.name)
+			info.sub = p.code + ' · ' + p.cat + ' · 销量 ' + fmt(p.sales) + ' · ' + stateOf(p)
+			const price: PtCell = ptCell('price', 'main', money(p.price))
+			price.sub = '划线价 ' + money(p.market)
+			const stock: PtCell = ptCell('stock', 'main', '' + p.stock)
+			stock.sub = '锁定 ' + Math.round(p.stock * 0.03) + ' · ' + stockState(p)
+			const row: PtRow = ptRow(p.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				info, price, stock,
+				ptCell('updated', 'text', p.updated.length > 0 ? p.updated : p.created),
+				actCell(['view', 'edit', 'copy', 'toggle', 'delete'], ['查看', '编辑', '复制', p.on ? '下架' : '上架', '删除'])
+			])
+			row.checked = selIds.value.indexOf(p.id) >= 0
+			out.push(row)
+		}
+		return out
+	})
+	function findProduct(id: number): Product | null {
+		for (let i: number = 0; i < products.value.length; i++) {
+			if (products.value[i].id == id) return products.value[i]
+		}
+		return null
+	}
+	function cloneProduct(p: Product): Product {
+		return { id: p.id, name: p.name, code: p.code, cat: p.cat, brand: p.brand, price: p.price, market: p.market, cost: p.cost, stock: p.stock, sales: p.sales, on: p.on, sort: p.sort, created: p.created, updated: p.updated, detail: p.detail, state: p.state, g: p.g, icon: p.icon }
+	}
+	function onChip(c: string): void {
+		chip.value = c
+		if (c == '全部商品') fState.value = ''
+		else if (c == '在售商品') fState.value = '在售'
+		else fState.value = c
+		pageNo.value = 1
+	}
+	function onToggleRow(id: number): void {
+		const next: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < selIds.value.length; i++) {
+			if (selIds.value[i] == id) found = true
+			else next.push(selIds.value[i])
+		}
+		if (!found) next.push(id)
+		selIds.value = next
+	}
+	function onToggleAll(all: boolean): void {
+		if (!all) {
+			selIds.value = []
+			return
+		}
+		const next: number[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) next.push(pagedList.value[i].id)
+		selIds.value = next
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const p: Product | null = findProduct(id)
+		if (p == null) return
+		if (actKey == 'view') {
+			detailId.value = p.id
+			detailMode.value = 'pc'
+		} else if (actKey == 'edit') openProduct(p)
+		else askSingle(p, actKey)
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function closeDetail(): void { detailId.value = 0 }
+	function onDetailMode(m: string): void { detailMode.value = m }
+	function onDetailEdit(): void {
+		const p: Product | null = detailProduct.value
+		if (p != null) openProduct(p)
+	}
+	function onDetailToggle(): void {
+		const p: Product | null = detailProduct.value
+		if (p != null) askSingle(p, 'toggle')
+	}
+	function onDetailToast(title: string, desc: string): void { toast2(title, desc) }
+
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function fopts(list: string[]): FilterOption[] {
+		const out: FilterOption[] = [{ label: '全部', value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索商品名 / SPU / SKU / 标签', value: kw.value, options: [] as FilterOption[] },
+		{ label: '商品分类', key: 'cat', type: 'select', placeholder: '请选择分类', value: fCat.value, options: fopts(catOpts) },
+		{ label: '商品状态', key: 'state', type: 'select', placeholder: '请选择状态', value: fState.value, options: fopts(['草稿', '待完善', '在售', '已下架']) },
+		{ label: '库存状态', key: 'stock', type: 'select', placeholder: '请选择库存状态', value: fStock.value, options: fopts(['售罄', '告警', '正常']) },
+		{ label: '最低价(元)', key: 'min', type: '', placeholder: '请输入最低价', value: fMin.value, options: [] as FilterOption[] },
+		{ label: '最高价(元)', key: 'max', type: '', placeholder: '请输入最高价', value: fMax.value, options: [] as FilterOption[] },
+		{ label: '创建时间（起）', key: 'dateFrom', type: 'date', placeholder: '请选择开始日期', value: dateFrom.value, options: [] as FilterOption[] },
+		{ label: '创建时间（止）', key: 'dateTo', type: 'date', placeholder: '请选择结束日期', value: dateTo.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'cat') fCat.value = value
+		else if (key == 'state') {
+			fState.value = value
+			if (value.length == 0) chip.value = '全部商品'
+			else if (value == '在售') chip.value = '在售商品'
+			else if (value == '待完善' || value == '草稿') chip.value = value
+			else chip.value = ''
+		}
+		else if (key == 'stock') fStock.value = value
+		else if (key == 'min') fMin.value = value
+		else if (key == 'max') fMax.value = value
+		else if (key == 'dateFrom') dateFrom.value = value
+		else if (key == 'dateTo') dateTo.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		fCat.value = ''
+		fState.value = ''
+		fStock.value = ''
+		fMin.value = ''
+		fMax.value = ''
+		dateFrom.value = ''
+		dateTo.value = ''
+		chip.value = '全部商品'
+		pageNo.value = 1
+		selIds.value = []
+		toast2('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openProduct(p: Product | null): void {
+		step.value = 1
+		formType.value = '实物商品'
+		formSaleMode.value = '零售'
+		formAttrTpl.value = '数码规格模板'
+		formRecommend.value = []
+		formSeoTitle.value = ''
+		formSeoKw.value = ''
+		formSeoKw2.value = ''
+		formSub.value = ''
+		formWeight.value = ''
+		formBarcode.value = ''
+		formSaleState.value = '立即上架'
+		formOnAt.value = ''
+		formOffAt.value = ''
+		formPreStart.value = ''
+		formPreEnd.value = ''
+		formPreShip.value = ''
+		formDeliveryMode.value = '一次性发齐'
+		formFeeMode.value = '运费模板'
+		formFixedFee.value = ''
+		formShipTpl.value = '全国包邮模板'
+		formShipFrom.value = '湖北武汉'
+		formPickups.value = []
+		formLocalArea.value = '湖北省 / 武汉市 / 武昌区'
+		formLocalMin.value = ''
+		formLocalFee.value = ''
+		formPremiums.value = []
+		formBlocks.value = []
+		formRelated.value = []
+		formArticle.value = ''
+		formShowSales.value = true
+		batchPrice.value = ''
+		batchStock.value = ''
+		batchMarket.value = ''
+		batchCost.value = ''
+		batchCode.value = ''
+		batchBarcode.value = ''
+		formAttrs.value = [mallPair('品牌', ''), mallPair('型号', '')]
+		formSpecs.value = [mallSpec('颜色', ['曜石黑', '珍珠白'])]
+		formExtraSvcs.value = [mallPair('包邮', '0')]
+		if (p != null) {
+			editId.value = p.id
+			formName.value = p.name
+			formCode.value = p.code
+			formCat.value = p.cat
+			formBrand.value = p.brand
+			formRecommend.value = ['新品', '热卖']
+			formSvcs.value = ['七天无理由退换', '正品保障']
+			formLimit.value = '5'
+			formMinBuy.value = '1'
+			formDelivery.value = ['快递配送', '同城配送']
+			formWarn.value = '100'
+			formSkus.value = [
+				{ spec: '曜石黑', price: '' + p.price, stock: '' + Math.round(p.stock * 0.6), market: '' + p.market, cost: '' + p.cost, code: p.code + '-BK', barcode: '' },
+				{ spec: '珍珠白', price: '' + p.price, stock: '' + Math.round(p.stock * 0.4), market: '' + p.market, cost: '' + p.cost, code: p.code + '-WH', barcode: '' }
+			]
+		} else {
+			editId.value = 0
+			formName.value = ''
+			formCode.value = 'SPU-' + (1013 + products.value.length)
+			formCat.value = '数码家电'
+			formBrand.value = '云栖'
+			formSvcs.value = ['七天无理由退换']
+			formLimit.value = '0'
+			formMinBuy.value = '1'
+			formDelivery.value = ['快递配送']
+			formWarn.value = '50'
+			formSkus.value = [{ spec: '默认规格', price: '0', stock: '0', market: '0', cost: '0', code: '', barcode: '' }]
+		}
+		dlg.value = 'product'
+	}
+	function closeDlg(): void { dlg.value = '' }
+	function onStep(n: number): void { step.value = n }
+	function prevStep(): void { if (step.value > 1) step.value = step.value - 1 }
+	function nextStep(): void { if (step.value < 5) step.value = step.value + 1 }
+	function onTypePick(t: string): void { formType.value = t }
+	function applyAttrTpl(): void {
+		formAttrs.value = [mallPair('品牌', formBrand.value), mallPair('型号', '')]
+		formSpecs.value = [mallSpec('颜色', ['曜石黑', '珍珠白'])]
+		formExtraSvcs.value = [mallPair('包邮', '0')]
+		toast2('已应用属性模板', formAttrTpl.value)
+	}
+	function onAttrsUpdate(rows: MallPair[]): void { formAttrs.value = rows }
+	function onSpecsUpdate(specs: MallSpec[]): void { formSpecs.value = specs }
+	function onExtraSvcsUpdate(rows: MallPair[]): void { formExtraSvcs.value = rows }
+	function addAttrRow(): void {
+		const next: MallPair[] = []
+		for (let i: number = 0; i < formAttrs.value.length; i++) next.push(formAttrs.value[i])
+		next.push(mallPair('', ''))
+		formAttrs.value = next
+	}
+	function addSpecRow(): void {
+		const next: MallSpec[] = []
+		for (let i: number = 0; i < formSpecs.value.length; i++) next.push(formSpecs.value[i])
+		next.push(mallSpec('', [] as string[]))
+		formSpecs.value = next
+	}
+	function addSvcRow(): void {
+		const next: MallPair[] = []
+		for (let i: number = 0; i < formExtraSvcs.value.length; i++) next.push(formExtraSvcs.value[i])
+		next.push(mallPair('', ''))
+		formExtraSvcs.value = next
+	}
+	function cloneSkus(): SkuRow[] {
+		const out: SkuRow[] = []
+		for (let i: number = 0; i < formSkus.value.length; i++) {
+			const s: SkuRow = formSkus.value[i]
+			out.push({ spec: s.spec, price: s.price, stock: s.stock, market: s.market, cost: s.cost, code: s.code, barcode: s.barcode })
+		}
+		return out
+	}
+	function onSkuField(i: number, key: string, v: string): void {
+		const next: SkuRow[] = cloneSkus()
+		if (key == 'spec') next[i].spec = v
+		else if (key == 'price') next[i].price = v
+		else if (key == 'stock') next[i].stock = v
+		else if (key == 'market') next[i].market = v
+		else if (key == 'cost') next[i].cost = v
+		else if (key == 'code') next[i].code = v
+		else if (key == 'barcode') next[i].barcode = v
+		formSkus.value = next
+	}
+	function addSkuRow(): void {
+		const next: SkuRow[] = cloneSkus()
+		next.push({ spec: '', price: '0', stock: '0', market: '0', cost: '0', code: '', barcode: '' })
+		formSkus.value = next
+	}
+	function removeSku(i: number): void {
+		const next: SkuRow[] = []
+		for (let j: number = 0; j < formSkus.value.length; j++) {
+			if (j != i) next.push(formSkus.value[j])
+		}
+		formSkus.value = next
+	}
+	function clearSkus(): void { formSkus.value = [] }
+	function applyBatchSku(): void {
+		const next: SkuRow[] = cloneSkus()
+		for (let i: number = 0; i < next.length; i++) {
+			if (batchPrice.value.length > 0) next[i].price = batchPrice.value
+			if (batchStock.value.length > 0) next[i].stock = batchStock.value
+			if (batchMarket.value.length > 0) next[i].market = batchMarket.value
+			if (batchCost.value.length > 0) next[i].cost = batchCost.value
+			if (batchCode.value.length > 0) next[i].code = batchCode.value
+			if (batchBarcode.value.length > 0) next[i].barcode = batchBarcode.value
+		}
+		formSkus.value = next
+		toast2('已应用到全部 SKU', next.length + ' 行')
+	}
+	function toggleIn(list: string[], v: string): string[] {
+		const next: string[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < list.length; i++) {
+			if (list[i] == v) found = true
+			else next.push(list[i])
+		}
+		if (!found) next.push(v)
+		return next
+	}
+	function onDeliveryToggle(v: string): void { formDelivery.value = toggleIn(formDelivery.value, v) }
+	function onRecommendToggle(v: string): void { formRecommend.value = toggleIn(formRecommend.value, v) }
+	function onSvcToggle(v: string): void { formSvcs.value = toggleIn(formSvcs.value, v) }
+	function onRelatedToggle(v: string): void { formRelated.value = toggleIn(formRelated.value, v) }
+	function addPickup(): void {
+		const next: Pickup[] = []
+		for (let i: number = 0; i < formPickups.value.length; i++) next.push(formPickups.value[i])
+		next.push({ day: '每天', start: '09:00', end: '21:00' })
+		formPickups.value = next
+	}
+	function removePickup(i: number): void {
+		const next: Pickup[] = []
+		for (let j: number = 0; j < formPickups.value.length; j++) {
+			if (j != i) next.push(formPickups.value[j])
+		}
+		formPickups.value = next
+	}
+	function onPickupField(i: number, key: string, v: string): void {
+		const next: Pickup[] = []
+		for (let j: number = 0; j < formPickups.value.length; j++) {
+			const pk: Pickup = formPickups.value[j]
+			next.push({ day: pk.day, start: pk.start, end: pk.end })
+		}
+		if (key == 'day') next[i].day = v
+		else if (key == 'start') next[i].start = v
+		else if (key == 'end') next[i].end = v
+		formPickups.value = next
+	}
+	function addPremium(): void {
+		const next: Premium[] = []
+		for (let i: number = 0; i < formPremiums.value.length; i++) next.push(formPremiums.value[i])
+		next.push({ area: '', fee: '' })
+		formPremiums.value = next
+	}
+	function removePremium(i: number): void {
+		const next: Premium[] = []
+		for (let j: number = 0; j < formPremiums.value.length; j++) {
+			if (j != i) next.push(formPremiums.value[j])
+		}
+		formPremiums.value = next
+	}
+	function onPremiumField(i: number, key: string, v: string): void {
+		const next: Premium[] = []
+		for (let j: number = 0; j < formPremiums.value.length; j++) {
+			const pr: Premium = formPremiums.value[j]
+			next.push({ area: pr.area, fee: pr.fee })
+		}
+		if (key == 'area') next[i].area = v
+		else if (key == 'fee') next[i].fee = v
+		formPremiums.value = next
+	}
+	function addBlock(kind: string): void {
+		const next: Block[] = []
+		for (let i: number = 0; i < formBlocks.value.length; i++) next.push(formBlocks.value[i])
+		next.push({ kind: kind, text: '', alt: '' })
+		formBlocks.value = next
+	}
+	function removeBlock(i: number): void {
+		const next: Block[] = []
+		for (let j: number = 0; j < formBlocks.value.length; j++) {
+			if (j != i) next.push(formBlocks.value[j])
+		}
+		formBlocks.value = next
+	}
+	function onBlockField(i: number, key: string, v: string): void {
+		const next: Block[] = []
+		for (let j: number = 0; j < formBlocks.value.length; j++) {
+			const b: Block = formBlocks.value[j]
+			next.push({ kind: b.kind, text: b.text, alt: b.alt })
+		}
+		if (key == 'text') next[i].text = v
+		else if (key == 'alt') next[i].alt = v
+		formBlocks.value = next
+	}
+	function saveProduct(draft: boolean): void {
+		if (formName.value.trim().length == 0) {
+			toast2('请填写商品名称', '在「基本信息」步骤填写')
+			step.value = 1
+			return
+		}
+		let stock: number = 0
+		let price: number = 0
+		let market: number = 0
+		let cost: number = 0
+		for (let i: number = 0; i < formSkus.value.length; i++) {
+			stock += Math.round(num(formSkus.value[i].stock))
+			if (i == 0) {
+				price = num(formSkus.value[i].price)
+				market = num(formSkus.value[i].market)
+				cost = num(formSkus.value[i].cost)
+			}
+		}
+		if (editId.value > 0) {
+			const next: Product[] = []
+			for (let i: number = 0; i < products.value.length; i++) {
+				const x: Product = products.value[i]
+				if (x.id == editId.value) {
+					const c: Product = cloneProduct(x)
+					c.name = formName.value
+					c.cat = formCat.value
+					c.brand = formBrand.value
+					c.price = price
+					c.market = market
+					c.cost = cost
+					c.stock = stock
+					c.on = !draft
+					c.state = draft ? '草稿' : '在售'
+					c.updated = '2026-12-19 06:12'
+					next.push(c)
+				} else next.push(x)
+			}
+			products.value = next
+			toast2(draft ? '已保存草稿' : '商品已更新并上架', formName.value + ' · ' + formSkus.value.length + ' 个 SKU')
+		} else {
+			const next: Product[] = [{
+				id: Date.now(), name: formName.value, code: formCode.value, cat: formCat.value,
+				brand: formBrand.value, price: price, market: market, cost: cost, stock: stock,
+				sales: 0, on: !draft, sort: products.value.length + 1, created: '2026-12-19 06:10',
+				updated: '2026-12-19 06:12', detail: '', state: draft ? '草稿' : '在售',
+				g: 'linear-gradient(135deg,var(--brand),#22C3E6)', icon: 'package'
+			}]
+			for (let i: number = 0; i < products.value.length; i++) next.push(products.value[i])
+			products.value = next
+			toast2(draft ? '草稿已保存' : '商品已提交并上架', formName.value)
+		}
+		dlg.value = ''
+	}
+	function openWarehouse(): void {
+		whTarget.value = '华中分拨仓'
+		whStrategy.value = '保留现有库存'
+		whQty.value = ''
+		whRemark.value = ''
+		dlg.value = 'warehouse'
+	}
+	function confirmWarehouse(): void {
+		toast2('批量分配仓库完成', '已选 ' + selIds.value.length + ' 项 → ' + whTarget.value)
+		dlg.value = ''
+	}
+	function exportSelected(): void {
+		toast2('导出成功', '商品列表-2026-12-19.csv')
+		toast2('批量导出完成', '已选 ' + selIds.value.length + ' 项')
+	}
+	function askSingle(p: Product, actKey: string): void {
+		confirmKind.value = actKey
+		confirmTargetId.value = p.id
+		if (actKey == 'copy') {
+			confirmTitle.value = '复制商品'
+			confirmDesc.value = '确认复制商品“' + p.name + '”吗？复制后会生成一个新的草稿商品。'
+			confirmOk.value = '确认复制'
+		} else if (actKey == 'toggle') {
+			confirmTitle.value = p.on ? '下架商品' : '上架商品'
+			confirmDesc.value = '确认' + (p.on ? '下架' : '上架') + '商品“' + p.name + '”吗？'
+			confirmOk.value = p.on ? '确认下架' : '确认上架'
+		} else if (actKey == 'delete') {
+			confirmTitle.value = '删除商品'
+			confirmDesc.value = '确认删除商品“' + p.name + '”吗？删除后无法恢复。'
+			confirmOk.value = '确认删除'
+		}
+	}
+	function askBatch(kind: string): void {
+		if (selIds.value.length == 0) {
+			toast2('请先勾选商品', '')
+			return
+		}
+		if (kind == 'batchOn' || kind == 'batchOff') {
+			let n: number = 0
+			for (let i: number = 0; i < products.value.length; i++) {
+				const p: Product = products.value[i]
+				if (selIds.value.indexOf(p.id) >= 0) {
+					if (kind == 'batchOn' && stateOf(p) == '已下架') n++
+					if (kind == 'batchOff' && stateOf(p) == '在售') n++
+				}
+			}
+			if (n == 0) {
+				toast2(kind == 'batchOn' ? '没有可上架的商品' : '没有可下架的商品', '所选商品状态不符合')
+				return
+			}
+		}
+		confirmKind.value = kind
+		confirmTargetId.value = 0
+		if (kind == 'batchOn') {
+			confirmTitle.value = '批量上架'
+			confirmDesc.value = '确认上架选中的 ' + selIds.value.length + ' 个商品吗？'
+			confirmOk.value = '确认上架'
+		} else if (kind == 'batchOff') {
+			confirmTitle.value = '批量下架'
+			confirmDesc.value = '确认下架选中的 ' + selIds.value.length + ' 个商品吗？'
+			confirmOk.value = '确认下架'
+		} else {
+			confirmTitle.value = '批量移入回收站'
+			confirmDesc.value = '确认将选中的 ' + selIds.value.length + ' 个商品移入回收站吗？'
+			confirmOk.value = '确认移入'
+		}
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmKind.value != 'delete' && confirmKind.value != 'batchRecycle' }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		const kind: string = confirmKind.value
+		if (kind == 'copy') {
+			const p: Product | null = findProduct(confirmTargetId.value)
+			if (p != null) {
+				const c: Product = cloneProduct(p)
+				c.id = Date.now()
+				c.name = p.name + '（副本）'
+				c.code = 'SPU-' + (1013 + products.value.length)
+				c.on = false
+				c.state = '草稿'
+				c.sales = 0
+				c.created = '2026-12-19 06:12'
+				c.updated = '2026-12-19 06:12'
+				const next: Product[] = [c]
+				for (let i: number = 0; i < products.value.length; i++) next.push(products.value[i])
+				products.value = next
+				toast2('商品已复制', c.name + ' · 草稿商品')
+			}
+		} else if (kind == 'toggle') {
+			const p: Product | null = findProduct(confirmTargetId.value)
+			if (p != null) {
+				const nextOn: boolean = !p.on
+				const next: Product[] = []
+				for (let i: number = 0; i < products.value.length; i++) {
+					const x: Product = products.value[i]
+					if (x.id == p.id) {
+						const c: Product = cloneProduct(x)
+						c.on = nextOn
+						c.state = nextOn ? '在售' : '已下架'
+						next.push(c)
+					} else next.push(x)
+				}
+				products.value = next
+				toast2(nextOn ? '商品已上架' : '商品已下架', p.name)
+			}
+		} else if (kind == 'delete') {
+			const p: Product | null = findProduct(confirmTargetId.value)
+			const next: Product[] = []
+			for (let i: number = 0; i < products.value.length; i++) {
+				if (products.value[i].id != confirmTargetId.value) next.push(products.value[i])
+			}
+			products.value = next
+			if (detailId.value == confirmTargetId.value) detailId.value = 0
+			toast2('已删除商品', p != null ? p.name : '')
+			if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+		} else if (kind == 'batchOn' || kind == 'batchOff') {
+			let n: number = 0
+			const next: Product[] = []
+			for (let i: number = 0; i < products.value.length; i++) {
+				const x: Product = products.value[i]
+				if (selIds.value.indexOf(x.id) >= 0 && ((kind == 'batchOn' && stateOf(x) == '已下架') || (kind == 'batchOff' && stateOf(x) == '在售'))) {
+					const c: Product = cloneProduct(x)
+					c.on = kind == 'batchOn'
+					c.state = kind == 'batchOn' ? '在售' : '已下架'
+					next.push(c)
+					n++
+				} else next.push(x)
+			}
+			products.value = next
+			selIds.value = []
+			toast2(kind == 'batchOn' ? '批量上架完成' : '批量下架完成', '已处理 ' + n + ' 个商品')
+		} else if (kind == 'batchRecycle') {
+			const n: number = selIds.value.length
+			const next: Product[] = []
+			for (let i: number = 0; i < products.value.length; i++) {
+				if (selIds.value.indexOf(products.value[i].id) < 0) next.push(products.value[i])
+			}
+			products.value = next
+			selIds.value = []
+			toast2('已移入回收站', n + ' 个商品')
+			if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+		}
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './mall.css';
+</style>

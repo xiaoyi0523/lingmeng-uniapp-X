@@ -1,0 +1,461 @@
+<template>
+	<prox-shell title="库存调拨" crumb="商城" active-module="mall" active-page="/mall/inventory-mgmt/transfer">
+
+		<view class="m2-page">
+			<prox-mall2-tabs v-model="tab" :options="tabOpts" @update:model-value="onTab"></prox-mall2-tabs>
+			<prox-filter-card v-if="searchBarOn" variant="legacy" :fields="filterFields" :state="filterState" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="m2-table-card">
+				<prox-table title="库存调拨" :columns="tableCols" :rows="tableRows" :has-search="true"
+					empty-text="暂无符合条件的调拨单" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增调拨单" @click="openStock(null, false)"></prox-btn>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<prox-drawer-form :model-value="drawerOn" variant="legacy" wide :title="drawerTitle" @close="closeDrawer">
+			<prox-mall2-alert v-if="alertText.length > 0" warn :text="alertText"></prox-mall2-alert>
+			<view v-if="formNo.length > 0" class="m2-mb18"><prox-mall2-kv :pairs="headPairs"></prox-mall2-kv></view>
+			<view class="m2-form-grid">
+				<view class="m2-form-col"><prox-field label="调出仓库"><prox-select v-model="formFrom" :options="selOpts(warehouses)" placeholder="请选择调出仓库"></prox-select></prox-field></view>
+				<view class="m2-form-col"><prox-field label="调入仓库"><prox-select v-model="formTo" :options="selOpts(warehouses)" placeholder="请选择调入仓库"></prox-select></prox-field></view>
+				<view class="m2-form-col"><prox-field label="调拨原因"><prox-input v-model="formReason" placeholder="请输入调拨原因（可选）"></prox-input></prox-field></view>
+				<view class="m2-form-col"><prox-field label="备注"><prox-input v-model="formRemark" placeholder="请输入单据备注（可选）"></prox-input></prox-field></view>
+			</view>
+			<prox-mall2-sec title="调拨明细" :meta="'已添加 ' + items.length + ' / 200 条'"></prox-mall2-sec>
+			<prox-mall2-scan-bar v-model="scanKw" copy-text="复制现有调拨单" @add="stockAddItem" @copy="openCopy"></prox-mall2-scan-bar>
+			<prox-mall2-empty v-if="items.length == 0" text="请通过上方按钮添加调拨明细"></prox-mall2-empty>
+			<prox-mall2-items v-else mode="stock" :items="items" @delete="deleteItem"></prox-mall2-items>
+			<template v-slot:footer>
+				<view class="m2-dialog-act"><prox-btn text="取消" @click="closeDrawer"></prox-btn></view>
+				<view v-if="!stockView" class="m2-dialog-act"><prox-btn cls="primary" :text="editId > 0 ? '保存修改' : '提交审核'" @click="saveStock"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-mall2-copy-dialog v-if="copyOn" title="复制现有调拨单" placeholder="搜索调拨单号"
+			:columns="copyCols" :rows="copyRows" @close="copyOn = false" @kw="onCopyKw" @action="onCopyAction"></prox-mall2-copy-dialog>
+
+		<!-- 作废 / 驳回抽屉 -->
+		<prox-drawer-form :model-value="reasonOn" variant="legacy" :title="reasonDlg == 'reject' ? '驳回调拨单' : '作废调拨单'" @close="closeReason">
+			<view class="m2-form-grid">
+				<view class="m2-form-full">
+					<prox-field :label="reasonDlg == 'reject' ? '驳回备注 *' : '作废原因 *'">
+						<prox-textarea v-model="reasonText" :rows="3" :placeholder="reasonDlg == 'reject' ? '请输入驳回备注（驳回后单据状态变为审核驳回，且不再变更库存）' : '请输入作废原因（必填）'"></prox-textarea>
+					</prox-field>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<view class="m2-dialog-act"><prox-btn text="取消" @click="reasonOn = false"></prox-btn></view>
+				<view class="m2-dialog-act"><prox-btn cls="primary" :text="reasonDlg == 'reject' ? '驳回' : '作废'" @click="doReason"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" variant="legacy-fn" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+
+	// 库存调拨：页签/筛选/表格/抽屉明细/复制/审核流转，口径照复刻版 m2StockList('transfer') 等
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow, PtAct } from '../../components/prox-table/types.uts'
+	import { mkItem } from '../../components/prox-mall2-items/types.uts'
+	import type { Mall2Item } from '../../components/prox-mall2-items/types.uts'
+
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function textAct(key: string, label: string, color: string): PtAct {
+		const a: PtAct = ptAct(key, '', color, 'transparent')
+		a.label = label
+		return a
+	}
+	// 状态标签色（复刻版 m2TagColor 正则口径逐条转 indexOf）
+	function containsAny(s: string, list: string[]): boolean {
+		for (let i: number = 0; i < list.length; i++) {
+			if (s.indexOf(list[i]) >= 0) return true
+		}
+		return false
+	}
+	function tagColor(s: string): string {
+		if (containsAny(s, ['在售', '启用', '已完成', '已确认', '已发货', '已退款', '成功', '通过', '展示', '已同意', '默认', '已签收'])) return 'green'
+		if (containsAny(s, ['待', '草稿', '处理中', '盘点中', '退款中', '部分', '告警', '空闲'])) return 'orange'
+		if (containsAny(s, ['停用', '已下架', '已作废', '已取消', '已关闭', '失败', '驳回', '隐藏', '售罄', '异常', '缺货'])) return 'red'
+		return 'blue'
+	}
+	function toast2(title: string, sub: string): void {
+		uni.showToast({ title: sub.length > 0 ? title + ' ' + sub : title, icon: 'none' })
+	}
+	// 确认弹窗（复刻版 m2Ask）
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmPrimary = ref(true)
+	const pendingAct = ref('')
+	const pendingId = ref(0)
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmPrimary.value }))
+	function ask(title: string, desc: string, okText: string, primary: boolean, act: string, id: number): void {
+		confirmTitle.value = title
+		confirmDesc.value = desc
+		confirmOk.value = okText
+		confirmPrimary.value = primary
+		pendingAct.value = act
+		pendingId.value = id
+	}
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		pendingAct.value = ''
+		pendingId.value = 0
+	}
+
+
+	// 商品演示数据（复刻版 products 前 6 条，单据明细/盘点初始化用）
+	type Prod = { name: string, code: string, cat: string, cost: number, stock: number }
+	const products: Prod[] = [
+		{ name: '无线蓝牙耳机 Pro', code: 'SPU-1001', cat: '数码家电', cost: 168, stock: 1286 },
+		{ name: '智能手表 S2 运动版', code: 'SPU-1002', cat: '数码家电', cost: 520, stock: 642 },
+		{ name: '纯棉连帽卫衣', code: 'SPU-1003', cat: '服饰鞋包', cost: 86, stock: 2310 },
+		{ name: '北欧实木边几', code: 'SPU-1004', cat: '家居生活', cost: 260, stock: 318 },
+		{ name: '玻尿酸保湿面膜 10 片', code: 'SPU-1005', cat: '美妆个护', cost: 32, stock: 8640 },
+		{ name: '有机五常大米 5kg', code: 'SPU-1006', cat: '食品生鲜', cost: 44, stock: 1520 },
+	]
+	const warehouses: string[] = ['华中分拨仓', '华东中心仓', '华南前置仓', '华北中心仓']
+
+	// 演示数据逐字照复刻版 transfers（5 条）
+	type StockRow = { id: number, no: string, from: string, to: string, kinds: number, qty: number, status: string, by: string, time: string }
+	function createRows(): StockRow[] {
+		return [
+			{ id: 1, no: 'DB20261219001', from: '华中分拨仓', to: '华南前置仓', kinds: 4, qty: 320, status: '待调出', by: '孙鹏', time: '2026-12-19 03:48' },
+			{ id: 2, no: 'DB20261218006', from: '华东中心仓', to: '华中分拨仓', kinds: 6, qty: 540, status: '待调入', by: '胡敏', time: '2026-12-18 17:22' },
+			{ id: 3, no: 'DB20261218002', from: '华北中心仓', to: '华东中心仓', kinds: 3, qty: 210, status: '已完成', by: '何佳', time: '2026-12-18 11:05' },
+			{ id: 4, no: 'DB20261217008', from: '华中分拨仓', to: '华北中心仓', kinds: 2, qty: 96, status: '已取消', by: '孙鹏', time: '2026-12-17 19:40' },
+			{ id: 5, no: 'DB20261217004', from: '华南前置仓', to: '华中分拨仓', kinds: 5, qty: 428, status: '已完成', by: '郭亮', time: '2026-12-17 13:16' },
+		]
+	}
+	const tabOpts: string[] = ['全部', '待审核', '待调出', '待调入', '已完成', '审核驳回', '已作废']
+	const tab = ref('全部')
+	const rows = ref<StockRow[]>(createRows())
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f3 = ref('')
+	const f4 = ref('')
+	const fDate = ref('')
+
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const searchBarOn = ref(true)
+	const filterState = ref<UTSJSONObject>({})
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+
+	const drawerOn = ref(false)
+	const stockView = ref(false)
+	const editId = ref(0)
+	const formNo = ref('')
+	const formStatus = ref('')
+	const formBy = ref('管理员')
+	const formFrom = ref('华中分拨仓')
+	const formTo = ref('华南前置仓')
+	const formReason = ref('')
+	const formRemark = ref('')
+	const items = ref<Mall2Item[]>([])
+	const scanKw = ref('')
+	const copyOn = ref(false)
+	const copyKw = ref('')
+	const reasonDlg = ref('')
+	const reasonOn = ref(false) // 受控开关：reasonDlg 留到 @close 再清，防离场标题/按钮翻面
+	const reasonText = ref('')
+	const reasonId = ref(0)
+
+	function onTab(t: string): void {
+		tab.value = t
+		pageNo.value = 1
+	}
+	// 页签过滤口径照复刻版：仅待审核/已通过/已驳回/已调出/已完成/已作废参与过滤
+	const filtered = computed((): StockRow[] => {
+		const tabFilter: boolean = ['待审核', '已通过', '已驳回', '已调出', '已完成', '已作废'].indexOf(tab.value) >= 0
+		const out: StockRow[] = []
+		for (let i: number = 0; i < rows.value.length; i++) {
+			const r: StockRow = rows.value[i]
+			const hit: boolean =
+				(!tabFilter || r.status == tab.value) &&
+				(kw.value.length == 0 || r.no.indexOf(kw.value) >= 0) &&
+				(f1.value.length == 0 || r.from == f1.value) &&
+				(f2.value.length == 0 || r.to == f2.value) &&
+				(f3.value.length == 0 || r.status == f3.value) &&
+				(f4.value.length == 0 || r.by.indexOf(f4.value) >= 0)
+			if (hit) out.push(r)
+		}
+		return out
+	})
+	const pagedList = computed((): StockRow[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: StockRow[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('no', '调拨单号', 170), ptCol('from', '调出仓库', 130),
+		ptCol('to', '调入仓库', 130), ptCol('status', '状态', 110), ptCol('by', '申请人', 100),
+		ptCol('auditor', '审核人', 100), ptCol('time', '创建时间', 160), ptCol('ops', '操作', 280)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const r: StockRow = pagedList.value[i]
+			const acts: PtAct[] = [textAct('view', '查看', '#377DFF')]
+			if (r.status == '待审核') acts.push(textAct('edit', '编辑', '#377DFF'))
+			if (r.status == '待审核') acts.push(textAct('pass', '通过', '#377DFF'))
+			if (r.status == '待审核') acts.push(textAct('reject', '驳回', '#377DFF'))
+			if (r.status == '待调出') acts.push(textAct('out', '确认调出', '#377DFF'))
+			if (r.status == '待调入') acts.push(textAct('in', '确认入库', '#377DFF'))
+			if (['已完成', '已作废', '审核驳回'].indexOf(r.status) < 0) acts.push(textAct('void', '作废', '#FF4D4F'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(r.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('no', 'mono', r.no), ptCell('from', 'text', r.from), ptCell('to', 'text', r.to),
+				ptPill('status', r.status, tagColor(r.status)), ptCell('by', 'text', r.by),
+				ptCell('auditor', 'text', '—'), ptCell('time', 'text', r.time), ops
+			]))
+		}
+		return out
+	})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '调拨单号', key: 'kw', type: '', placeholder: '请输入调拨单号', value: kw.value, options: [] as FilterOption[] },
+		{ label: '调出仓库', key: 'f1', type: 'select', placeholder: '请选择调出仓库', value: f1.value, options: filterOpts(warehouses, '全部仓库') },
+		{ label: '调入仓库', key: 'f2', type: 'select', placeholder: '请选择调入仓库', value: f2.value, options: filterOpts(warehouses, '全部仓库') },
+		{ label: '状态', key: 'f3', type: 'select', placeholder: '请选择状态', value: f3.value, options: filterOpts(['待审核', '待调出', '待调入', '已完成', '审核驳回', '已作废'], '全部状态') },
+		{ label: '申请人', key: 'f4', type: '', placeholder: '请输入申请人 ID', value: f4.value, options: [] as FilterOption[] },
+		{ label: '创建时间', key: 'fDate', type: 'date', placeholder: '开始时间 - 结束时间', value: fDate.value, options: [] as FilterOption[] },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		else if (key == 'f3') f3.value = value
+		else if (key == 'f4') f4.value = value
+		else if (key == 'fDate') fDate.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''; f1.value = ''; f2.value = ''; f3.value = ''; f4.value = ''; fDate.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function findRow(id: number): StockRow | null {
+		for (let i: number = 0; i < rows.value.length; i++) {
+			if (rows.value[i].id == id) return rows.value[i]
+		}
+		return null
+	}
+	function refreshRows(): void {
+		const next: StockRow[] = []
+		for (let i: number = 0; i < rows.value.length; i++) next.push(rows.value[i])
+		rows.value = next
+	}
+	const drawerTitle = computed((): string => stockView.value ? '查看调拨单' : editId.value > 0 ? '编辑调拨单' : '新增调拨单')
+	const alertText = computed((): string => {
+		if (formStatus.value == '待调出') return '该调拨单已审核通过，等待确认调出，仅可查看。'
+		if (formStatus.value == '待调入') return '该调拨单已确认调出，等待确认入库，仅可查看。'
+		if (formStatus.value == '已完成') return '该调拨单已完成，仅可查看。'
+		if (formStatus.value == '审核驳回') return '该调拨单已审核驳回，仅可查看。'
+		if (formStatus.value == '已作废') return '该调拨单已作废，仅可查看。'
+		return ''
+	})
+	type KvPair = { label: string, value: string }
+	const headPairs = computed((): KvPair[] => [
+		{ label: '调拨单号', value: formNo.value }, { label: '状态', value: formStatus.value },
+		{ label: '申请人', value: formBy.value }, { label: '审核人', value: '—' },
+		{ label: '审核时间', value: '—' }, { label: '审核备注', value: '—' },
+		{ label: '调出操作人', value: '—' }, { label: '调出时间', value: '—' },
+		{ label: '收货操作人', value: '—' }, { label: '收货时间', value: '—' },
+	])
+
+	function openStock(r: StockRow | null, view: boolean): void {
+		editId.value = r != null ? r.id : 0
+		scanKw.value = ''
+		formNo.value = r != null ? r.no : ''
+		formStatus.value = r != null ? r.status : '草稿'
+		formBy.value = r != null ? r.by : '管理员'
+		formFrom.value = r != null ? r.from : '华中分拨仓'
+		formTo.value = r != null ? r.to : '华南前置仓'
+		formReason.value = ''
+		formRemark.value = ''
+		const next: Mall2Item[] = []
+		if (r != null) {
+			const n: number = Math.min(r.kinds, 3)
+			for (let i: number = 0; i < n; i++) {
+				const p: Prod = products[i]
+				next.push(mkItem(p.name, p.code, '默认规格', '' + Math.max(1, Math.round(r.qty / r.kinds)), '' + p.cost, 0, ''))
+			}
+		}
+		items.value = next
+		stockView.value = view
+		drawerOn.value = true
+	}
+	function closeDrawer(): void {
+		drawerOn.value = false
+	}
+	function stockAddItem(): void {
+		const kwText: string = scanKw.value.trim()
+		let p: Prod = products[0]
+		for (let i: number = 0; i < products.length; i++) {
+			if (products[i].code == kwText || (kwText.length > 0 && products[i].name.indexOf(kwText) >= 0)) { p = products[i]; break }
+		}
+		const next: Mall2Item[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < items.value.length; i++) {
+			const it: Mall2Item = items.value[i]
+			if (it.code == p.code) { it.qty = '' + ((parseInt(it.qty) > 0 ? parseInt(it.qty) : 0) + 1); found = true }
+			next.push(it)
+		}
+		if (!found) next.push(mkItem(p.name, p.code, '默认规格', '1', '' + p.cost, 0, ''))
+		items.value = next
+		scanKw.value = ''
+		toast2('已添加商品', p.name)
+	}
+	function deleteItem(i: number): void {
+		const next: Mall2Item[] = []
+		for (let j: number = 0; j < items.value.length; j++) {
+			if (j != i) next.push(items.value[j])
+		}
+		items.value = next
+	}
+	function saveStock(): void {
+		if (formFrom.value == formTo.value) {
+			toast2('调出仓库与调入仓库不能相同', '')
+			return
+		}
+		if (items.value.length == 0) {
+			toast2('请至少添加 1 条调拨明细', '')
+			return
+		}
+		let qty: number = 0
+		for (let i: number = 0; i < items.value.length; i++) qty += parseInt(items.value[i].qty) > 0 ? parseInt(items.value[i].qty) : 0
+		if (editId.value > 0) {
+			const r: StockRow | null = findRow(editId.value)
+			if (r != null) {
+				r.from = formFrom.value; r.to = formTo.value; r.kinds = items.value.length; r.qty = qty
+				r.status = '待审核'
+			}
+			refreshRows()
+		} else {
+			const next: StockRow[] = [{ id: Date.now(), no: 'DB' + Date.now(), from: formFrom.value, to: formTo.value, kinds: items.value.length, qty: qty, status: '待审核', by: '管理员', time: '2026-12-19 06:12' }]
+			for (let i: number = 0; i < rows.value.length; i++) next.push(rows.value[i])
+			rows.value = next
+		}
+		drawerOn.value = false
+		toast2('已提交审核', items.value.length + ' 条明细')
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const r: StockRow | null = findRow(id)
+		if (r == null) return
+		if (actKey == 'view') openStock(r, true)
+		else if (actKey == 'edit') openStock(r, false)
+		else if (actKey == 'pass') ask('审核通过', '确认审核通过调拨单 "' + r.no + '"？通过后将扣减调出仓库可用库存并迁入在途库存。', '通过', true, 'pass', r.id)
+		else if (actKey == 'out') ask('确认调出', '确认调出调拨单 "' + r.no + '"？确认后单据状态将变为待调入。', '确认调出', true, 'out', r.id)
+		else if (actKey == 'in') ask('确认入库', '确认入库调拨单 "' + r.no + '"？确认后将从调出仓库扣减在途库存，并增加调入仓库可用库存。', '确认入库', true, 'in', r.id)
+		else if (actKey == 'reject' || actKey == 'void') {
+			reasonDlg.value = actKey
+			reasonText.value = ''
+			reasonId.value = r.id
+			reasonOn.value = true
+		}
+	}
+	function doReason(): void {
+		const r: StockRow | null = findRow(reasonId.value)
+		if (reasonDlg.value == 'void') {
+			if (reasonText.value.trim().length == 0) { toast2('请填写作废原因', ''); return }
+			if (r != null) { r.status = '已作废'; toast2('单据已作废', r.no); refreshRows() }
+		} else if (reasonDlg.value == 'reject') {
+			if (reasonText.value.trim().length == 0) { toast2('请填写驳回备注', ''); return }
+			if (r != null) { r.status = '审核驳回'; toast2('调拨单已驳回', r.no); refreshRows() }
+		}
+		reasonOn.value = false
+	}
+	function closeReason(): void { reasonOn.value = false; reasonDlg.value = '' }
+	function doConfirm(): void {
+		const r: StockRow | null = findRow(pendingId.value)
+		if (r != null) {
+			if (pendingAct.value == 'pass') { r.status = '待调出'; toast2('调拨单已审核通过', r.no) }
+			else if (pendingAct.value == 'out') { r.status = '待调入'; toast2('已确认调出', r.no) }
+			else if (pendingAct.value == 'in') { r.status = '已完成'; toast2('调拨已完成', r.no) }
+			refreshRows()
+		}
+		closeConfirm()
+	}
+	function openCopy(): void {
+		copyKw.value = ''
+		copyOn.value = true
+	}
+	function onCopyKw(v: string): void {
+		copyKw.value = v
+	}
+	const copyCols = computed((): PtCol[] => [
+		ptCol('no', '调拨单号', 170), ptCol('from', '调出仓库', 130), ptCol('to', '调入仓库', 130),
+		ptCol('status', '状态', 110), ptCol('kinds', '明细数', 90), ptCol('time', '创建时间', 160),
+		ptCol('ops', '操作', 90)
+	])
+	const copyRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < rows.value.length; i++) {
+			const r: StockRow = rows.value[i]
+			if (copyKw.value.length > 0 && r.no.indexOf(copyKw.value) < 0) continue
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [textAct('copy', '复制', '#377DFF')]
+			out.push(ptRow(r.id, [
+				ptCell('no', 'text', r.no), ptCell('from', 'text', r.from), ptCell('to', 'text', r.to),
+				ptCell('status', 'text', r.status), ptCell('kinds', 'text', '' + r.kinds),
+				ptCell('time', 'text', r.time), ops
+			]))
+		}
+		return out
+	})
+	function onCopyAction(id: number, actKey: string): void {
+		const r: StockRow | null = findRow(id)
+		if (r == null) return
+		const next: Mall2Item[] = []
+		const n: number = Math.min(r.kinds, 3)
+		for (let i: number = 0; i < n; i++) {
+			const p: Prod = products[i]
+			next.push(mkItem(p.name, p.code, '默认规格', '10', '' + p.cost, 0, ''))
+		}
+		items.value = next
+		copyOn.value = false
+		toast2('已复制 ' + next.length + ' 条明细', r.no)
+	}
+
+</script>
+
+<style>
+	@import './mall2.css';
+</style>

@@ -1,0 +1,213 @@
+<template>
+	<!-- 客户关系：左 4 KPI+营收分析，中 任务列表/潜客总数，右 潜客来源饼图；下 热门成交/成交统计/潜客概览 + 成交明细表 -->
+	<prox-shell title="客户关系" crumb="仪表盘" active-module="dashboard" active-page="/dashboard/crm">
+		<view class="dash-page">
+			<view class="dash-row">
+				<view class="dash-col dash-w38">
+					<view class="dash-row">
+						<view v-for="k in kpis" :key="k.label" class="dash-col dash-w50f">
+							<prox-dashboard-kpi variant="crm" :label="k.label" :value="k.value" :delta="k.delta" foot="本年" :icon="k.icon" :color="k.color" :up="k.up"></prox-dashboard-kpi>
+						</view>
+					</view>
+					<prox-dashboard-card title="营收分析">
+						<prox-chart type="bar" :data="revenueData" :labels="monthLabels" :height="300" :colors="barColors"></prox-chart>
+						<view class="dash-legend-top">
+							<view class="dash-legend-item"><view class="dash-legend-dot" style="background-color:#3B82F6"></view><text class="dash-legend-t">收入</text></view>
+						</view>
+					</prox-dashboard-card>
+				</view>
+				<view class="dash-col dash-w31">
+					<prox-dashboard-card title="任务列表">
+						<template v-slot:extra>
+							<prox-seg v-model="taskTab" :options="taskTabs"></prox-seg>
+						</template>
+						<prox-dashboard-list :rows="taskRows" @check="toggleTask"></prox-dashboard-list>
+					</prox-dashboard-card>
+					<view class="dash-gap"></view>
+					<prox-dashboard-card>
+						<view class="dash-lead-legend">
+							<view class="dash-legend-item"><view class="dash-legend-dot" style="background-color:#3B82F6"></view><text class="dash-legend-t">潜在客户总数</text></view>
+							<view class="dash-legend-item"><view class="dash-legend-dot" style="background-color:#10C98D"></view><text class="dash-legend-t">潜客目标</text></view>
+						</view>
+						<prox-dashboard-bars variant="stack" :segments="leadSegs"></prox-dashboard-bars>
+						<view class="dash-lead-foot">
+							<view class="dash-inline"><text class="dash-up">3.25%</text><text class="dash-inline-t"> 较上周对比</text></view>
+							<text class="dash-link-t" @click="toastReport">潜客报告 →</text>
+						</view>
+					</prox-dashboard-card>
+				</view>
+				<view class="dash-col dash-w31">
+					<prox-dashboard-card title="潜客来源">
+						<prox-dashboard-donut variant="pie" :segments="sourceSegs" :size="200"></prox-dashboard-donut>
+						<prox-dashboard-list :rows="sourceRows"></prox-dashboard-list>
+					</prox-dashboard-card>
+				</view>
+			</view>
+			<view class="dash-row">
+				<view class="dash-col dash-w31">
+					<prox-dashboard-card title="热门成交">
+						<prox-dashboard-list :rows="hotRows"></prox-dashboard-list>
+					</prox-dashboard-card>
+				</view>
+				<view class="dash-col dash-w31">
+					<prox-dashboard-card title="成交统计">
+						<prox-dashboard-bars variant="hbar" :bar-rows="dealRows" :axis="dealAxis"></prox-dashboard-bars>
+					</prox-dashboard-card>
+				</view>
+				<view class="dash-col dash-w38">
+					<prox-dashboard-card title="潜客概览">
+						<prox-dashboard-table :columns="leadCols" :rows="leadRows" :widths="leadWidths"></prox-dashboard-table>
+					</prox-dashboard-card>
+				</view>
+			</view>
+			<prox-dashboard-card title="成交明细">
+				<prox-dashboard-table :columns="dealCols" :rows="dealTableRows" :widths="dealWidths" pager-text="共 30 条数据" :pages="dealPages" :active-page="page" @page="onPage" @op="onOp"></prox-dashboard-table>
+			</prox-dashboard-card>
+		</view>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 客户关系：演示数据逐字照复刻版 DashboardPage「客户关系」；任务勾选/今日·待办页签真能点。
+	import { ref, computed } from 'vue'
+	import { dCell, dPill, dPerson, dRow } from '../../components/prox-dashboard-table/types.uts'
+	import type { DashTableRow } from '../../components/prox-dashboard-table/types.uts'
+	import { dashRow, dashAvatarRow } from '../../components/prox-dashboard-list/types.uts'
+	import type { DashRow } from '../../components/prox-dashboard-list/types.uts'
+	import { dSeg, dBarRow } from '../../components/prox-dashboard-bars/types.uts'
+	import type { DashSeg, DashBarRow } from '../../components/prox-dashboard-bars/types.uts'
+
+	type Kpi = { label: string, value: string, delta: string, color: string, icon: string, up: boolean }
+	const kpis: Kpi[] = [
+		{ label: '总客户数', value: '34,280', delta: '3.18%', color: '#3B82F6', icon: 'users', up: true },
+		{ label: '总成交数', value: '5,924', delta: '2.84%', color: '#0EA5E9', icon: 'checkSquare', up: true },
+		{ label: '转化率', value: '14.08%', delta: '3.22%', color: '#10C98D', icon: 'chart', up: false },
+		{ label: '总收入', value: '￥58,430', delta: '1.16%', color: '#F59E0B', icon: 'wallet', up: true }
+	]
+	const barColors: string[] = ['#3B82F6']
+	const revenueData: number[] = [160, 260, 340, 580, 360, 210, 430, 240, 630, 420, 320, 450]
+	const monthLabels: string[] = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
+
+	type Task = { title: string, no: string, who: string, level: string, color: string, date: string, done: boolean }
+	const tasks = ref<Task[]>([
+		{ title: '准备新客户提案', no: '#CRM-107', who: '张伟', level: '高', color: 'red', date: '2025-02-16', done: true },
+		{ title: '第一季度策略团队会议', no: '#CRM-108', who: '李娜', level: '中', color: 'orange', date: '2025-02-18', done: false },
+		{ title: '更新客户管理数据', no: '#CRM-109', who: '王强', level: '低', color: 'green', date: '2025-02-20', done: true },
+		{ title: '开展市场调研', no: '#CRM-110', who: '陈晨', level: '中', color: 'orange', date: '2025-02-22', done: false },
+		{ title: '审核合同条款...', no: '#CRM-111', who: '刘洋', level: '高', color: 'red', date: '2025-02-25', done: false },
+		{ title: '跟进投资人', no: '#CRM-112', who: '周敏', level: '高', color: 'red', date: '2025-02-28', done: true }
+	])
+	const taskTab = ref('待办')
+	const taskTabs: string[] = ['今日', '待办']
+	const taskShown = computed<Task[]>(() => {
+		// 今日=全部，待办=未完成（原版页签仅选中态，此处真过滤）
+		if (taskTab.value == '今日') return tasks.value
+		const out: Task[] = []
+		for (let i: number = 0; i < tasks.value.length; i++) if (!tasks.value[i].done) out.push(tasks.value[i])
+		return out
+	})
+	const taskRows = computed<DashRow[]>(() => {
+		const out: DashRow[] = []
+		for (let i: number = 0; i < taskShown.value.length; i++) {
+			const t: Task = taskShown.value[i]
+			const r: DashRow = dashRow(t.title)
+			r.lead = 'check'; r.checked = t.done
+			r.sub = '编号：' + t.no + '　' + t.who
+			r.tag = t.level; r.tagColor = t.color
+			r.rightKind = 'value'; r.right = t.date; r.rightSub = '截止日期'
+			out.push(r)
+		}
+		return out
+	})
+	const leadSegs: DashSeg[] = [dSeg('潜在客户总数', 68, '#3B82F6', ''), dSeg('潜客目标', 32, '#10C98D', '')]
+
+	const sourceSegs: DashSeg[] = [
+		dSeg('直接访问', 34, '#10C98D', ''), dSeg('社交媒体', 26, '#F5A623', ''), dSeg('自然搜索', 22, '#3B82F6', ''),
+		dSeg('引荐来源', 11, '#F28B82', ''), dSeg('付费搜索', 7, '#0EA5E9', '')
+	]
+	function sourceRow(color: string, name: string, delta: string, val: string, up: boolean): DashRow {
+		const r: DashRow = dashRow(name)
+		r.lead = 'dot'; r.color = color
+		r.rightKind = 'delta'; r.right = delta; r.rightSub = val; r.up = up
+		return r
+	}
+	const sourceRows: DashRow[] = [
+		sourceRow('#3B82F6', '自然搜索', '↑ 0.72%', '1,860', true),
+		sourceRow('#0EA5E9', '付费搜索', '↓ 2.12%', '1,298', false),
+		sourceRow('#10C98D', '直接访问', '↑ 1.88%', '912', true),
+		sourceRow('#F59E0B', '社交媒体', '↑ 1.46%', '326', true),
+		sourceRow('#64748B', '引荐来源', '↑ 1.46%', '912', true),
+		sourceRow('#F59E0B', '其他', '↑ 1.46%', '326', true),
+		sourceRow('#0EA5E9', '视频平台', '↑ 0.92%', '438', true),
+		sourceRow('#8B7CF6', '电子邮件', '↑ 0.56%', '382', true),
+		sourceRow('#F2604C', '展会活动', '↓ 0.18%', '314', false),
+		sourceRow('#10C98D', '线下推荐', '↑ 1.28%', '548', true)
+	]
+
+	function hotRow(name: string, email: string, amount: string): DashRow {
+		const r: DashRow = dashAvatarRow(name, email)
+		r.rightKind = 'value'; r.right = amount
+		return r
+	}
+	const hotRows: DashRow[] = [
+		hotRow('张伟', 'zhangwei@company.com', '￥2,980'),
+		hotRow('李娜', 'lina@company.com', '￥4,360'),
+		hotRow('王强', 'wangqiang@company.com', '￥6,520'),
+		hotRow('陈晨', 'chenchen@company.com', '￥3,960'),
+		hotRow('刘洋', 'liuyang@company.com', '￥2,780'),
+		hotRow('周敏', 'zhoumin@company.com', '￥2,780')
+	]
+	const dealRows: DashBarRow[] = [
+		dBarRow('谈判中', 96), dBarRow('已输单', 84), dBarRow('已赢单', 74), dBarRow('引荐成交', 36),
+		dBarRow('续约成交', 32), dBarRow('合格成交', 30), dBarRow('新成交', 26)
+	]
+	const dealAxis: string[] = ['0', '20', '40', '60', '80', '100']
+
+	const leadCols: string[] = ['潜客姓名', '公司', '状态', '来源']
+	const leadWidths: number[] = [160, 150, 110, 110]
+	function leadRow(id: number, name: string, company: string, status: string, color: string, source: string): DashTableRow {
+		return dRow(id, [dPerson(name, ''), dCell('text', company), dPill(status, color), dCell('text', source)])
+	}
+	const leadRows: DashTableRow[] = [
+		leadRow(1, '张晨', '启明科技', '新建', 'blue', '网站表单'),
+		leadRow(2, '李静', '贝塔有限公司', '已联系', 'gray', '推荐'),
+		leadRow(3, '王磊', '伽马科技', '已发提案', 'orange', '领英'),
+		leadRow(4, '陈雪', '德尔塔实业', '谈判中', 'blue', '陌生电话'),
+		leadRow(5, '刘涛', '伊普西龙公司', '已赢单', 'green', '邮件营销'),
+		leadRow(6, '赵颖', '星河互动', '跟进中', 'blue', '活动转化')
+	]
+
+	const page = ref(4)
+	const dealPages: number[] = [1, 2, 3, 4, 5]
+	const dealCols: string[] = ['成交编号', '成交名称', '客户名称', '成交金额', '状态', '成交日期', '销售代表', '优先级', '操作']
+	const dealWidths: number[] = [110, 130, 190, 110, 110, 120, 100, 80, 90]
+	function dealRow(id: number, no: string, name: string, customer: string, amount: string, status: string, color: string, date: string, who: string, level: string): DashTableRow {
+		return dRow(id, [
+			dCell('text', no), dCell('text', name), dPerson(customer, ''), dCell('text', amount),
+			dPill(status, color), dCell('text', date), dCell('text', who), dCell('text', level), dCell('ops', 'eye,trash')
+		])
+	}
+	const dealTableRows: DashTableRow[] = [
+		dealRow(1, '#SPK-1001', '企业套餐', '启明科技', '￥50,000', '进行中', 'blue', '2025-02-25', '张伟', '高'),
+		dealRow(2, '#SPK-1002', '年度合同', '贝塔有限公司', '￥75,000', '已赢单', 'green', '2025-02-15', '李娜', '高'),
+		dealRow(3, '#SPK-1003', '软件升级', '伽马科技', '￥30,000', '已输单', 'red', '2025-01-30', '王强', '中'),
+		dealRow(4, '#SPK-1004', '高端服务', '德尔塔有限公司', '￥60,000', '进行中', 'blue', '2025-03-05', '陈晨', '高'),
+		dealRow(5, '#SPK-1005', '订阅方案', '伊普西龙公司', '￥40,000', '已赢单', 'green', '2025-02-10', '刘洋', '中'),
+		dealRow(6, '#SPK-1006', '定制集成', '泽塔解决方案', '￥55,000', '已发提案', 'orange', '2025-02-20', '周敏', '高')
+	]
+
+	function toggleTask(i: number): void {
+		const t: Task = taskShown.value[i]
+		t.done = !t.done
+		tasks.value = tasks.value.slice()
+	}
+	function onPage(p: number): void { page.value = p }
+	function onOp(ri: number, op: string): void {
+		uni.showToast({ title: (op == 'eye' ? '查看' : '删除') + '成交（演示）', icon: 'none' })
+	}
+	function toastReport(): void { uni.showToast({ title: '潜客报告（演示）', icon: 'none' }) }
+</script>
+
+<style>
+	@import './dashboard.css';
+</style>

@@ -1,0 +1,555 @@
+<template>
+	<!-- 申请管理：申请中心（Hero+概览+筛选+富表格+详情/发起/撤回） -->
+	<prox-shell title="申请管理" crumb="审批" active-module="workflow" active-page="/workflow/instance">
+		<view class="wf-page">
+			<prox-wf-hero title="申请中心" desc="面向商业化审批场景管理申请运行态，支持发起申请、追踪当前节点、查看审批链路与撤回进行中的申请。" :stats="overviewStats">
+				<prox-btn cls="primary" text="发起申请" @click="openSubmit(false, null)"></prox-btn>
+				<view class="wf-toolbar-gap"><prox-btn text="刷新数据" @click="refreshData"></prox-btn></view>
+			</prox-wf-hero>
+
+			<view class="wf-search-gap">
+				<prox-search-card title="申请筛选" desc="按关键字、状态、分类与查看范围定位正在运行或已结束的申请。" :cols="3" :fields="searchFields"
+					@change="onSearchChange" @reset="resetFilter" @query="queryFilter">
+					<template v-slot:extra>
+						<prox-seg blue v-model="scope" :options="scopeOpts" @update:model-value="onScopeChange"></prox-seg>
+					</template>
+				</prox-search-card>
+			</view>
+
+			<prox-card cls="wf-table-card">
+				<prox-rich-table :columns="tableCols" :rows="tableRows" empty-text="暂无符合条件的申请"
+					:total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize"></prox-rich-table>
+			</prox-card>
+		</view>
+
+		<!-- 申请详情抽屉（wf2-drawer720） -->
+		<prox-drawer-form :model-value="detailOn" variant="legacy" wide title="申请详情" :show-footer="false" @close="closeDetail">
+			<view class="wf-detail-head">
+				<view class="wf-detail-main">
+					<text class="wf-detail-t">{{ detailApp.title }}</text>
+					<text class="wf-detail-meta">{{ detailApp.no }} · 发起于 {{ detailApp.time }}</text>
+				</view>
+				<view class="wf-detail-acts">
+					<view class="wf-pill-gap"><prox-status-pill variant="wf" :text="detailApp.status" :color="detailApp.status == '已撤销' ? 'gray' : ''"></prox-status-pill></view>
+					<view class="wf-pill-gap"><prox-status-pill variant="wf" :text="detailApp.pri"></prox-status-pill></view>
+					<prox-btn v-if="detailApp.status == '审批中' && detailApp.mine" cls="danger-plain" text="撤销申请" @click="openWithdraw(detailApp)"></prox-btn>
+					<prox-btn v-else-if="(detailApp.status == '已驳回' || detailApp.status == '已撤销') && !detailApp.resubmitted" cls="primary" text="重新提交" @click="openSubmit(true, detailApp)"></prox-btn>
+					<prox-btn v-else-if="detailApp.resubmitted" cls="primary" text="已重新提交" :disabled="true"></prox-btn>
+				</view>
+			</view>
+			<view class="wf-meta-wrap">
+				<prox-kv-grid variant="meta" :cols="3" :items="detailMeta"></prox-kv-grid>
+			</view>
+			<prox-detail-section title="申请表单" desc="保留发起时的表单快照，避免定义变更影响审计链路。">
+				<view class="wf-kv-wrap">
+					<prox-kv-grid variant="kv" :items="detailKv"></prox-kv-grid>
+				</view>
+			</prox-detail-section>
+			<prox-detail-section title="审批进度" :desc="detailProgressDesc">
+				<view class="wf-kv-wrap">
+					<prox-flow-trail variant="node" :items="detailProgress"></prox-flow-trail>
+				</view>
+			</prox-detail-section>
+			<prox-detail-section title="流转记录" desc="用于审计和排查，记录系统实际发生过的每一次动作。">
+				<view class="wf-kv-wrap">
+					<prox-flow-trail v-if="detailTrail.length > 0" variant="record" :items="detailTrail"></prox-flow-trail>
+					<text v-else class="wf-hint">暂无流转记录。</text>
+				</view>
+			</prox-detail-section>
+		</prox-drawer-form>
+
+		<!-- 发起/重新提交抽屉（wf2-drawer720） -->
+		<prox-drawer-form :model-value="submitOpen" variant="legacy" wide :title="isResubmit ? '重新提交申请' : '发起申请'" @close="closeSubmit">
+			<view v-if="isResubmit && resubmitTitle.length > 0" class="wf-alert-tip">
+				<text class="wf-alert-tip-t">基于“{{ resubmitTitle }}”带入可编辑内容，原申请将保留为历史记录，本次提交会生成新的审批实例。</text>
+			</view>
+			<text class="wf-subhead" style="margin-top: 32rpx">选择流程模板</text>
+			<text class="wf-hint">仅展示已启用的流程定义，发起申请时会自动固化当前流程和表单版本快照。</text>
+			<view class="wf-form" style="margin-top: 32rpx">
+				<view class="wf-form-gap">
+					<prox-field label="流程模板 *"><prox-select :model-value="submitFlowName" :options="enabledFlowOpts" placeholder="请选择流程模板" @update:model-value="onSubmitFlowChange"></prox-select></prox-field>
+				</view>
+				<prox-field label="申请标题"><prox-input v-model="submitTitle" placeholder="例如：4 月费用报销申请"></prox-input></prox-field>
+			</view>
+			<text v-if="submitFlow != null" class="wf-hint">请根据流程模板填写申请信息。{{ submitFlow.fields }} 个字段 · {{ submitFlow.nodes }} 个审批节点</text>
+			<prox-detail-section v-if="submitFlow != null" title="申请信息">
+				<view class="wf-kv-wrap">
+					<view v-for="(f, fi) in submitForm" :key="fi" class="wf-form-gap">
+						<prox-field :label="f.label"><prox-input :model-value="submitVals[fi]" :placeholder="'请填写' + f.label" @update:model-value="setSubmitVal(fi, $event)"></prox-input></prox-field>
+					</view>
+				</view>
+			</prox-detail-section>
+			<prox-detail-section v-if="submitFlow != null" title="审批流程" :desc="'提交后将依次进入以下审批环节，系统会自动匹配对应审批人。共 ' + submitFlow.nodesList.length + ' 步'">
+				<view class="wf-steps-wrap">
+					<prox-flow-trail variant="steps" :items="submitSteps"></prox-flow-trail>
+				</view>
+			</prox-detail-section>
+			<template v-slot:footer>
+				<view class="wf-dialog-act"><prox-btn text="取消" @click="closeSubmit"></prox-btn></view>
+				<view class="wf-dialog-act"><prox-btn cls="primary" text="提交申请" @click="doSubmit"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<!-- 撤回申请（wf2-560） -->
+		<prox-form-dialog :model-value="withdrawOn" variant="legacy" cls="wf-560" title="撤回申请" @close="closeWithdraw">
+			<prox-field label="撤回原因">
+				<prox-textarea v-model="withdrawReason" :rows="3" placeholder="请输入撤回原因（可选），例如：申请信息填写错误，重新提交"></prox-textarea>
+			</prox-field>
+			<template v-slot:footer>
+				<view class="wf-dialog-act"><prox-btn text="取消" @click="withdrawOn = false"></prox-btn></view>
+				<view class="wf-dialog-act"><prox-btn cls="danger" text="确认撤回" @click="doWithdraw"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 申请管理：申请中心，照复刻版 instance 分支。
+	import { ref, computed } from 'vue'
+	import { rtCell, rtPill, rtAct, rtRow, rtCol } from '../../components/prox-rich-table/types.uts'
+	import type { RtCell, RtCol, RtRow } from '../../components/prox-rich-table/types.uts'
+	import {
+		getCats, getFlows, setFlows, getApps, setApps, getTasks, setTasks, wfTemplates
+	} from './data.uts'
+	import type { WfFlow, WfApp, WfTask, WfKv, WfTrail } from './data.uts'
+
+	type SelOpt = { label: string, value: string }
+	type SearchField = {
+		label: string, key: string, type: string, placeholder: string, value: string,
+		key2: string, placeholder2: string, value2: string, options: SelOpt[]
+	}
+	type HeroStat = { label: string, value: string, sub: string }
+	type KvItem = { label: string, value: string, dot: string }
+	type TrailItem = { title: string, who: string, note: string, time: string, status: string, color: string, cur: boolean }
+	function toast(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+
+	const apps = ref<WfApp[]>(getApps())
+	const tick = ref(0)
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const scope = ref('我发起的')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const detailId = ref(-1)
+	const detailOn = ref(false) // 受控开关：detailId 留到 @close 再清，防离场闪空/空引用
+	const submitOpen = ref(false)
+	const isResubmit = ref(false)
+	const resubmitId = ref(-1)
+	const resubmitTitle = ref('')
+	const submitFlowName = ref('')
+	const submitTitle = ref('')
+	const submitVals = ref<string[]>([])
+	const withdrawId = ref(-1)
+	const withdrawOn = ref(false) // 受控开关：withdrawId 留到 @close 再清
+	const withdrawReason = ref('')
+	const scopeOpts: SelOpt[] = [{ label: '我发起的', value: '我发起的' }, { label: '全部申请', value: '全部申请' }]
+
+	const catNames = computed<string[]>(() => {
+		const cats = getCats()
+		const out: string[] = []
+		for (let i: number = 0; i < cats.length; i++) out.push(cats[i].name)
+		return out
+	})
+	const filtered = computed<WfApp[]>(() => {
+		const k: string = kw.value.trim()
+		const out: WfApp[] = []
+		for (let i: number = 0; i < apps.value.length; i++) {
+			const a: WfApp = apps.value[i]
+			const hitScope: boolean = scope.value == '全部申请' || a.mine
+			const hitKw: boolean = k.length == 0 || a.title.indexOf(k) >= 0 || a.flow.indexOf(k) >= 0 || a.no.indexOf(k) >= 0
+			if (hitScope && hitKw && (f1.value.length == 0 || a.status == f1.value) && (f2.value.length == 0 || a.cat == f2.value)) out.push(a)
+		}
+		return out
+	})
+	const pagedList = computed<WfApp[]>(() => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: WfApp[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const overviewStats = computed<HeroStat[]>(() => {
+		let running: number = 0
+		let passed: number = 0
+		let rejected: number = 0
+		for (let i: number = 0; i < apps.value.length; i++) {
+			if (apps.value[i].status == '审批中') running++
+			if (apps.value[i].status == '已通过') passed++
+			if (apps.value[i].status == '已驳回') rejected++
+		}
+		const tasks: WfTask[] = getTasks()
+		let pending: number = 0
+		for (let i: number = 0; i < tasks.length; i++) {
+			if (tasks[i].status == '待处理') pending++
+		}
+		return [
+			{ label: '申请总数', value: '' + apps.value.length, sub: '已创建的全部申请' },
+			{ label: '审批中', value: '' + running, sub: '当前仍在流转中的申请' },
+			{ label: '已通过', value: '' + passed, sub: '已完成审批并通过的申请' },
+			{ label: '已驳回', value: '' + rejected, sub: '已被终止的申请' },
+			{ label: '我的待办', value: '' + pending, sub: '我需要处理的审批数量' }
+		]
+	})
+	const searchFields = computed<SearchField[]>(() => {
+		const catOptions: SelOpt[] = [{ label: '全部流程分类', value: '' }]
+		for (let i: number = 0; i < catNames.value.length; i++) catOptions.push({ label: catNames.value[i], value: catNames.value[i] })
+		const statusOptions: SelOpt[] = [{ label: '全部实例状态', value: '' }]
+		const statuses: string[] = ['审批中', '已通过', '已驳回', '已撤销', '已跳过']
+		for (let i: number = 0; i < statuses.length; i++) statusOptions.push({ label: statuses[i], value: statuses[i] })
+		return [
+			{ label: '关键字', key: 'kw', type: '', placeholder: '搜索标题 / 流程名称 / 申请编号', value: kw.value, key2: '', placeholder2: '', value2: '', options: [] as SelOpt[] },
+			{ label: '申请状态', key: 'f1', type: 'select', placeholder: '实例状态', value: f1.value, key2: '', placeholder2: '', value2: '', options: statusOptions },
+			{ label: '流程分类', key: 'f2', type: 'select', placeholder: '流程分类', value: f2.value, key2: '', placeholder2: '', value2: '', options: catOptions }
+		]
+	})
+	function onSearchChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		pageNo.value = 1
+	}
+	function onScopeChange(v: string): void {
+		scope.value = v
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		pageNo.value = 1
+		toast('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast('查询完成', '已按条件筛选')
+	}
+	function refreshData(): void {
+		toast('数据已刷新', '申请数据已更新')
+	}
+
+	const tableCols = computed<RtCol[]>(() => [
+		rtCol('idx', '序号', 60), rtCol('info', '申请信息', 280), rtCol('status', '状态 / 优先级', 180),
+		rtCol('node', '当前节点', 180), rtCol('handler', '待处理人', 200), rtCol('applicant', '发起人', 180),
+		rtCol('time', '发起时间', 180), rtCol('ops', '操作', 240)
+	])
+	const tableRows = computed<RtRow[]>(() => {
+		const out: RtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const a: WfApp = pagedList.value[i]
+			const info: RtCell = rtCell('info', 'main', a.title)
+			info.lines = ['申请编号 ' + a.no, '流程 ' + a.flow, '业务单号 ' + a.no]
+			const st: RtCell = rtCell('status', 'pills', '')
+			st.pills = [rtPill(a.status, a.status == '已撤销' ? 'gray' : ''), rtPill(a.pri, '')]
+			const applicant: RtCell = rtCell('applicant', 'lines', '')
+			applicant.lines = [a.applicant, a.dept.length > 0 ? a.dept : '未分配部门']
+			const ops: RtCell = rtCell('ops', 'acts', '')
+			ops.acts = [rtAct('view', '查看', '')]
+			if (a.status == '审批中' && a.mine) ops.acts.push(rtAct('withdraw', '撤销', '#FF4D4F'))
+			if ((a.status == '已驳回' || a.status == '已撤销') && !a.resubmitted) ops.acts.push(rtAct('resubmit', '重新提交', ''))
+			if (a.resubmitted) ops.acts.push({ key: 'resubmitted', label: '已重新提交', icon: '', color: '', bg: '', disabled: true })
+			out.push(rtRow(a.id, [
+				rtCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				info, st,
+				rtCell('node', 'text', a.status == '审批中' ? a.node : '流程完成'),
+				rtCell('handler', 'text', a.handler == '—' ? '无待处理人' : a.handler),
+				applicant, rtCell('time', 'text', a.time), ops
+			]))
+		}
+		return out
+	})
+	function findApp(id: number): WfApp | null {
+		for (let i: number = 0; i < apps.value.length; i++) if (apps.value[i].id == id) return apps.value[i]
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const a: WfApp | null = findApp(id)
+		if (a == null) return
+		if (actKey == 'view') { detailId.value = a.id; detailOn.value = true }
+		else if (actKey == 'withdraw') openWithdraw(a)
+		else if (actKey == 'resubmit') openSubmit(true, a)
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function syncApps(): void {
+		setApps(apps.value)
+		tick.value = tick.value + 1
+	}
+
+	// 详情
+	const detailApp = computed<WfApp | null>(() => {
+		const _t: number = tick.value
+		if (detailId.value < 0) return null
+		return findApp(detailId.value)
+	})
+	const detailMeta = computed<KvItem[]>(() => {
+		const a: WfApp | null = detailApp.value
+		if (a == null) return [] as KvItem[]
+		return [
+			{ label: '流程分类', value: a.cat, dot: '' },
+			{ label: '当前节点', value: a.status == '审批中' ? a.node : '流程完成', dot: '' },
+			{ label: '发起人', value: a.applicant, dot: '' },
+			{ label: '发起部门', value: a.dept, dot: '' },
+			{ label: '外部业务单号', value: a.no, dot: '' },
+			{ label: '完成时间', value: a.status == '审批中' ? '—' : a.time, dot: '' }
+		]
+	})
+	const detailKv = computed<KvItem[]>(() => {
+		const a: WfApp | null = detailApp.value
+		const out: KvItem[] = []
+		if (a == null) return out
+		for (let i: number = 0; i < a.detail.length; i++) out.push({ label: a.detail[i].label, value: a.detail[i].value, dot: '' })
+		return out
+	})
+	const detailProgressDesc = computed<string>(() => {
+		const a: WfApp | null = detailApp.value
+		if (a == null) return ''
+		if (a.status == '审批中') return '查看每个节点的审批人、处理结果与审批意见。当前停留在 ' + a.node + '，等待 ' + a.handler + ' 处理。'
+		return '查看每个节点的审批人、处理结果与审批意见。当前申请' + a.status + '，可查看每个节点的处理结果。'
+	})
+	const detailProgress = computed<TrailItem[]>(() => {
+		const a: WfApp | null = detailApp.value
+		const out: TrailItem[] = []
+		if (a == null) return out
+		for (let i: number = 0; i < a.trail.length; i++) {
+			const t: WfTrail = a.trail[i]
+			let status: string = '未开始'
+			if (t.state == 'done') status = '已通过'
+			else if (t.state == 'cur') status = '待处理'
+			else if (t.state == 'rej') status = a.status == '已撤销' ? '已取消' : '已驳回'
+			let note: string = '实际审批人：' + t.who
+			if (t.time.length > 0 && t.time != '—') note += ' · ' + t.time
+			note += '\n' + (t.note.length > 0 ? t.note : '暂无审批意见')
+			out.push({ title: t.name, who: '', note: note, time: '', status: status, color: status == '已取消' ? 'gray' : '', cur: t.state == 'cur' })
+		}
+		return out
+	})
+	const detailTrail = computed<TrailItem[]>(() => {
+		const a: WfApp | null = detailApp.value
+		const out: TrailItem[] = []
+		if (a == null) return out
+		for (let i: number = 0; i < a.trail.length; i++) {
+			const t: WfTrail = a.trail[i]
+			out.push({ title: t.name, who: t.who, note: t.note, time: t.time, status: t.state, color: '', cur: false })
+		}
+		return out
+	})
+	function closeDetail(): void {
+		detailOn.value = false
+		detailId.value = -1
+	}
+
+	// 发起/重新提交
+	const enabledFlows = computed<WfFlow[]>(() => {
+		const flows: WfFlow[] = getFlows()
+		const out: WfFlow[] = []
+		for (let i: number = 0; i < flows.length; i++) {
+			if (flows[i].status == '启用') out.push(flows[i])
+		}
+		return out
+	})
+	const enabledFlowOpts = computed<SelOpt[]>(() => {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < enabledFlows.value.length; i++) {
+			out.push({ label: enabledFlows.value[i].name, value: enabledFlows.value[i].name })
+		}
+		return out
+	})
+	const submitFlow = computed<WfFlow | null>(() => {
+		for (let i: number = 0; i < enabledFlows.value.length; i++) {
+			if (enabledFlows.value[i].name == submitFlowName.value) return enabledFlows.value[i]
+		}
+		return null
+	})
+	const submitForm = computed<WfKv[]>(() => {
+		const f: WfFlow | null = submitFlow.value
+		if (f == null) return [] as WfKv[]
+		for (let i: number = 0; i < wfTemplates.length; i++) {
+			if (wfTemplates[i].name == f.name) return wfTemplates[i].form
+		}
+		return wfTemplates[0].form
+	})
+	const submitSteps = computed<TrailItem[]>(() => {
+		const f: WfFlow | null = submitFlow.value
+		const out: TrailItem[] = []
+		if (f == null) return out
+		for (let i: number = 0; i < f.nodesList.length; i++) {
+			out.push({ title: f.nodesList[i].name, who: '', note: f.nodesList[i].who.length > 0 ? f.nodesList[i].who : '系统自动流转', time: '', status: '', color: '', cur: false })
+		}
+		return out
+	})
+	function fillVals(form: WfKv[], values: string[]): void {
+		const out: string[] = []
+		for (let i: number = 0; i < form.length; i++) {
+			out.push(i < values.length && values[i].length > 0 ? values[i] : form[i].value)
+		}
+		submitVals.value = out
+	}
+	function openSubmit(resubmit: boolean, a: WfApp | null): void {
+		isResubmit.value = resubmit
+		if (resubmit && a != null) {
+			let flow: WfFlow | null = null
+			for (let i: number = 0; i < enabledFlows.value.length; i++) {
+				if (enabledFlows.value[i].name == a.flow) flow = enabledFlows.value[i]
+			}
+			if (flow == null) {
+				toast('原流程模板未启用，暂不能重新提交', '')
+				return
+			}
+			resubmitId.value = a.id
+			resubmitTitle.value = a.title
+			submitFlowName.value = flow.name
+			submitTitle.value = a.title
+			const vals: string[] = []
+			for (let i: number = 0; i < a.detail.length; i++) vals.push(a.detail[i].value)
+			fillVals(submitForm.value, vals)
+		} else {
+			resubmitId.value = -1
+			resubmitTitle.value = ''
+			if (enabledFlows.value.length > 0) {
+				submitFlowName.value = enabledFlows.value[0].name
+				submitTitle.value = enabledFlows.value[0].name + '申请'
+			} else {
+				submitFlowName.value = ''
+				submitTitle.value = ''
+			}
+			fillVals(submitForm.value, [] as string[])
+		}
+		submitOpen.value = true
+	}
+	function onSubmitFlowChange(name: string): void {
+		submitFlowName.value = name
+		if (!isResubmit.value) submitTitle.value = name + '申请'
+		fillVals(submitForm.value, [] as string[])
+	}
+	function setSubmitVal(fi: number, v: string): void {
+		const next: string[] = []
+		for (let i: number = 0; i < submitVals.value.length; i++) next.push(i == fi ? v : submitVals.value[i])
+		while (next.length <= fi) next.push('')
+		next[fi] = v
+		submitVals.value = next
+	}
+	function closeSubmit(): void {
+		submitOpen.value = false
+	}
+	function pad3(n: number): string {
+		if (n < 10) return '00' + n
+		if (n < 100) return '0' + n
+		return '' + n
+	}
+	function doSubmit(): void {
+		const f: WfFlow | null = submitFlow.value
+		if (f == null) {
+			toast('请选择流程模板', '')
+			return
+		}
+		if (submitTitle.value.trim().length == 0) {
+			toast('请填写申请标题', '')
+			return
+		}
+		const form: WfKv[] = submitForm.value
+		const detail: WfKv[] = []
+		let amount: string = '—'
+		for (let i: number = 0; i < form.length; i++) {
+			const v: string = i < submitVals.value.length && submitVals.value[i].length > 0 ? submitVals.value[i] : form[i].value
+			detail.push({ label: form[i].label, value: v })
+			if (form[i].label.indexOf('金额') >= 0 || form[i].label.indexOf('预算') >= 0) amount = v
+		}
+		let node: string = '直属主管审批'
+		for (let i: number = 0; i < f.nodesList.length; i++) {
+			if (f.nodesList[i].type == 'approve') { node = f.nodesList[i].name; break }
+		}
+		const now: number = Date.now()
+		const app: WfApp = {
+			id: now, no: 'WF-20261219-' + pad3(apps.value.length + 13), title: submitTitle.value.trim(),
+			flow: f.name, cat: f.cat, applicant: '萧亦', dept: '总经办', status: '审批中', node: node,
+			handler: '刘洋', amount: amount, time: '2026-12-19 06:24', pri: '中', mine: true, resubmitted: false,
+			detail: detail,
+			trail: [
+				{ name: '发起申请', who: '萧亦', note: '提交' + f.name, time: '2026-12-19 06:24', state: 'done' },
+				{ name: node, who: '刘洋', note: '等待审批', time: '—', state: 'cur' }
+			]
+		}
+		const next: WfApp[] = [app]
+		for (let i: number = 0; i < apps.value.length; i++) next.push(apps.value[i])
+		apps.value = next
+		if (isResubmit.value) {
+			const orig: WfApp | null = findApp(resubmitId.value)
+			if (orig != null) orig.resubmitted = true
+		}
+		syncApps()
+		const task: WfTask = {
+			id: now + 1, no: app.no, title: app.title, flow: f.name, cat: f.cat, node: node,
+			applicant: '萧亦', dept: '总经办', amount: amount, status: '待处理', pri: '中',
+			time: '2026-12-19 06:24', wait: '刚刚到达', assign: '分配给我'
+		}
+		const tasks: WfTask[] = getTasks()
+		const nextTasks: WfTask[] = [task]
+		for (let i: number = 0; i < tasks.length; i++) nextTasks.push(tasks[i])
+		setTasks(nextTasks)
+		const flows: WfFlow[] = getFlows()
+		for (let i: number = 0; i < flows.length; i++) {
+			if (flows[i].id == f.id) {
+				flows[i].runs = flows[i].runs + 1
+				flows[i].running = flows[i].running + 1
+			}
+		}
+		setFlows(flows)
+		submitOpen.value = false
+		scope.value = '我发起的'
+		pageNo.value = 1
+		detailOn.value = false
+		toast('申请已提交', app.title + ' 已进入审批，可在审批待办中处理')
+	}
+
+	// 撤回
+	const withdrawApp = computed<WfApp | null>(() => {
+		const _t: number = tick.value
+		if (withdrawId.value < 0) return null
+		return findApp(withdrawId.value)
+	})
+	function openWithdraw(a: WfApp): void {
+		withdrawId.value = a.id
+		withdrawReason.value = ''
+		withdrawOn.value = true
+	}
+	function closeWithdraw(): void {
+		withdrawOn.value = false
+		withdrawId.value = -1
+	}
+	function doWithdraw(): void {
+		const a: WfApp | null = withdrawApp.value
+		if (a == null) return
+		a.status = '已撤销'
+		a.node = '流程结束'
+		a.handler = '—'
+		a.trail.push({
+			name: '撤回申请', who: '萧亦',
+			note: withdrawReason.value.trim().length > 0 ? withdrawReason.value.trim() : '发起人主动撤回',
+			time: '2026-12-19 06:24', state: 'rej'
+		})
+		syncApps()
+		const tasks: WfTask[] = getTasks()
+		for (let i: number = 0; i < tasks.length; i++) {
+			if (tasks[i].no == a.no && tasks[i].status == '待处理') {
+				tasks[i].status = '已取消'
+				tasks[i].wait = '申请已撤销'
+			}
+		}
+		setTasks(tasks)
+		withdrawOn.value = false
+		detailOn.value = false
+		toast('申请已撤销', a.title)
+	}
+</script>
+
+<style>
+	@import './workflow.css';
+</style>

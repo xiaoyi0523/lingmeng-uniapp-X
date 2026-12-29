@@ -1,0 +1,285 @@
+<template>
+	<!-- 监控总览：Hero 三态 + 4 指标 + 登录安全走势/运行健康 + 缓存接入/最近在线会话/登录事件 -->
+	<prox-shell title="监控总览" crumb="监控" active-module="monitor" active-page="/monitor/overview">
+		<view class="mon-page">
+			<!-- Hero 页头（prox-page-header monitor，blocks 带状态徽标） -->
+			<prox-page-header variant="monitor" title="监控总览" desc="聚合会话、登录、安全、资源与缓存状态，为管理端提供开站前后的稳定性巡检视图。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">{{ now }}</text></view>
+					<view class="mon-act"><prox-btn text="刷新" @click="refreshNow"></prox-btn></view>
+					<view class="mon-act"><prox-btn text="安全审计" @click="goPage('security')"></prox-btn></view>
+					<view class="mon-act"><prox-btn cls="primary" text="在线用户" @click="goPage('online')"></prox-btn></view>
+				</template>
+			</prox-page-header>
+
+			<!-- KPI 指标卡（prox-stat-card monitor，底部双统计） -->
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<prox-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></prox-stat-card>
+				</view>
+			</view>
+
+			<!-- 登录安全走势 + 运行健康 -->
+			<view class="mon-row">
+				<view class="mon-col mon-w62">
+					<prox-chart-card variant="monitor" title="登录安全走势" sub="近 7 日成功与失败登录对比，用于判断异常尝试是否抬头。">
+						<template v-slot:extra>
+							<prox-status-pill variant="mon" :text="'风险 ' + securityLabel" :color="securityColor"></prox-status-pill>
+						</template>
+						<view class="mon-row" style="margin-top: 32rpx; margin-bottom: -32rpx">
+							<view class="mon-col mon-w33">
+								<prox-kpi label="累计成功" :value="'' + trendOk" foot="近 7 日通过认证"></prox-kpi>
+							</view>
+							<view class="mon-col mon-w33">
+								<prox-kpi label="累计失败" :value="'' + trendFail" foot="建议关注异常峰值"></prox-kpi>
+							</view>
+							<view class="mon-col mon-w33">
+								<prox-kpi label="成功率" :value="trendRate" foot="成功 / 总尝试"></prox-kpi>
+							</view>
+						</view>
+						<view class="mon-list">
+							<view v-for="d in trendDays" :key="d.date" class="mon-muted mon-day mon-list-item">
+								<view class="mon-day-head">
+									<view class="mon-day-left">
+										<text class="mon-day-date">{{ d.date }}</text>
+										<prox-status-pill variant="mon" :text="d.stable ? '稳定' : '需关注'" :color="d.stable ? 'green' : 'red'"></prox-status-pill>
+									</view>
+									<text class="mon-day-total">总尝试 {{ d.ok + d.fail }}</text>
+								</view>
+								<view class="mon-dual-row">
+									<view class="mon-dual-hd"><text class="mon-dual-l">成功</text><text class="mon-dual-v">{{ d.ok }}</text></view>
+									<prox-progress :value="d.okPct" :color="cPrimary"></prox-progress>
+								</view>
+								<view class="mon-dual-row" style="margin-bottom: 0rpx">
+									<view class="mon-dual-hd"><text class="mon-dual-l">失败</text><text class="mon-dual-v">{{ d.fail }}</text></view>
+									<prox-progress :value="d.failPct" :color="cDanger"></prox-progress>
+								</view>
+							</view>
+						</view>
+					</prox-chart-card>
+				</view>
+
+				<view class="mon-col mon-w38">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="运行健康" sub="主机资源、进程与网络状态的实时巡检摘要。" head-style="padding:0rpx">
+							<prox-status-pill variant="mon" :text="healthShort" :color="healthPill"></prox-status-pill>
+						</prox-card-head>
+						<view style="margin-top: 40rpx">
+							<prox-kpi label="健康评分" :value="'' + health" icon="activity" :color="cPrimary" foot="VM-0-13-debian · linux / amd64"></prox-kpi>
+						</view>
+						<view class="mon-row" style="margin-top: 32rpx">
+							<view v-for="r in resBars" :key="r.label" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+								<prox-progress-card variant="monitor-res" :title="r.label" :value="r.pct" :color="r.color" :sub="r.sub"></prox-progress-card>
+							</view>
+						</view>
+						<prox-card cls="mon-innerbox" style="margin-top: 8rpx">
+							<prox-card-head title="磁盘与网络" head-style="padding:0rpx 0rpx 24rpx">
+								<text class="mon-innerbox-s">在线网卡 {{ netCount }}</text>
+							</prox-card-head>
+							<view v-for="p in diskTop" :key="p.mount" class="mon-part-row">
+								<view class="mon-dual-hd"><text class="mon-dual-l">{{ p.mount }}</text><text class="mon-dual-v">{{ p.pct }}%</text></view>
+								<prox-progress :value="p.pct" :color="cPrimary"></prox-progress>
+							</view>
+						</prox-card>
+						<view style="margin-top: 32rpx"><prox-btn cls="lg block" text="进入服务器监控" @click="goPage('server')"></prox-btn></view>
+					</prox-section-card>
+				</view>
+			</view>
+
+			<!-- 缓存接入 + 最近在线会话 + 登录事件 -->
+			<view class="mon-row">
+				<view class="mon-col mon-w31">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="缓存接入" sub="Redis 连接、指标与后续面板准备情况。" head-style="padding:0rpx">
+							<prox-status-pill variant="mon" text="已连接" color="green"></prox-status-pill>
+						</prox-card-head>
+						<view class="mon-cache-dash">
+							<view class="mon-cache-top">
+								<view class="mon-cache-main">
+									<text class="mon-cache-t">Redis</text>
+									<text class="mon-cache-d">Redis 已连接，命中率 {{ hitRate }}%，Key 数量 {{ totalKeysText }}。</text>
+								</view>
+								<prox-status-pill variant="tag" text="连接参数已配置" color="gray"></prox-status-pill>
+							</view>
+						</view>
+						<view class="mon-row" style="margin-top: 32rpx">
+							<view v-for="b in cacheBlocks" :key="b.l" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+								<view class="mon-block">
+									<text class="mon-block-l">{{ b.l }}</text>
+									<text class="mon-block-v">{{ b.v }}</text>
+								</view>
+							</view>
+						</view>
+						<view class="mon-advice-box" style="margin-top: 8rpx">
+							<text class="mon-advice-box-t">当前已经具备监控接入基础，建议优先核对命中率、热点 Key 和慢查询面板是否齐全。</text>
+						</view>
+						<view class="mon-sec-foot">
+							<text class="mon-sec-foot-t">更新 {{ now }}</text>
+							<prox-btn cls="text" text="缓存监控" @click="goPage('cache')"></prox-btn>
+						</view>
+					</prox-section-card>
+				</view>
+
+				<view class="mon-col mon-w38" style="width: var(--prox-w3, 38%)">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="最近在线会话" sub="聚焦当前活跃账号、设备与最后活动时间。" head-style="padding:0rpx">
+							<prox-btn cls="text" text="查看全部" @click="goPage('online')"></prox-btn>
+						</prox-card-head>
+						<view class="mon-list">
+							<view v-for="s in recentSessions" :key="s.id" class="mon-muted mon-session mon-list-item">
+								<view class="mon-session-who">
+									<prox-person-cell variant="mon" :name="s.name" :sub="s.dept + ' / ' + s.browser + ' / ' + s.os"></prox-person-cell>
+									<view v-if="s.current" style="margin-left: 16rpx"><prox-status-pill variant="mon" text="当前" color="blue"></prox-status-pill></view>
+								</view>
+								<view class="mon-session-meta">
+									<prox-status-pill variant="mon" :text="s.status" :color="s.status == '活跃' ? 'green' : 'orange'"></prox-status-pill>
+									<text class="mon-session-meta-t">{{ s.ip }}</text>
+									<text class="mon-session-meta-t">{{ s.lastAt }}:00</text>
+								</view>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+
+				<view class="mon-col mon-w31">
+					<prox-section-card cls="mon-sec">
+						<prox-card-head title="登录事件" sub="最近认证行为，辅助快速定位异常来源。" head-style="padding:0rpx"></prox-card-head>
+						<view class="mon-list">
+							<view v-for="e in loginEvents" :key="e.time" class="mon-muted mon-event mon-list-item">
+								<view class="mon-event-main">
+									<prox-person-cell variant="info" :title="e.name" :sub="e.ip + ' / ' + e.device" :icon="e.ok ? 'check' : 'x'" :color="e.ok ? '#13B981' : '#F56C6C'"></prox-person-cell>
+								</view>
+								<text class="mon-event-tm">{{ e.time }}</text>
+							</view>
+						</view>
+					</prox-section-card>
+				</view>
+			</view>
+		</view>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 监控总览：演示数据来自 data.uts；tick 每 2 秒推进，CPU/内存/堆/健康分随之波动（同复刻版）。
+	import { ref, computed, onMounted, onUnmounted } from 'vue'
+	import {
+		MonMetric, MonBlock, MonBar, MonSession, DiskPart,
+		C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER, C_INFO,
+		SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_INFO,
+		DISK_PCT, HIT_RATE, TREND_DAYS, TREND_OK, TREND_FAIL, TREND_RATE,
+		TODAY_OK, TODAY_FAIL, LOGIN_EVENTS, DISK_PARTS, NETS,
+		createSessions, createNamespaces, fmtNum, nowText,
+		cpuAt, memAt, heapAt, healthAt, healthShortOf, healthPillOf,
+	} from './data.uts'
+
+	const tick = ref(0)
+	const sessions = ref(createSessions())
+	const namespaces = ref(createNamespaces())
+	const cPrimary: string = C_PRIMARY
+	const cDanger: string = C_DANGER
+	const trendDays = TREND_DAYS
+	const trendOk: number = TREND_OK
+	const trendFail: number = TREND_FAIL
+	const trendRate: string = TREND_RATE
+	const loginEvents = LOGIN_EVENTS
+	const netCount: number = NETS.length
+	const hitRate: number = HIT_RATE
+
+	// prox-stat-card monitor 底部统计对象
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot {
+		return { label: label, value: value }
+	}
+	// prox-page-header monitor 统计块
+	type HeadBlock = { label: string, value: string, badge: string }
+
+	const now = computed((): string => nowText(tick.value))
+	const health = computed((): number => healthAt(tick.value))
+	const healthShort = computed((): string => healthShortOf(health.value))
+	const healthPill = computed((): string => healthPillOf(health.value))
+	const securityLabel = computed((): string => TODAY_FAIL >= 20 ? '高' : TODAY_FAIL >= 10 ? '中' : '低')
+	const securityColor = computed((): string => TODAY_FAIL >= 20 ? 'red' : TODAY_FAIL >= 10 ? 'orange' : 'green')
+	const idleCount = computed((): number => {
+		let n: number = 0
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			if (sessions.value[i].status == '空闲') n++
+		}
+		return n
+	})
+	const userCount = computed((): number => {
+		const seen: string[] = []
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			if (seen.indexOf(sessions.value[i].account) < 0) seen.push(sessions.value[i].account)
+		}
+		return seen.length
+	})
+	const totalKeys = computed((): number => {
+		let n: number = 0
+		for (let i: number = 0; i < namespaces.value.length; i++) n += namespaces.value[i].keys
+		return n
+	})
+	const totalKeysText = computed((): string => fmtNum(totalKeys.value))
+
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '安全等级', value: '今日失败 ' + TODAY_FAIL + ' 次', badge: securityLabel.value },
+		{ label: '系统健康', value: '暂无资源告警', badge: healthShort.value },
+		{ label: '缓存状态', value: 'Redis 已连接，命中率 ' + HIT_RATE + '%', badge: '已连接' },
+	])
+
+	const metrics = computed((): MonMetric[] => [
+		{ label: '在线会话', value: '' + sessions.value.length, unit: '个', icon: 'activity', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '空闲', footLv: idleCount.value + ' 个', footR: '总会话', footRv: sessions.value.length + ' 个', overview: true, big: false },
+		{ label: '在线用户', value: '' + userCount.value, unit: '人', icon: 'users', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '用户总量', footLv: '128 人', footR: '在线占比', footRv: Math.round(userCount.value / 128 * 100) + '%', overview: true, big: false },
+		{ label: '今日登录', value: '' + (TODAY_OK + TODAY_FAIL), unit: '次', icon: 'shield', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '成功', footLv: TODAY_OK + ' 次', footR: '失败', footRv: TODAY_FAIL + ' 次', overview: true, big: false },
+		{ label: '运行配置', value: '46', unit: '项', icon: 'settings', color: C_INFO, soft: SOFT_INFO, pct: 100, footL: '调度任务', footLv: '18 项', footR: '系统参数', footRv: '28 项', overview: true, big: false },
+	])
+
+	const resBars = computed((): MonBar[] => {
+		const cpu: number = cpuAt(tick.value)
+		const mem: number = memAt(tick.value)
+		const heap: number = heapAt(tick.value)
+		return [
+			{ label: 'CPU', right: cpu + '%', pct: cpu, color: C_PRIMARY, sub: '4 核 / 负载 1.24' },
+			{ label: '内存', right: mem + '%', pct: mem, color: C_SUCCESS, sub: '2.2 GB / 3.6 GB' },
+			{ label: '存储', right: DISK_PCT + '%', pct: DISK_PCT, color: C_WARNING, sub: '21.2 GB 可用' },
+			{ label: '进程堆内存', right: heap + '%', pct: heap, color: C_INFO, sub: 'PID 12846' },
+		]
+	})
+
+	const diskTop = computed((): DiskPart[] => [DISK_PARTS[0], DISK_PARTS[1], DISK_PARTS[2]])
+	const recentSessions = computed((): MonSession[] => {
+		const out: MonSession[] = []
+		let i: number = 0
+		while (i < sessions.value.length && i < 5) {
+			out.push(sessions.value[i])
+			i++
+		}
+		return out
+	})
+	const cacheBlocks = computed((): MonBlock[] => [
+		{ l: '连接地址', v: '已配置' },
+		{ l: '数据库', v: '0' },
+		{ l: '命中率', v: HIT_RATE + '%' },
+		{ l: 'Key 数量', v: fmtNum(totalKeys.value) },
+	])
+
+	function refreshNow(): void {
+		tick.value++
+		uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' })
+	}
+	// 监控内页跳转：路径与 pages/monitor/*.uvue 对应，壳子菜单同口径
+	function goPage(page: string): void {
+		uni.redirectTo({ url: '/pages/monitor/' + page })
+	}
+
+	let timer: number = 0
+	onMounted(() => {
+		timer = setInterval(() => { tick.value++ }, 2000)
+	})
+	onUnmounted(() => {
+		clearInterval(timer)
+	})
+</script>
+
+<style>
+	@import './monitor.css';
+</style>

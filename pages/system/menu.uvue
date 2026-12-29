@@ -1,0 +1,430 @@
+<template>
+	<!-- 菜单管理：筛选 3（工具栏搜索图标切换）+ 树表默认收起、展开/收起 + 新增子级/编辑/删除 + wide 弹窗 -->
+	<prox-shell title="菜单管理" crumb="系统" active-module="system" active-page="/system/menu">
+		<view class="sys-page">
+			<!-- 筛选卡（prox-filter-card 自动渲染，change 写回原筛选状态） -->
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<!-- 菜单树表 -->
+			<prox-card cls="sys-table-card">
+				<prox-card-head title="菜单列表" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2);"></prox-card-head>
+				<prox-table title="菜单列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true" :search-default="false"
+					empty-text="暂无符合条件的菜单" :total="-1"
+					@action="onTableAction" @search-toggle="onSearchToggle" @tree="onTableTree">
+					<prox-btn cls="plain" text="新增菜单" @click="openMenu(null, null)"></prox-btn>
+					<view style="margin-left: 16rpx"><prox-btn :text="treeOpen ? '收起' : '展开'" @click="toggleTreeAll"></prox-btn></view>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 菜单弹窗 -->
+		<prox-form-dialog :model-value="dlg == 'menu'" variant="legacy" wide :title="(editId > 0 ? '编辑' : '新建') + fType" @close="closeDlg">
+					<view class="sys-form-grid">
+						<view class="sys-form-col">
+							<prox-field label="上级菜单"><prox-select v-model="fParent" :options="selOpts(parentOptions)" placeholder="请选择上级菜单"></prox-select></prox-field>
+						</view>
+						<view class="sys-form-full">
+							<prox-field label="类型"><view style="align-self: flex-start; flex-wrap: wrap"><prox-seg v-model="fType" :options="selOpts(typeOptions)"></prox-seg></view></prox-field>
+							<text style="margin-top: 16rpx; font-size: 24rpx; line-height: 36rpx; color: var(--prox-text3, #909399)">{{ typeHelp }}</text>
+						</view>
+						<view class="sys-form-col">
+							<prox-field :label="nameLabel"><prox-input v-model="fName" placeholder="请输入菜单名称"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="图标"><view style="flex-direction: row; align-items: center"><prox-icon :name="fIcon" :size="16" color="#377DFF"></prox-icon><view style="flex: 1; margin-left: 16rpx"><prox-select v-model="fIcon" :options="selOpts(iconOptions)"></prox-select></view></view></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field :label="fType == '外链' ? '外部链接' : '路由地址'"><prox-input v-model="fRoute" :placeholder="fType == '外链' ? '如：https://www.example.com' : '如：/system/user 或 user'"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="权限标识"><prox-input v-model="fPerm" placeholder="如：add、edit、delete"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="排序"><prox-stepper v-model="fSort" :min="0" :max="99"></prox-stepper></prox-field>
+						</view>
+						<view class="sys-form-col" style="padding-bottom: 0rpx">
+							<prox-field label="状态"><prox-switch variant="status" v-model="fOn" :label="fOn ? '启用' : '禁用'"></prox-switch></prox-field>
+						</view>
+					</view>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="确 定" @click="saveMenu"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 删除确认 -->
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 菜单管理：演示数据照复刻版 sysData.js 逐字搬运（菜单 19 节点）+ 注入帮助中心/官方网站 2 节点；
+	// 树默认收起，筛选时剪枝并展开命中路径，保存/删除改本地并 toast。拖拽排序 uni-app x 无对应手势，仅保留拖拽图标。
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+
+	type MenuNode = {
+		id: number
+		name: string
+		icon: string
+		type: string
+		route: string
+		perm: string
+		sort: number
+		on: boolean
+		open: boolean
+		updated: string
+		kids: MenuNode[]
+	}
+	type MenuRow = {
+		node: MenuNode
+		depth: number
+	}
+
+	function node(id: number, name: string, icon: string, type: string, route: string, perm: string, sort: number, kids: MenuNode[]): MenuNode {
+		return { id: id, name: name, icon: icon, type: type, route: route, perm: perm, sort: sort, on: true, open: false, updated: '', kids: kids }
+	}
+	function createMenus(): MenuNode[] {
+		const list: MenuNode[] = [
+			node(1, '仪表盘', 'grid', '目录', '/dashboard', '', 1, [
+				node(11, '工作台', 'home', '菜单', '/dashboard/workplace', 'dash:workplace:view', 1, []),
+				node(12, '控制台', 'monitor', '菜单', '/dashboard/console', 'dash:console:view', 2, []),
+				node(13, '数据分析', 'chart', '菜单', '/dashboard/analysis', 'dash:analysis:view', 3, []),
+			]),
+			node(2, '商城管理', 'store', '目录', '/mall', '', 2, [
+				node(21, '商品列表', 'package', '菜单', '/mall/product-mgmt/product', 'mall:product:list', 1, [
+					node(211, '新增商品', 'plus', '按钮', '', 'mall:product:add', 1, []),
+					node(212, '删除商品', 'trash', '按钮', '', 'mall:product:delete', 2, []),
+				]),
+				node(22, '订单列表', 'cart', '菜单', '/mall/order-mgmt/order', 'mall:order:list', 2, []),
+			]),
+			node(3, '系统管理', 'settings', '目录', '/system', '', 3, [
+				node(31, '用户管理', 'user', '菜单', '/system/user', 'system:user:list', 1, [
+					node(311, '新增用户', 'plus', '按钮', '', 'system:user:add', 1, []),
+					node(312, '重置密码', 'key', '按钮', '', 'system:user:resetPwd', 2, []),
+				]),
+				node(32, '角色管理', 'shield', '菜单', '/system/role', 'system:role:list', 2, []),
+				node(33, '菜单管理', 'menu', '菜单', '/system/menu', 'system:menu:list', 3, []),
+				node(34, '操作日志', 'history', '菜单', '/system/operation-log', 'system:log:list', 4, []),
+			]),
+			node(4, '审批中心', 'checkSquare', '目录', '/workflow', '', 4, [
+				node(41, '审批待办', 'inbox', '菜单', '/workflow/task', 'flow:task:list', 1, []),
+				node(42, '流程设计', 'git', '菜单', '/workflow/design', 'flow:design:edit', 2, []),
+			]),
+		]
+		// 复刻版 createState 注入的两个节点
+		list.push({ id: 901, name: '帮助中心', icon: 'book', type: '内嵌', route: '/outside/iframe/docs', perm: '', sort: 5, on: true, open: false, updated: '2026-12-18 10:00', kids: [] })
+		list.push({ id: 902, name: '官方网站', icon: 'globe', type: '外链', route: 'https://example.com', perm: '', sort: 6, on: true, open: false, updated: '2026-12-18 10:05', kids: [] })
+		return list
+	}
+
+	const menus = ref(createMenus())
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const searchBarOn = ref(false)
+	const treeOpen = ref(false)
+	const dlg = ref('')
+	const editId = ref(0)
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmId = ref(0)
+	const typeOptions: string[] = ['目录', '菜单', '按钮', '内嵌', '外链']
+	const iconOptions: string[] = ['grid', 'home', 'store', 'settings', 'user', 'shield', 'menu', 'history', 'package', 'cart', 'chart', 'folder', 'bell', 'checkSquare', 'tool', 'globe']
+	let nextId: number = 1000
+
+	// 表单字段
+	const fParent = ref('顶级目录')
+	const fType = ref('菜单')
+	const fName = ref('')
+	const fIcon = ref('menu')
+	const fRoute = ref('')
+	const fPerm = ref('')
+	const fSort = ref(1)
+	const fOn = ref(true)
+
+	function typePill(type: string): string {
+		if (type == '目录') return 'blue'
+		if (type == '菜单') return 'green'
+		if (type == '按钮') return 'orange'
+		if (type == '内嵌') return 'purple'
+		return 'gray'
+	}
+	function updatedText(n: MenuNode): string {
+		const s: string = n.updated.length > 0 ? n.updated : '2026-12-18 10:00'
+		return s.substring(0, 10)
+	}
+
+	function matchNode(n: MenuNode): boolean {
+		const hitKw: boolean = kw.value.length == 0 || (n.name + n.route + n.perm).indexOf(kw.value) >= 0
+		const hitF1: boolean = f1.value.length == 0 || n.type == f1.value
+		const hitF2: boolean = f2.value.length == 0 || (f2.value == '启用') == n.on
+		return hitKw && hitF1 && hitF2
+	}
+	function pruneTree(nodes: MenuNode[]): MenuNode[] {
+		const out: MenuNode[] = []
+		for (let i: number = 0; i < nodes.length; i++) {
+			const n: MenuNode = nodes[i]
+			const kids: MenuNode[] = pruneTree(n.kids)
+			if (matchNode(n) || kids.length > 0) {
+				out.push({ id: n.id, name: n.name, icon: n.icon, type: n.type, route: n.route, perm: n.perm, sort: n.sort, on: n.on, open: true, updated: n.updated, kids: kids })
+			}
+		}
+		return out
+	}
+	function flatInto(nodes: MenuNode[], depth: number, out: MenuRow[]): void {
+		for (let i: number = 0; i < nodes.length; i++) {
+			const n: MenuNode = nodes[i]
+			out.push({ node: n, depth: depth })
+			if (n.open && n.kids.length > 0) flatInto(n.kids, depth + 1, out)
+		}
+	}
+	const rows = computed((): MenuRow[] => {
+		const filtering: boolean = kw.value.length > 0 || f1.value.length > 0 || f2.value.length > 0
+		const tree: MenuNode[] = filtering ? pruneTree(menus.value) : menus.value
+		const out: MenuRow[] = []
+		flatInto(tree, 0, out)
+		return out
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('name', '菜单名称', 300), ptCol('type', '菜单类型', 110), ptCol('route', '路由', 240),
+		ptCol('perm', '权限标识', 230), ptCol('sort', '排序', 90), ptCol('updated', '编辑时间', 120),
+		ptCol('status', '状态', 90), ptCol('ops', '操作', 140)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < rows.value.length; i++) {
+			const x: MenuRow = rows.value[i]
+			const n: MenuNode = x.node
+			const nameCell: PtCell = ptCell('name', 'tree', n.name)
+			nameCell.icon = n.icon
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('add', 'plus', '#606266', 'rgba(144,147,153,0.12)'), ptAct('edit', 'edit', '#377DFF', 'rgba(55,125,255,0.12)'), ptAct('delete', 'trash', '#FF4D4F', 'rgba(245,108,108,0.12)')]
+			const r: PtRow = ptRow(n.id, [
+				nameCell, ptPill('type', n.type, typePill(n.type)),
+				ptCell('route', n.route.length > 0 ? 'mono' : 'text', n.route.length > 0 ? n.route : '—'),
+				ptCell('perm', n.perm.length > 0 ? 'mono' : 'text', n.perm.length > 0 ? n.perm : (n.kids.length > 0 ? n.kids.length + ' 个权限标识' : '—')),
+				ptCell('sort', 'text', '' + n.sort), ptCell('updated', 'text', updatedText(n)),
+				ptPill('status', n.on ? '启用' : '禁用', n.on ? 'green' : 'gray'), ops
+			])
+			r.depth = x.depth
+			r.hasKids = n.kids.length > 0
+			r.open = n.open
+			out.push(r)
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		const n: MenuNode | null = findNode(menus.value, id)
+		if (n == null) return
+		if (actKey == 'add') openMenu(null, n)
+		else if (actKey == 'edit') openMenu(n, null)
+		else if (actKey == 'delete') confirmDelete(n)
+	}
+	function onTableTree(id: number): void {
+		for (let i: number = 0; i < rows.value.length; i++) {
+			if (rows.value[i].node.id == id) toggleNode(rows.value[i].node)
+		}
+	}
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	function allInto(nodes: MenuNode[], out: MenuNode[]): void {
+		for (let i: number = 0; i < nodes.length; i++) {
+			out.push(nodes[i])
+			allInto(nodes[i].kids, out)
+		}
+	}
+	const parentOptions = computed((): string[] => {
+		const all: MenuNode[] = []
+		allInto(menus.value, all)
+		const out: string[] = ['顶级目录']
+		for (let i: number = 0; i < all.length; i++) out.push(all[i].name)
+		return out
+	})
+	const nameLabel = computed((): string => {
+		if (fType.value == '按钮') return '权限名称'
+		if (fType.value == '目录') return '目录名称'
+		return '菜单名称'
+	})
+	const typeHelp = computed((): string => fType.value == '按钮'
+		? '按钮权限属于独立权限记录，当前仅支持编辑按钮本身，不支持直接转成菜单或目录。'
+		: '无子菜单的目录、菜单、内嵌、外链之间支持直接切换；切换后会按目标类型自动清理不再适用的字段。')
+
+	function refreshMenus(): void {
+		const next: MenuNode[] = []
+		for (let i: number = 0; i < menus.value.length; i++) next.push(menus.value[i])
+		menus.value = next
+	}
+	function setOpenAll(nodes: MenuNode[], v: boolean): void {
+		for (let i: number = 0; i < nodes.length; i++) {
+			nodes[i].open = v
+			setOpenAll(nodes[i].kids, v)
+		}
+	}
+	function toggleTreeAll(): void {
+		treeOpen.value = !treeOpen.value
+		setOpenAll(menus.value, treeOpen.value)
+		refreshMenus()
+	}
+	function toggleNode(n: MenuNode): void {
+		// 筛选剪枝行是副本，展开状态只作用于真实节点
+		const real: MenuNode | null = findNode(menus.value, n.id)
+		if (real != null) {
+			real.open = !real.open
+			refreshMenus()
+		} else {
+			n.open = !n.open
+		}
+	}
+	function findNode(nodes: MenuNode[], id: number): MenuNode | null {
+		for (let i: number = 0; i < nodes.length; i++) {
+			if (nodes[i].id == id) return nodes[i]
+			const r: MenuNode | null = findNode(nodes[i].kids, id)
+			if (r != null) return r
+		}
+		return null
+	}
+	function findByName(nodes: MenuNode[], name: string): MenuNode | null {
+		for (let i: number = 0; i < nodes.length; i++) {
+			if (nodes[i].name == name) return nodes[i]
+			const r: MenuNode | null = findByName(nodes[i].kids, name)
+			if (r != null) return r
+		}
+		return null
+	}
+	function removeNode(nodes: MenuNode[], id: number): boolean {
+		for (let i: number = 0; i < nodes.length; i++) {
+			if (nodes[i].id == id) {
+				nodes.splice(i, 1)
+				return true
+			}
+			if (removeNode(nodes[i].kids, id)) return true
+		}
+		return false
+	}
+
+	// prox-filter-card 字段（value 随原筛选状态，change 写回原 ref）
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const menuStatusOpts: string[] = ['启用', '禁用']
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键词', key: 'kw', type: '', placeholder: '请输入菜单名称、路由、外链或权限标识', value: kw.value, options: [] as FilterOption[] },
+		{ label: '菜单类型', key: 'f1', type: 'select', placeholder: '请选择菜单类型', value: f1.value, options: filterOpts(typeOptions, '全部类型') },
+		{ label: '状态', key: 'f2', type: 'select', placeholder: '请选择状态', value: f2.value, options: filterOpts(menuStatusOpts, '全部状态') },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+
+	function openMenu(n: MenuNode | null, parent: MenuNode | null): void {
+		editId.value = n != null ? n.id : 0
+		if (n != null) {
+			// 编辑时上级菜单同复刻版不回填（form 无 parent），保存也不改层级
+			fParent.value = ''
+			fType.value = n.type
+			fName.value = n.name
+			fIcon.value = n.icon
+			fRoute.value = n.route
+			fPerm.value = n.perm
+			fSort.value = n.sort
+			fOn.value = n.on
+		} else {
+			fParent.value = parent != null ? parent.name : '顶级目录'
+			fType.value = '菜单'
+			fName.value = ''
+			fIcon.value = 'menu'
+			fRoute.value = ''
+			fPerm.value = ''
+			fSort.value = 1
+			fOn.value = true
+		}
+		dlg.value = 'menu'
+	}
+	function saveMenu(): void {
+		if (fName.value.trim().length == 0) {
+			uni.showToast({ title: '请填写菜单名称', icon: 'none' })
+			return
+		}
+		if (editId.value > 0) {
+			const target: MenuNode | null = findNode(menus.value, editId.value)
+			if (target != null) {
+				target.name = fName.value
+				target.type = fType.value
+				target.route = fRoute.value
+				target.perm = fPerm.value
+				target.icon = fIcon.value
+				target.sort = fSort.value
+				target.on = fOn.value
+			}
+			refreshMenus()
+			uni.showToast({ title: '菜单已更新 ' + fName.value, icon: 'none' })
+		} else {
+			nextId++
+			const nn: MenuNode = { id: nextId, name: fName.value, icon: fIcon.value, type: fType.value, route: fRoute.value, perm: fPerm.value, sort: fSort.value, on: fOn.value, open: false, updated: '', kids: [] }
+			const parent: MenuNode | null = fParent.value == '顶级目录' ? null : findByName(menus.value, fParent.value)
+			if (parent != null) {
+				parent.kids.push(nn)
+				parent.open = true
+			} else {
+				menus.value.push(nn)
+			}
+			refreshMenus()
+			uni.showToast({ title: '菜单已新增 ' + fName.value, icon: 'none' })
+		}
+		closeDlg()
+	}
+
+	function confirmDelete(n: MenuNode): void {
+		confirmId.value = n.id
+		confirmTitle.value = '确认删除'
+		confirmDesc.value = '确定要删除「' + n.name + '」吗？删除后不可恢复。'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '删除', primary: false }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+	}
+	function doConfirm(): void {
+		const target: MenuNode | null = findNode(menus.value, confirmId.value)
+		const name: string = target != null ? target.name : ''
+		removeNode(menus.value, confirmId.value)
+		refreshMenus()
+		uni.showToast({ title: '已删除菜单 ' + name, icon: 'none' })
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './system.css';
+</style>

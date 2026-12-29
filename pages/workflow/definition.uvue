@@ -1,0 +1,1158 @@
+<template>
+	<!-- 流程设计：定义中心（Hero+概览+检索+富表格+模板库）/ 设计器（基础信息/表单设计/流程设计/更多设置） -->
+	<prox-shell title="流程设计" crumb="审批" active-module="workflow" active-page="/workflow/definition">
+		<view class="wf-page">
+			<template v-if="designerFlow != null">
+				<view class="wf-designer">
+					<prox-designer-head :name="designerFlow.name" :status="designerFlow.status" :code="designerFlow.code"
+						:cat="designerFlow.cat" :version="designerFlow.version" :field-count="formFields.length"
+						:node-count="designerNodes.length" :step="step" @step="setStep" @act="onDesignerAct"></prox-designer-head>
+					<view class="wf-stage">
+						<!-- 基础信息 -->
+						<view v-if="step == 'info'" class="wf-info">
+							<view class="wf-info-head">
+								<text class="wf-info-head-t">基础信息</text>
+								<text class="wf-info-head-s">先定义流程名称、分类和业务说明，后续表单与流程编排都围绕这个对象进行。</text>
+							</view>
+							<view class="wf-info-sec">
+								<view class="wf-info-field">
+									<prox-field label="图标"><prox-input v-model="iconText" placeholder="如：ri:user-line"></prox-input></prox-field>
+								</view>
+								<view class="wf-info-field">
+									<prox-field label="名称 *"><prox-input :model-value="designerFlow.name" placeholder="例如：合同审批" @update:model-value="setFlowName"></prox-input></prox-field>
+								</view>
+								<view class="wf-info-field">
+									<prox-field label="说明"><prox-textarea :model-value="designerFlow.desc" :rows="3" placeholder="给业务用户看的简短说明" @update:model-value="setFlowDesc"></prox-textarea></prox-field>
+								</view>
+								<view class="wf-info-field">
+									<prox-field label="分组 *"><prox-select :model-value="designerFlow.cat" :options="catOpts" placeholder="请选择流程分类" @update:model-value="setFlowCat"></prox-select></prox-field>
+								</view>
+								<prox-field label="谁可以提交该审批">
+									<prox-radio-row col v-model="startScope" :options="scopeOpts"></prox-radio-row>
+									<text v-if="startScope == '全员'" class="wf-hint">所有具备发起申请入口权限的用户都可以提交该审批。</text>
+									<text v-else-if="startScope == '均不可提交'" class="wf-hint">该流程会保留配置，但不会出现在普通用户的发起列表中。</text>
+									<text v-else class="wf-hint">可按成员、角色或部门控制提交范围；部门包含其下级部门成员。</text>
+									<view v-if="startScope == '指定范围'" class="wf-form" style="margin-top: 24rpx">
+										<view class="wf-form-gap"><prox-field label="指定成员"><prox-select v-model="scopeMember" :options="memberOpts" placeholder="选择可提交的成员"></prox-select></prox-field></view>
+										<view class="wf-form-gap"><prox-field label="指定角色"><prox-select v-model="scopeRole" :options="roleOpts" placeholder="选择可提交的角色"></prox-select></prox-field></view>
+										<prox-field label="指定部门"><prox-select v-model="scopeDept" :options="deptOpts" placeholder="选择可提交的部门"></prox-select></prox-field>
+									</view>
+								</prox-field>
+							</view>
+						</view>
+						<!-- 表单设计 -->
+						<view v-else-if="step == 'form'" class="wf-formdesign">
+							<view class="wf-palette-wrap">
+								<prox-field-palette :groups="fieldGroups" @add="addField"></prox-field-palette>
+							</view>
+							<view class="wf-phonewrap">
+								<prox-phone-preview :title="designerFlow.name" :desc="designerFlow.desc" :fields="formFields" :sel="selField" @select="setSelField"></prox-phone-preview>
+							</view>
+							<view class="wf-inspector wf-inspector-form">
+								<text class="wf-inspector-t">字段属性</text>
+								<text class="wf-inspector-sub">点击左侧控件添加到表单，点击画布字段在这里修改属性。</text>
+								<template v-if="selFieldObj != null">
+									<view class="wf-inspector-field">
+										<prox-field label="字段标题"><prox-input :model-value="selFieldObj.label" placeholder="请输入字段标题" @update:model-value="setFieldLabel"></prox-input></prox-field>
+									</view>
+									<view class="wf-inspector-field">
+										<prox-field label="字段类型"><prox-select :model-value="selFieldObj.type" :options="fieldTypeOpts" placeholder="请选择字段类型" @update:model-value="setFieldType"></prox-select></prox-field>
+									</view>
+									<view class="wf-inspector-field">
+										<prox-field label="占位提示"><prox-input :model-value="selFieldObj.placeholder" placeholder="请输入占位提示" @update:model-value="setFieldPlaceholder"></prox-input></prox-field>
+									</view>
+									<view class="wf-inspector-field">
+										<prox-field label="必填"><prox-switch variant="u" :model-value="selFieldObj.required" @update:model-value="setFieldRequired"></prox-switch></prox-field>
+									</view>
+									<prox-btn icon="trash" text="删除字段" @click="deleteField"></prox-btn>
+								</template>
+								<text v-else class="wf-inspector-sub">未选择控件。</text>
+							</view>
+						</view>
+						<!-- 流程设计 -->
+						<view v-else-if="step == 'edit'" class="wf-canvaswrap">
+							<view class="wf-canvas-main">
+								<prox-flow-canvas :nodes="designerNodes" :sel="selNode" :add-at="addAt"
+									@select="setSelNode" @toggle-add="toggleAddAt" @add="addNode" @tool="onCanvasTool"></prox-flow-canvas>
+							</view>
+							<view class="wf-inspector">
+								<template v-if="selNodeObj != null">
+									<text class="wf-inspector-t">节点属性</text>
+									<text class="wf-inspector-sub">{{ nodeSubText }}</text>
+									<view class="wf-inspector-field">
+										<prox-field label="节点名称"><prox-input :model-value="selNodeObj.name" placeholder="请输入节点名称" @update:model-value="setNodeName"></prox-input></prox-field>
+									</view>
+									<template v-if="selNodeObj.type == 'approve'">
+										<view class="wf-inspector-field">
+											<prox-field label="审批类型"><prox-select :model-value="selNodeObj.approveType.length > 0 ? selNodeObj.approveType : '人工审批'" :options="approveTypeOpts" placeholder="请选择审批类型" @update:model-value="setNodeApproveType"></prox-select></prox-field>
+										</view>
+										<view class="wf-inspector-field">
+											<prox-field label="审批人来源"><prox-select :model-value="selNodeObj.source.length > 0 ? selNodeObj.source : '发起人上级'" :options="sourceOpts" placeholder="请选择审批人来源" @update:model-value="setNodeSource"></prox-select></prox-field>
+										</view>
+										<view class="wf-inspector-field">
+											<prox-field label="审批对象"><prox-select :model-value="selNodeObj.who" :options="whoOpts" placeholder="请选择审批对象" @update:model-value="setNodeWho"></prox-select></prox-field>
+										</view>
+										<view class="wf-inspector-field">
+											<prox-field label="多人审批方式"><prox-seg :model-value="selNodeObj.mode.length > 0 ? selNodeObj.mode : '或签'" :options="modeOpts" @update:model-value="setNodeMode"></prox-seg></prox-field>
+										</view>
+										<view class="wf-inspector-field">
+											<prox-field label="审批人与提交人为同一人时"><prox-select :model-value="selNodeObj.selfPolicy.length > 0 ? selNodeObj.selfPolicy : '自动跳过'" :options="selfPolicyOpts" placeholder="请选择处理方式" @update:model-value="setNodeSelfPolicy"></prox-select></prox-field>
+										</view>
+										<view class="wf-inspector-field">
+											<prox-field label="操作权限">
+												<view class="wf-checkrow">
+													<view v-for="o in permOpts" :key="o" class="wf-check-item">
+														<prox-check :model-value="permOn(o)" :label="o" @update:model-value="togglePerm(o)"></prox-check>
+													</view>
+												</view>
+												<text v-if="selNodeObj.mode == '依次审批'" class="wf-hint">依次审批按固定顺序流转，暂不支持加签，系统已自动关闭该权限。</text>
+											</prox-field>
+										</view>
+										<view class="wf-inspector-field">
+											<prox-field label="表单权限">
+												<text class="wf-hint" style="margin-top: 0rpx; margin-bottom: 16rpx">勾选可读后审批人可查看；勾选编辑后审批人可修改。</text>
+												<view class="wf-perm">
+													<view class="wf-perm-row">
+														<text class="wf-perm-name">表单字段</text>
+														<view class="wf-perm-col"><text class="wf-perm-h">可读</text></view>
+														<view class="wf-perm-col"><text class="wf-perm-h">编辑</text></view>
+													</view>
+													<view v-for="(f, fi) in permFields" :key="fi" class="wf-perm-row">
+														<text class="wf-perm-name">{{ f.label }}</text>
+														<view class="wf-perm-col"><prox-check :model-value="permRead(fi)" @update:model-value="togglePermRead(fi)"></prox-check></view>
+														<view class="wf-perm-col"><prox-check :model-value="permEdit(fi)" @update:model-value="togglePermEdit(fi)"></prox-check></view>
+													</view>
+												</view>
+											</prox-field>
+										</view>
+									</template>
+									<template v-else-if="selNodeObj.type == 'condition'">
+										<view class="wf-inspector-field">
+											<prox-field label="分支条件"><prox-input :model-value="selNodeObj.who" placeholder="如：金额 > ¥5,000 走总监分支" @update:model-value="setNodeWho"></prox-input></prox-field>
+										</view>
+										<view class="wf-inspector-field">
+											<prox-field label="出线分支">
+												<view class="wf-form">
+													<view class="wf-inline" style="margin-bottom: 16rpx">
+														<prox-status-pill variant="wf" text="默认"></prox-status-pill>
+														<text class="wf-inline-t wf-inline-gap">金额 ≤ ¥5,000</text>
+													</view>
+													<view class="wf-inline">
+														<prox-status-pill variant="wf" text="条件"></prox-status-pill>
+														<text class="wf-inline-t wf-inline-gap">金额 > ¥5,000 · 1 条条件</text>
+													</view>
+												</view>
+												<text class="wf-hint">条件节点的实际分流以出线条件为准；这里可维护节点级说明条件，方便设计审阅。</text>
+											</prox-field>
+										</view>
+									</template>
+									<template v-else-if="selNodeObj.type == 'cc'">
+										<view class="wf-inspector-field">
+											<prox-field label="抄送对象类型"><prox-seg :model-value="selNodeObj.ccType.length > 0 ? selNodeObj.ccType : '成员抄送'" :options="ccTypeOpts" @update:model-value="setNodeCcType"></prox-seg></prox-field>
+										</view>
+										<view class="wf-inspector-field">
+											<prox-field label="抄送对象"><prox-select :model-value="selNodeObj.who" :options="ccWhoOpts" placeholder="请选择抄送对象" @update:model-value="setNodeWho"></prox-select></prox-field>
+										</view>
+										<view class="wf-inspector-field">
+											<prox-field label="抄送说明"><prox-input v-model="ccNote" placeholder="例如：同步给财务归档"></prox-input></prox-field>
+										</view>
+									</template>
+									<prox-btn v-if="selNodeObj.type != 'start' && selNodeObj.type != 'end'" icon="trash" text="删除此节点" @click="deleteNode"></prox-btn>
+								</template>
+								<template v-else>
+									<text class="wf-inspector-t">属性面板</text>
+									<text class="wf-inspector-sub">选择画布元素：点击节点/连线可编辑属性，直接拖动画布空白处可框选多个节点。</text>
+									<prox-kv :pairs="inspectorPairs"></prox-kv>
+								</template>
+							</view>
+						</view>
+						<!-- 更多设置 -->
+						<view v-else class="wf-info">
+							<view class="wf-info-head">
+								<text class="wf-info-head-t">更多设置</text>
+								<text class="wf-info-head-s">定义提交人、审批人和展示规则</text>
+							</view>
+							<view class="wf-set-sec">
+								<text class="wf-set-lab">撤销权限</text>
+								<view class="wf-set-body">
+									<view class="wf-set-row">
+										<prox-switch variant="u" v-model="revokeInProgress"></prox-switch>
+										<text class="wf-inline-t wf-inline-gap">审批中允许发起人撤销</text>
+									</view>
+									<text class="wf-set-p">关闭后，一旦产生审批动作，发起人就不能再撤销该申请。</text>
+									<view class="wf-set-row">
+										<prox-switch variant="u" v-model="revokeAfterPass"></prox-switch>
+										<text class="wf-inline-t wf-inline-gap">审批通过后允许撤销</text>
+										<view class="wf-set-input"><prox-input v-model="revokeDays" type="number"></prox-input></view>
+										<text class="wf-inline-t">天内有效</text>
+									</view>
+									<text class="wf-set-p">开启后，已通过的申请可在有效期内由发起人撤销，系统会保留撤销记录。</text>
+								</view>
+							</view>
+							<view class="wf-set-sec">
+								<text class="wf-set-lab">审批人去重</text>
+								<view class="wf-set-body">
+									<text class="wf-set-p">当同一审批人在流程中重复出现时，系统会按该策略自动跳过重复任务。</text>
+									<prox-radio-row col v-model="dedupe" :options="dedupeOpts"></prox-radio-row>
+								</view>
+							</view>
+							<view class="wf-set-sec">
+								<text class="wf-set-lab">实例标题</text>
+								<view class="wf-set-body">
+									<prox-radio-row col v-model="titleMode" :options="titleModeOpts"></prox-radio-row>
+									<view v-if="titleMode == '自定义标题模板'" style="margin-top: 18rpx">
+										<prox-input v-model="titleTpl" placeholder="例如：{提交人} 的 {流程名称}"></prox-input>
+									</view>
+									<text class="wf-set-p" style="margin-top: 18rpx">标题会在申请列表、详情和任务关联信息中展示。</text>
+								</view>
+							</view>
+						</view>
+					</view>
+				</view>
+			</template>
+
+			<template v-else>
+				<prox-wf-hero title="流程定义中心" desc="面向商业化交付场景统一管理审批流程模板，支持动态申请表单、节点审批策略、版本化迭代与启停归档。" :stats="overviewStats">
+					<prox-btn cls="primary" text="新建流程" @click="openTplLib"></prox-btn>
+					<view class="wf-toolbar-gap"><prox-btn text="刷新数据" @click="refreshData"></prox-btn></view>
+				</prox-wf-hero>
+
+				<view class="wf-search-gap">
+					<prox-search-card title="检索定义" desc="按流程名称、编码、分类与状态快速定位可交付流程模板。" :cols="3" :fields="searchFields"
+						@change="onSearchChange" @reset="resetFilter" @query="queryFilter">
+						<template v-slot:extra>
+							<view class="wf-pillrow">
+								<view class="wf-pill-gap"><prox-status-pill variant="wf" text="启用"></prox-status-pill></view>
+								<view class="wf-pill-gap"><prox-status-pill variant="wf" text="草稿" color="gray"></prox-status-pill></view>
+								<prox-status-pill variant="wf" text="停用" color="orange"></prox-status-pill>
+							</view>
+						</template>
+					</prox-search-card>
+				</view>
+
+				<prox-card cls="wf-table-card">
+					<prox-rich-table :columns="tableCols" :rows="tableRows" :has-toolbar="true"
+						empty-text="暂无符合条件的流程" :total="filtered.length" :page="pageNo" :size="pageSize"
+						@action="onTableAction" @page="goPageNo" @size="setPageSize">
+						<prox-btn cls="primary" text="新建流程" @click="openTplLib"></prox-btn>
+						<view class="wf-toolbar-sp"></view>
+						<prox-btn variant="icon" icon="maximize" @click="toggleFocus"></prox-btn>
+					</prox-rich-table>
+				</prox-card>
+			</template>
+		</view>
+
+		<!-- 模板库（wf2-840） -->
+		<prox-form-dialog :model-value="dlg == 'tplLib'" variant="legacy" wide title="模板库" @close="closeDlg">
+			<text class="wf-drawer-note">选择模板，快速创建审批流程</text>
+			<view class="wf-tpllib" style="margin-top: 32rpx">
+				<view class="wf-tplnav">
+					<view v-for="c in tplCats" :key="c" :class="tplCat == c ? 'wf-tplnav-btn wf-tplnav-btn-on' : 'wf-tplnav-btn'" @click="setTplCat(c)">
+						<text :class="tplCat == c ? 'wf-tplnav-t wf-tplnav-t-on' : 'wf-tplnav-t'">{{ c == '全部' ? '推荐' : c }}</text>
+					</view>
+				</view>
+				<view class="wf-tplmain">
+					<view class="wf-tpl-search"><prox-input v-model="tplKw" placeholder="搜索模板名称 / 摘要"></prox-input></view>
+					<view class="wf-tplgrid">
+						<view class="wf-tpl-col">
+							<prox-tpl-card custom name="自定义创建" desc="从空白流程开始，自由设计表单与审批节点。" icon="plus" color="#377DFF" bg="#EEF4FF" @click="createCustom"></prox-tpl-card>
+						</view>
+						<view v-for="t in tplFiltered" :key="t.id" class="wf-tpl-col">
+							<prox-tpl-card :name="t.name" :desc="t.summary" :meta="t.fields + ' 个字段 · ' + t.nodes + ' 个节点 · ' + t.cat"
+								:icon="t.icon" :color="t.color" :bg="t.color + '1F'" @click="createFromTpl(t)"></prox-tpl-card>
+						</view>
+					</view>
+					<text v-if="tplFiltered.length == 0" class="wf-hint">暂无匹配的模板，换个关键字试试。</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<view class="wf-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 发布前检查（wf2-640） -->
+		<prox-form-dialog :model-value="publishOpen && designerFlow != null" variant="legacy" title="发布前检查" @close="closePublish">
+			<view class="wf-form">
+				<text class="wf-pub-note">{{ hasBlocker ? '存在阻塞项，暂时不能发布' : '发布检查通过，可生成新版快照' }}</text>
+				<view v-if="diagItems.length > 0" class="wf-diag-wrap">
+					<prox-flow-trail variant="diag" :items="diagItems" @pick="onDiagPick"></prox-flow-trail>
+				</view>
+				<view class="wf-pub-summary-wrap">
+					<prox-kv-grid variant="summary" :items="publishSummary"></prox-kv-grid>
+				</view>
+				<prox-field label="发布说明">
+					<prox-textarea v-model="publishNote" :rows="3" placeholder="说明本次发布修改了哪些表单、节点、权限或规则"></prox-textarea>
+				</prox-field>
+			</view>
+			<template v-slot:footer>
+				<view class="wf-dialog-act"><prox-btn text="我知道了" @click="closePublish"></prox-btn></view>
+				<view class="wf-dialog-act"><prox-btn cls="primary" text="确认发布" :disabled="hasBlocker" @click="confirmPublish"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 试运行抽屉（wf2-drawer640） -->
+		<prox-drawer-form :model-value="previewOpen && designerFlow != null" variant="legacy" wide title="流程试运行" @close="closePreview">
+			<view class="wf-form">
+				<text class="wf-drawer-note">填写测试数据后开始试运行。</text>
+				<view v-for="(f, fi) in previewFields" :key="fi" class="wf-form-gap" style="margin-top: 32rpx">
+					<prox-field :label="f.label"><prox-input :placeholder="'测试' + f.label"></prox-input></prox-field>
+				</view>
+				<view class="wf-preview-acts" style="margin-top: 32rpx">
+					<view class="wf-preview-gap"><prox-btn text="填充示例" @click="fillPreview"></prox-btn></view>
+					<prox-btn cls="primary" icon="play" text="开始试运行" @click="runPreview"></prox-btn>
+				</view>
+				<view v-if="previewDone" class="wf-preview-result">
+					<prox-kv-grid variant="summary" :items="previewSummary"></prox-kv-grid>
+					<text class="wf-preview-msg">{{ previewIssues > 0 ? previewIssues + ' 个问题需要处理' : '本次模拟未发现阻塞问题，当前测试路径可以正常生成审批任务。' }}</text>
+					<view class="wf-steps-wrap">
+						<prox-flow-trail variant="steps" :items="previewSteps"></prox-flow-trail>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<view class="wf-dialog-act"><prox-btn text="关闭" @click="closePreview"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<!-- 发布记录抽屉（wf2-drawer680） -->
+		<prox-drawer-form :model-value="versionOpen && designerFlow != null" variant="legacy" wide title="发布记录" @close="closeVersion">
+			<text class="wf-drawer-note">共 3 个发布版本，点击版本查看详情与差异。</text>
+			<view v-for="(v, vi) in versionItems" :key="vi" :class="vi == 0 ? 'wf-version-item wf-version-item-on' : 'wf-version-item'">
+				<view class="wf-version-main">
+					<view class="wf-inline">
+						<text class="wf-version-v">{{ v.version.toUpperCase() }}</text>
+						<text v-if="vi == 0" class="wf-version-cur">当前</text>
+					</view>
+					<text class="wf-version-sub">{{ designerFlow.name }} · {{ v.label }}</text>
+					<text class="wf-version-time">萧亦 · {{ v.time }}</text>
+				</view>
+				<prox-status-pill variant="wf" :text="designerFlow.status" :color="designerFlow.status == '停用' || designerFlow.status == '归档' ? 'gray' : ''"></prox-status-pill>
+			</view>
+			<prox-detail-section title="版本详情">
+				<prox-kv-grid variant="kv" :items="versionDetail"></prox-kv-grid>
+			</prox-detail-section>
+			<prox-detail-section title="回滚到此版本" desc="生成回滚草稿后不会直接发布，请检查后重新发布。">
+				<view style="margin-top: 24rpx">
+					<prox-textarea v-model="rollbackNote" :rows="3" :maxlength="255" placeholder="请输入回滚说明（可选）"></prox-textarea>
+					<text class="wf-count">{{ rollbackNote.length }} / 255</text>
+				</view>
+				<view class="wf-preview-acts" style="margin-top: 16rpx">
+					<view class="wf-preview-gap"><prox-btn icon="refresh" text="重新加载" @click="reloadVersion"></prox-btn></view>
+					<prox-btn cls="primary" text="生成回滚草稿" @click="rollbackVersion"></prox-btn>
+				</view>
+			</prox-detail-section>
+			<template v-slot:footer>
+				<view class="wf-dialog-act"><prox-btn text="关闭" @click="closeVersion"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 流程设计：列表/模板库/四步设计器/发布检查/试运行/版本记录，照复刻版 definition + designer 分支。
+	import { ref, computed } from 'vue'
+	import { rtCell, rtPill, rtAct, rtRow, rtCol } from '../../components/prox-rich-table/types.uts'
+	import type { RtCell, RtCol, RtRow } from '../../components/prox-rich-table/types.uts'
+	import {
+		getCats, getFlows, setFlows, wfTemplates, wfTplCats, wfTplLib, wfFieldGroups,
+		buildNodes, copyNodes, wfNode, fmtNum
+	} from './data.uts'
+	import type { WfFlow, WfNode, WfTplLib, WfFormField } from './data.uts'
+
+	type SelOpt = { label: string, value: string }
+	type SearchField = {
+		label: string, key: string, type: string, placeholder: string, value: string,
+		key2: string, placeholder2: string, value2: string, options: SelOpt[]
+	}
+	type HeroStat = { label: string, value: string, sub: string }
+	type KvItem = { label: string, value: string, dot: string }
+	type TrailItem = { title: string, who: string, note: string, time: string, status: string, color: string, cur: boolean }
+	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
+	type VersionItem = { version: string, label: string, time: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function toast(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+
+	const flows = ref<WfFlow[]>(getFlows())
+	const tick = ref(0)
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const dlg = ref('')
+	const focusMode = ref(false)
+	const tplCat = ref('全部')
+	const tplKw = ref('')
+	const tplCats: string[] = wfTplCats
+	const fieldGroups = wfFieldGroups
+
+	// 设计器状态
+	const designerId = ref(-1)
+	const step = ref('edit')
+	const selNode = ref(-1)
+	const addAt = ref(-1)
+	const formFields = ref<WfFormField[]>([])
+	const selField = ref(-1)
+	const iconText = ref('ri:user-line')
+	const startScope = ref('全员')
+	const scopeMember = ref('')
+	const scopeRole = ref('')
+	const scopeDept = ref('')
+	const ccNote = ref('')
+	const revokeInProgress = ref(true)
+	const revokeAfterPass = ref(false)
+	const revokeDays = ref('3')
+	const dedupe = ref('仅连续审批自动同意')
+	const titleMode = ref('标题使用系统默认规则')
+	const titleTpl = ref('{提交人} 的 {流程名称}')
+	const publishOpen = ref(false)
+	const publishNote = ref('')
+	const previewOpen = ref(false)
+	const previewDone = ref(false)
+	const previewIssues = ref(0)
+	const previewTasks = ref(0)
+	const versionOpen = ref(false)
+	const rollbackNote = ref('')
+	const permOff = ref<string[]>([])
+	const permReadOff = ref<number[]>([])
+	const permEditOn = ref<number[]>([])
+
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOkText = ref('确定')
+	const confirmPrimary = ref(true)
+	const confirmKind = ref('')
+	const confirmTargetId = ref(-1)
+	const confirmTargetName = ref('')
+	const confirmNextStatus = ref('')
+
+	const scopeOpts: string[] = ['全员', '指定范围', '均不可提交']
+	const memberOpts: SelOpt[] = selOpts(['刘洋', '王芳', '张伟', '陈静'])
+	const roleOpts: SelOpt[] = selOpts(['管理员', '审批人', '财务审核'])
+	const deptOpts: SelOpt[] = selOpts(['总经办', '财务部', '市场运营部', '前端组'])
+	const fieldTypeOpts: SelOpt[] = selOpts(['单行文本', '多行文本', '数字', '金额', '日期', '日期范围', '下拉选择', '单选', '多选', '开关', '附件上传', '明细', '联系人', '部门选择'])
+	const approveTypeOpts: SelOpt[] = selOpts(['人工审批', '自动通过', '自动拒绝'])
+	const sourceOpts: SelOpt[] = selOpts(['指定成员', '角色审批', '部门成员', '发起人上级', '提交人本人', '提交人自选'])
+	const whoOpts: SelOpt[] = selOpts(['审批人：直属主管 · 或签', '审批人：部门总监 · 会签', '审批人：财务主管 · 或签', '审批人：人事专员 · 或签', '审批人：法务岗 · 或签'])
+	const modeOpts: SelOpt[] = selOpts(['或签', '会签', '依次审批'])
+	const selfPolicyOpts: SelOpt[] = selOpts(['由提交人对自己审批', '自动跳过', '转交直属上级审批', '转交给部门负责人审批'])
+	const ccTypeOpts: SelOpt[] = selOpts(['成员抄送', '角色抄送'])
+	const ccWhoOpts: SelOpt[] = selOpts(['抄送：人事专员', '抄送：财务主管', '抄送：直属主管', '抄送：部门全员'])
+	const permOpts: string[] = ['同意', '拒绝', '转交', '加签', '退回', '评论', '催办', '打印']
+	const dedupeOpts: string[] = ['仅审批一次', '仅连续审批自动同意', '每个节点都审批']
+	const titleModeOpts: string[] = ['标题使用系统默认规则', '自定义标题模板']
+
+	const catNames = computed<string[]>(() => {
+		const cats = getCats()
+		const out: string[] = []
+		for (let i: number = 0; i < cats.length; i++) out.push(cats[i].name)
+		return out
+	})
+	const catOpts = computed<SelOpt[]>(() => selOpts(catNames.value))
+
+	const filtered = computed<WfFlow[]>(() => {
+		const k: string = kw.value.trim()
+		const out: WfFlow[] = []
+		for (let i: number = 0; i < flows.value.length; i++) {
+			const f: WfFlow = flows.value[i]
+			const hitKw: boolean = k.length == 0 || f.name.indexOf(k) >= 0 || f.code.toLowerCase().indexOf(k.toLowerCase()) >= 0 || f.desc.indexOf(k) >= 0
+			if (hitKw && (f1.value.length == 0 || f.cat == f1.value) && (f2.value.length == 0 || f.status == f2.value)) out.push(f)
+		}
+		return out
+	})
+	const pagedList = computed<WfFlow[]>(() => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: WfFlow[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const overviewStats = computed<HeroStat[]>(() => {
+		let enabled: number = 0
+		let draft: number = 0
+		let stopped: number = 0
+		let runs: number = 0
+		for (let i: number = 0; i < flows.value.length; i++) {
+			if (flows.value[i].status == '启用') enabled++
+			if (flows.value[i].status == '草稿') draft++
+			if (flows.value[i].status == '停用') stopped++
+			runs += flows.value[i].runs
+		}
+		return [
+			{ label: '流程总数', value: '' + flows.value.length, sub: '已创建的审批模板总量' },
+			{ label: '启用中', value: '' + enabled, sub: '可直接发起的流程数量' },
+			{ label: '草稿中', value: '' + draft, sub: '待打磨或待校验的流程' },
+			{ label: '停用中', value: '' + stopped, sub: '暂时关闭但仍保留的流程' },
+			{ label: '累计实例', value: fmtNum(runs), sub: '所有定义已发起的实例数量' }
+		]
+	})
+	const searchFields = computed<SearchField[]>(() => {
+		const catOptions: SelOpt[] = [{ label: '全部流程分类', value: '' }]
+		for (let i: number = 0; i < catNames.value.length; i++) catOptions.push({ label: catNames.value[i], value: catNames.value[i] })
+		return [
+			{ label: '关键字', key: 'kw', type: '', placeholder: '搜索流程名称 / 编码 / 摘要', value: kw.value, key2: '', placeholder2: '', value2: '', options: [] as SelOpt[] },
+			{ label: '流程分类', key: 'f1', type: 'select', placeholder: '流程分类', value: f1.value, key2: '', placeholder2: '', value2: '', options: catOptions },
+			{ label: '流程状态', key: 'f2', type: 'select', placeholder: '流程状态', value: f2.value, key2: '', placeholder2: '', value2: '', options: [{ label: '全部流程状态', value: '' }, { label: '草稿', value: '草稿' }, { label: '启用', value: '启用' }, { label: '停用', value: '停用' }, { label: '归档', value: '归档' }] as SelOpt[] }
+		]
+	})
+	function onSearchChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		pageNo.value = 1
+		toast('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast('查询完成', '已按条件筛选')
+	}
+	function refreshData(): void {
+		toast('数据已刷新', '流程定义已更新')
+	}
+	function toggleFocus(): void {
+		focusMode.value = !focusMode.value
+		toast(focusMode.value ? '已进入专注模式' : '已退出专注模式', '')
+	}
+
+	const tableCols = computed<RtCol[]>(() => [
+		rtCol('idx', '序号', 60), rtCol('info', '流程信息', 280), rtCol('cat', '分类 / 状态', 180),
+		rtCol('scale', '设计规模', 180), rtCol('run', '运行数据', 160), rtCol('version', '版本', 120),
+		rtCol('updated', '更新时间', 180), rtCol('ops', '操作', 300)
+	])
+	const tableRows = computed<RtRow[]>(() => {
+		const out: RtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const f: WfFlow = pagedList.value[i]
+			const info: RtCell = rtCell('info', 'flowinfo', f.name)
+			info.sub = f.code
+			info.desc = f.desc.length > 0 ? f.desc : '未填写流程说明'
+			info.icon = f.icon
+			info.color = f.color
+			info.bg = f.color + '1F'
+			const cat: RtCell = rtCell('cat', 'pills', '')
+			cat.pills = [rtPill(f.cat, ''), rtPill(f.status, f.status == '停用' || f.status == '归档' ? 'gray' : '')]
+			const scale: RtCell = rtCell('scale', 'lines', '')
+			scale.lines = ['申请字段 ' + f.fields, '审批节点 ' + f.nodes]
+			const run: RtCell = rtCell('run', 'lines', '')
+			run.lines = ['实例 ' + fmtNum(f.runs), '任务 ' + f.running]
+			const upd: RtCell = rtCell('updated', 'lines', '')
+			upd.lines = [f.updated, '更新人 ' + f.by]
+			const ops: RtCell = rtCell('ops', 'acts', '')
+			ops.acts = [rtAct('design', '设计', ''), rtAct('copy', '复制', '')]
+			if (f.status != '启用') ops.acts.push(rtAct('enable', '启用', ''))
+			if (f.status == '启用') ops.acts.push(rtAct('disable', '停用', ''))
+			if (f.status != '归档') ops.acts.push(rtAct('archive', '归档', ''))
+			ops.acts.push(rtAct('delete', '删除', '#FF4D4F'))
+			out.push(rtRow(f.id, [
+				rtCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				info, cat, scale, run, rtCell('version', 'text', f.version.toUpperCase()), upd, ops
+			]))
+		}
+		return out
+	})
+	function findFlow(id: number): WfFlow | null {
+		for (let i: number = 0; i < flows.value.length; i++) if (flows.value[i].id == id) return flows.value[i]
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const f: WfFlow | null = findFlow(id)
+		if (f == null) return
+		if (actKey == 'design') enterDesigner(f, 'edit')
+		else if (actKey == 'copy') copyFlow(f)
+		else if (actKey == 'enable') toggleFlowStatus(f, '启用')
+		else if (actKey == 'disable') toggleFlowStatus(f, '停用')
+		else if (actKey == 'archive') toggleFlowStatus(f, '归档')
+		else if (actKey == 'delete') deleteFlow(f)
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function syncFlows(): void {
+		setFlows(flows.value)
+		tick.value = tick.value + 1
+	}
+	function askConfirm(kind: string, title: string, desc: string, okText: string, primary: boolean, target: WfFlow, nextStatus: string): void {
+		confirmKind.value = kind
+		confirmTitle.value = title
+		confirmDesc.value = desc
+		confirmOkText.value = okText
+		confirmPrimary.value = primary
+		confirmTargetId.value = target.id
+		confirmTargetName.value = target.name
+		confirmNextStatus.value = nextStatus
+	}
+	function toggleFlowStatus(f: WfFlow, next: string): void {
+		askConfirm('status', '变更状态', '确认将流程“' + f.name + '”调整为' + next + '吗？', '确定', true, f, next)
+	}
+	function copyFlow(f: WfFlow): void {
+		askConfirm('copy', '复制流程', '确认复制流程“' + f.name + '”吗？', '确定', true, f, '')
+	}
+	function deleteFlow(f: WfFlow): void {
+		if (f.running > 0) {
+			toast('无法删除', '「' + f.name + '」还有 ' + f.running + ' 条进行中申请')
+			return
+		}
+		askConfirm('delete', '删除流程', '确认删除流程“' + f.name + '”吗？删除后不可恢复。', '确定', false, f, '')
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed<ConfirmInfo>(() => ({
+		title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOkText.value, primary: confirmPrimary.value
+	}))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		const f: WfFlow | null = findFlow(confirmTargetId.value)
+		if (f != null) {
+			if (confirmKind.value == 'status') {
+				f.status = confirmNextStatus.value
+				if (confirmNextStatus.value != '启用') f.running = 0
+				f.updated = '2026-12-19 06:24'
+				toast('状态已变更', f.name + ' 已调整为' + confirmNextStatus.value)
+			} else if (confirmKind.value == 'copy') {
+				const c: WfFlow = {
+					id: Date.now(), name: f.name + ' 副本', code: f.code + '-COPY', cat: f.cat, icon: f.icon, color: f.color,
+					status: '草稿', fields: f.fields, nodes: f.nodes, runs: 0, running: 0, version: 'v0.1',
+					updated: '2026-12-19 06:24', by: '萧亦', desc: f.desc, nodesList: copyNodes(f.nodesList)
+				}
+				const next: WfFlow[] = [c]
+				for (let i: number = 0; i < flows.value.length; i++) next.push(flows.value[i])
+				flows.value = next
+				toast('已复制流程', c.name + '（草稿）')
+			} else if (confirmKind.value == 'delete') {
+				const next: WfFlow[] = []
+				for (let i: number = 0; i < flows.value.length; i++) {
+					if (flows.value[i].id != f.id) next.push(flows.value[i])
+				}
+				flows.value = next
+				toast('已删除流程', f.name)
+			}
+			syncFlows()
+		}
+		closeConfirm()
+	}
+
+	// 模板库
+	const tplFiltered = computed<WfTplLib[]>(() => {
+		const k: string = tplKw.value.trim()
+		const out: WfTplLib[] = []
+		for (let i: number = 0; i < wfTplLib.length; i++) {
+			const t: WfTplLib = wfTplLib[i]
+			const hitCat: boolean = tplCat.value == '全部' || t.cat == tplCat.value
+			const hitKw: boolean = k.length == 0 || (t.name + t.summary + t.desc + t.cat).indexOf(k) >= 0
+			if (hitCat && hitKw) out.push(t)
+		}
+		return out
+	})
+	function openTplLib(): void {
+		tplCat.value = '全部'
+		tplKw.value = ''
+		dlg.value = 'tplLib'
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+	function setTplCat(c: string): void {
+		tplCat.value = c
+	}
+	function createFromTpl(t: WfTplLib): void {
+		let cat: string = '通用审批'
+		if (t.cat == '财务审批') cat = '财务审批'
+		else if (t.cat == '考勤管理' || t.cat == '行政管理' || t.cat == '人事管理') cat = '人事行政'
+		else if (t.cat == '采购流程') cat = '采购流程'
+		else if (t.cat == '法务管理') cat = '法务管理'
+		else if (t.cat == '电商管理') cat = '电商管理'
+		const f: WfFlow = {
+			id: Date.now(), name: t.name, code: 'FLOW-' + pad3(flows.value.length + 1), cat: cat, icon: t.icon, color: t.color,
+			status: '草稿', fields: t.fields, nodes: t.nodes, runs: 0, running: 0, version: 'v0.1',
+			updated: '2026-12-19 06:24', by: '萧亦', desc: t.summary, nodesList: buildNodes(t.nodes)
+		}
+		const next: WfFlow[] = [f]
+		for (let i: number = 0; i < flows.value.length; i++) next.push(flows.value[i])
+		flows.value = next
+		syncFlows()
+		dlg.value = ''
+		enterDesigner(f, 'info')
+		toast('已从模板创建', t.name + '，请完善基础信息后发布')
+	}
+	function createCustom(): void {
+		const f: WfFlow = {
+			id: Date.now(), name: '未命名流程', code: 'FLOW-' + pad3(flows.value.length + 1), cat: '通用审批', icon: 'git', color: '#377DFF',
+			status: '草稿', fields: 3, nodes: 3, runs: 0, running: 0, version: 'v0.1',
+			updated: '2026-12-19 06:24', by: '萧亦', desc: '', nodesList: buildNodes(3)
+		}
+		const next: WfFlow[] = [f]
+		for (let i: number = 0; i < flows.value.length; i++) next.push(flows.value[i])
+		flows.value = next
+		syncFlows()
+		dlg.value = ''
+		enterDesigner(f, 'info')
+		toast('已创建空白流程', '先填写流程名称与分类')
+	}
+	function pad3(n: number): string {
+		if (n < 10) return '00' + n
+		if (n < 100) return '0' + n
+		return '' + n
+	}
+
+	// 设计器
+	const designerFlow = computed<WfFlow | null>(() => {
+		const _t: number = tick.value
+		if (designerId.value < 0) return null
+		return findFlow(designerId.value)
+	})
+	const designerNodes = computed<WfNode[]>(() => {
+		const f: WfFlow | null = designerFlow.value
+		return f != null ? f.nodesList : [] as WfNode[]
+	})
+	const selNodeObj = computed<WfNode | null>(() => {
+		if (selNode.value < 0 || selNode.value >= designerNodes.value.length) return null
+		return designerNodes.value[selNode.value]
+	})
+	const selFieldObj = computed<WfFormField | null>(() => {
+		if (selField.value < 0 || selField.value >= formFields.value.length) return null
+		return formFields.value[selField.value]
+	})
+	const permFields = computed<WfFormField[]>(() => {
+		const out: WfFormField[] = []
+		for (let i: number = 0; i < formFields.value.length && i < 5; i++) out.push(formFields.value[i])
+		return out
+	})
+	const nodeSubText = computed<string>(() => {
+		const n: WfNode | null = selNodeObj.value
+		if (n == null) return ''
+		if (n.type == 'approve') return '审批节点会创建待办任务。或签表示任一审批人通过即可，会签表示所有审批人通过后继续。'
+		if (n.type == 'condition') return '条件节点用于按照申请表单字段拆分流向。企业常见配置包括金额区间、部门、采购类型等。'
+		if (n.type == 'cc') return '抄送节点不会阻塞流程，会记录抄送动作，后续可接通知中心、站内信或企业微信消息。'
+		if (n.type == 'start') return '开始节点代表发起人提交申请。一个流程只能有一个开始节点。'
+		return '结束节点代表流程完成。复杂流程可以拥有多个结束节点。'
+	})
+	const inspectorPairs = computed<KvPair[]>(() => {
+		const f: WfFlow | null = designerFlow.value
+		if (f == null) return [] as KvPair[]
+		return [
+			{ label: '流程名称', value: f.name, pill: '', color: '', mono: '' },
+			{ label: '所属分类', value: f.cat, pill: '', color: '', mono: '' },
+			{ label: '表单字段', value: formFields.value.length + ' 个', pill: '', color: '', mono: '' },
+			{ label: '节点总数', value: designerNodes.value.length + ' 个', pill: '', color: '', mono: '' },
+			{ label: '当前版本', value: f.version, pill: '', color: '', mono: '' },
+			{ label: '状态', value: '', pill: f.status, color: '', mono: '' }
+		]
+	})
+	function enterDesigner(f: WfFlow, toStep: string): void {
+		designerId.value = f.id
+		selNode.value = -1
+		addAt.value = -1
+		step.value = toStep
+		let tplForm: { label: string, value: string }[] = []
+		for (let i: number = 0; i < wfTemplates.length; i++) {
+			if (wfTemplates[i].name == f.name) tplForm = wfTemplates[i].form
+		}
+		const fields: WfFormField[] = []
+		if (tplForm.length > 0) {
+			for (let i: number = 0; i < tplForm.length; i++) {
+				fields.push({
+					label: tplForm[i].label, type: i == 1 ? '金额' : '单行文本',
+					required: i == 0, placeholder: '请输入' + tplForm[i].label
+				})
+			}
+		} else {
+			const base: string[] = ['申请事由', '金额', '说明']
+			for (let i: number = 0; i < base.length; i++) {
+				fields.push({ label: base[i], type: i == 1 ? '金额' : '单行文本', required: i == 0, placeholder: '请输入' + base[i] })
+			}
+		}
+		while (fields.length < f.fields) {
+			fields.push({ label: '字段' + (fields.length + 1), type: '单行文本', required: false, placeholder: '请输入' })
+		}
+		formFields.value = fields
+		selField.value = fields.length > 0 ? 0 : -1
+	}
+	function setStep(key: string): void {
+		step.value = key
+	}
+	function onDesignerAct(key: string): void {
+		if (key == 'back') {
+			designerId.value = -1
+			selNode.value = -1
+			addAt.value = -1
+		} else if (key == 'version') {
+			versionOpen.value = true
+		} else if (key == 'preview') {
+			previewOpen.value = true
+			previewDone.value = false
+		} else if (key == 'save') {
+			saveDraft()
+		} else if (key == 'publish') {
+			publishNote.value = ''
+			publishOpen.value = true
+		}
+	}
+	function saveDraft(): void {
+		const f: WfFlow | null = designerFlow.value
+		if (f == null) return
+		f.nodes = designerNodes.value.length
+		f.updated = '2026-12-19 06:24'
+		if (f.status == '启用') f.status = '草稿'
+		syncFlows()
+		toast('草稿已保存', f.name + ' 共 ' + designerNodes.value.length + ' 个节点')
+	}
+	function setFlowName(v: string): void {
+		const f: WfFlow | null = designerFlow.value
+		if (f != null) { f.name = v; syncFlows() }
+	}
+	function setFlowDesc(v: string): void {
+		const f: WfFlow | null = designerFlow.value
+		if (f != null) { f.desc = v; syncFlows() }
+	}
+	function setFlowCat(v: string): void {
+		const f: WfFlow | null = designerFlow.value
+		if (f != null) { f.cat = v; syncFlows() }
+	}
+	// 表单字段
+	function setSelField(i: number): void {
+		selField.value = i
+	}
+	function addField(type: string): void {
+		const next: WfFormField[] = []
+		for (let i: number = 0; i < formFields.value.length; i++) next.push(formFields.value[i])
+		next.push({ label: type == '说明' ? '这是一段说明' : '新字段', type: type, required: false, placeholder: '请输入' })
+		formFields.value = next
+		selField.value = next.length - 1
+		const f: WfFlow | null = designerFlow.value
+		if (f != null) { f.fields = next.length; syncFlows() }
+		toast('字段已添加', type + '，在右侧修改字段属性')
+	}
+	function deleteField(): void {
+		if (selField.value < 0) return
+		const next: WfFormField[] = []
+		for (let i: number = 0; i < formFields.value.length; i++) {
+			if (i != selField.value) next.push(formFields.value[i])
+		}
+		formFields.value = next
+		selField.value = -1
+		const f: WfFlow | null = designerFlow.value
+		if (f != null) { f.fields = next.length; syncFlows() }
+		toast('字段已删除', '保存草稿后生效')
+	}
+	function updateSelField(label: string, type: string, required: boolean, placeholder: string): void {
+		const cur: WfFormField | null = selFieldObj.value
+		if (cur == null) return
+		const next: WfFormField[] = []
+		for (let i: number = 0; i < formFields.value.length; i++) {
+			if (i == selField.value) next.push({ label: label, type: type, required: required, placeholder: placeholder })
+			else next.push(formFields.value[i])
+		}
+		formFields.value = next
+	}
+	function setFieldLabel(v: string): void {
+		const c: WfFormField | null = selFieldObj.value
+		if (c != null) updateSelField(v, c.type, c.required, c.placeholder)
+	}
+	function setFieldType(v: string): void {
+		const c: WfFormField | null = selFieldObj.value
+		if (c != null) updateSelField(c.label, v, c.required, c.placeholder)
+	}
+	function setFieldPlaceholder(v: string): void {
+		const c: WfFormField | null = selFieldObj.value
+		if (c != null) updateSelField(c.label, c.type, c.required, v)
+	}
+	function setFieldRequired(v: boolean): void {
+		const c: WfFormField | null = selFieldObj.value
+		if (c != null) updateSelField(c.label, c.type, v, c.placeholder)
+	}
+	// 流程节点
+	function setSelNode(i: number): void {
+		selNode.value = i
+	}
+	function toggleAddAt(i: number): void {
+		addAt.value = addAt.value == i ? -1 : i
+	}
+	function addNode(at: number, type: string): void {
+		const f: WfFlow | null = designerFlow.value
+		if (f == null) return
+		let def: WfNode = wfNode('approve', '审批节点', '审批人：直属主管 · 或签')
+		if (type == 'condition') def = wfNode('condition', '条件判断', '金额 > ¥5,000 走总监分支')
+		else if (type == 'cc') def = wfNode('cc', '抄送节点', '抄送：人事专员')
+		const next: WfNode[] = []
+		for (let i: number = 0; i < f.nodesList.length; i++) {
+			if (i == at) next.push(def)
+			next.push(f.nodesList[i])
+		}
+		if (at >= f.nodesList.length) next.push(def)
+		f.nodesList = next
+		f.nodes = next.length
+		addAt.value = -1
+		selNode.value = at
+		syncFlows()
+		toast('节点已添加', def.name + '，在右侧修改属性')
+	}
+	function deleteNode(): void {
+		const f: WfFlow | null = designerFlow.value
+		if (f == null || selNode.value < 0) return
+		const next: WfNode[] = []
+		for (let i: number = 0; i < f.nodesList.length; i++) {
+			if (i != selNode.value) next.push(f.nodesList[i])
+		}
+		f.nodesList = next
+		f.nodes = next.length
+		selNode.value = -1
+		syncFlows()
+		toast('节点已删除', '保存草稿后生效')
+	}
+	function updateSelNode(patch: WfNode): void {
+		const f: WfFlow | null = designerFlow.value
+		if (f == null || selNode.value < 0) return
+		const next: WfNode[] = []
+		for (let i: number = 0; i < f.nodesList.length; i++) {
+			next.push(i == selNode.value ? patch : f.nodesList[i])
+		}
+		f.nodesList = next
+		syncFlows()
+	}
+	function cloneSelNode(): WfNode | null {
+		const n: WfNode | null = selNodeObj.value
+		if (n == null) return null
+		return { type: n.type, name: n.name, who: n.who, approveType: n.approveType, source: n.source, mode: n.mode, selfPolicy: n.selfPolicy, ccType: n.ccType }
+	}
+	function setNodeName(v: string): void {
+		const n: WfNode | null = cloneSelNode()
+		if (n != null) { n.name = v; updateSelNode(n) }
+	}
+	function setNodeWho(v: string): void {
+		const n: WfNode | null = cloneSelNode()
+		if (n != null) { n.who = v; updateSelNode(n) }
+	}
+	function setNodeApproveType(v: string): void {
+		const n: WfNode | null = cloneSelNode()
+		if (n != null) { n.approveType = v; updateSelNode(n) }
+	}
+	function setNodeSource(v: string): void {
+		const n: WfNode | null = cloneSelNode()
+		if (n != null) { n.source = v; updateSelNode(n) }
+	}
+	function setNodeMode(v: string): void {
+		const n: WfNode | null = cloneSelNode()
+		if (n != null) { n.mode = v; updateSelNode(n) }
+	}
+	function setNodeSelfPolicy(v: string): void {
+		const n: WfNode | null = cloneSelNode()
+		if (n != null) { n.selfPolicy = v; updateSelNode(n) }
+	}
+	function setNodeCcType(v: string): void {
+		const n: WfNode | null = cloneSelNode()
+		if (n != null) { n.ccType = v; updateSelNode(n) }
+	}
+	function permOn(o: string): boolean {
+		const n: WfNode | null = selNodeObj.value
+		if (o == '加签' && n != null && n.mode == '依次审批') return false
+		return permOff.value.indexOf(o) < 0
+	}
+	function togglePerm(o: string): void {
+		const n: WfNode | null = selNodeObj.value
+		if (o == '加签' && n != null && n.mode == '依次审批') return
+		const next: string[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < permOff.value.length; i++) {
+			if (permOff.value[i] == o) found = true
+			else next.push(permOff.value[i])
+		}
+		if (!found) next.push(o)
+		permOff.value = next
+	}
+	function permRead(i: number): boolean {
+		return permReadOff.value.indexOf(i) < 0
+	}
+	function togglePermRead(i: number): void {
+		permReadOff.value = toggleNum(permReadOff.value, i)
+	}
+	function permEdit(i: number): boolean {
+		return permEditOn.value.indexOf(i) >= 0
+	}
+	function togglePermEdit(i: number): void {
+		permEditOn.value = toggleNum(permEditOn.value, i)
+	}
+	function toggleNum(list: number[], v: number): number[] {
+		const next: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < list.length; i++) {
+			if (list[i] == v) found = true
+			else next.push(list[i])
+		}
+		if (!found) next.push(v)
+		return next
+	}
+	function onCanvasTool(key: string): void {
+		if (key == 'undo') toast('撤销', '演示画布暂无可撤销操作')
+		else if (key == 'redo') toast('重做', '演示画布暂无可重做操作')
+		else if (key == 'focus') selNode.value = -1
+		else if (key == 'fit') toast('已适配画布', designerNodes.value.length + ' 个节点')
+		else if (key == 'export') {
+			const f: WfFlow | null = designerFlow.value
+			toast('已导出 PNG', (f != null ? f.name : '') + ' 流程图')
+		}
+	}
+	// 发布检查 wf2Diagnostics
+	const diagItems = computed<TrailItem[]>(() => {
+		const f: WfFlow | null = designerFlow.value
+		const out: TrailItem[] = []
+		if (f == null) return out
+		if (f.name.trim().length == 0 || f.name == '未命名流程') out.push(diag('阻塞', '基础信息', '请填写流程名称', '在基础信息中补充流程名称'))
+		if (f.cat.length == 0) out.push(diag('阻塞', '基础信息', '请选择流程分类', '在基础信息中选择分组'))
+		if (formFields.value.length == 0) out.push(diag('阻塞', '表单设计', '需要至少一个可填写字段', '从左侧控件面板添加表单字段'))
+		let hasApprove: boolean = false
+		for (let i: number = 0; i < designerNodes.value.length; i++) {
+			if (designerNodes.value[i].type == 'approve') hasApprove = true
+		}
+		if (!hasApprove) out.push(diag('阻塞', '流程设计', '至少需要一个审批节点', '添加审批节点并配置审批对象'))
+		for (let i: number = 0; i < designerNodes.value.length; i++) {
+			const n: WfNode = designerNodes.value[i]
+			if (n.type == 'approve' && n.who.length == 0) {
+				out.push(diag('阻塞', '流程设计', '“' + n.name + '”未配置审批对象', '在节点属性里选择成员、角色、部门或改为提交人自选'))
+			}
+		}
+		if (f.desc.length == 0) out.push(diag('建议', '基础信息', '建议填写流程说明', '给业务用户看的简短说明'))
+		if (publishNote.value.trim().length == 0) out.push(diag('建议', '发布设置', '发布前建议填写变更说明，便于后续版本追溯', '在发布新版弹窗中补充本次调整内容'))
+		return out
+	})
+	function diag(level: string, scope: string, msg: string, fix: string): TrailItem {
+		return { title: msg, who: scope, note: fix, time: '', status: level, color: '', cur: false }
+	}
+	const hasBlocker = computed<boolean>(() => {
+		for (let i: number = 0; i < diagItems.value.length; i++) {
+			if (diagItems.value[i].status == '阻塞') return true
+		}
+		return false
+	})
+	const publishSummary = computed<KvItem[]>(() => {
+		const f: WfFlow | null = designerFlow.value
+		if (f == null) return [] as KvItem[]
+		return [
+			{ label: '流程名称', value: f.name, dot: '' },
+			{ label: '流程分类', value: f.cat, dot: '' },
+			{ label: '设计内容', value: formFields.value.length + ' 个字段 · ' + designerNodes.value.length + ' 个节点', dot: '' }
+		]
+	})
+	function onDiagPick(i: number): void {
+		const scope: string = diagItems.value[i].who
+		step.value = scope == '表单设计' ? 'form' : scope == '流程设计' ? 'edit' : 'info'
+		publishOpen.value = false
+	}
+	function closePublish(): void {
+		publishOpen.value = false
+	}
+	function confirmPublish(): void {
+		if (hasBlocker.value) {
+			toast('存在阻塞项，暂时不能发布', '请先处理发布检查中的阻塞项')
+			return
+		}
+		const f: WfFlow | null = designerFlow.value
+		if (f == null) return
+		f.nodes = designerNodes.value.length
+		if (formFields.value.length > 0) f.fields = formFields.value.length
+		f.status = '启用'
+		f.updated = '2026-12-19 06:24'
+		let v: number = parseFloat(f.version.replace('v', ''))
+		if (isNaN(v)) v = 0.1
+		f.version = 'v' + (Math.round((v + 0.1) * 10) / 10).toFixed(1)
+		publishOpen.value = false
+		syncFlows()
+		toast('已发布新版流程', f.name + ' ' + f.version + ' 已生效，员工可发起申请')
+	}
+	// 试运行
+	const previewFields = computed<WfFormField[]>(() => {
+		const out: WfFormField[] = []
+		for (let i: number = 0; i < formFields.value.length && i < 4; i++) out.push(formFields.value[i])
+		return out
+	})
+	const previewSteps = computed<TrailItem[]>(() => {
+		const out: TrailItem[] = []
+		for (let i: number = 0; i < designerNodes.value.length; i++) {
+			const n: WfNode = designerNodes.value[i]
+			out.push({ title: n.name, who: '', note: n.who.length > 0 ? n.who : '系统自动流转', time: '', status: '', color: '', cur: false })
+		}
+		return out
+	})
+	const previewSummary = computed<KvItem[]>(() => [
+		{ label: '命中步骤', value: '' + designerNodes.value.length, dot: '' },
+		{ label: '生成任务', value: '' + previewTasks.value, dot: '' },
+		{ label: '待处理问题', value: '' + previewIssues.value, dot: '' }
+	])
+	function fillPreview(): void {
+		toast('已填充示例数据', '试运行示例已带入')
+	}
+	function runPreview(): void {
+		let tasks: number = 0
+		for (let i: number = 0; i < designerNodes.value.length; i++) {
+			if (designerNodes.value[i].type == 'approve') tasks++
+		}
+		let issues: number = 0
+		for (let i: number = 0; i < diagItems.value.length; i++) {
+			if (diagItems.value[i].status == '阻塞') issues++
+		}
+		previewTasks.value = tasks
+		previewIssues.value = issues
+		previewDone.value = true
+		toast('试运行完成', '命中 ' + designerNodes.value.length + ' 个节点，生成 ' + tasks + ' 个任务')
+	}
+	function closePreview(): void {
+		previewOpen.value = false
+	}
+	// 版本记录
+	const versionItems = computed<VersionItem[]>(() => {
+		const f: WfFlow | null = designerFlow.value
+		if (f == null) return [] as VersionItem[]
+		return [
+			{ version: f.version, label: '当前版本', time: f.updated },
+			{ version: 'v1.0', label: '首次发布', time: '2026-12-10 11:19' },
+			{ version: 'v0.9', label: '草稿快照', time: '2026-12-08 09:02' }
+		]
+	})
+	const versionDetail = computed<KvItem[]>(() => {
+		const f: WfFlow | null = designerFlow.value
+		if (f == null) return [] as KvItem[]
+		return [
+			{ label: '流程编码', value: f.code, dot: '' },
+			{ label: '流程分类', value: f.cat, dot: '' },
+			{ label: '设计内容', value: formFields.value.length + ' 个字段 · ' + designerNodes.value.length + ' 个节点', dot: '' },
+			{ label: '状态', value: f.status, dot: '' }
+		]
+	})
+	function reloadVersion(): void {
+		toast('已重新加载', '版本详情已刷新')
+	}
+	function rollbackVersion(): void {
+		const f: WfFlow | null = designerFlow.value
+		if (f == null) return
+		f.status = '草稿'
+		versionOpen.value = false
+		syncFlows()
+		toast('已生成回滚草稿，请检查后重新发布', f.name)
+	}
+	function closeVersion(): void {
+		versionOpen.value = false
+	}
+</script>
+
+<style>
+	@import './workflow.css';
+</style>

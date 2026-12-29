@@ -1,0 +1,241 @@
+<template>
+	<!-- 标签管理：关键字/状态筛选（实时）+ 表格（使用次数/状态/更新时间）+ 新增编辑弹窗，
+	     逐字照复刻版 ContentPage tag 分支 -->
+	<prox-shell title="标签管理" crumb="内容" active-module="content" active-page="/content/tag">
+		<view class="ct-page">
+			<prox-content-search :plain="true" @reset="onReset" @query="onQuery">
+				<view class="ct-fields">
+					<view class="ct-fcol ct-w50">
+						<view class="ct-field">
+							<text class="ct-field-label">关键字</text>
+							<view class="ct-field-ctl"><prox-input v-model="keyword" placeholder="搜索标签名称"></prox-input></view>
+						</view>
+					</view>
+					<view class="ct-fcol ct-w50">
+						<view class="ct-field">
+							<text class="ct-field-label">状态</text>
+							<view class="ct-field-ctl"><prox-select v-model="status" :options="statusOpts" placeholder="请选择状态"></prox-select></view>
+						</view>
+					</view>
+				</view>
+			</prox-content-search>
+
+			<prox-content-table variant="meta" :cols="cols" :rows="rows" empty-text="暂无数据" @action="onRowAction">
+				<template v-slot:toolbar>
+					<prox-btn cls="primary" text="新增标签" @click="openNew"></prox-btn>
+				</template>
+				<template v-slot:footer>
+					<prox-pagination variant="legacy" :total="filtered.length" :page="page" :size="pageSize"
+						@update:page="onPage" @update:size="onSize"></prox-pagination>
+				</template>
+			</prox-content-table>
+		</view>
+
+		<prox-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑内容标签' : '新增内容标签'" variant="legacy">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>标签名称</text>
+							<view class="ct-ffield-ctl"><prox-input v-model="mName" placeholder="请输入标签名称"></prox-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">排序</text>
+							<view class="ct-ffield-ctl"><prox-input v-model="mSort" placeholder="1"></prox-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="ct-ffield-ctl ct-switches">
+								<prox-switch v-model="mEnabled" label="启用"></prox-switch>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">备注</text>
+							<view class="ct-ffield-ctl"><prox-textarea v-model="mRemark" placeholder="请输入备注" :rows="3"></prox-textarea></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<prox-btn text="取消" @click="dialogOpen = false"></prox-btn>
+				<view class="ct-foot-act"><prox-btn cls="primary" text="提交" @click="onSave"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<prox-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmDelete"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { MetaItem } from './data.uts'
+	import { CONTENT_NOW, tagsStore } from './data.uts'
+	import type { CcCol, CcRow } from '../../components/prox-content-table/types.uts'
+	import { ccCol, ccIconAct, ccCell, ccPill, ccRow } from '../../components/prox-content-table/types.uts'
+
+	type Opt = { label: string, value: string }
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const statusOpts: Opt[] = [
+		{ label: '启用', value: '启用' },
+		{ label: '禁用', value: '禁用' }
+	]
+	const keyword = ref('')
+	const status = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, status], () => {
+		page.value = 1
+	})
+	function onReset(): void {
+		keyword.value = ''
+		status.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+	}
+	function onPage(p: number): void {
+		page.value = p
+	}
+	function onSize(s: number): void {
+		pageSize.value = s
+	}
+
+	const filtered = computed<MetaItem[]>(() => {
+		const out: MetaItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < tagsStore.value.length; i++) {
+			const c: MetaItem = tagsStore.value[i]
+			if (kw.length > 0 && c.name.indexOf(kw) < 0) continue
+			if (status.value.length > 0 && c.status != status.value) continue
+			out.push(c)
+		}
+		for (let i: number = 0; i < out.length; i++) {
+			for (let j: number = 0; j + 1 < out.length - i; j++) {
+				if (out[j].sort < out[j + 1].sort) {
+					const t: MetaItem = out[j]
+					out[j] = out[j + 1]
+					out[j + 1] = t
+				}
+			}
+		}
+		return out
+	})
+	const cols: CcCol[] = [
+		ccCol('序号', 60), ccCol('标签名称', 300), ccCol('使用次数', 90),
+		ccCol('状态', 90), ccCol('更新时间', 200), ccCol('操作', 120)
+	]
+	const rows = computed<CcRow[]>(() => {
+		const out: CcRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const c: MetaItem = filtered.value[i]
+			const r: CcRow = ccRow(c.id, i + 1)
+			r.cells = [
+				ccCell(c.name),
+				ccCell(c.uses.toString()),
+				ccPill(c.status, c.status == '启用' ? 'success' : 'info'),
+				ccCell(c.updated)
+			]
+			r.acts = [ccIconAct('edit', 'edit', '#7C5CD6'), ccIconAct('delete', 'trash', '#FF4D4F')]
+			out.push(r)
+		}
+		return out
+	})
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mName = ref('')
+	const mSort = ref('1')
+	const mEnabled = ref(true)
+	const mRemark = ref('')
+	function findItem(id: number): MetaItem | null {
+		for (let i: number = 0; i < tagsStore.value.length; i++) {
+			if (tagsStore.value[i].id == id) return tagsStore.value[i]
+		}
+		return null
+	}
+	function openNew(): void {
+		editId.value = 0
+		mName.value = ''
+		mSort.value = '1'
+		mEnabled.value = true
+		mRemark.value = ''
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const c: MetaItem | null = findItem(id)
+		if (c == null) return
+		editId.value = id
+		mName.value = c.name
+		mSort.value = c.sort.toString()
+		mEnabled.value = c.status == '启用'
+		mRemark.value = c.remark
+		dialogOpen.value = true
+	}
+	function onSave(): void {
+		const name: string = mName.value.trim()
+		if (name.length == 0) {
+			uni.showToast({ title: '请输入标签名称', icon: 'none' })
+			return
+		}
+		let sort: number = parseInt(mSort.value)
+		if (isNaN(sort) || sort < 1) sort = 1
+		const statusText: string = mEnabled.value ? '启用' : '禁用'
+		if (editId.value > 0) {
+			const list: MetaItem[] = []
+			for (let i: number = 0; i < tagsStore.value.length; i++) {
+				const c: MetaItem = tagsStore.value[i]
+				if (c.id == editId.value) {
+					list.push({ id: c.id, name: name, desc: c.desc, color: c.color, uses: c.uses, sort: sort, status: statusText, updated: CONTENT_NOW, remark: mRemark.value })
+				} else list.push(c)
+			}
+			tagsStore.value = list
+			uni.showToast({ title: '保存成功 · ' + name, icon: 'none' })
+		} else {
+			const list: MetaItem[] = [{
+				id: Date.now(), name: name, desc: '', color: '#377DFF', uses: 0,
+				sort: sort, status: statusText, updated: CONTENT_NOW, remark: mRemark.value
+			}]
+			for (let i: number = 0; i < tagsStore.value.length; i++) list.push(tagsStore.value[i])
+			tagsStore.value = list
+			uni.showToast({ title: '新增成功 · ' + name, icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const deleteId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const c: MetaItem | null = findItem(deleteId.value)
+		return { title: '删除确认', desc: '确认删除标签“' + (c != null ? c.name : '') + '”吗？', okText: '确定', primary: false }
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') {
+			openEdit(id)
+			return
+		}
+		deleteId.value = id
+		confirmOpen.value = true
+	}
+	function onConfirmDelete(): void {
+		confirmOpen.value = false
+		const c: MetaItem | null = findItem(deleteId.value)
+		const list: MetaItem[] = []
+		for (let i: number = 0; i < tagsStore.value.length; i++) {
+			if (tagsStore.value[i].id != deleteId.value) list.push(tagsStore.value[i])
+		}
+		tagsStore.value = list
+		uni.showToast({ title: '删除成功 · ' + (c != null ? c.name : ''), icon: 'none' })
+	}
+</script>
+
+<style>
+	@import './content.css';
+</style>

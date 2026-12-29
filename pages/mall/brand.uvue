@@ -1,0 +1,298 @@
+<template>
+	<!-- 品牌管理：关键字/启用状态筛选 + 表格分页 + 新增/编辑抽屉（国家26项/Logo/官网/描述）+ 启停/删除确认 -->
+	<prox-shell title="品牌管理" crumb="商城" active-module="mall" active-page="/mall/product-mgmt/brand">
+		<view class="mp-page">
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="mp-table-card">
+				<prox-table title="品牌列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无符合条件的品牌" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增品牌" @click="openBrand(null)"></prox-btn>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<prox-drawer-form :model-value="dlg == 'brand'" variant="legacy" :title="editId > 0 ? '编辑品牌' : '新增品牌'" @close="closeDlg">
+			<view class="mp-form-grid">
+				<view class="mp-form-col"><prox-field label="品牌名称 *"><prox-input v-model="formName" placeholder="请输入品牌名称"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="英文名"><prox-input v-model="formEn" placeholder="请输入品牌英文名"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="所属国家"><prox-select v-model="formCountry" :options="selOpts(countries)" placeholder="请选择国家 / 地区"></prox-select></prox-field></view>
+				<view class="mp-form-col"><prox-field label="排序"><prox-input v-model="formSort" type="number"></prox-input></prox-field></view>
+				<view class="mp-form-full"><prox-field label="Logo"><prox-mall-upload-btn small text="选择品牌 Logo" @click="toast2('选择品牌 Logo', '图片选择（演示）')"></prox-mall-upload-btn></prox-field></view>
+				<view class="mp-form-full"><prox-field label="官网"><prox-input v-model="formSite" placeholder="请输入品牌官网地址（可选）"></prox-input></prox-field></view>
+				<view class="mp-form-full"><prox-field label="品牌描述"><prox-input v-model="formDesc" placeholder="请输入品牌描述（可选，最长 500 字符）"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="启用状态"><prox-switch v-model="formOn" :label="formOn ? '启用' : '停用'"></prox-switch></prox-field></view>
+			</view>
+			<template v-slot:footer>
+				<view class="mp-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn cls="primary" text="保存" @click="saveBrand"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 品牌管理：筛选/启停/删除/保存口径照复刻版 brandPage4_list、m2ToggleOn、m2DeleteRow、saveBrand
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function toast2(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+
+	type Brand = {
+		id: number, name: string, en: string, count: number, sort: number, on: boolean,
+		created: string, updated: string, desc: string, country: string, site: string, g: string
+	}
+	const countries: string[] = ['中国 (CN)', '中国香港 (HK)', '中国澳门 (MO)', '中国台湾 (TW)', '日本 (JP)', '韩国 (KR)', '美国 (US)', '加拿大 (CA)', '英国 (GB)', '法国 (FR)', '德国 (DE)', '意大利 (IT)', '西班牙 (ES)', '荷兰 (NL)', '瑞士 (CH)', '瑞典 (SE)', '俄罗斯 (RU)', '澳大利亚 (AU)', '新西兰 (NZ)', '新加坡 (SG)', '马来西亚 (MY)', '泰国 (TH)', '越南 (VN)', '印度 (IN)', '阿联酋 (AE)', '巴西 (BR)']
+
+	// 演示数据逐字复制自复刻版 MallPage.vue brandList（12 条）
+	function createBrands(): Brand[] {
+		return [
+			{ id: 1, name: '云栖', en: 'YUNQI', count: 128, sort: 1, on: true, created: '2026-10-18 09:30', desc: '数码与智能硬件', country: '中国 (CN)', site: 'https://www.yunqi.example.cn', g: 'linear-gradient(135deg,var(--brand),#22C3E6)', updated: '' },
+			{ id: 2, name: '极光', en: 'AURORA', count: 86, sort: 2, on: true, created: '2026-10-20 14:12', desc: '运动与智能穿戴', country: '美国 (US)', site: 'https://www.aurora.example.com', g: 'linear-gradient(135deg,#7C5CD6,#EC6FA5)', updated: '' },
+			{ id: 3, name: '素言', en: 'SUYAN', count: 214, sort: 3, on: true, created: '2026-10-22 10:45', desc: '简约服饰', country: '中国 (CN)', site: 'https://www.suyan.example.cn', g: 'linear-gradient(135deg,#F2604C,#F59E0B)', updated: '' },
+			{ id: 4, name: '木棉', en: 'MUMIAN', count: 97, sort: 4, on: true, created: '2026-10-25 16:20', desc: '家居生活', country: '中国 (CN)', site: 'https://www.mumian.example.cn', g: 'linear-gradient(135deg,#0D9488,#2DD4BF)', updated: '' },
+			{ id: 5, name: '星野', en: 'XINGYE', count: 156, sort: 5, on: true, created: '2026-10-28 11:08', desc: '美妆个护', country: '日本 (JP)', site: 'https://www.xingye.example.jp', g: 'linear-gradient(135deg,#EC6FA5,#F59E0B)', updated: '' },
+			{ id: 6, name: '蓝鲸', en: 'BLUEWHALE', count: 73, sort: 6, on: false, created: '2026-11-01 09:54', desc: '食品与户外', country: '中国 (CN)', site: 'https://www.bluewhale.example.cn', g: 'linear-gradient(135deg,#13B981,#84CC16)', updated: '' },
+			{ id: 7, name: '森屿', en: 'SENYU', count: 64, sort: 7, on: true, created: '2026-11-04 10:16', desc: '户外与露营', country: '中国 (CN)', site: 'https://www.senyu.example.cn', g: 'linear-gradient(135deg,#047857,#84CC16)', updated: '' },
+			{ id: 8, name: '白鹭', en: 'BAILU', count: 58, sort: 8, on: true, created: '2026-11-06 13:42', desc: '个护与香氛', country: '法国 (FR)', site: 'https://www.bailu.example.fr', g: 'linear-gradient(135deg,#EC6FA5,#FBCFE8)', updated: '' },
+			{ id: 9, name: '衡器', en: 'HENGQI', count: 91, sort: 9, on: true, created: '2026-11-09 09:08', desc: '厨房与小家电', country: '德国 (DE)', site: 'https://www.hengqi.example.de', g: 'linear-gradient(135deg,#334155,#94A3B8)', updated: '' },
+			{ id: 10, name: '青禾', en: 'QINGHE', count: 112, sort: 10, on: true, created: '2026-11-12 15:30', desc: '食品与茶饮', country: '中国 (CN)', site: 'https://www.qinghe.example.cn', g: 'linear-gradient(135deg,#65A30D,#FDE68A)', updated: '' },
+			{ id: 11, name: '栖木', en: 'QIMU', count: 47, sort: 11, on: true, created: '2026-11-15 11:54', desc: '原木家具', country: '日本 (JP)', site: 'https://www.qimu.example.jp', g: 'linear-gradient(135deg,#92400E,#DDB892)', updated: '' },
+			{ id: 12, name: '跃动', en: 'YUEDONG', count: 139, sort: 12, on: true, created: '2026-11-18 16:21', desc: '运动鞋服', country: '美国 (US)', site: 'https://www.yuedong.example.com', g: 'linear-gradient(135deg,#E1251B,#F59E0B)', updated: '' }
+		]
+	}
+
+	const brands = ref<Brand[]>(createBrands())
+	const kw = ref('')
+	const f1 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const dlg = ref('')
+	const editId = ref(0)
+	const formName = ref('')
+	const formEn = ref('')
+	const formCountry = ref('中国 (CN)')
+	const formSort = ref('1')
+	const formSite = ref('')
+	const formDesc = ref('')
+	const formOn = ref(true)
+	const searchBarOn = ref(true)
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmKind = ref('')
+	const confirmTargetId = ref(0)
+
+	const filtered = computed((): Brand[] => {
+		const out: Brand[] = []
+		const kwLower: string = kw.value.toLowerCase()
+		for (let i: number = 0; i < brands.value.length; i++) {
+			const b: Brand = brands.value[i]
+			const hit: boolean =
+				(kw.value.length == 0 || b.name.indexOf(kw.value) >= 0 || b.en.toLowerCase().indexOf(kwLower) >= 0) &&
+				(f1.value.length == 0 || (f1.value == '启用') == b.on)
+			if (hit) out.push(b)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pagedList = computed((): Brand[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: Brand[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('logo', 'Logo', 96), ptCol('name', '品牌名称', 160),
+		ptCol('en', '英文名', 140), ptCol('country', '所属国家', 140), ptCol('sort', '排序', 80),
+		ptCol('state', '状态', 100), ptCol('updated', '更新时间', 160), ptCol('ops', '操作', 200)
+	])
+	function actCell(acts: string[], labels: string[]): PtCell {
+		const c: PtCell = ptCell('ops', 'actions', '')
+		for (let i: number = 0; i < acts.length; i++) {
+			const danger: boolean = acts[i] == 'delete'
+			const a = ptAct(acts[i], '', danger ? '#FF4D4F' : '#377DFF', danger ? 'rgba(245,108,108,0.12)' : 'rgba(55,125,255,0.12)')
+			a.label = labels[i]
+			c.acts.push(a)
+		}
+		return c
+	}
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const b: Brand = pagedList.value[i]
+			const logo: PtCell = ptCell('logo', 'file', b.name.substring(0, 1))
+			logo.icon = 'award'
+			logo.color = '#FFFFFF'
+			logo.bg = '#377DFF'
+			out.push(ptRow(b.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				logo,
+				ptCell('name', 'bold', b.name),
+				ptCell('en', 'text', b.en),
+				ptCell('country', 'text', b.country.length > 0 ? b.country : '中国 (CN)'),
+				ptCell('sort', 'text', '' + b.sort),
+				ptPill('state', b.on ? '启用' : '停用', b.on ? 'green' : 'gray'),
+				ptCell('updated', 'text', b.updated.length > 0 ? b.updated : b.created),
+				actCell(['edit', 'toggle', 'delete'], ['编辑', b.on ? '停用' : '启用', '删除'])
+			]))
+		}
+		return out
+	})
+	function findBrand(id: number): Brand | null {
+		for (let i: number = 0; i < brands.value.length; i++) {
+			if (brands.value[i].id == id) return brands.value[i]
+		}
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const b: Brand | null = findBrand(id)
+		if (b == null) return
+		if (actKey == 'edit') openBrand(b)
+		else if (actKey == 'toggle') askToggle(b)
+		else if (actKey == 'delete') askDelete(b)
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索品牌名称 / 英文名', value: kw.value, options: [] as FilterOption[] },
+		{ label: '启用状态', key: 'f1', type: 'select', placeholder: '请选择状态', value: f1.value, options: [{ label: '全部状态', value: '' }, { label: '启用', value: '启用' }, { label: '停用', value: '停用' }] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		pageNo.value = 1
+		toast2('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openBrand(b: Brand | null): void {
+		if (b != null) {
+			editId.value = b.id
+			formName.value = b.name
+			formEn.value = b.en
+			formCountry.value = b.country.length > 0 ? b.country : '中国 (CN)'
+			formSort.value = '' + b.sort
+			formSite.value = b.site
+			formDesc.value = b.desc
+			formOn.value = b.on
+		} else {
+			editId.value = 0
+			formName.value = ''
+			formEn.value = ''
+			formCountry.value = '中国 (CN)'
+			formSort.value = '' + (brands.value.length + 1)
+			formSite.value = ''
+			formDesc.value = ''
+			formOn.value = true
+		}
+		dlg.value = 'brand'
+	}
+	function closeDlg(): void { dlg.value = '' }
+	function saveBrand(): void {
+		if (formName.value.trim().length == 0) {
+			toast2('请填写品牌名称', '')
+			return
+		}
+		const sortNum: number = parseInt(formSort.value)
+		if (editId.value > 0) {
+			const next: Brand[] = []
+			for (let i: number = 0; i < brands.value.length; i++) {
+				const x: Brand = brands.value[i]
+				if (x.id == editId.value) {
+					next.push({ id: x.id, name: formName.value, en: formEn.value, count: x.count, sort: isNaN(sortNum) ? x.sort : sortNum, on: formOn.value, created: x.created, updated: x.updated, desc: formDesc.value, country: formCountry.value, site: formSite.value, g: x.g })
+				} else next.push(x)
+			}
+			brands.value = next
+			toast2('品牌已更新', formName.value)
+		} else {
+			const next: Brand[] = [{ id: Date.now(), name: formName.value, en: formEn.value, count: 0, sort: isNaN(sortNum) ? brands.value.length + 1 : sortNum, on: formOn.value, created: '2026-12-19 06:10', updated: '', desc: formDesc.value, country: formCountry.value, site: formSite.value, g: 'linear-gradient(135deg,var(--brand),#22C3E6)' }]
+			for (let i: number = 0; i < brands.value.length; i++) next.push(brands.value[i])
+			brands.value = next
+			toast2('品牌已新增', formName.value)
+		}
+		dlg.value = ''
+	}
+	function askToggle(b: Brand): void {
+		const next: boolean = !b.on
+		confirmKind.value = 'toggle'
+		confirmTargetId.value = b.id
+		confirmTitle.value = (next ? '启用' : '停用') + '品牌'
+		confirmDesc.value = '确认' + (next ? '启用' : '停用') + '品牌“' + b.name + '”吗？'
+		confirmOk.value = next ? '确认启用' : '确认停用'
+	}
+	function askDelete(b: Brand): void {
+		confirmKind.value = 'delete'
+		confirmTargetId.value = b.id
+		confirmTitle.value = '删除品牌'
+		confirmDesc.value = '确认删除品牌“' + b.name + '”吗？删除后无法恢复。'
+		confirmOk.value = '确认删除'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmKind.value == 'toggle' }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		const b: Brand | null = findBrand(confirmTargetId.value)
+		if (b != null && confirmKind.value == 'toggle') {
+			const nextOn: boolean = !b.on
+			const next: Brand[] = []
+			for (let i: number = 0; i < brands.value.length; i++) {
+				const x: Brand = brands.value[i]
+				if (x.id == b.id) next.push({ id: x.id, name: x.name, en: x.en, count: x.count, sort: x.sort, on: nextOn, created: x.created, updated: x.updated, desc: x.desc, country: x.country, site: x.site, g: x.g })
+				else next.push(x)
+			}
+			brands.value = next
+			toast2('品牌' + (nextOn ? '已启用' : '已停用'), b.name)
+		} else if (b != null && confirmKind.value == 'delete') {
+			const next: Brand[] = []
+			for (let i: number = 0; i < brands.value.length; i++) {
+				if (brands.value[i].id != b.id) next.push(brands.value[i])
+			}
+			brands.value = next
+			toast2('已删除品牌', b.name)
+			if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+		}
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './mall.css';
+</style>

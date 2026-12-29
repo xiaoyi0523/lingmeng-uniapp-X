@@ -1,0 +1,126 @@
+<template>
+	<!-- Excel 导入导出：对照复刻版 w-excel（导入/导出/清除 + 可编辑表格，默认 10 行用户数据）；
+	     导入支持 CSV 真解析，xlsx 二进制解析蒸汽无库为边界；导出生成 CSV 并复制到剪贴板 -->
+	<prox-shell title="Excel 导入导出" crumb="组件" active-module="widgets" active-page="/widgets/excel">
+		<view class="wg-page">
+			<view class="wg-row">
+				<view class="wg-gap"><prox-btn cls="primary" icon="upload" text="导入 Excel" @click="importFile"></prox-btn></view>
+				<view class="wg-gap"><prox-btn cls="success" icon="download" text="导出 Excel" :disabled="rows.length < 2" @click="exportFile"></prox-btn></view>
+				<prox-btn cls="danger" icon="trash" text="清除数据" @click="clearData"></prox-btn>
+			</view>
+			<view class="wg-table-wrap" style="margin-top: 32rpx">
+				<scroll-view direction="horizontal" class="wg-table-scroll"><view class="wg-table-in">
+				<view class="wg-thead">
+					<text v-for="(c, ci) in head" :key="ci" class="wg-th" style="flex: 1">{{ c }}</text>
+				</view>
+				<view v-for="(r, i) in body" :key="i" :class="'wg-trow' + (i == body.length - 1 ? ' wg-trow-last' : '')">
+					<input v-for="(c, ci) in r" :key="ci" class="wg-cell-input" style="flex: 1" :value="c" @blur="onCell(i + 1, ci, $event)" />
+				</view>
+				<view v-if="rows.length < 2" class="wg-trow wg-trow-last" style="justify-content: center">
+					<text class="wg-td" style="text-align: center; color: #949EB7">暂无数据</text>
+				</view>
+				</view></scroll-view>
+			</view>
+			<text class="wg-note">{{ echo }}</text>
+		</view>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+
+	// 默认数据照复刻版 excelRows
+	const rows = ref<string[][]>([
+		['姓名', '年龄', '城市'],
+		['李四', '20', '上海'],
+		['张三', '25', '北京'],
+		['王五', '30', '广州'],
+		['赵六', '35', '深圳'],
+		['孙七', '28', '杭州'],
+		['周八', '32', '成都'],
+		['吴九', '27', '武汉'],
+		['郑十', '40', '南京'],
+		['刘一', '22', '重庆'],
+		['陈二', '33', '西安']
+	])
+	const echo = ref('单元格可直接编辑，失焦保存；导入支持 CSV 真解析')
+	const head = computed<string[]>(() => rows.value.length > 0 ? rows.value[0] : [] as string[])
+	const body = computed<string[][]>(() => rows.value.slice(1))
+
+	function onCell(r: number, c: number, e: any): void {
+		const ev = e as UTSJSONObject
+		const detail = ev['detail'] as UTSJSONObject | null
+		if (detail != null && detail['value'] != null) {
+			rows.value[r][c] = (detail['value'] as string).trim()
+		}
+	}
+	function parseCsv(text: string): string[][] {
+		const out: string[][] = []
+		const lines: string[] = text.split('\n')
+		for (let i: number = 0; i < lines.length; i++) {
+			const line: string = lines[i].trim()
+			if (line.length == 0) continue
+			const cells: string[] = line.split(',')
+			const row: string[] = []
+			for (let j: number = 0; j < cells.length; j++) row.push(cells[j].trim().split('"').join(''))
+			out.push(row)
+		}
+		return out
+	}
+	function importFile(): void {
+		uni.chooseFile({
+			count: 1,
+			extension: ['.csv', '.xlsx', '.xls'],
+			success: (res: any): void => {
+				const temps = (res as UTSJSONObject)['tempFiles'] as any[] | null
+				if (temps == null || temps.length == 0) return
+				const t = temps[0] as UTSJSONObject
+				const name: string = t['name'] != null ? t['name'] as string : ''
+				const path: string = t['path'] != null ? t['path'] as string : ''
+				if (name.toLowerCase().indexOf('.csv') < 0) {
+					echo.value = '边界：蒸汽无 xlsx 解析库，「' + name + '」未解析；请另存为 CSV 后导入可真解析'
+					uni.showToast({ title: 'xlsx 需另存 CSV 导入', icon: 'none' })
+					return
+				}
+				const fs = uni.getFileSystemManager()
+				fs.readFile({
+					filePath: path,
+					encoding: 'utf-8',
+					success: (r: any): void => {
+						const data: string = (r as UTSJSONObject)['data'] as string
+						const parsed: string[][] = parseCsv(data)
+						if (parsed.length > 0) {
+							rows.value = parsed
+							echo.value = '已导入 ' + name + '，共 ' + (parsed.length - 1).toString() + ' 行数据'
+							uni.showToast({ title: '导入成功', icon: 'none' })
+						}
+					},
+					fail: (): void => {
+						echo.value = '读取文件失败，请重试'
+					}
+				})
+			},
+			fail: (): void => {}
+		})
+	}
+	function exportFile(): void {
+		// 导出列照复刻版 wgExcelExport：序号/姓名/年龄岁/城市市
+		let csv: string = '序号,姓名,年龄,城市\n'
+		for (let i: number = 1; i < rows.value.length; i++) {
+			const r: string[] = rows.value[i]
+			csv += i.toString() + ',' + (r[0].length > 0 ? r[0] : '未知') + ',' + (r[1].length > 0 ? r[1] + '岁' : '0岁') + ',' + (r[2].length > 0 ? r[2] + '市' : '未知') + '\n'
+		}
+		uni.setClipboardData({ data: csv, showToast: false })
+		echo.value = '已生成「用户数据-1.csv」内容并复制到剪贴板（蒸汽无文件下载 API，粘贴保存即可）'
+		uni.showToast({ title: 'Excel 导出成功，内容已复制', icon: 'none' })
+	}
+	function clearData(): void {
+		rows.value = [['姓名', '年龄', '城市']]
+		echo.value = '已清空数据'
+		uni.showToast({ title: '已清空数据', icon: 'none' })
+	}
+</script>
+
+<style>
+	@import './widgets.css';
+</style>

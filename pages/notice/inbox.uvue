@@ -1,0 +1,196 @@
+<template>
+	<!-- 收件箱：左列表（搜索/统计/全部-未读/全部已读）+ 右详情 + 独立页查看弹窗 -->
+	<prox-shell title="收件箱" crumb="通知" active-module="notice" active-page="/notification/inbox">
+		<view class="nt-page">
+			<view class="nt-inbox">
+				<view class="nt-aside">
+					<view class="nt-aside-head">
+						<text class="nt-aside-t">通知收件箱</text>
+						<text class="nt-aside-desc">集中查看发给当前账号的系统消息与提醒</text>
+						<view class="nt-aside-search">
+							<prox-input v-model="kw" prefix-icon="search" placeholder="搜索通知标题或摘要"></prox-input>
+						</view>
+						<view class="nt-aside-stats">
+							<prox-kv-grid variant="mini" big :cols="2" :items="asideStats"></prox-kv-grid>
+						</view>
+						<view class="nt-aside-ctrl">
+							<prox-seg blue v-model="scope" :options="scopeOpts"></prox-seg>
+							<prox-btn cls="text" text="全部已读" :disabled="unread == 0" @click="markAllRead"></prox-btn>
+						</view>
+						<text class="nt-aside-count">当前展示 {{ filtered.length }} 条{{ scope == '未读' ? '未读' : '' }}通知</text>
+					</view>
+					<view class="nt-list">
+						<prox-notice-item v-for="n in filtered" :key="n.id" :title="n.title" :desc="n.desc"
+							:type-label="typeLabelOf(n)" :time="timeOf(n)" :read="n.read"
+							:on="selNotice != null && selNotice.id == n.id" @click="pickInbox(n)"></prox-notice-item>
+						<prox-empty v-if="filtered.length == 0" :text="kw.trim().length > 0 ? '没有找到匹配的通知' : '暂无通知'"></prox-empty>
+					</view>
+				</view>
+
+				<view class="nt-main">
+					<template v-if="selNotice != null">
+						<view class="nt-dhead">
+							<view class="nt-dhead-row">
+								<view class="nt-dhead-main">
+									<text class="nt-dhead-t">{{ selNotice.title }}</text>
+									<text class="nt-dhead-desc">{{ selNotice.desc.length > 0 ? selNotice.desc : '这里展示通知的详细内容和处理上下文。' }}</text>
+								</view>
+								<view class="nt-dhead-acts">
+									<prox-btn text="进入通知管理" @click="goManage"></prox-btn>
+									<view class="nt-toolbar-gap"><prox-btn cls="plain" text="独立页查看" @click="openDetail"></prox-btn></view>
+								</view>
+							</view>
+							<view class="nt-meta">
+								<prox-kv-grid variant="mini" :cols="4" :items="detailMeta"></prox-kv-grid>
+							</view>
+						</view>
+						<view class="nt-dbody">
+							<view class="nt-tagrow" style="margin-top: 0rpx">
+								<view class="nt-tag-gap"><prox-status-pill variant="wf" :text="typeLabelOf(selNotice)"></prox-status-pill></view>
+								<view class="nt-tag-gap"><prox-status-pill variant="wf" :text="selNotice.read ? '已读' : '未读'" :color="selNotice.read ? 'gray' : 'red'"></prox-status-pill></view>
+								<view class="nt-tag-gap"><prox-status-pill variant="wf" text="收件箱通知" color="gray"></prox-status-pill></view>
+								<prox-status-pill v-if="selNotice.readAt.length > 0" variant="wf" :text="'阅读于：' + selNotice.readAt" color="gray"></prox-status-pill>
+							</view>
+							<view v-if="selNotice.desc.length > 0" class="nt-summarybox">
+								<text class="nt-summarybox-t">{{ selNotice.desc }}</text>
+							</view>
+							<view class="nt-content">
+								<text class="nt-body">{{ selNotice.body.length > 0 ? selNotice.body : selNotice.desc }}</text>
+							</view>
+						</view>
+					</template>
+					<view v-else class="nt-empty-wrap">
+						<prox-empty text="请选择左侧通知查看详情"></prox-empty>
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<!-- 独立页查看（nt2-980 详情弹窗） -->
+		<prox-form-dialog :model-value="detailOpen && selNotice != null" variant="legacy" wide :title="selNotice != null ? selNotice.title : ''" :show-footer="false" @close="closeDetail">
+			<view class="nt-detail-head">
+				<view class="nt-detail-main">
+					<text class="nt-detail-t">{{ selNotice.title }}</text>
+					<text class="nt-detail-meta">{{ timeOf(selNotice) }}</text>
+				</view>
+				<view class="nt-detail-acts">
+					<prox-btn text="返回" @click="closeDetail"></prox-btn>
+				</view>
+			</view>
+			<view class="nt-tagrow">
+				<view class="nt-tag-gap"><prox-status-pill variant="wf" :text="typeLabelOf(selNotice)"></prox-status-pill></view>
+				<view class="nt-tag-gap"><prox-status-pill variant="wf" :text="selNotice.read ? '已读' : '未读'" :color="selNotice.read ? 'gray' : 'red'"></prox-status-pill></view>
+				<prox-status-pill variant="wf" :text="'发布人：' + (selNotice.sender.length > 0 ? selNotice.sender : '系统')" color="gray"></prox-status-pill>
+			</view>
+			<view v-if="selNotice.desc.length > 0" class="nt-summarybox">
+				<text class="nt-summarybox-t">{{ selNotice.desc }}</text>
+			</view>
+			<text class="nt-body">{{ selNotice.body.length > 0 ? selNotice.body : selNotice.desc }}</text>
+		</prox-form-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 收件箱：照复刻版 inbox 分支（nt2 层）。
+	import { ref, computed } from 'vue'
+	import { getInbox, setInbox, ntTypeLabel, inboxTime } from './data.uts'
+	import type { NtInbox } from './data.uts'
+
+	type SelOpt = { label: string, value: string }
+	type KvItem = { label: string, value: string, dot: string }
+
+	const inbox = ref<NtInbox[]>(getInbox())
+	const tick = ref(0)
+	const kw = ref('')
+	const scope = ref('全部')
+	const selId = ref(-1)
+	const detailOpen = ref(false)
+	const scopeOpts: SelOpt[] = [{ label: '全部', value: '全部' }, { label: '未读', value: '未读' }]
+
+	const unread = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < inbox.value.length; i++) {
+			if (!inbox.value[i].read) n++
+		}
+		return n
+	})
+	const asideStats = computed<KvItem[]>(() => [
+		{ label: '全部通知', value: '' + inbox.value.length, dot: '' },
+		{ label: '未读消息', value: '' + unread.value, dot: '' }
+	])
+	const filtered = computed<NtInbox[]>(() => {
+		const k: string = kw.value.trim().toLowerCase()
+		const out: NtInbox[] = []
+		for (let i: number = 0; i < inbox.value.length; i++) {
+			const n: NtInbox = inbox.value[i]
+			if (scope.value == '未读' && n.read) continue
+			const hay: string = (n.title + n.desc + ntTypeLabel(n)).toLowerCase()
+			if (k.length == 0 || hay.indexOf(k) >= 0) out.push(n)
+		}
+		return out
+	})
+	const selNotice = computed<NtInbox | null>(() => {
+		const _t: number = tick.value
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			if (filtered.value[i].id == selId.value) return filtered.value[i]
+		}
+		return filtered.value.length > 0 ? filtered.value[0] : null
+	})
+	function typeLabelOf(n: NtInbox): string {
+		return ntTypeLabel(n)
+	}
+	function timeOf(n: NtInbox): string {
+		return inboxTime(n)
+	}
+	function typeDot(label: string): string {
+		if (label == '公告通知') return '#12B76A'
+		if (label == '预警通知') return '#E5484D'
+		if (label == '更新通知') return '#F59E0B'
+		return '#377DFF'
+	}
+	const detailMeta = computed<KvItem[]>(() => {
+		const n: NtInbox | null = selNotice.value
+		if (n == null) return [] as KvItem[]
+		const label: string = ntTypeLabel(n)
+		return [
+			{ label: '通知类型', value: label, dot: typeDot(label) },
+			{ label: '阅读状态', value: n.read ? '已读' : '未读', dot: '' },
+			{ label: '发送人', value: n.sender.length > 0 ? n.sender : '系统', dot: '' },
+			{ label: '发布时间', value: inboxTime(n), dot: '' }
+		]
+	})
+	function syncInbox(): void {
+		setInbox(inbox.value)
+		tick.value = tick.value + 1
+	}
+	function pickInbox(n: NtInbox): void {
+		selId.value = n.id
+		if (!n.read) {
+			n.read = true
+			n.readAt = '2026-12-19 06:40'
+			syncInbox()
+		}
+	}
+	function markAllRead(): void {
+		for (let i: number = 0; i < inbox.value.length; i++) {
+			if (!inbox.value[i].read) {
+				inbox.value[i].read = true
+				inbox.value[i].readAt = '2026-12-19 06:40'
+			}
+		}
+		syncInbox()
+	}
+	function goManage(): void {
+		uni.navigateTo({ url: '/pages/notice/manage' })
+	}
+	function openDetail(): void {
+		detailOpen.value = true
+	}
+	function closeDetail(): void {
+		detailOpen.value = false
+	}
+</script>
+
+<style>
+	@import './notice.css';
+</style>

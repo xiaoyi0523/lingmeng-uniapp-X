@@ -1,0 +1,320 @@
+// 二维码编码器：字节模式、版本 1-10、纠错等级 L/M/Q/H（Nayuki qrcodegen 算法移植）。
+// 已用 zxing 解码验证：网址/WiFi/中文文本均可扫出原文。超长文本返回空矩阵。
+export type QrMatrix = { size: number, version: number, rows: string[] }
+
+const ECC_PER_BLOCK: number[][] = [
+	[-1, 7, 10, 15, 20, 26, 18, 20, 24, 30],
+	[-1, 10, 16, 26, 18, 24, 16, 18, 22, 22],
+	[-1, 13, 22, 18, 26, 18, 24, 18, 22, 20],
+	[-1, 17, 28, 22, 16, 22, 28, 26, 26, 24]
+]
+const NUM_BLOCKS: number[][] = [
+	[-1, 1, 1, 1, 1, 1, 2, 2, 2, 4],
+	[-1, 1, 1, 1, 2, 2, 4, 4, 4, 5],
+	[-1, 1, 1, 2, 2, 4, 4, 6, 6, 8],
+	[-1, 1, 1, 2, 4, 4, 4, 5, 6, 8]
+]
+
+function numRawDataModules(ver: number): number {
+	let r: number = (16 * ver + 128) * ver + 64
+	if (ver >= 2) {
+		const na: number = Math.floor(ver / 7) + 2
+		r -= (25 * na - 10) * na - 55
+		if (ver >= 7) r -= 36
+	}
+	return r
+}
+function numDataCodewords(ver: number, ecl: number): number {
+	return Math.floor(numRawDataModules(ver) / 8) - ECC_PER_BLOCK[ecl][ver] * NUM_BLOCKS[ecl][ver]
+}
+function rsMultiply(x: number, y: number): number {
+	let z: number = 0
+	for (let i: number = 7; i >= 0; i--) {
+		z = (z << 1) ^ ((z >>> 7) * 0x11D)
+		if (((y >>> i) & 1) != 0) z ^= x
+	}
+	return z
+}
+function rsDivisor(deg: number): number[] {
+	const r: number[] = []
+	for (let i: number = 0; i < deg - 1; i++) r.push(0)
+	r.push(1)
+	let root: number = 1
+	for (let i: number = 0; i < deg; i++) {
+		for (let j: number = 0; j < r.length; j++) {
+			r[j] = rsMultiply(r[j], root)
+			if (j + 1 < r.length) r[j] ^= r[j + 1]
+		}
+		root = rsMultiply(root, 0x02)
+	}
+	return r
+}
+function rsRemainder(data: number[], div: number[]): number[] {
+	const r: number[] = []
+	for (let i: number = 0; i < div.length; i++) r.push(0)
+	for (let d: number = 0; d < data.length; d++) {
+		const head: number | undefined = r.shift()
+		const factor: number = data[d] ^ (head != null ? head : 0)
+		r.push(0)
+		for (let i: number = 0; i < div.length; i++) r[i] ^= rsMultiply(div[i], factor)
+	}
+	return r
+}
+function alignmentPositions(ver: number): number[] {
+	if (ver == 1) return [] as number[]
+	const num: number = Math.floor(ver / 7) + 2
+	const step: number = ver == 32 ? 26 : Math.ceil((ver * 4 + 4) / (num * 2 - 2)) * 2
+	const result: number[] = [6]
+	let pos: number = ver * 4 + 10
+	for (let i: number = 0; i < num - 1; i++) {
+		result.splice(1, 0, pos)
+		pos -= step
+	}
+	return result
+}
+function utf8Bytes(text: string): number[] {
+	const out: number[] = []
+	for (let i: number = 0; i < text.length; i++) {
+		let cp: number = text.charCodeAt(i)
+		if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < text.length) {
+			const lo: number = text.charCodeAt(i + 1)
+			if (lo >= 0xDC00 && lo <= 0xDFFF) {
+				cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+				i++
+			}
+		}
+		if (cp < 0x80) out.push(cp)
+		else if (cp < 0x800) { out.push(0xC0 | (cp >> 6)); out.push(0x80 | (cp & 0x3F)) }
+		else if (cp < 0x10000) { out.push(0xE0 | (cp >> 12)); out.push(0x80 | ((cp >> 6) & 0x3F)); out.push(0x80 | (cp & 0x3F)) }
+		else { out.push(0xF0 | (cp >> 18)); out.push(0x80 | ((cp >> 12) & 0x3F)); out.push(0x80 | ((cp >> 6) & 0x3F)); out.push(0x80 | (cp & 0x3F)) }
+	}
+	return out
+}
+
+// ecl: 0=L 1=M 2=Q 3=H
+export function encodeQr(text: string, ecl: number): QrMatrix {
+	const bytes: number[] = utf8Bytes(text)
+	let ver: number = 1
+	while (true) {
+		if (ver > 10) return { size: 0, version: 0, rows: [] as string[] }
+		const cap: number = numDataCodewords(ver, ecl) * 8
+		const ccBits: number = ver <= 9 ? 8 : 16
+		if (4 + ccBits + bytes.length * 8 <= cap) break
+		ver++
+	}
+	const bb: number[] = []
+	const pushBits = (val: number, len: number): void => {
+		for (let i: number = len - 1; i >= 0; i--) bb.push((val >>> i) & 1)
+	}
+	pushBits(0x4, 4)
+	pushBits(bytes.length, ver <= 9 ? 8 : 16)
+	for (let i: number = 0; i < bytes.length; i++) pushBits(bytes[i], 8)
+	const capBits: number = numDataCodewords(ver, ecl) * 8
+	pushBits(0, Math.min(4, capBits - bb.length))
+	pushBits(0, (8 - bb.length % 8) % 8)
+	let pad: number = 0xEC
+	while (bb.length < capBits) { pushBits(pad, 8); pad ^= 0xEC ^ 0x11 }
+	const data: number[] = []
+	for (let i: number = 0; i < bb.length; i += 8) {
+		let b: number = 0
+		for (let j: number = 0; j < 8; j++) b = (b << 1) | bb[i + j]
+		data.push(b)
+	}
+	const numBlocks: number = NUM_BLOCKS[ecl][ver]
+	const blockEccLen: number = ECC_PER_BLOCK[ecl][ver]
+	const rawCodewords: number = Math.floor(numRawDataModules(ver) / 8)
+	const numShortBlocks: number = numBlocks - rawCodewords % numBlocks
+	const shortBlockLen: number = Math.floor(rawCodewords / numBlocks)
+	const blocks: number[][] = []
+	const div: number[] = rsDivisor(blockEccLen)
+	let k: number = 0
+	for (let i: number = 0; i < numBlocks; i++) {
+		const datLen: number = shortBlockLen - blockEccLen + (i < numShortBlocks ? 0 : 1)
+		const block: number[] = data.slice(k, k + datLen)
+		k += datLen
+		const ecc: number[] = rsRemainder(block, div)
+		if (i < numShortBlocks) block.push(0)
+		blocks.push(block.concat(ecc))
+	}
+	const result: number[] = []
+	for (let i: number = 0; i < blocks[0].length; i++) {
+		for (let j: number = 0; j < blocks.length; j++) {
+			if (i != shortBlockLen - blockEccLen || j >= numShortBlocks) result.push(blocks[j][i])
+		}
+	}
+	const size: number = ver * 4 + 17
+	const mod: boolean[][] = []
+	const fn: boolean[][] = []
+	for (let y: number = 0; y < size; y++) {
+		const mr: boolean[] = []
+		const fr: boolean[] = []
+		for (let x: number = 0; x < size; x++) { mr.push(false); fr.push(false) }
+		mod.push(mr)
+		fn.push(fr)
+	}
+	const setFn = (x: number, y: number, v: boolean): void => {
+		if (x >= 0 && x < size && y >= 0 && y < size) { mod[y][x] = v; fn[y][x] = true }
+	}
+	for (let i: number = 0; i < size; i++) { setFn(6, i, i % 2 == 0); setFn(i, 6, i % 2 == 0) }
+	const finder = (cx: number, cy: number): void => {
+		for (let dy: number = -4; dy <= 4; dy++) {
+			for (let dx: number = -4; dx <= 4; dx++) {
+				const dist: number = Math.max(Math.abs(dx), Math.abs(dy))
+				setFn(cx + dx, cy + dy, dist != 2 && dist != 4)
+			}
+		}
+	}
+	finder(3, 3)
+	finder(size - 4, 3)
+	finder(3, size - 4)
+	const align: number[] = alignmentPositions(ver)
+	for (let ai: number = 0; ai < align.length; ai++) {
+		for (let bi: number = 0; bi < align.length; bi++) {
+			const a: number = align[ai]
+			const b: number = align[bi]
+			if (!((a == 6 && b == 6) || (a == 6 && b == size - 7) || (a == size - 7 && b == 6))) {
+				for (let dy: number = -2; dy <= 2; dy++) {
+					for (let dx: number = -2; dx <= 2; dx++) setFn(b + dx, a + dy, Math.max(Math.abs(dx), Math.abs(dy)) != 1)
+				}
+			}
+		}
+	}
+	for (let i: number = 0; i < 9; i++) { setFn(8, i, true); setFn(i, 8, true) }
+	for (let i: number = 0; i < 8; i++) { setFn(size - 1 - i, 8, true); setFn(8, size - 1 - i, true) }
+	setFn(8, size - 8, true)
+	if (ver >= 7) {
+		let rem: number = ver
+		for (let i: number = 0; i < 12; i++) rem = (rem << 1) ^ (((rem >>> 11) & 1) * 0x1F25)
+		const bits: number = (ver << 12) | rem
+		for (let i: number = 0; i < 18; i++) {
+			const bit: boolean = ((bits >>> i) & 1) != 0
+			setFn(size - 11 + i % 3, Math.floor(i / 3), bit)
+			setFn(Math.floor(i / 3), size - 11 + i % 3, bit)
+		}
+	}
+	let bitIdx: number = 0
+	const totalBits: number = result.length * 8
+	for (let right: number = size - 1; right >= 1; right -= 2) {
+		if (right == 6) right = 5
+		for (let vert: number = 0; vert < size; vert++) {
+			for (let j: number = 0; j < 2; j++) {
+				const x: number = right - j
+				const upward: boolean = ((right + 1) & 2) == 0
+				const y: number = upward ? size - 1 - vert : vert
+				if (!fn[y][x] && bitIdx < totalBits) {
+					mod[y][x] = ((result[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1) != 0
+					bitIdx++
+				}
+			}
+		}
+	}
+	const maskBit = (m: number, x: number, y: number): boolean => {
+		if (m == 0) return (x + y) % 2 == 0
+		if (m == 1) return y % 2 == 0
+		if (m == 2) return x % 3 == 0
+		if (m == 3) return (x + y) % 3 == 0
+		if (m == 4) return (Math.floor(x / 3) + Math.floor(y / 2)) % 2 == 0
+		if (m == 5) return x * y % 2 + x * y % 3 == 0
+		if (m == 6) return (x * y % 2 + x * y % 3) % 2 == 0
+		return ((x + y) % 2 + x * y % 3) % 2 == 0
+	}
+	const applyMask = (m: number): void => {
+		for (let y: number = 0; y < size; y++) {
+			for (let x: number = 0; x < size; x++) {
+				if (!fn[y][x] && maskBit(m, x, y)) mod[y][x] = !mod[y][x]
+			}
+		}
+	}
+	const drawFormat = (m: number): void => {
+		const dataBits: number = ecl == 0 ? 1 : ecl == 1 ? 0 : ecl == 2 ? 3 : 2
+		const d: number = (dataBits << 3) | m
+		let rem: number = d
+		for (let i: number = 0; i < 10; i++) rem = (rem << 1) ^ (((rem >>> 9) & 1) * 0x537)
+		const bits: number = ((d << 10) | rem) ^ 0x5412
+		const getBit = (i: number): boolean => ((bits >>> i) & 1) != 0
+		for (let i: number = 0; i <= 5; i++) setFn(8, i, getBit(i))
+		setFn(8, 7, getBit(6))
+		setFn(8, 8, getBit(7))
+		setFn(7, 8, getBit(8))
+		for (let i: number = 9; i < 15; i++) setFn(14 - i, 8, getBit(i))
+		for (let i: number = 0; i < 8; i++) setFn(size - 1 - i, 8, getBit(i))
+		for (let i: number = 8; i < 15; i++) setFn(8, size - 15 + i, getBit(i))
+		setFn(8, size - 8, true)
+	}
+	const penalty = (): number => {
+		let score: number = 0
+		const runHist: number[] = [0, 0, 0, 0, 0, 0, 0]
+		const finderCount = (): number => {
+			const n: number = runHist[1]
+			let core: number = 0
+			if (n > 0 && runHist[0] >= n * 4 && runHist[2] == n && runHist[3] == n * 3 && runHist[4] == n && runHist[5] >= n * 4) core++
+			if (n > 0 && runHist[2] >= n * 4 && runHist[3] == n && runHist[4] == n * 3 && runHist[5] == n && runHist[6] >= n * 4) core++
+			return core
+		}
+		for (let y: number = 0; y < size; y++) {
+			let runColor: boolean = false
+			let runX: number = 0
+			for (let i: number = 0; i < 7; i++) runHist[i] = 0
+			for (let x: number = 0; x < size; x++) {
+				if (mod[y][x] == runColor) {
+					runX++
+					if (runX == 5) score += 3
+					else if (runX > 5) score++
+				} else {
+					runHist.pop(); runHist.unshift(runX)
+					if (!runColor) score += finderCount() * 40
+					runColor = mod[y][x]; runX = 1
+				}
+			}
+			runHist.pop(); runHist.unshift(runColor ? runX : runX + size)
+			score += finderCount() * 40
+		}
+		for (let x: number = 0; x < size; x++) {
+			let runColor: boolean = false
+			let runY: number = 0
+			for (let i: number = 0; i < 7; i++) runHist[i] = 0
+			for (let y: number = 0; y < size; y++) {
+				if (mod[y][x] == runColor) {
+					runY++
+					if (runY == 5) score += 3
+					else if (runY > 5) score++
+				} else {
+					runHist.pop(); runHist.unshift(runY)
+					if (!runColor) score += finderCount() * 40
+					runColor = mod[y][x]; runY = 1
+				}
+			}
+			runHist.pop(); runHist.unshift(runColor ? runY : runY + size)
+			score += finderCount() * 40
+		}
+		for (let y: number = 0; y < size - 1; y++) {
+			for (let x: number = 0; x < size - 1; x++) {
+				if (mod[y][x] == mod[y][x + 1] && mod[y][x] == mod[y + 1][x] && mod[y][x] == mod[y + 1][x + 1]) score += 3
+			}
+		}
+		let black: number = 0
+		for (let y: number = 0; y < size; y++) for (let x: number = 0; x < size; x++) if (mod[y][x]) black++
+		const total: number = size * size
+		const kk: number = Math.ceil(Math.abs(black * 20 - total * 10) / total) - 1
+		score += kk * 10
+		return score
+	}
+	let bestMask: number = 0
+	let bestPenalty: number = 1000000000
+	for (let m: number = 0; m < 8; m++) {
+		applyMask(m)
+		drawFormat(m)
+		const pen: number = penalty()
+		if (pen < bestPenalty) { bestPenalty = pen; bestMask = m }
+		applyMask(m)
+	}
+	applyMask(bestMask)
+	drawFormat(bestMask)
+	const rows: string[] = []
+	for (let y: number = 0; y < size; y++) {
+		let row: string = ''
+		for (let x: number = 0; x < size; x++) row += mod[y][x] ? '1' : '0'
+		rows.push(row)
+	}
+	return { size: size, version: ver, rows: rows }
+}

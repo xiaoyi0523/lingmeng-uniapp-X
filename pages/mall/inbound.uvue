@@ -1,0 +1,447 @@
+<template>
+	<prox-shell title="入库管理" crumb="商城" active-module="mall" active-page="/mall/inventory-mgmt/inbound">
+
+		<view class="m2-page">
+			<prox-filter-card v-if="searchBarOn" variant="legacy" :fields="filterFields" :state="filterState" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="m2-table-card">
+				<prox-table title="入库管理" :columns="tableCols" :rows="tableRows" :has-search="true"
+					empty-text="暂无符合条件的入库单" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增入库单" @click="openStock(null, false)"></prox-btn>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 新增/编辑/查看抽屉 -->
+		<prox-drawer-form :model-value="drawerOn" variant="legacy" wide :title="drawerTitle" @close="closeDrawer">
+			<prox-mall2-alert v-if="formStatus == '已确认'" warn text="该入库单已确认，仅可查看，不可修改。如需冲销请通过出库单处理。"></prox-mall2-alert>
+			<prox-mall2-alert v-if="formStatus == '已作废'" warn text="该入库单已作废，仅可查看，不可修改。"></prox-mall2-alert>
+			<view v-if="formNo.length > 0" class="m2-mb18"><prox-mall2-kv :pairs="headPairs"></prox-mall2-kv></view>
+			<view class="m2-form-grid">
+				<view class="m2-form-col"><prox-field label="入库类型"><prox-select v-model="formType" :options="selOpts(typeOpts)" placeholder="请选择入库类型"></prox-select></prox-field></view>
+				<view class="m2-form-col"><prox-field label="仓库"><prox-select v-model="formWh" :options="selOpts(warehouses)" placeholder="请选择仓库"></prox-select></prox-field></view>
+						<view class="m2-form-col"><prox-field label="供应商"><prox-input v-model="formSupplier" placeholder="请输入供应商名称（可选）"></prox-input></prox-field></view>
+						<view class="m2-form-col"><prox-field label="关联订单"><prox-input v-model="formOrderNo" placeholder="退货入库可关联原订单号（可选）"></prox-input></prox-field></view>
+						<view class="m2-form-full"><prox-field label="备注"><prox-input v-model="formRemark" placeholder="请输入单据备注（可选）"></prox-input></prox-field></view>
+			</view>
+			<prox-mall2-sec title="入库明细" :meta="'已添加 ' + items.length + ' 条'"></prox-mall2-sec>
+			<prox-mall2-scan-bar v-model="scanKw" copy-text="复制现有入库单" @add="stockAddItem" @copy="openCopy"></prox-mall2-scan-bar>
+			<prox-mall2-empty v-if="items.length == 0" text="请通过上方按钮添加入库明细"></prox-mall2-empty>
+			<prox-mall2-items v-else mode="inbound" :items="items" @delete="deleteItem"></prox-mall2-items>
+			<template v-slot:footer>
+				<view class="m2-dialog-act"><prox-btn text="取消" @click="closeDrawer"></prox-btn></view>
+				<view v-if="!stockView" class="m2-dialog-act"><prox-btn text="保存草稿" @click="saveStock(false)"></prox-btn></view>
+				<view v-if="!stockView" class="m2-dialog-act"><prox-btn cls="primary" text="确认入库" @click="saveStock(true)"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-mall2-copy-dialog v-if="copyOn" title="复制现有入库单" placeholder="搜索入库单号"
+			:columns="copyCols" :rows="copyRows" @close="copyOn = false" @kw="onCopyKw" @action="onCopyAction"></prox-mall2-copy-dialog>
+
+		<!-- 作废抽屉 -->
+		<prox-drawer-form :model-value="voidOn" variant="legacy" title="作废入库单" @close="closeVoid">
+			<text class="m2-body-t">{{ voidText }}</text>
+			<template v-slot:footer>
+				<view class="m2-dialog-act"><prox-btn text="取消" @click="voidOn = false"></prox-btn></view>
+				<view class="m2-dialog-act"><prox-btn cls="danger" text="作废" @click="doVoid"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" variant="legacy-fn" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+
+	// 入库管理：筛选/表格/抽屉明细/复制/作废/确认，口径照复刻版 m2StockList/m2OpenStock/m2SaveStock/m2StockAct
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow, PtAct } from '../../components/prox-table/types.uts'
+	import { mkItem } from '../../components/prox-mall2-items/types.uts'
+	import type { Mall2Item } from '../../components/prox-mall2-items/types.uts'
+
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function textAct(key: string, label: string, color: string): PtAct {
+		const a: PtAct = ptAct(key, '', color, 'transparent')
+		a.label = label
+		return a
+	}
+	// 状态标签色（复刻版 m2TagColor 正则口径逐条转 indexOf）
+	function containsAny(s: string, list: string[]): boolean {
+		for (let i: number = 0; i < list.length; i++) {
+			if (s.indexOf(list[i]) >= 0) return true
+		}
+		return false
+	}
+	function tagColor(s: string): string {
+		if (containsAny(s, ['在售', '启用', '已完成', '已确认', '已发货', '已退款', '成功', '通过', '展示', '已同意', '默认', '已签收'])) return 'green'
+		if (containsAny(s, ['待', '草稿', '处理中', '盘点中', '退款中', '部分', '告警', '空闲'])) return 'orange'
+		if (containsAny(s, ['停用', '已下架', '已作废', '已取消', '已关闭', '失败', '驳回', '隐藏', '售罄', '异常', '缺货'])) return 'red'
+		return 'blue'
+	}
+	function toast2(title: string, sub: string): void {
+		uni.showToast({ title: sub.length > 0 ? title + ' ' + sub : title, icon: 'none' })
+	}
+	// 确认弹窗（复刻版 m2Ask）
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmPrimary = ref(true)
+	const pendingAct = ref('')
+	const pendingId = ref(0)
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmPrimary.value }))
+	function ask(title: string, desc: string, okText: string, primary: boolean, act: string, id: number): void {
+		confirmTitle.value = title
+		confirmDesc.value = desc
+		confirmOk.value = okText
+		confirmPrimary.value = primary
+		pendingAct.value = act
+		pendingId.value = id
+	}
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		pendingAct.value = ''
+		pendingId.value = 0
+	}
+
+
+	// 商品演示数据（复刻版 products 前 6 条，单据明细/盘点初始化用）
+	type Prod = { name: string, code: string, cat: string, cost: number, stock: number }
+	const products: Prod[] = [
+		{ name: '无线蓝牙耳机 Pro', code: 'SPU-1001', cat: '数码家电', cost: 168, stock: 1286 },
+		{ name: '智能手表 S2 运动版', code: 'SPU-1002', cat: '数码家电', cost: 520, stock: 642 },
+		{ name: '纯棉连帽卫衣', code: 'SPU-1003', cat: '服饰鞋包', cost: 86, stock: 2310 },
+		{ name: '北欧实木边几', code: 'SPU-1004', cat: '家居生活', cost: 260, stock: 318 },
+		{ name: '玻尿酸保湿面膜 10 片', code: 'SPU-1005', cat: '美妆个护', cost: 32, stock: 8640 },
+		{ name: '有机五常大米 5kg', code: 'SPU-1006', cat: '食品生鲜', cost: 44, stock: 1520 },
+	]
+	const warehouses: string[] = ['华中分拨仓', '华东中心仓', '华南前置仓', '华北中心仓']
+
+
+	// 演示数据逐字照复刻版 inbounds（5 条）；status 经 m2StockState 映射草稿/已确认
+	type StockRow = { id: number, no: string, wh: string, supplier: string, type: string, kinds: number, qty: number, amount: number, status: string, by: string, time: string, orderNo: string }
+	function createRows(): StockRow[] {
+		return [
+			{ id: 1, no: 'RK20261219001', wh: '华中分拨仓', supplier: '云栖数码供应链', type: '', kinds: 3, qty: 1286, amount: 215952, status: '待入库', by: '孙鹏', time: '2026-12-19 04:20', orderNo: '' },
+			{ id: 2, no: 'RK20261218008', wh: '华东中心仓', supplier: '素言服饰工厂', type: '', kinds: 5, qty: 2310, amount: 198660, status: '已入库', by: '胡敏', time: '2026-12-18 18:44', orderNo: '' },
+			{ id: 3, no: 'RK20261218005', wh: '华中分拨仓', supplier: '星野美妆', type: '', kinds: 2, qty: 8640, amount: 276480, status: '已入库', by: '孙鹏', time: '2026-12-18 15:12', orderNo: '' },
+			{ id: 4, no: 'RK20261218002', wh: '华南前置仓', supplier: '蓝鲸食品', type: '', kinds: 4, qty: 1520, amount: 66880, status: '已取消', by: '郭亮', time: '2026-12-18 09:37', orderNo: '' },
+			{ id: 5, no: 'RK20261217011', wh: '华北中心仓', supplier: '木棉家居', type: '', kinds: 6, qty: 318, amount: 82680, status: '已入库', by: '何佳', time: '2026-12-17 20:26', orderNo: '' },
+		]
+	}
+
+	const typeOpts: string[] = ['采购入库', '退货入库', '其他入库']
+	const rows = ref<StockRow[]>(createRows())
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f3 = ref('')
+	const f4 = ref('')
+	const fDate = ref('')
+
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const searchBarOn = ref(true)
+	const filterState = ref<UTSJSONObject>({})
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+
+	const drawerOn = ref(false)
+	const stockView = ref(false)
+	const editId = ref(0)
+	const formNo = ref('')
+	const formStatus = ref('草稿')
+	const formBy = ref('管理员')
+	const formConfirmTime = ref('')
+	const formType = ref('采购入库')
+	const formWh = ref('华中分拨仓')
+	const formSupplier = ref('')
+	const formOrderNo = ref('')
+	const formRemark = ref('')
+	const items = ref<Mall2Item[]>([])
+	const scanKw = ref('')
+	const copyOn = ref(false)
+	const copyKw = ref('')
+	const voidRow = ref<StockRow | null>(null)
+	const voidOn = ref(false) // 受控开关：voidRow 留到 @close 再清，防离场文案闪空
+
+	// m2StockState：待入库/已入库 映射草稿/已确认，其余原样
+	function stateOf(r: StockRow): string {
+		if (r.status == '待入库') return '草稿'
+		if (r.status == '已入库') return '已确认'
+		return r.status
+	}
+	function typeOf(r: StockRow): string {
+		return r.type.length > 0 ? r.type : '采购入库'
+	}
+	const filtered = computed((): StockRow[] => {
+		const out: StockRow[] = []
+		for (let i: number = 0; i < rows.value.length; i++) {
+			const r: StockRow = rows.value[i]
+			const hit: boolean =
+				(kw.value.length == 0 || r.no.indexOf(kw.value) >= 0) &&
+				(f1.value.length == 0 || typeOf(r) == f1.value) &&
+				(f2.value.length == 0 || r.wh == f2.value) &&
+				(f3.value.length == 0 || stateOf(r) == f3.value) &&
+				(f4.value.length == 0 || r.by.indexOf(f4.value) >= 0)
+			if (hit) out.push(r)
+		}
+		return out
+	})
+	const pagedList = computed((): StockRow[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: StockRow[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('no', '入库单号', 170), ptCol('type', '类型', 140),
+		ptCol('wh', '仓库', 130), ptCol('status', '状态', 100), ptCol('mid', '供应商', 170),
+		ptCol('by', '操作人', 100), ptCol('confirmTime', '确认时间', 160), ptCol('time', '创建时间', 160),
+		ptCol('ops', '操作', 280)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const r: StockRow = pagedList.value[i]
+			const st: string = stateOf(r)
+			const acts: PtAct[] = [textAct('view', '查看', '#377DFF')]
+			if (st == '草稿') acts.push(textAct('edit', '编辑', '#377DFF'))
+			if (st == '草稿') acts.push(textAct('confirm', '确认入库', '#377DFF'))
+			if (stateOf(r) != '已作废') acts.push(textAct('void', '作废', '#FF4D4F'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(r.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('no', 'mono', r.no), ptCell('type', 'text', typeOf(r)), ptCell('wh', 'text', r.wh),
+				ptPill('status', st, tagColor(st)),
+				ptCell('mid', 'text', r.supplier.length > 0 ? r.supplier : '—'),
+				ptCell('by', 'text', r.by),
+				ptCell('confirmTime', 'text', st == '已确认' ? r.time : '—'),
+				ptCell('time', 'text', r.time), ops
+			]))
+		}
+		return out
+	})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '入库单号', key: 'kw', type: '', placeholder: '请输入入库单号', value: kw.value, options: [] as FilterOption[] },
+		{ label: '入库类型', key: 'f1', type: 'select', placeholder: '请选择类型', value: f1.value, options: filterOpts(typeOpts, '全部类型') },
+		{ label: '仓库', key: 'f2', type: 'select', placeholder: '请选择仓库', value: f2.value, options: filterOpts(warehouses, '全部仓库') },
+		{ label: '状态', key: 'f3', type: 'select', placeholder: '请选择状态', value: f3.value, options: filterOpts(['草稿', '已确认', '已作废'], '全部状态') },
+		{ label: '操作人', key: 'f4', type: '', placeholder: '请输入操作人 ID', value: f4.value, options: [] as FilterOption[] },
+		{ label: '创建时间', key: 'fDate', type: 'date', placeholder: '开始时间 - 结束时间', value: fDate.value, options: [] as FilterOption[] },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		else if (key == 'f3') f3.value = value
+		else if (key == 'f4') f4.value = value
+		else if (key == 'fDate') fDate.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''; f1.value = ''; f2.value = ''; f3.value = ''; f4.value = ''; fDate.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function findRow(id: number): StockRow | null {
+		for (let i: number = 0; i < rows.value.length; i++) {
+			if (rows.value[i].id == id) return rows.value[i]
+		}
+		return null
+	}
+	function refreshRows(): void {
+		const next: StockRow[] = []
+		for (let i: number = 0; i < rows.value.length; i++) next.push(rows.value[i])
+		rows.value = next
+	}
+	const drawerTitle = computed((): string => stockView.value ? '查看入库单' : editId.value > 0 ? '编辑入库单' : '新增入库单')
+	type KvPair = { label: string, value: string }
+	const headPairs = computed((): KvPair[] => [
+		{ label: '入库单号', value: formNo.value }, { label: '状态', value: formStatus.value },
+		{ label: '操作人', value: formBy.value }, { label: '确认时间', value: formConfirmTime.value.length > 0 ? formConfirmTime.value : '—' },
+	])
+	const voidText = computed((): string => voidRow.value != null ? '确认作废入库单 "' + voidRow.value.no + '"？作废后单据状态变为已作废且不可恢复。' : '')
+
+	function openStock(r: StockRow | null, view: boolean): void {
+		editId.value = r != null ? r.id : 0
+		scanKw.value = ''
+		formNo.value = r != null ? r.no : ''
+		formStatus.value = r != null ? stateOf(r) : '草稿'
+		formBy.value = r != null ? r.by : '管理员'
+		formConfirmTime.value = r != null && stateOf(r) == '已确认' ? r.time : ''
+		formType.value = r != null ? typeOf(r) : '采购入库'
+		formWh.value = r != null ? r.wh : '华中分拨仓'
+		formSupplier.value = r != null ? r.supplier : ''
+		formOrderNo.value = r != null ? r.orderNo : ''
+		formRemark.value = ''
+		const next: Mall2Item[] = []
+		if (r != null) {
+			const n: number = Math.min(r.kinds, 3)
+			for (let i: number = 0; i < n; i++) {
+				const p: Prod = products[i]
+				next.push(mkItem(p.name, p.code, '默认规格', '' + Math.max(1, Math.round(r.qty / r.kinds)), '' + p.cost, 0, ''))
+			}
+		}
+		items.value = next
+		stockView.value = view
+		drawerOn.value = true
+	}
+	function closeDrawer(): void {
+		drawerOn.value = false
+	}
+	// stockAddItem：按编码/名称找商品，找不到取第一个；已存在数量+1
+	function stockAddItem(): void {
+		const kwText: string = scanKw.value.trim()
+		let p: Prod = products[0]
+		for (let i: number = 0; i < products.length; i++) {
+			if (products[i].code == kwText || (kwText.length > 0 && products[i].name.indexOf(kwText) >= 0)) { p = products[i]; break }
+		}
+		const next: Mall2Item[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < items.value.length; i++) {
+			const it: Mall2Item = items.value[i]
+			if (it.code == p.code) { it.qty = '' + ((parseInt(it.qty) > 0 ? parseInt(it.qty) : 0) + 1); found = true }
+			next.push(it)
+		}
+		if (!found) next.push(mkItem(p.name, p.code, '默认规格', '1', '' + p.cost, 0, ''))
+		items.value = next
+		scanKw.value = ''
+		toast2('已添加商品', p.name)
+	}
+	function deleteItem(i: number): void {
+		const next: Mall2Item[] = []
+		for (let j: number = 0; j < items.value.length; j++) {
+			if (j != i) next.push(items.value[j])
+		}
+		items.value = next
+	}
+	function saveStock(confirm: boolean): void {
+		if (items.value.length == 0) {
+			toast2('请至少添加 1 条入库明细', '')
+			return
+		}
+		let qty: number = 0
+		for (let i: number = 0; i < items.value.length; i++) qty += parseInt(items.value[i].qty) > 0 ? parseInt(items.value[i].qty) : 0
+		if (editId.value > 0) {
+			const r: StockRow | null = findRow(editId.value)
+			if (r != null) {
+				r.wh = formWh.value; r.supplier = formSupplier.value; r.type = formType.value
+				r.kinds = items.value.length; r.qty = qty; r.orderNo = formOrderNo.value
+				if (confirm) r.status = '已确认'
+			}
+			refreshRows()
+		} else {
+			const next: StockRow[] = [{ id: Date.now(), no: 'RK' + Date.now(), wh: formWh.value, supplier: formSupplier.value, type: formType.value, kinds: items.value.length, qty: qty, amount: 0, status: confirm ? '已确认' : '草稿', by: '管理员', time: '2026-12-19 06:12', orderNo: formOrderNo.value }]
+			for (let i: number = 0; i < rows.value.length; i++) next.push(rows.value[i])
+			rows.value = next
+		}
+		drawerOn.value = false
+		toast2(confirm ? '确认入库完成' : '草稿已保存', items.value.length + ' 条明细')
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const r: StockRow | null = findRow(id)
+		if (r == null) return
+		if (actKey == 'view') openStock(r, true)
+		else if (actKey == 'edit') openStock(r, false)
+		else if (actKey == 'confirm') {
+			ask('确认入库', '确认入库单 "' + r.no + '"？确认后将更新仓库可用库存且不可撤销。', '确认', true, 'confirm', r.id)
+		} else if (actKey == 'void') {
+			voidRow.value = r
+			voidOn.value = true
+		}
+	}
+	function doVoid(): void {
+		if (voidRow.value != null) {
+			voidRow.value.status = '已作废'
+			toast2('单据已作废', voidRow.value.no)
+			refreshRows()
+		}
+		voidOn.value = false
+	}
+	function closeVoid(): void { voidOn.value = false; voidRow.value = null }
+	function doConfirm(): void {
+		const r: StockRow | null = findRow(pendingId.value)
+		if (r != null && pendingAct.value == 'confirm') {
+			r.status = '已确认'
+			toast2('已确认入库单', r.no)
+			refreshRows()
+		}
+		closeConfirm()
+	}
+	// 复制现有入库单
+	function openCopy(): void {
+		copyKw.value = ''
+		copyOn.value = true
+	}
+	function onCopyKw(v: string): void {
+		copyKw.value = v
+	}
+	const copyCols = computed((): PtCol[] => [
+		ptCol('no', '入库单号', 170), ptCol('type', '类型', 140), ptCol('wh', '仓库', 130),
+		ptCol('status', '状态', 100), ptCol('kinds', '明细数', 90), ptCol('time', '创建时间', 160),
+		ptCol('ops', '操作', 90)
+	])
+	const copyRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < rows.value.length; i++) {
+			const r: StockRow = rows.value[i]
+			if (copyKw.value.length > 0 && r.no.indexOf(copyKw.value) < 0) continue
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [textAct('copy', '复制', '#377DFF')]
+			out.push(ptRow(r.id, [
+				ptCell('no', 'text', r.no), ptCell('type', 'text', typeOf(r)), ptCell('wh', 'text', r.wh),
+				ptCell('status', 'text', stateOf(r)), ptCell('kinds', 'text', '' + r.kinds),
+				ptCell('time', 'text', r.time), ops
+			]))
+		}
+		return out
+	})
+	function onCopyAction(id: number, actKey: string): void {
+		const r: StockRow | null = findRow(id)
+		if (r == null) return
+		const next: Mall2Item[] = []
+		const n: number = Math.min(r.kinds, 3)
+		for (let i: number = 0; i < n; i++) {
+			const p: Prod = products[i]
+			next.push(mkItem(p.name, p.code, '默认规格', '10', '' + p.cost, 0, ''))
+		}
+		items.value = next
+		copyOn.value = false
+		toast2('已复制 ' + next.length + ' 条明细', r.no)
+	}
+
+</script>
+
+<style>
+	@import './mall2.css';
+</style>

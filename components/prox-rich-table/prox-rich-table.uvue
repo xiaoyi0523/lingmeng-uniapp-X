@@ -1,0 +1,158 @@
+<template>
+	<!-- 富单元格表格（wf2-tablecard/nt2-tablecard）：工具栏插槽 + 表头48 + 富单元格行 + legacy 分页。
+	     列宽照复刻版 cols 数值，超宽横滑、剩余宽度按列宽比例分配（同 prox-table 中区） -->
+	<view class="prt-root">
+		<view v-if="hasToolbar" class="prt-toolbar"><slot></slot></view>
+		<scroll-view class="prt-scroll" direction="horizontal">
+			<view class="prt-inner" :style="'min-width:' + ((totalWidth) * 2) + 'rpx'">
+				<view class="prt-head">
+					<view v-for="c in colList" :key="c.key" class="prt-th" :style="'width:' + ((c.width) * 2) + 'rpx;flex-grow:' + c.width">
+						<text class="prt-th-t">{{ c.label }}</text>
+					</view>
+				</view>
+				<view v-for="r in rowList" :key="r.id" class="prt-row">
+					<view v-for="c in colList" :key="c.key" class="prt-cell" :style="'width:' + ((c.width) * 2) + 'rpx;flex-grow:' + c.width">
+						<view :class="cellOf(r, c.key).clickable ? 'prt-c prt-click' : 'prt-c'" @click="onCell(r.id, c.key)">
+							<text v-if="cellOf(r, c.key).kind == 'text'" :class="cellOf(r, c.key).center ? 'prt-t prt-center' : 'prt-t'">{{ cellOf(r, c.key).text }}</text>
+							<text v-else-if="cellOf(r, c.key).kind == 'wrap'" class="prt-wrap">{{ cellOf(r, c.key).text }}</text>
+							<view v-else-if="cellOf(r, c.key).kind == 'main'" class="prt-main">
+								<text class="prt-main-t">{{ cellOf(r, c.key).text }}</text>
+								<text v-for="(ln, li) in cellOf(r, c.key).lines" :key="li" :class="li == 0 ? 'prt-sub prt-sub-first' : 'prt-sub'">{{ ln }}</text>
+							</view>
+							<view v-else-if="cellOf(r, c.key).kind == 'lines'" class="prt-main">
+								<text v-for="(ln, li) in cellOf(r, c.key).lines" :key="li" :class="li == 0 ? 'prt-t' : 'prt-sub2'">{{ ln }}</text>
+							</view>
+							<view v-else-if="cellOf(r, c.key).kind == 'pills'" class="prt-main">
+								<view class="prt-pillrow">
+									<view v-for="(p, pi) in cellOf(r, c.key).pills" :key="pi" class="prt-pill-gap">
+										<prox-status-pill variant="wf" :text="p.text" :color="p.color"></prox-status-pill>
+									</view>
+								</view>
+								<text v-if="cellOf(r, c.key).sub.length > 0" class="prt-sub2">{{ cellOf(r, c.key).sub }}</text>
+							</view>
+							<view v-else-if="cellOf(r, c.key).kind == 'flowinfo'" class="prt-flowinfo">
+								<view class="prt-flowic" :style="'background-color:' + cellOf(r, c.key).bg">
+									<prox-icon :name="cellOf(r, c.key).icon" :size="20" :color="cellOf(r, c.key).color"></prox-icon>
+								</view>
+								<view class="prt-flowmain">
+									<text class="prt-flow-t">{{ cellOf(r, c.key).text }}</text>
+									<text class="prt-flow-code">{{ cellOf(r, c.key).sub }}</text>
+									<text class="prt-flow-desc">{{ cellOf(r, c.key).desc }}</text>
+								</view>
+							</view>
+							<view v-else-if="cellOf(r, c.key).kind == 'acts'" class="prt-acts">
+								<view v-for="a in cellOf(r, c.key).acts" :key="a.key" :class="a.disabled ? 'prt-act prt-act-off' : 'prt-act'" @click="onAct(r.id, a)">
+									<text class="prt-act-t" :style="a.color.length > 0 ? 'color:' + a.color : ''">{{ a.label }}</text>
+								</view>
+							</view>
+							<view v-else-if="cellOf(r, c.key).kind == 'ibtns'" class="prt-ibtns">
+								<view v-for="a in cellOf(r, c.key).acts" :key="a.key" class="prt-ibtn" :style="'background-color:' + a.bg" @click="onAct(r.id, a)">
+									<prox-icon :name="a.icon" :size="16" :color="a.color"></prox-icon>
+								</view>
+							</view>
+							<text v-else class="prt-t">{{ cellOf(r, c.key).text }}</text>
+						</view>
+					</view>
+				</view>
+				<view v-if="rowList.length == 0" class="prt-empty"><text class="prt-empty-t">{{ emptyText }}</text></view>
+			</view>
+		</scroll-view>
+		<view v-if="total >= 0" class="prt-pager">
+			<prox-pagination variant="legacy" :total="total" :page="page" :size="size" @update:page="onPage" @update:size="onSize"></prox-pagination>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import type { RtAct, RtCell, RtCol, RtRow } from './types.uts'
+
+	const props = defineProps({
+		columns: { type: Array, default: (): RtCol[] => [] as RtCol[] },
+		rows: { type: Array, default: (): RtRow[] => [] as RtRow[] },
+		emptyText: { type: String, default: '暂无数据' },
+		total: { type: Number, default: -1 },
+		page: { type: Number, default: 1 },
+		size: { type: Number, default: 20 },
+		hasToolbar: { type: Boolean, default: false }
+	})
+	const emit = defineEmits(['action', 'cell-click', 'page', 'size'])
+
+	const colList = computed<RtCol[]>(() => props.columns as RtCol[])
+	const rowList = computed<RtRow[]>(() => props.rows as RtRow[])
+	const totalWidth = computed<number>(() => {
+		let s: number = 0
+		for (let i: number = 0; i < colList.value.length; i++) s += colList.value[i].width
+		return s
+	})
+
+	function cellOf(r: RtRow, key: string): RtCell {
+		for (let i: number = 0; i < r.cells.length; i++) {
+			if (r.cells[i].key == key) return r.cells[i]
+		}
+		return {
+			key: key, kind: 'text', text: '', sub: '', desc: '', icon: '', color: '', bg: '',
+			center: false, clickable: false, lines: [] as string[], pills: [], acts: []
+		} as RtCell
+	}
+	function onCell(id: number, key: string): void {
+		emit('cell-click', id, key)
+	}
+	function onAct(id: number, a: RtAct): void {
+		if (a.disabled) return
+		emit('action', id, a.key)
+	}
+	function onPage(p: number): void {
+		emit('page', p)
+	}
+	function onSize(n: number): void {
+		emit('size', n)
+	}
+</script>
+
+<style>
+	/* .wf2-tablecard/.nt2-tablecard：工具栏 padding 14/20/4，分页 14/20/16；表头48，td 内距0/14 */
+	.prt-root { flex-direction: column; }
+	.prt-toolbar { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 28rpx 40rpx 8rpx; }
+	.prt-scroll { flex-direction: row; }
+	.prt-inner { flex: 1; flex-direction: column; }
+	.prt-head { flex-direction: row; height: 96rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2); }
+	.prt-th { flex-direction: row; align-items: center; padding-left: 28rpx; padding-right: 28rpx; flex-shrink: 0; }
+	.prt-th-t { font-size: 28rpx; font-weight: 600; color: var(--prox-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.prt-row { flex-direction: row; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2); transition: background-color 0.15s ease; }
+	.prt-row:hover { background-color: var(--prox-row-hover, #F5F7FA); }
+	.prt-cell { padding-left: 28rpx; padding-right: 28rpx; flex-shrink: 0; justify-content: center; }
+	/* .wf2-cell/.nt2-cell padding 12/0 */
+	.prt-c { padding-top: 24rpx; padding-bottom: 24rpx; flex-direction: column; justify-content: center; }
+	.prt-click { transition: opacity 0.15s ease; }
+	.prt-click:hover { opacity: 0.75; }
+	.prt-t { font-size: 28rpx; line-height: 42rpx; color: var(--prox-text2, #606266); lines: 1; text-overflow: ellipsis; }
+	.prt-center { text-align: center; }
+	.prt-wrap { font-size: 28rpx; line-height: 50rpx; color: var(--prox-text2, #606266); }
+	.prt-main { flex-direction: column; }
+	.prt-main-t { font-size: 28rpx; line-height: 42rpx; font-weight: 600; color: var(--prox-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.prt-sub { font-size: 24rpx; line-height: 40rpx; color: var(--prox-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.prt-sub-first { margin-top: 16rpx; }
+	.prt-sub2 { margin-top: 8rpx; font-size: 24rpx; line-height: 36rpx; color: var(--prox-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.prt-pillrow { flex-direction: row; flex-wrap: wrap; align-items: center; }
+	.prt-pill-gap { margin-right: 16rpx; margin-bottom: 8rpx; }
+	/* .wf2-flowinfo gap12；.wf2-flowic 44 圆角12 图标20 */
+	.prt-flowinfo { flex-direction: row; align-items: flex-start; }
+	.prt-flowic { width: 88rpx; height: 88rpx; border-radius: var(--prox-r8, 24rpx); align-items: center; justify-content: center; flex-shrink: 0; }
+	.prt-flowmain { flex: 1; min-width: 0rpx; margin-left: 24rpx; flex-direction: column; }
+	.prt-flow-t { font-size: 28rpx; line-height: 42rpx; font-weight: 600; color: var(--prox-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.prt-flow-code { margin-top: 8rpx; font-size: 24rpx; line-height: 36rpx; color: var(--prox-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.prt-flow-desc { margin-top: 24rpx; font-size: 24rpx; line-height: 48rpx; color: var(--prox-text2, #606266); lines: 2; text-overflow: ellipsis; }
+	/* .wf2-acts gap8 文字钮 13.5 */
+	.prt-acts { flex-direction: row; flex-wrap: wrap; align-items: center; }
+	.prt-act { padding-left: 4rpx; padding-right: 4rpx; margin-right: 16rpx; height: 56rpx; justify-content: center; transition: opacity 0.15s ease; }
+	.prt-act:hover { opacity: 0.7; }
+	.prt-act-off { opacity: 0.45; }
+	.prt-act-t { font-size: 27rpx; line-height: 40rpx; color: var(--prox-brand, #377DFF); }
+	/* .nt2-ibtn min-w32 h32 px10 mr10 圆角9(原r6校准) 12%浅底 */
+	.prt-ibtns { flex-direction: row; flex-wrap: nowrap; align-items: center; }
+	.prt-ibtn { min-width: 64rpx; height: 64rpx; padding-left: 20rpx; padding-right: 20rpx; margin-right: 20rpx; border-radius: var(--prox-r6, 18rpx); flex-direction: row; align-items: center; justify-content: center; transition: opacity 0.2s ease, transform 0.2s ease; }
+	.prt-ibtn:hover { opacity: 0.8; transform: translateY(-2rpx); }
+	.prt-empty { padding: 112rpx 40rpx; align-items: center; }
+	.prt-empty-t { font-size: 28rpx; color: var(--prox-text3, #909399); }
+	.prt-pager { padding: 28rpx 40rpx 32rpx; flex-direction: row; flex-wrap: wrap; }
+</style>

@@ -1,0 +1,224 @@
+<template>
+	<!-- 人力资源：左 4KPI/员工结构/部门分布，中 招聘概览/在职人员，右 考勤概览/今日出勤，下 应聘者列表 -->
+	<prox-shell title="人力资源" crumb="仪表盘" active-module="dashboard" active-page="/dashboard/hrm">
+		<view class="dash-page">
+			<view class="dash-row">
+				<view class="dash-col dash-w33">
+					<prox-dashboard-card>
+						<view class="dash-hr-kpis">
+							<view v-for="k in kpis" :key="k.label" class="dash-hr-kpi">
+								<prox-dashboard-kpi variant="hr" :label="k.label" :value="k.value" :delta="k.delta" foot="本年" :icon="k.icon" :color="k.color" :bg="k.bg"></prox-dashboard-kpi>
+							</view>
+						</view>
+					</prox-dashboard-card>
+					<view class="dash-gap"></view>
+					<prox-dashboard-card title="员工结构">
+						<prox-dashboard-bars variant="stack" :segments="structureSegs"></prox-dashboard-bars>
+						<prox-dashboard-list :rows="structureRows"></prox-dashboard-list>
+					</prox-dashboard-card>
+					<view class="dash-gap"></view>
+					<prox-dashboard-card title="部门分布">
+						<prox-dashboard-bars variant="hbar" :bar-rows="deptRows" :axis="deptAxis"></prox-dashboard-bars>
+					</prox-dashboard-card>
+				</view>
+				<view class="dash-col dash-w33">
+					<prox-dashboard-card title="招聘概览">
+						<view class="dash-recruit-top">
+							<view class="dash-recruit-cell"><text class="dash-recruit-l">累计录用人数</text><text class="dash-recruit-v">624</text></view>
+							<view class="dash-recruit-cell"><text class="dash-recruit-l">累计反馈数</text><text class="dash-recruit-v">2,036</text></view>
+						</view>
+						<prox-dashboard-bars variant="stackbar" :groups="recruitGroups" :axis="recruitAxis" :scale="3.4" :plot-h="238" color-a="#3B82F6" color-b="#D6E4FF" legend-a="录用人数" legend-b="收到反馈"></prox-dashboard-bars>
+					</prox-dashboard-card>
+					<view class="dash-gap"></view>
+					<prox-dashboard-card title="在职人员" link="查看全部 →" @link="toastLink">
+						<prox-dashboard-list :rows="staffRows"></prox-dashboard-list>
+					</prox-dashboard-card>
+				</view>
+				<view class="dash-col dash-w33">
+					<prox-dashboard-card title="考勤概览">
+						<prox-dashboard-donut variant="gauge" :segments="attendSegs" center="4218" center-sub="总计" :size="260"></prox-dashboard-donut>
+						<prox-dashboard-list :rows="attendRows"></prox-dashboard-list>
+						<view class="dash-wide-btn"><prox-btn cls="lg block" text="查看完整统计" @click="toastLink"></prox-btn></view>
+					</prox-dashboard-card>
+					<view class="dash-gap"></view>
+					<prox-dashboard-card title="今日出勤" link="排序方式" @link="toggleAttendSort">
+						<prox-dashboard-table :columns="todayCols" :rows="todayRows" :widths="todayWidths"></prox-dashboard-table>
+					</prox-dashboard-card>
+				</view>
+			</view>
+			<prox-dashboard-card title="应聘者列表">
+				<template v-slot:extra>
+					<view class="dash-tools">
+						<view class="dash-search"><prox-input v-model="q" placeholder="搜索编号 / 姓名 / 岗位"></prox-input></view>
+						<prox-btn cls="primary" text="排序方式" @click="toggleSort"></prox-btn>
+					</view>
+				</template>
+				<prox-dashboard-table :columns="candCols" :rows="candRows" :widths="candWidths" :selectable="true" pager-text="显示 5 条记录" :pages="candPages" :active-page="page" @page="onPage" @toggle="onToggle" @toggle-all="onToggleAll" @op="onOp"></prox-dashboard-table>
+			</prox-dashboard-card>
+		</view>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 人力资源：演示数据逐字照复刻版 DashboardPage「人力资源」；应聘者搜索按整行过滤（同原版），勾选/分页真能点。
+	import { ref, computed } from 'vue'
+	import { dCell, dPill, dPerson, dRow } from '../../components/prox-dashboard-table/types.uts'
+	import type { DashTableRow } from '../../components/prox-dashboard-table/types.uts'
+	import { dashRow, dashAvatarRow } from '../../components/prox-dashboard-list/types.uts'
+	import type { DashRow } from '../../components/prox-dashboard-list/types.uts'
+	import { dSeg, dGroup, dBarRow } from '../../components/prox-dashboard-bars/types.uts'
+	import type { DashSeg, DashBarGroup, DashBarRow } from '../../components/prox-dashboard-bars/types.uts'
+
+	type Kpi = { label: string, value: string, delta: string, bg: string, color: string, icon: string }
+	const kpis: Kpi[] = [
+		{ label: '员工总数', value: '12,860', delta: '2.84%', bg: '#E8F0FF', color: '#3B82F6', icon: 'users' },
+		{ label: '新增员工', value: '1,126', delta: '4.13%', bg: '#E0F7FA', color: '#0EA5E9', icon: 'user' },
+		{ label: '求职申请数', value: '2,418', delta: '3.56%', bg: '#E6FAF3', color: '#10C98D', icon: 'file' },
+		{ label: '离职员工', value: '206', delta: '1.05%', bg: '#FFF4E0', color: '#F59E0B', icon: 'logout' }
+	]
+	const structureSegs: DashSeg[] = [
+		dSeg('远程办公', 28, '#3B82F6', '28%'), dSeg('试用员工', 22, '#10C98D', '22%'),
+		dSeg('正式员工', 34, '#F59E0B', '34%'), dSeg('外包/合同', 16, '#EF4444', '16%')
+	]
+	function legendRow(color: string, name: string, val: string): DashRow {
+		const r: DashRow = dashRow(name)
+		r.lead = 'dot'; r.color = color
+		r.rightKind = 'value'; r.right = val
+		return r
+	}
+	const structureRows: DashRow[] = [
+		legendRow('#3B82F6', '远程办公', '3,624'), legendRow('#10C98D', '试用员工', '2,885'),
+		legendRow('#F59E0B', '正式员工', '4,372'), legendRow('#EF4444', '外包/合同', '1,979')
+	]
+	function deptRow(name: string, val: number): DashBarRow {
+		const r: DashBarRow = dBarRow(name, Math.round(val / 6))
+		return r
+	}
+	const deptRows: DashBarRow[] = [
+		deptRow('人力资源部', 420), deptRow('客服部', 485), deptRow('销售部', 505), deptRow('财务部', 470),
+		deptRow('运营部', 355), deptRow('市场部', 420), deptRow('技术研发', 520)
+	]
+	const deptAxis: string[] = ['0', '100', '200', '300', '400', '500', '600']
+
+	const recruitGroups: DashBarGroup[] = [
+		dGroup('1月', 14, 20), dGroup('2月', 23, 30), dGroup('3月', 20, 25), dGroup('4月', 25, 40),
+		dGroup('5月', 10, 25), dGroup('6月', 13, 30), dGroup('7月', 14, 20), dGroup('8月', 16, 35),
+		dGroup('9月', 13, 20), dGroup('10月', 23, 30), dGroup('11月', 20, 25), dGroup('12月', 25, 30)
+	]
+	const recruitAxis: string[] = ['70', '60', '50', '40', '30', '20', '10', '0']
+
+	function staffRow(name: string, dept: string, role: string, date: string, color: string): DashRow {
+		const r: DashRow = dashAvatarRow(name, role)
+		r.tag = dept; r.tagColor = color
+		r.rightKind = 'value'; r.right = date; r.rightSub = '入职日期'
+		return r
+	}
+	const staffRows: DashRow[] = [
+		staffRow('林雨', '市场部', '市场经理', '2024-05-20', 'blue'),
+		staffRow('周远', '技术研发', '后端开发工程师', '2022-11-30', 'orange'),
+		staffRow('陈静', '运营部', '项目经理', '2021-07-08', 'blue'),
+		staffRow('王哲', '技术研发', '数据分析师', '2020-10-10', 'gray'),
+		staffRow('赵欣', '财务部', '财务分析师', '2022-02-28', 'green'),
+		staffRow('刘洋', '销售部', '销售主管', '2022-08-05', 'green')
+	]
+
+	const attendSegs: DashSeg[] = [
+		dSeg('正常出勤', 1754, '#3B82F6', ''), dSeg('迟到', 878, '#10C98D', ''),
+		dSeg('请假', 634, '#F59E0B', ''), dSeg('缺勤', 470, '#F58A6B', '')
+	]
+	const attendRows: DashRow[] = [
+		legendRow('#3B82F6', '正常出勤', '1,754'), legendRow('#10C98D', '迟到', '878'),
+		legendRow('#F59E0B', '请假', '634'), legendRow('#F58A6B', '缺勤', '470')
+	]
+
+	type Today = { name: string, role: string, time: string, status: string, color: string }
+	const todayList = ref<Today[]>([
+		{ name: '张伟', role: '经理', time: '8:48', status: '全天出勤', color: 'green' },
+		{ name: '李娜', role: '开发工程师', time: '9:20', status: '迟到', color: 'orange' },
+		{ name: '王强', role: '人事专员', time: '8:10', status: '全天出勤', color: 'green' },
+		{ name: '陈晨', role: '分析师', time: '7:20', status: '早退', color: 'orange' },
+		{ name: '周敏', role: '设计师', time: '10:30', status: '全天出勤', color: 'green' },
+		{ name: '赵磊', role: '产品经理', time: '8:35', status: '全天出勤', color: 'green' },
+		{ name: '林晓', role: '测试工程师', time: '9:05', status: '迟到', color: 'orange' }
+	])
+	const todayCols: string[] = ['姓名', '签到时间', '状态']
+	const todayWidths: number[] = [190, 100, 120]
+	const todayRows = computed<DashTableRow[]>(() => {
+		const out: DashTableRow[] = []
+		for (let i: number = 0; i < todayList.value.length; i++) {
+			const t: Today = todayList.value[i]
+			out.push(dRow(i + 1, [dPerson(t.name, t.role), dCell('text', t.time), dPill(t.status, t.color)]))
+		}
+		return out
+	})
+
+	type Cand = { id: string, name: string, job: string, date: string, email: string, exp: string, status: string, color: string, checked: boolean }
+	const cands = ref<Cand[]>([
+		{ id: '#SPT-011', name: '许悦', job: '系统管理员', date: '2023-11-24', email: 'xuyue@company.com', exp: '2年以上', status: '新申请', color: 'blue', checked: false },
+		{ id: '#SPT-012', name: '吴昊', job: '数据分析', date: '2023-12-13', email: 'wuhao@company.com', exp: '3年以上', status: '已面试', color: 'green', checked: false },
+		{ id: '#SPT-013', name: '宋婧', job: 'UX/UI 设计师', date: '2023-11-10', email: 'songjing@company.com', exp: '应届', status: '已录用', color: 'gray', checked: false },
+		{ id: '#SPT-014', name: '叶琳', job: '数据库管理', date: '2023-12-16', email: 'yelin@company.com', exp: '1年', status: '待复审', color: 'blue', checked: false },
+		{ id: '#SPT-015', name: '唐凯', job: 'AI 与机器学习', date: '2023-12-22', email: 'tangkai@company.com', exp: '5年以上', status: '已淘汰', color: 'red', checked: false }
+	])
+	const q = ref('')
+	const page = ref(2)
+	const candPages: number[] = [1, 2, 3, 4]
+	const candCols: string[] = ['申请编号', '应聘者', '应聘岗位', '申请日期', '邮箱', '工作经验', '状态', '操作']
+	const candWidths: number[] = [110, 160, 150, 120, 210, 100, 110, 120]
+	const candShown = computed<Cand[]>(() => {
+		const out: Cand[] = []
+		for (let i: number = 0; i < cands.value.length; i++) {
+			const c: Cand = cands.value[i]
+			const hay: string = c.id + ' ' + c.name + ' ' + c.job + ' ' + c.date + ' ' + c.email + ' ' + c.exp + ' ' + c.status
+			if (q.value.length == 0 || hay.indexOf(q.value) >= 0) out.push(c)
+		}
+		return out
+	})
+	const candRows = computed<DashTableRow[]>(() => {
+		const out: DashTableRow[] = []
+		for (let i: number = 0; i < candShown.value.length; i++) {
+			const c: Cand = candShown.value[i]
+			const r: DashTableRow = dRow(i + 1, [
+				dCell('text', c.id), dPerson(c.name, ''), dCell('text', c.job), dCell('text', c.date),
+				dCell('text', c.email), dCell('text', c.exp), dPill(c.status, c.color), dCell('ops', 'eye,edit,trash')
+			])
+			r.checked = c.checked
+			out.push(r)
+		}
+		return out
+	})
+
+	function toggleAttendSort(): void {
+		const list: Today[] = todayList.value.slice()
+		list.reverse()
+		todayList.value = list
+		uni.showToast({ title: '已切换排序', icon: 'none' })
+	}
+	function toggleSort(): void {
+		const list: Cand[] = cands.value.slice()
+		list.reverse()
+		cands.value = list
+		uni.showToast({ title: '已切换排序方式', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onToggle(ri: number): void {
+		const c: Cand = candShown.value[ri]
+		c.checked = !c.checked
+		cands.value = cands.value.slice()
+	}
+	function onToggleAll(): void {
+		let all: boolean = true
+		for (let i: number = 0; i < candShown.value.length; i++) if (!candShown.value[i].checked) all = false
+		for (let i: number = 0; i < candShown.value.length; i++) candShown.value[i].checked = !all
+		cands.value = cands.value.slice()
+	}
+	function onOp(ri: number, op: string): void {
+		const label: string = op == 'eye' ? '查看' : (op == 'edit' ? '编辑' : '删除')
+		uni.showToast({ title: label + '应聘者（演示）', icon: 'none' })
+	}
+	function toastLink(): void { uni.showToast({ title: '查看全部（演示）', icon: 'none' }) }
+</script>
+
+<style>
+	@import './dashboard.css';
+</style>

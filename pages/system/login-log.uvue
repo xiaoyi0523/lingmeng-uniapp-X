@@ -1,0 +1,377 @@
+<template>
+	<!-- 登录日志：筛选卡（工具栏搜索图标切换）+ prox-table 可勾选表格 + 详情抽屉 -->
+	<prox-shell title="登录日志" crumb="系统" active-module="system" active-page="/system/login-log">
+		<view class="sys-page">
+			<!-- 筛选卡（prox-filter-card 自动渲染，change 写回原筛选状态） -->
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<!-- 登录日志表格 -->
+			<prox-card cls="sys-table-card">
+				<prox-card-head title="登录日志" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2);"></prox-card-head>
+				<prox-table title="登录日志" :columns="tableCols" :rows="tableRows" :selectable="true" :has-search="true" :search-default="false"
+					empty-text="暂无符合条件的登录日志" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @toggle="toggleSel" @toggle-all="onToggleAll" @page="goPageNo" @size="setPageSize"
+					@search-toggle="onSearchToggle">
+					<prox-btn text="删除" @click="batchDelete"></prox-btn>
+					<view style="margin-left: 20rpx"><prox-btn text="清空" @click="askClear"></prox-btn></view>
+					<view style="margin-left: 20rpx"><prox-btn text="导出" @click="doExport"></prox-btn></view>
+					<text v-if="selCount > 0" class="sys-pager-total" style="flex: 0; min-width: 0rpx; margin-left: 24rpx">已选 {{ selCount }} 条</text>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 登录日志详情抽屉 -->
+		<prox-drawer-form :model-value="detailOpen" wide title="登录日志详情" :show-footer="false" @close="onDetailClosed">
+				<prox-kv :pairs="detailPairs"></prox-kv>
+		</prox-drawer-form>
+
+		<!-- 删除 / 清空确认 -->
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 登录日志：数据逐字照复刻版 sysData.js loginLogs（14 条），筛选实时生效，
+	// 删除/清空走确认弹窗后改本地列表，导出为 CSV 演示 toast。
+	// 数据无 event/uid 字段，照复刻版兜底：访问事件「登录」、用户ID 取 id。
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+
+	type LoginLog = {
+		id: number
+		user: string
+		ip: string
+		place: string
+		device: string
+		os: string
+		browser: string
+		ok: boolean
+		reason: string
+		time: string
+	}
+	type KvField = {
+		l: string
+		v: string
+	}
+	type KvPair = {
+		label: string
+		value: string
+		pill: boolean
+		color: string
+		mono: boolean
+	}
+	function kvPair(label: string, value: string): KvPair {
+		return { label: label, value: value, pill: false, color: '', mono: false }
+	}
+
+	function createLogs(): LoginLog[] {
+		return [
+			{ id: 1, user: '萧亦', ip: '183.95.12.66', place: '湖北 武汉', device: 'MacBook Pro', os: 'macOS', browser: 'Chrome 131', ok: true, reason: '正常登录', time: '2026-12-19 05:12' },
+			{ id: 2, user: '孙鹏', ip: '183.95.21.08', place: '湖北 武汉', device: 'Windows PC', os: 'Windows', browser: 'Edge 131', ok: true, reason: '正常登录', time: '2026-12-19 02:47' },
+			{ id: 3, user: '刘洋', ip: '183.95.12.70', place: '湖北 武汉', device: 'MacBook Air', os: 'macOS', browser: 'Safari 18', ok: true, reason: '正常登录', time: '2026-12-19 01:26' },
+			{ id: 4, user: '赵磊', ip: '27.18.44.102', place: '湖北 武汉', device: 'Windows PC', os: 'Windows', browser: 'Chrome 131', ok: true, reason: '正常登录', time: '2026-12-18 23:54' },
+			{ id: 5, user: '未知账号', ip: '45.148.10.92', place: '境外', device: 'Linux', os: 'Linux', browser: 'curl', ok: false, reason: '账号不存在', time: '2026-12-18 22:31' },
+			{ id: 6, user: '张伟', ip: '183.95.20.18', place: '湖北 武汉', device: 'iPhone 16', os: 'iOS', browser: 'Safari Mobile', ok: true, reason: '正常登录', time: '2026-12-18 21:40' },
+			{ id: 7, user: '何佳', ip: '183.95.20.52', place: '湖北 武汉', device: 'Windows PC', os: 'Windows', browser: 'Chrome 130', ok: true, reason: '正常登录', time: '2026-12-18 19:58' },
+			{ id: 8, user: '王芳', ip: '183.95.20.22', place: '湖北 武汉', device: 'Windows PC', os: 'Windows', browser: 'Edge 131', ok: false, reason: '密码错误（第 2 次）', time: '2026-12-18 18:01' },
+			{ id: 9, user: '王芳', ip: '183.95.20.22', place: '湖北 武汉', device: 'Windows PC', os: 'Windows', browser: 'Edge 131', ok: true, reason: '正常登录', time: '2026-12-18 18:05' },
+			{ id: 10, user: '李娜', ip: '183.95.20.26', place: '湖北 武汉', device: 'MacBook Pro', os: 'macOS', browser: 'Chrome 131', ok: true, reason: '正常登录', time: '2026-12-18 17:32' },
+			{ id: 11, user: '陈静', ip: '183.95.20.15', place: '湖北 武汉', device: 'Windows PC', os: 'Windows', browser: 'Chrome 131', ok: true, reason: '正常登录', time: '2026-12-18 16:18' },
+			{ id: 12, user: '周婷', ip: '183.95.20.31', place: '湖北 武汉', device: 'iPad', os: 'iOS', browser: 'Safari 18', ok: true, reason: '正常登录', time: '2026-12-18 15:46' },
+			{ id: 13, user: '吴昊', ip: '27.18.44.118', place: '湖北 武汉', device: 'Windows PC', os: 'Windows', browser: 'Firefox 133', ok: false, reason: '账号已停用', time: '2026-12-18 09:31' },
+			{ id: 14, user: '郭亮', ip: '113.57.88.201', place: '湖南 长沙', device: 'Android 手机', os: 'Android', browser: 'Chrome Mobile', ok: true, reason: '异地登录，已提醒', time: '2026-12-17 09:41' },
+		]
+	}
+
+	const logs = ref(createLogs())
+	const searchBarOn = ref(false)
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f8 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const selIds = ref<number[]>([])
+	const detail = ref<LoginLog | null>(null)
+	const detailOpen = ref(false) // 受控关闭：先置 false 播离场动画，数据留到 @close 再清
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确定')
+	const confirmKind = ref('') // batch / clear / single
+	const confirmTargetId = ref(0)
+	const eventOptions: string[] = ['登录', '退出', '刷新令牌']
+
+	// prox-filter-card 字段（value 随原筛选状态，change 写回 f1/kw/f2/f8 并回第一页）
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '访问事件', key: 'f1', type: 'select', placeholder: '请选择访问事件', value: f1.value, options: [
+			{ label: '全部事件', value: '' }, { label: '登录', value: '登录' }, { label: '退出', value: '退出' }, { label: '刷新令牌', value: '刷新令牌' }
+		] as FilterOption[] },
+		{ label: '用户名称', key: 'kw', type: '', placeholder: '请输入用户名称', value: kw.value, options: [] as FilterOption[] },
+		{ label: '访问地址', key: 'f2', type: '', placeholder: '请输入 IP 地址', value: f2.value, options: [] as FilterOption[] },
+		{ label: '访问时间', key: 'f8', type: 'date', placeholder: '开始时间 - 结束时间', value: f8.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'f1') f1.value = value
+		else if (key == 'kw') kw.value = value
+		else if (key == 'f2') f2.value = value
+		else if (key == 'f8') f8.value = value
+		pageNo.value = 1
+	}
+	const sizeOptions: number[] = [10, 20, 30, 50]
+
+	function hitDate(time: string, range: string): boolean {
+		const r: string = range.trim()
+		if (r.length == 0) return true
+		const parts: string[] = r.split(' - ')
+		if (parts.length == 2 && parts[0].trim().length >= 10 && parts[1].trim().length >= 10) {
+			const d: string = time.substring(0, 10)
+			return d >= parts[0].trim().substring(0, 10) && d <= parts[1].trim().substring(0, 10)
+		}
+		return time.startsWith(r)
+	}
+
+	const selCount = computed((): number => selIds.value.length)
+	const filtered = computed((): LoginLog[] => {
+		const k: string = kw.value.trim()
+		const ipKw: string = f2.value.trim()
+		const out: LoginLog[] = []
+		for (let i: number = 0; i < logs.value.length; i++) {
+			const l: LoginLog = logs.value[i]
+			const hit: boolean = (k.length == 0 || l.user.indexOf(k) >= 0)
+				&& (ipKw.length == 0 || l.ip.indexOf(ipKw) >= 0)
+				&& (f1.value.length == 0 || '登录' == f1.value)
+				&& hitDate(l.time, f8.value)
+			if (hit) out.push(l)
+		}
+		return out
+	})
+	const totalPages = computed((): number => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
+	const pageNums = computed((): number[] => {
+		const out: number[] = []
+		for (let p: number = 1; p <= totalPages.value; p++) out.push(p)
+		return out
+	})
+	const pagedList = computed((): LoginLog[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: LoginLog[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			out.push(filtered.value[i])
+		}
+		return out
+	})
+	const allPageSel = computed((): boolean => {
+		if (pagedList.value.length == 0) return false
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			if (!isSel(pagedList.value[i].id)) return false
+		}
+		return true
+	})
+	const tableCols = computed((): PtCol[] => [
+		ptCol('code', '访问编号', 180), ptCol('uid', '用户ID', 100), ptCol('user', '用户名称', 110),
+		ptCol('device', '设备类型', 130), ptCol('ip', '地址', 150), ptCol('place', '登录地点', 110),
+		ptCol('os', '操作系统', 110), ptCol('browser', '浏览器', 140), ptCol('status', '状态', 90),
+		ptCol('reason', '描述', 170), ptCol('time', '访问时间', 170), ptCol('ops', '操作', 120)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const l: LoginLog = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)'), ptAct('delete', 'trash', '#FF4D4F', 'rgba(245,108,108,0.12)')]
+			const r: PtRow = ptRow(l.id, [
+				ptCell('code', 'mono', 'VIS-' + (20000 + l.id)), ptCell('uid', 'text', '' + l.id),
+				ptCell('user', 'bold', l.user), ptCell('device', 'text', l.device),
+				ptCell('ip', 'mono', l.ip), ptCell('place', 'text', l.place),
+				ptCell('os', 'text', l.os), ptCell('browser', 'text', l.browser),
+				ptPill('status', l.ok ? '成功' : '失败', l.ok ? 'green' : 'red'),
+				ptCell('reason', 'text', l.reason), ptCell('time', 'text', l.time), ops
+			])
+			r.checked = isSel(l.id)
+			out.push(r)
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < logs.value.length; i++) {
+			if (logs.value[i].id == id) {
+				if (actKey == 'view') openDetail(logs.value[i])
+				else if (actKey == 'delete') askDelete(logs.value[i])
+			}
+		}
+	}
+	function onToggleAll(v: boolean): void {
+		if (v != allPageSel.value) toggleSelAll()
+	}
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	const detailFields = computed((): KvField[] => {
+		const l: LoginLog | null = detail.value
+		if (l == null) return []
+		return [
+			{ l: '访问编号', v: 'VIS-' + (20000 + l.id) },
+			{ l: '访问事件', v: '登录' },
+			{ l: '用户ID', v: '' + l.id },
+			{ l: '用户名称', v: l.user },
+			{ l: '设备类型', v: l.device },
+			{ l: '访问地址', v: l.ip },
+			{ l: '登录地点', v: l.place },
+			{ l: '操作系统', v: l.os },
+			{ l: '浏览器', v: l.browser },
+			{ l: '状态', v: l.ok ? '成功' : '失败' },
+			{ l: '访问时间', v: l.time },
+			{ l: '描述', v: l.reason },
+			{ l: 'User Agent', v: 'Mozilla/5.0 (' + l.os + ') ' + l.browser },
+		]
+	})
+	const detailPairs = computed((): KvPair[] => {
+		const out: KvPair[] = []
+		for (let i: number = 0; i < detailFields.value.length; i++) {
+			out.push(kvPair(detailFields.value[i].l, detailFields.value[i].v))
+		}
+		return out
+	})
+
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		f8.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function isSel(id: number): boolean {
+		return selIds.value.indexOf(id) >= 0
+	}
+	function toggleSel(id: number): void {
+		const next: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < selIds.value.length; i++) {
+			if (selIds.value[i] == id) {
+				found = true
+			} else {
+				next.push(selIds.value[i])
+			}
+		}
+		if (!found) next.push(id)
+		selIds.value = next
+	}
+	function toggleSelAll(): void {
+		if (allPageSel.value) {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) {
+				let inPage: boolean = false
+				for (let j: number = 0; j < pagedList.value.length; j++) {
+					if (pagedList.value[j].id == selIds.value[i]) inPage = true
+				}
+				if (!inPage) next.push(selIds.value[i])
+			}
+			selIds.value = next
+		} else {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) next.push(selIds.value[i])
+			for (let j: number = 0; j < pagedList.value.length; j++) {
+				if (next.indexOf(pagedList.value[j].id) < 0) next.push(pagedList.value[j].id)
+			}
+			selIds.value = next
+		}
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openDetail(l: LoginLog): void {
+		detail.value = l
+		detailOpen.value = true
+	}
+	function closeDetail(): void {
+		detailOpen.value = false
+	}
+	function onDetailClosed(): void {
+		detailOpen.value = false
+		detail.value = null
+	}
+	function askDelete(l: LoginLog): void {
+		confirmKind.value = 'single'
+		confirmTargetId.value = l.id
+		confirmTitle.value = '确认删除'
+		confirmDesc.value = '确定要删除「这条登录日志」吗？删除后不可恢复。'
+		confirmOk.value = '确定'
+	}
+	function batchDelete(): void {
+		if (selCount.value == 0) {
+			uni.showToast({ title: '请先勾选日志', icon: 'none' })
+			return
+		}
+		confirmKind.value = 'batch'
+		confirmTitle.value = '批量删除'
+		confirmDesc.value = '确定删除已选的 ' + selCount.value + ' 项日志吗？'
+		confirmOk.value = '确定'
+	}
+	function askClear(): void {
+		confirmKind.value = 'clear'
+		confirmTitle.value = '清空登录日志'
+		confirmDesc.value = '确定清空全部登录日志吗？该操作不可恢复。'
+		confirmOk.value = '确认清空'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: false }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		if (confirmKind.value == 'clear') {
+			logs.value = []
+			selIds.value = []
+			closeDetail()
+			uni.showToast({ title: '清空成功', icon: 'none' })
+		} else if (confirmKind.value == 'batch') {
+			const next: LoginLog[] = []
+			for (let i: number = 0; i < logs.value.length; i++) {
+				if (!isSel(logs.value[i].id)) next.push(logs.value[i])
+			}
+			logs.value = next
+			selIds.value = []
+			uni.showToast({ title: '已删除所选日志', icon: 'none' })
+		} else if (confirmKind.value == 'single') {
+			const next: LoginLog[] = []
+			for (let i: number = 0; i < logs.value.length; i++) {
+				if (logs.value[i].id != confirmTargetId.value) next.push(logs.value[i])
+			}
+			logs.value = next
+			const cur: LoginLog | null = detail.value
+			if (cur != null && cur.id == confirmTargetId.value) closeDetail()
+			uni.showToast({ title: '删除成功', icon: 'none' })
+		}
+		closeConfirm()
+		if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+	}
+	function doExport(): void {
+		// 演示导出：按复刻版列拼 CSV 文本，uni-app x 无浏览器下载则 toast 报条数
+		let csv: string = '访问编号,访问事件,用户ID,用户名称,设备类型,访问地址,登录地点,操作系统,浏览器,状态,描述,访问时间'
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			const l: LoginLog = filtered.value[i]
+			csv = csv + '\nVIS-' + (20000 + l.id) + ',登录,' + l.id + ',' + l.user + ',' + l.device + ',' + l.ip + ',' + l.place + ',' + l.os + ',' + l.browser + ',' + (l.ok ? '成功' : '失败') + ',' + l.reason + ',' + l.time
+		}
+		uni.showToast({ title: '导出成功，已导出 ' + filtered.value.length + ' 条记录', icon: 'none' })
+	}
+</script>
+
+<style>
+	@import './system.css';
+</style>

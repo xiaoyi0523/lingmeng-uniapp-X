@@ -1,0 +1,321 @@
+<template>
+	<!-- 流程分类：检索卡（关键字/状态）+ 富表格（分类信息/关联情况/状态排序/备注）+ 新增/编辑弹窗 560 -->
+	<prox-shell title="流程分类" crumb="审批" active-module="workflow" active-page="/workflow/category">
+		<view class="wf-page">
+			<prox-search-card :cols="2" :fields="searchFields" @change="onSearchChange" @reset="resetFilter" @query="queryFilter"></prox-search-card>
+
+			<prox-card cls="wf-table-card">
+				<prox-rich-table :columns="tableCols" :rows="tableRows" :has-toolbar="true"
+					empty-text="暂无符合条件的流程分类" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize">
+					<prox-btn cls="primary" text="新增分类" @click="openCat(null)"></prox-btn>
+				</prox-rich-table>
+			</prox-card>
+		</view>
+
+		<!-- 新增/编辑流程分类（wf2-560） -->
+		<prox-form-dialog :model-value="dlg == 'cat'" variant="legacy" cls="wf-560" :title="editId > 0 || editId == 0 && hasEdit ? '编辑流程分类' : '新增流程分类'" @close="closeDlg">
+			<view class="wf-form">
+				<view class="wf-form-gap">
+					<prox-field label="分类名称 *"><prox-input v-model="formName" :maxlength="60" placeholder="请输入流程分类名称"></prox-input></prox-field>
+				</view>
+				<view class="wf-form-gap">
+					<prox-field label="分类编码">
+						<prox-input v-model="formCode" :maxlength="60" :disabled="hasEdit" placeholder="可选，留空则自动生成，如 FINANCE"></prox-input>
+						<text class="wf-hint">分类编码用于流程定义和实例关联，创建后建议保持稳定。</text>
+					</prox-field>
+				</view>
+				<view class="wf-form-gap">
+					<prox-field label="排序"><prox-input v-model="formSort" type="number"></prox-input></prox-field>
+				</view>
+				<view class="wf-form-gap">
+					<prox-field label="状态"><prox-switch variant="u" v-model="formOn"></prox-switch></prox-field>
+				</view>
+				<prox-field label="备注" full>
+					<prox-textarea v-model="formRemark" :rows="4" :maxlength="255" placeholder="请输入分类说明或适用场景"></prox-textarea>
+					<text class="wf-count">{{ formRemark.length }} / 255</text>
+				</prox-field>
+			</view>
+			<template v-slot:footer>
+				<view class="wf-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="wf-dialog-act"><prox-btn cls="primary" text="提交" @click="saveCat"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 流程分类：筛选/排序/校验/toast 照复刻版 WorkflowPage.vue category 分支；
+	// 改名同步流程/申请/待办的分类名，删除前校验关联流程数。
+	import { ref, computed } from 'vue'
+	import { rtCell, rtPill, rtAct, rtRow, rtCol } from '../../components/prox-rich-table/types.uts'
+	import type { RtCell, RtCol, RtRow } from '../../components/prox-rich-table/types.uts'
+	import { getCats, setCats, getFlows, setFlows, getApps, setApps, getTasks, setTasks } from './data.uts'
+	import type { WfCat } from './data.uts'
+
+	type SearchOption = { label: string, value: string }
+	type SearchField = {
+		label: string, key: string, type: string, placeholder: string, value: string,
+		key2: string, placeholder2: string, value2: string, options: SearchOption[]
+	}
+	function toast(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+
+	const cats = ref<WfCat[]>(getCats())
+	const kw = ref('')
+	const f1 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const dlg = ref('')
+	const editId = ref(-1)
+	const hasEdit = ref(false)
+	const formName = ref('')
+	const formCode = ref('')
+	const formSort = ref('10')
+	const formOn = ref(true)
+	const formRemark = ref('')
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOkText = ref('确定')
+	const confirmPrimary = ref(true)
+	const confirmTargetId = ref(-1)
+	const confirmTargetName = ref('')
+
+	const filtered = computed<WfCat[]>(() => {
+		const k: string = kw.value.trim()
+		const out: WfCat[] = []
+		for (let i: number = 0; i < cats.value.length; i++) {
+			const c: WfCat = cats.value[i]
+			const hitKw: boolean = k.length == 0 || c.name.indexOf(k) >= 0 || c.code.toLowerCase().indexOf(k.toLowerCase()) >= 0 || c.code.indexOf(k) >= 0
+			const hitSt: boolean = f1.value.length == 0 || (f1.value == '启用') == c.on
+			if (hitKw && hitSt) out.push(c)
+		}
+		out.sort((a: WfCat, b: WfCat): number => a.sort - b.sort)
+		return out
+	})
+	const pagedList = computed<WfCat[]>(() => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: WfCat[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	function catFlowCount(c: WfCat): number {
+		let n: number = 0
+		const flows = getFlows()
+		for (let i: number = 0; i < flows.length; i++) if (flows[i].cat == c.name) n++
+		return n
+	}
+	function catAppCount(c: WfCat): number {
+		let n: number = 0
+		const apps = getApps()
+		for (let i: number = 0; i < apps.length; i++) if (apps[i].cat == c.name) n++
+		return n
+	}
+
+	const searchFields = computed<SearchField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索分类名称 / 编码', value: kw.value, key2: '', placeholder2: '', value2: '', options: [] as SearchOption[] },
+		{ label: '状态', key: 'f1', type: 'select', placeholder: '分类状态', value: f1.value, key2: '', placeholder2: '', value2: '', options: [{ label: '全部分类状态', value: '' }, { label: '启用', value: '启用' }, { label: '停用', value: '停用' }] as SearchOption[] }
+	])
+	function onSearchChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		kw.value = ''
+		f1.value = ''
+		pageNo.value = 1
+		toast('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast('查询完成', '已按条件筛选')
+	}
+
+	const tableCols = computed<RtCol[]>(() => [
+		rtCol('idx', '序号', 60), rtCol('info', '分类信息', 260), rtCol('rel', '关联情况', 180),
+		rtCol('status', '状态 / 排序', 160), rtCol('remark', '备注', 220), rtCol('updated', '更新时间', 180),
+		rtCol('ops', '操作', 140)
+	])
+	const tableRows = computed<RtRow[]>(() => {
+		const out: RtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const c: WfCat = pagedList.value[i]
+			const info: RtCell = rtCell('info', 'main', c.name)
+			info.lines = [c.code]
+			const rel: RtCell = rtCell('rel', 'lines', '')
+			rel.lines = ['流程定义 ' + catFlowCount(c), '流程实例 ' + catAppCount(c)]
+			const st: RtCell = rtCell('status', 'pills', '')
+			st.pills = [rtPill(c.on ? '启用' : '停用', c.on ? '' : 'gray')]
+			st.sub = '排序 ' + c.sort
+			const ops: RtCell = rtCell('ops', 'acts', '')
+			ops.acts = [rtAct('edit', '编辑', ''), rtAct('delete', '删除', '#FF4D4F')]
+			out.push(rtRow(c.id, [
+				rtCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				info, rel, st, rtCell('remark', 'wrap', c.remark.length > 0 ? c.remark : '-'),
+				rtCell('updated', 'text', c.updated), ops
+			]))
+		}
+		return out
+	})
+	function findCat(id: number): WfCat | null {
+		for (let i: number = 0; i < cats.value.length; i++) if (cats.value[i].id == id) return cats.value[i]
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const c: WfCat | null = findCat(id)
+		if (c == null) return
+		if (actKey == 'edit') openCat(c)
+		else if (actKey == 'delete') deleteCat(c)
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+
+	function openCat(c: WfCat | null): void {
+		if (c != null) {
+			hasEdit.value = true
+			editId.value = c.id
+			formName.value = c.name
+			formCode.value = c.code
+			formSort.value = '' + c.sort
+			formOn.value = c.on
+			formRemark.value = c.remark
+		} else {
+			hasEdit.value = false
+			editId.value = -1
+			formName.value = ''
+			formCode.value = ''
+			formSort.value = '10'
+			formOn.value = true
+			formRemark.value = ''
+		}
+		dlg.value = 'cat'
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+	function isCodeValid(code: string): boolean {
+		// /^[A-Z][A-Z0-9_]{1,59}$/
+		if (code.length < 2 || code.length > 60) return false
+		const first: string = code.charAt(0)
+		if (first < 'A' || first > 'Z') return false
+		for (let i: number = 1; i < code.length; i++) {
+			const ch: string = code.charAt(i)
+			const ok: boolean = (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+			if (!ok) return false
+		}
+		return true
+	}
+	function saveCat(): void {
+		const name: string = formName.value.trim()
+		if (name.length == 0) {
+			toast('请输入分类名称', '')
+			return
+		}
+		let code: string = formCode.value.trim()
+		if (code.length > 0 && !isCodeValid(code)) {
+			toast('分类编码需以大写字母开头，仅支持大写字母、数字和下划线', '')
+			return
+		}
+		if (code.length == 0) {
+			const n: number = cats.value.length + 1
+			code = 'CAT_' + (n < 10 ? '0' + n : '' + n)
+		}
+		for (let i: number = 0; i < cats.value.length; i++) {
+			if (cats.value[i].code.toLowerCase() == code.toLowerCase() && cats.value[i].id != editId.value) {
+				toast('编码已存在', '分类编码「' + code + '」已被占用')
+				return
+			}
+		}
+		const sortNum: number = parseInt(formSort.value)
+		if (hasEdit.value) {
+			const next: WfCat[] = []
+			let oldName: string = ''
+			for (let i: number = 0; i < cats.value.length; i++) {
+				const x: WfCat = cats.value[i]
+				if (x.id == editId.value) {
+					oldName = x.name
+					next.push({
+						id: x.id, name: name, code: code.toUpperCase(), icon: x.icon, color: x.color,
+						on: formOn.value, sort: isNaN(sortNum) ? x.sort : sortNum, remark: formRemark.value,
+						updated: '2026-12-19 06:24', by: '萧亦'
+					})
+				} else {
+					next.push(x)
+				}
+			}
+			cats.value = next
+			setCats(next)
+			if (oldName.length > 0 && oldName != name) renameCatRefs(oldName, name)
+			toast('分类已保存', name)
+		} else {
+			const colors: string[] = ['#377DFF', '#F59E0B', '#7C5CD6', '#0EA5B7', '#12B76A', '#EC6FA5', '#F2604C']
+			const next: WfCat[] = []
+			for (let i: number = 0; i < cats.value.length; i++) next.push(cats.value[i])
+			next.push({
+				id: Date.now(), name: name, code: code.toUpperCase(), icon: 'grid',
+				color: colors[cats.value.length % colors.length], on: formOn.value,
+				sort: isNaN(sortNum) ? 10 : sortNum, remark: formRemark.value.length > 0 ? formRemark.value : '—',
+				updated: '2026-12-19 06:24', by: '萧亦'
+			})
+			cats.value = next
+			setCats(next)
+			toast('分类已创建', name)
+		}
+		dlg.value = ''
+	}
+	function renameCatRefs(oldName: string, name: string): void {
+		const flows = getFlows()
+		for (let i: number = 0; i < flows.length; i++) if (flows[i].cat == oldName) flows[i].cat = name
+		setFlows(flows)
+		const apps = getApps()
+		for (let i: number = 0; i < apps.length; i++) if (apps[i].cat == oldName) apps[i].cat = name
+		setApps(apps)
+		const tasks = getTasks()
+		for (let i: number = 0; i < tasks.length; i++) if (tasks[i].cat == oldName) tasks[i].cat = name
+		setTasks(tasks)
+	}
+	function deleteCat(c: WfCat): void {
+		const fc: number = catFlowCount(c)
+		if (fc > 0) {
+			toast('无法删除', '「' + c.name + '」下还有 ' + fc + ' 个流程，请先迁移或删除流程')
+			return
+		}
+		confirmTargetId.value = c.id
+		confirmTargetName.value = c.name
+		confirmTitle.value = '删除确认'
+		confirmDesc.value = '确认删除流程分类“' + c.name + '”吗？'
+		confirmOkText.value = '确定'
+		confirmPrimary.value = true
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed<ConfirmInfo>(() => ({
+		title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOkText.value, primary: confirmPrimary.value
+	}))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+	}
+	function doConfirm(): void {
+		const next: WfCat[] = []
+		for (let i: number = 0; i < cats.value.length; i++) {
+			if (cats.value[i].id != confirmTargetId.value) next.push(cats.value[i])
+		}
+		cats.value = next
+		setCats(next)
+		toast('已删除分类', confirmTargetName.value)
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './workflow.css';
+</style>

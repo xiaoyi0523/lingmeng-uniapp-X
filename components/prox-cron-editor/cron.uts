@@ -1,0 +1,196 @@
+// Cron 引擎：移植复刻版 NoticeTaskPage.vue 的 nt2 Cron 编排器逻辑
+// （normalizeCron/cronValid/cronDescribe/cronWarnings/cronNextRuns/cronPresets2）
+// 下次执行以演示基准时刻 2026-12-19 06:40 为起点逐分钟匹配，同源站。
+
+export type CronPreset = { label: string, expression: string, description: string }
+
+export const cronPresets: CronPreset[] = [
+	{ label: '每 5 分钟', expression: '0 */5 * * * *', description: '轻量巡检与同步' },
+	{ label: '每 15 分钟', expression: '0 */15 * * * *', description: '常规增量任务' },
+	{ label: '每小时整点', expression: '0 0 * * * *', description: '小时级统计聚合' },
+	{ label: '每日凌晨 3 点', expression: '0 0 3 * * *', description: '离峰批处理' },
+	{ label: '工作日 9 点', expression: '0 0 9 * * 1-5', description: '业务日常任务' },
+	{ label: '每周一 2 点', expression: '0 0 2 * * 1', description: '周度维护窗口' },
+]
+
+export const cronWeekDays: string[] = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+
+export function normalizeCron(cron: string): string {
+	const raw: string[] = cron.trim().split(' ')
+	const parts: string[] = []
+	for (let i: number = 0; i < raw.length; i++) {
+		if (raw[i].trim().length > 0) parts.push(raw[i].trim())
+	}
+	if (parts.length == 5) return '0 ' + parts.join(' ')
+	return parts.join(' ')
+}
+
+function isNumText(s: string): boolean {
+	if (s.length == 0) return false
+	for (let i: number = 0; i < s.length; i++) {
+		const c: string = s.charAt(i)
+		if (c < '0' || c > '9') return false
+	}
+	return true
+}
+
+function fieldValid(field: string, lo: number, hi: number): boolean {
+	const segs: string[] = field.split(',')
+	for (let i: number = 0; i < segs.length; i++) {
+		const part: string = segs[i]
+		if (part == '*') continue
+		if (part.startsWith('*/')) {
+			const step: string = part.substring(2)
+			if (!isNumText(step) || parseInt(step) < 1) return false
+			continue
+		}
+		const dash: number = part.indexOf('-')
+		if (dash > 0) {
+			let rangePart: string = part
+			const slash: number = part.indexOf('/')
+			if (slash > 0) {
+				const st: string = part.substring(slash + 1)
+				if (!isNumText(st) || parseInt(st) < 1) return false
+				rangePart = part.substring(0, slash)
+			}
+			const a: string = rangePart.substring(0, dash)
+			const b: string = rangePart.substring(dash + 1)
+			if (!isNumText(a) || !isNumText(b)) return false
+			if (parseInt(a) < lo || parseInt(b) > hi || parseInt(a) > parseInt(b)) return false
+			continue
+		}
+		if (!isNumText(part)) return false
+		const v: number = parseInt(part)
+		if (v < lo || v > hi) return false
+	}
+	return true
+}
+
+export function cronValid(cron: string): boolean {
+	const parts: string[] = normalizeCron(cron).split(' ')
+	if (parts.length != 6) return false
+	const los: number[] = [0, 0, 0, 1, 1, 0]
+	const his: number[] = [59, 59, 23, 31, 12, 7]
+	for (let i: number = 0; i < 6; i++) {
+		if (!fieldValid(parts[i], los[i], his[i])) return false
+	}
+	return true
+}
+
+function fieldMatch(field: string, value: number): boolean {
+	const segs: string[] = field.split(',')
+	for (let i: number = 0; i < segs.length; i++) {
+		const part: string = segs[i]
+		if (part == '*') return true
+		if (part.startsWith('*/')) {
+			const step: number = parseInt(part.substring(2))
+			if (step > 0 && value % step == 0) return true
+			continue
+		}
+		const dash: number = part.indexOf('-')
+		if (dash > 0) {
+			let rangePart: string = part
+			let st: number = 1
+			const slash: number = part.indexOf('/')
+			if (slash > 0) {
+				st = parseInt(part.substring(slash + 1))
+				rangePart = part.substring(0, slash)
+			}
+			const lo: number = parseInt(rangePart.substring(0, dash))
+			const hi: number = parseInt(rangePart.substring(dash + 1))
+			if (value >= lo && value <= hi && (value - lo) % st == 0) return true
+			continue
+		}
+		if (isNumText(part) && parseInt(part) == value) return true
+	}
+	return false
+}
+
+function pad2(n: number): string {
+	return n < 10 ? '0' + n.toString() : n.toString()
+}
+
+function daysInMonth(year: number, month: number): number {
+	const table: number[] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+	if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0)) return 29
+	return table[month - 1]
+}
+
+// 未来 count 次执行时刻文本（基准 2026-12-19 06:40 周六，逐分钟推进）
+export function cronNextRuns(cron: string, count: number): string[] {
+	const out: string[] = []
+	if (!cronValid(cron)) return out
+	const parts: string[] = normalizeCron(cron).split(' ')
+	const secVal: number = isNumText(parts[0]) ? parseInt(parts[0]) : 0
+	let year: number = 2026
+	let month: number = 12
+	let day: number = 19
+	let hour: number = 6
+	let minute: number = 40
+	let dow: number = 6
+	for (let i: number = 0; i < 600000 && out.length < count; i++) {
+		minute++
+		if (minute > 59) { minute = 0; hour++ }
+		if (hour > 23) {
+			hour = 0
+			day++
+			dow = (dow + 1) % 7
+		}
+		if (day > daysInMonth(year, month)) {
+			day = 1
+			month++
+			if (month > 12) { month = 1; year++ }
+		}
+		if (fieldMatch(parts[1], minute) && fieldMatch(parts[2], hour)
+			&& fieldMatch(parts[3], day) && fieldMatch(parts[4], month)
+			&& fieldMatch(parts[5], dow)) {
+			out.push(year.toString() + '-' + pad2(month) + '-' + pad2(day) + ' ' + pad2(hour) + ':' + pad2(minute) + ':' + pad2(secVal))
+		}
+	}
+	return out
+}
+
+export function cronDescribe(cron: string): string {
+	const c: string = normalizeCron(cron)
+	if (c.length == 0) return '未配置调度计划'
+	if (!cronValid(c)) return 'Cron 表达式校验失败'
+	for (let i: number = 0; i < cronPresets.length; i++) {
+		if (cronPresets[i].expression == c) return cronPresets[i].label + '执行'
+	}
+	const parts: string[] = c.split(' ')
+	const min: string = parts[1]
+	const hour: string = parts[2]
+	const dom: string = parts[3]
+	const mon: string = parts[4]
+	const dow: string = parts[5]
+	if (min.startsWith('*/') && hour == '*' && dom == '*' && mon == '*' && dow == '*') {
+		return '每隔 ' + min.substring(2) + ' 分钟执行一次'
+	}
+	if (isNumText(min) && hour.startsWith('*/') && dom == '*') {
+		return '每隔 ' + hour.substring(2) + ' 小时，在第 ' + min + ' 分钟执行'
+	}
+	if (isNumText(min) && isNumText(hour) && dom == '*' && mon == '*' && isNumText(dow)) {
+		return '每' + cronWeekDays[parseInt(dow) % 7] + ' ' + hour + ' 时 ' + min + ' 分执行'
+	}
+	if (isNumText(min) && isNumText(hour) && isNumText(dom) && mon == '*') {
+		return '每月第 ' + dom + ' 日 ' + hour + ' 时 ' + min + ' 分执行'
+	}
+	if (isNumText(min) && isNumText(hour) && dom == '*' && mon == '*' && dow == '*') {
+		return '每天 ' + hour + ' 时 ' + min + ' 分执行'
+	}
+	return '自定义表达式：' + c
+}
+
+export function cronWarnings(cron: string): string[] {
+	const out: string[] = []
+	const c: string = normalizeCron(cron)
+	if (cronValid(c)) {
+		const min: string = c.split(' ')[1]
+		if (min == '*' || min == '*/1') {
+			out.push('执行频率为每分钟，请确认处理器单次执行时长与资源占用可控。')
+		} else if (min == '*/2' || min == '*/3' || min == '*/4') {
+			out.push('执行频率较高，建议确认与上一次执行不会重叠。')
+		}
+	}
+	return out
+}

@@ -1,0 +1,422 @@
+<template>
+	<!-- 用户管理：8 字段筛选（前 3 显 + 展开）+ 勾选表格分页 + 新增/编辑弹窗（wide 两列、角色 chips 多选） -->
+	<prox-shell title="用户管理" crumb="系统" active-module="system" active-page="/system/user">
+		<view class="sys-page">
+			<!-- 筛选卡（prox-filter-card 自动渲染，change 写回原筛选状态） -->
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<!-- 用户列表 -->
+			<prox-card cls="sys-table-card">
+				<prox-card-head title="用户列表" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2);"></prox-card-head>
+				<prox-table title="用户列表" :columns="tableCols" :rows="tableRows" :selectable="true" :has-search="true"
+					empty-text="暂无符合条件的用户" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @toggle="toggleSel" @toggle-all="onToggleAll" @page="goPageNo" @size="setPageSize"
+					@search-toggle="onSearchToggle">
+					<prox-btn cls="plain" text="新增用户" @click="openUser(null)"></prox-btn>
+					<view style="margin-left: 24rpx"><prox-status-pill color="gray" :text="'当前页 ' + (pagedList.length) + ' 条'"></prox-status-pill></view>
+					<view v-if="selCount > 0" style="margin-left: 16rpx"><prox-status-pill color="blue" :text="'已选 ' + (selCount) + ' 项'"></prox-status-pill></view>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 新增/编辑用户弹窗 -->
+		<prox-form-dialog :model-value="dlg == 'user'" variant="legacy" wide :title="editId > 0 ? '编辑用户' : '添加用户'" @close="closeDlg">
+					<view class="sys-form-grid">
+						<view class="sys-form-col">
+							<prox-field label="用户名 *"><prox-input v-model="formAccount" placeholder="请输入用户名"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="姓名"><prox-input v-model="formName" placeholder="请输入姓名，可选"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field :label="editId > 0 ? '密码' : '密码 *'"><prox-input v-model="formPwd" :password="true" :placeholder="editId > 0 ? '不填则不修改' : '请输入密码'"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="手机号"><prox-input v-model="formPhone" placeholder="请输入手机号"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="性别"><prox-seg v-model="formGender" :options="selOpts(genderOpts)"></prox-seg></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="部门"><prox-select v-model="formDept" :options="selOpts(deptsFlat)"></prox-select></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="岗位"><prox-select v-model="formPost" :options="selOpts(postNames)"></prox-select></prox-field>
+						</view>
+						<view class="sys-form-full">
+							<prox-field label="角色"><view class="sys-chips"><view v-for="o in roleNames" :key="o" style="margin-right: 32rpx"><prox-check :model-value="isFormRole(o)" :label="o" @update:model-value="toggleFormRole(o)"></prox-check></view></view></prox-field>
+						</view>
+					</view>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="提交" @click="saveUser"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 删除确认 -->
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 用户管理：筛选实时生效（同复刻版 computed），查询/重置给 toast 并回第一页；
+	// 新增/编辑/删除只改本地演示数据，校验与 toast 文案照复刻版 saveUser。
+	import { ref, computed } from 'vue'
+	import { ptCell, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+
+	type SysUser = {
+		id: number
+		name: string
+		account: string
+		phone: string
+		gender: string
+		dept: string
+		post: string
+		roles: string[]
+		created: string
+		updated: string
+	}
+
+	// 演示数据逐字复制自复刻版 src/utils/sysData.js（deptsFlat/postNames/roleNames/users 14 条）
+	const deptsFlat: string[] = ['总经办', '技术研发部', '前端组', '后端组', '移动端组', '产品设计部', '市场运营部', '销售一部', '客户成功部', '财务部', '人力资源部', '仓储物流部']
+	const postNames: string[] = ['总经理', '技术总监', '前端工程师', '后端工程师', '产品经理', '视觉设计师', '运营专员', '销售顾问', '客户成功', '财务主管', '人事专员', '仓库管理员']
+	const roleNames: string[] = ['超级管理员', '系统管理员', '运营专员', '财务审核', '客服主管', '仓库管理员', '内容编辑', '数据分析师', '只读访客', '审批人']
+	const genderOpts: string[] = ['男', '女']
+
+	function createUsers(): SysUser[] {
+		return [
+			{ id: 1, name: '萧亦', account: 'admin', phone: '135****6074', gender: '男', dept: '总经办', post: '总经理', roles: ['超级管理员'], created: '2025-10-18 09:00', updated: '2026-12-19 05:12' },
+			{ id: 2, name: '张伟', account: 'zhangwei', phone: '138****1024', gender: '男', dept: '产品设计部', post: '产品经理', roles: ['运营专员', '审批人'], created: '2025-11-02 10:16', updated: '2026-12-18 21:40' },
+			{ id: 3, name: '王芳', account: 'wangfang', phone: '139****8830', gender: '女', dept: '财务部', post: '财务主管', roles: ['财务审核'], created: '2025-11-02 10:20', updated: '2026-12-18 18:05' },
+			{ id: 4, name: '李娜', account: 'lina', phone: '136****5521', gender: '女', dept: '产品设计部', post: '视觉设计师', roles: ['内容编辑'], created: '2025-11-05 14:08', updated: '2026-12-18 17:32' },
+			{ id: 5, name: '刘洋', account: 'liuyang', phone: '137****9912', gender: '男', dept: '技术研发部', post: '技术总监', roles: ['系统管理员'], created: '2025-11-06 09:41', updated: '2026-12-19 01:26' },
+			{ id: 6, name: '陈静', account: 'chenjing', phone: '135****3345', gender: '女', dept: '市场运营部', post: '运营专员', roles: ['运营专员'], created: '2025-11-10 11:03', updated: '2026-12-18 16:18' },
+			{ id: 7, name: '赵磊', account: 'zhaolei', phone: '131****7760', gender: '男', dept: '前端组', post: '前端工程师', roles: ['系统管理员'], created: '2025-11-12 15:27', updated: '2026-12-18 23:54' },
+			{ id: 8, name: '周婷', account: 'zhouting', phone: '132****4419', gender: '女', dept: '客户成功部', post: '客户成功', roles: ['客服主管'], created: '2025-11-15 10:12', updated: '2026-12-18 15:46' },
+			{ id: 9, name: '吴昊', account: 'wuhao', phone: '133****2087', gender: '男', dept: '后端组', post: '后端工程师', roles: ['数据分析师'], created: '2025-11-18 13:55', updated: '2026-12-10 09:31' },
+			{ id: 10, name: '郑爽', account: 'zhengshuang', phone: '134****6632', gender: '女', dept: '人力资源部', post: '人事专员', roles: ['只读访客'], created: '2025-11-20 09:18', updated: '2026-12-18 14:22' },
+			{ id: 11, name: '孙鹏', account: 'sunpeng', phone: '150****1198', gender: '男', dept: '仓储物流部', post: '仓库管理员', roles: ['仓库管理员'], created: '2025-11-24 16:40', updated: '2026-12-19 02:47' },
+			{ id: 12, name: '胡敏', account: 'humin', phone: '151****8854', gender: '女', dept: '销售一部', post: '销售顾问', roles: ['运营专员'], created: '2025-12-01 10:36', updated: '2026-12-18 12:09' },
+			{ id: 13, name: '郭亮', account: 'guoliang', phone: '152****3076', gender: '男', dept: '移动端组', post: '前端工程师', roles: ['只读访客'], created: '2025-12-03 11:24', updated: '2026-11-28 20:15' },
+			{ id: 14, name: '何佳', account: 'hejia', phone: '153****9901', gender: '女', dept: '市场运营部', post: '运营专员', roles: ['内容编辑', '审批人'], created: '2025-12-06 15:02', updated: '2026-12-18 19:58' },
+		]
+	}
+
+	const users = ref<SysUser[]>(createUsers())
+	const kw = ref('')
+	const f2 = ref('')
+	const f3 = ref('')
+	const f4 = ref('')
+	const f5 = ref('')
+	const f6 = ref('')
+	const f7 = ref('')
+	const f8 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const selIds = ref<number[]>([])
+	const dlg = ref('')
+	const editId = ref(0)
+	const formName = ref('')
+	const formAccount = ref('')
+	const formPwd = ref('')
+	const formPhone = ref('')
+	const formGender = ref('男')
+	const formDept = ref('技术研发部')
+	const formPost = ref('前端工程师')
+	const formRoles = ref<string[]>(['只读访客'])
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmTargetId = ref(0)
+	const confirmTargetName = ref('')
+	const searchBarOn = ref(true)
+
+	function rolesText(u: SysUser): string {
+		if (u.roles.length == 0) return '-'
+		let s: string = u.roles[0]
+		for (let i: number = 1; i < u.roles.length; i++) s += ' / ' + u.roles[i]
+		return s
+	}
+
+	// 筛选口径照复刻版 userPage1_list
+	const filtered = computed((): SysUser[] => {
+		const out: SysUser[] = []
+		for (let i: number = 0; i < users.value.length; i++) {
+			const u: SysUser = users.value[i]
+			const hit: boolean =
+				(f2.value.length == 0 || u.account.indexOf(f2.value) >= 0) &&
+				(kw.value.length == 0 || u.name.indexOf(kw.value) >= 0) &&
+				(f3.value.length == 0 || u.phone.indexOf(f3.value) >= 0) &&
+				(f5.value.length == 0 || u.gender == f5.value) &&
+				(f6.value.length == 0 || u.roles.indexOf(f6.value) >= 0) &&
+				(f4.value.length == 0 || u.dept == f4.value) &&
+				(f7.value.length == 0 || u.post == f7.value) &&
+				(f8.value.length == 0 || u.created.startsWith(f8.value))
+			if (hit) out.push(u)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pageNums = computed((): number[] => {
+		const out: number[] = []
+		for (let p: number = 1; p <= totalPages.value; p++) out.push(p)
+		return out
+	})
+	const pagedList = computed((): SysUser[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: SysUser[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const selCount = computed((): number => selIds.value.length)
+	const allSel = computed((): boolean => {
+		if (pagedList.value.length == 0) return false
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			if (selIds.value.indexOf(pagedList.value[i].id) < 0) return false
+		}
+		return true
+	})
+
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('account', '用户名', 150), ptCol('name', '姓名', 110),
+		ptCol('gender', '性别', 70), ptCol('phone', '手机号', 140), ptCol('roles', '关联角色', 200),
+		ptCol('dept', '所属部门', 130), ptCol('post', '所属岗位', 130), ptCol('created', '创建日期', 120),
+		ptCol('updated', '更新日期', 120), ptCol('ops', '操作', 106)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const u: SysUser = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('edit', 'edit', '#377DFF', 'rgba(55,125,255,0.12)'), ptAct('delete', 'trash', '#FF4D4F', 'rgba(245,108,108,0.12)')]
+			const r: PtRow = ptRow(u.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('account', 'mono', u.account), ptCell('name', 'bold', u.name),
+				ptCell('gender', 'text', u.gender), ptCell('phone', 'text', u.phone),
+				ptCell('roles', 'text', rolesText(u)), ptCell('dept', 'text', u.dept),
+				ptCell('post', 'text', u.post), ptCell('created', 'text', u.created.substring(0, 10)),
+				ptCell('updated', 'text', u.updated.substring(0, 10)), ops
+			])
+			r.checked = isSel(u.id)
+			out.push(r)
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < users.value.length; i++) {
+			if (users.value[i].id == id) {
+				if (actKey == 'edit') openUser(users.value[i])
+				else if (actKey == 'delete') askDeleteUser(users.value[i])
+			}
+		}
+	}
+	function onToggleAll(v: boolean): void {
+		if (v != allSel.value) toggleSelAll()
+	}
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	// prox-filter-card 字段（value 随原筛选状态，change 写回原 ref 并回第一页）
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '用户名', key: 'f2', type: '', placeholder: '请输入用户名', value: f2.value, options: [] as FilterOption[] },
+		{ label: '姓名', key: 'kw', type: '', placeholder: '请输入姓名', value: kw.value, options: [] as FilterOption[] },
+		{ label: '手机号', key: 'f3', type: '', placeholder: '请输入手机号', value: f3.value, options: [] as FilterOption[] },
+		{ label: '性别', key: 'f5', type: 'select', placeholder: '请选择性别', value: f5.value, options: filterOpts(genderOpts, '全部性别') },
+		{ label: '角色', key: 'f6', type: 'select', placeholder: '请选择角色', value: f6.value, options: filterOpts(roleNames, '全部角色') },
+		{ label: '所属部门', key: 'f4', type: 'select', placeholder: '请选择部门', value: f4.value, options: filterOpts(deptsFlat, '全部部门') },
+		{ label: '所属岗位', key: 'f7', type: 'select', placeholder: '请选择岗位', value: f7.value, options: filterOpts(postNames, '全部岗位') },
+		{ label: '创建日期', key: 'f8', type: 'date', placeholder: '请选择日期范围', value: f8.value, options: [] as FilterOption[] },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'f2') f2.value = value
+		else if (key == 'kw') kw.value = value
+		else if (key == 'f3') f3.value = value
+		else if (key == 'f5') f5.value = value
+		else if (key == 'f6') f6.value = value
+		else if (key == 'f4') f4.value = value
+		else if (key == 'f7') f7.value = value
+		else if (key == 'f8') f8.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f2.value = ''
+		f3.value = ''
+		f4.value = ''
+		f5.value = ''
+		f6.value = ''
+		f7.value = ''
+		f8.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function isSel(id: number): boolean {
+		return selIds.value.indexOf(id) >= 0
+	}
+	function toggleSel(id: number): void {
+		const next: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < selIds.value.length; i++) {
+			if (selIds.value[i] == id) found = true
+			else next.push(selIds.value[i])
+		}
+		if (!found) next.push(id)
+		selIds.value = next
+	}
+	function toggleSelAll(): void {
+		if (allSel.value) {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) {
+				let inPage: boolean = false
+				for (let j: number = 0; j < pagedList.value.length; j++) {
+					if (pagedList.value[j].id == selIds.value[i]) inPage = true
+				}
+				if (!inPage) next.push(selIds.value[i])
+			}
+			selIds.value = next
+		} else {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) next.push(selIds.value[i])
+			for (let j: number = 0; j < pagedList.value.length; j++) {
+				if (next.indexOf(pagedList.value[j].id) < 0) next.push(pagedList.value[j].id)
+			}
+			selIds.value = next
+		}
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function isFormRole(o: string): boolean {
+		return formRoles.value.indexOf(o) >= 0
+	}
+	function toggleFormRole(o: string): void {
+		const next: string[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < formRoles.value.length; i++) {
+			if (formRoles.value[i] == o) found = true
+			else next.push(formRoles.value[i])
+		}
+		if (!found) next.push(o)
+		formRoles.value = next
+	}
+	function openUser(u: SysUser | null): void {
+		if (u != null) {
+			editId.value = u.id
+			formName.value = u.name
+			formAccount.value = u.account
+			formPwd.value = ''
+			formPhone.value = u.phone
+			formGender.value = u.gender
+			formDept.value = u.dept
+			formPost.value = u.post
+			const rs: string[] = []
+			for (let i: number = 0; i < u.roles.length; i++) rs.push(u.roles[i])
+			formRoles.value = rs
+		} else {
+			editId.value = 0
+			formName.value = ''
+			formAccount.value = ''
+			formPwd.value = ''
+			formPhone.value = ''
+			formGender.value = '男'
+			formDept.value = '技术研发部'
+			formPost.value = '前端工程师'
+			formRoles.value = ['只读访客']
+		}
+		dlg.value = 'user'
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+	function saveUser(): void {
+		if (formName.value.trim().length == 0 || formAccount.value.trim().length == 0) {
+			uni.showToast({ title: '请填写用户名和姓名', icon: 'none' })
+			return
+		}
+		if (editId.value == 0 && formPwd.value.trim().length == 0) {
+			uni.showToast({ title: '请填写密码', icon: 'none' })
+			return
+		}
+		if (formRoles.value.length == 0) {
+			uni.showToast({ title: '请至少分配一个角色', icon: 'none' })
+			return
+		}
+		const rs: string[] = []
+		for (let i: number = 0; i < formRoles.value.length; i++) rs.push(formRoles.value[i])
+		if (editId.value > 0) {
+			const next: SysUser[] = []
+			for (let i: number = 0; i < users.value.length; i++) {
+				const x: SysUser = users.value[i]
+				if (x.id == editId.value) {
+					next.push({ id: x.id, name: formName.value, account: formAccount.value, phone: formPhone.value, gender: formGender.value, dept: formDept.value, post: formPost.value, roles: rs, created: x.created, updated: '2026-12-19 12:40' })
+				} else {
+					next.push(x)
+				}
+			}
+			users.value = next
+			let joined: string = rs[0]
+			for (let i: number = 1; i < rs.length; i++) joined += '、' + rs[i]
+			uni.showToast({ title: '用户已更新 ' + formName.value + ' · ' + joined, icon: 'none' })
+		} else {
+			const next: SysUser[] = [{ id: Date.now(), name: formName.value, account: formAccount.value, phone: formPhone.value, gender: formGender.value, dept: formDept.value, post: formPost.value, roles: rs, created: '2026-12-19 12:40', updated: '2026-12-19 12:40' }]
+			for (let i: number = 0; i < users.value.length; i++) next.push(users.value[i])
+			users.value = next
+			uni.showToast({ title: '用户已新增 ' + formName.value + '（' + formAccount.value + '）', icon: 'none' })
+		}
+		dlg.value = ''
+	}
+	function askDeleteUser(u: SysUser): void {
+		confirmTargetId.value = u.id
+		confirmTargetName.value = u.name
+		confirmTitle.value = '确认删除'
+		confirmDesc.value = '确定要删除「' + u.name + '」吗？删除后不可恢复。'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '删除', primary: false }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+	}
+	function doConfirm(): void {
+		const next: SysUser[] = []
+		for (let i: number = 0; i < users.value.length; i++) {
+			if (users.value[i].id != confirmTargetId.value) next.push(users.value[i])
+		}
+		users.value = next
+		uni.showToast({ title: '已删除用户 ' + confirmTargetName.value, icon: 'none' })
+		closeConfirm()
+		if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+	}
+</script>
+
+<style>
+	@import './system.css';
+</style>

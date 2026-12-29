@@ -1,0 +1,633 @@
+<template>
+	<!-- 定时任务：筛选卡（工具栏搜索图标切换）+ prox-table + 新增/编辑大弹窗（处理器卡/调度策略/参数/右栏）+ Cron 编排器弹窗 -->
+	<prox-shell title="定时任务" crumb="任务" active-module="scheduler" active-page="/scheduler/task">
+		<view class="tsk-page">
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<prox-card cls="tsk-table-card">
+				<prox-table title="定时任务" :columns="tableCols" :rows="tableRows" :has-search="true" :search-default="false"
+					empty-text="暂无定时任务" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" text="新增任务" @click="openTask(null)"></prox-btn>
+					<view class="tsk-toolbar-gap"><prox-btn text="任务日志" @click="goLogs"></prox-btn></view>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 新增/编辑定时任务（nt2-1000，prox-form-dialog wide=960） -->
+		<prox-form-dialog :model-value="dlg == 'task'" variant="legacy" wide :title="editId > 0 ? '编辑定时任务' : '新增定时任务'" @close="closeDlg">
+			<view class="tsk-taskdlg">
+				<view class="tsk-taskmain">
+					<view class="tsk-sec">
+						<view class="tsk-sec-head">
+							<view class="tsk-sec-head-main">
+								<text class="tsk-sec-title">基础信息</text>
+								<text class="tsk-sec-sub">定义任务身份、处理器和执行目标。</text>
+							</view>
+							<prox-btn cls="text" text="智能生成编码" @click="genTaskCode"></prox-btn>
+						</view>
+						<view class="tsk-form2">
+							<view class="tsk-form-col">
+								<prox-field label="任务名称 *"><prox-input v-model="formName" :maxlength="100" placeholder="例如：清理历史操作日志"></prox-input></prox-field>
+							</view>
+							<view class="tsk-form-col">
+								<prox-field label="任务编码 *"><prox-input v-model="formCode" :maxlength="100" placeholder="例如 CLEANUP_OPERATION_LOGS_DAILY"></prox-input></prox-field>
+							</view>
+						</view>
+						<view class="tsk-handler-grid">
+							<view v-for="h in handlerList" :key="h.value" class="tsk-handler-col">
+								<prox-option-card :title="h.label" :tag="h.cat" :desc="h.desc" :on="formHandler == h.value" @click="pickHandler(h)"></prox-option-card>
+							</view>
+						</view>
+					</view>
+
+					<view class="tsk-sec">
+						<view class="tsk-sec-head">
+							<view class="tsk-sec-head-main">
+								<text class="tsk-sec-title">调度策略</text>
+								<text class="tsk-sec-sub">Cron 负责触发时间，执行控制负责任务启停与重叠执行处理。</text>
+							</view>
+							<prox-btn cls="text" text="应用推荐配置" @click="applyRecommend"></prox-btn>
+						</view>
+						<prox-field label="Cron表达式 *" full>
+							<view class="tsk-cron-entry">
+								<view class="tsk-cron-pre"><text class="tsk-cron-pre-t">Cron</text></view>
+								<view class="tsk-cron-input" @click="openCronEditor">
+									<prox-input :model-value="formCron" :disabled="true" placeholder="点击配置 Cron 表达式"></prox-input>
+								</view>
+								<view class="tsk-cron-cfg" @click="openCronEditor"><text class="tsk-cron-cfg-t">配置</text></view>
+							</view>
+							<view class="tsk-cron-info">
+								<view class="tsk-mini-col">
+									<view class="tsk-mini">
+										<text class="tsk-mini-l">说明</text>
+										<text :class="cronErr ? 'tsk-mini-v tsk-mini-v-err' : 'tsk-mini-v'">{{ cronDescText }}</text>
+									</view>
+								</view>
+								<view class="tsk-mini-col">
+									<view class="tsk-mini">
+										<text class="tsk-mini-l">下次执行</text>
+										<text class="tsk-mini-v">{{ cronNextText }}</text>
+									</view>
+								</view>
+								<view v-if="cronWarn.length > 0" class="tsk-alert">
+									<prox-icon name="alert" :size="16" color="#E8930C"></prox-icon>
+									<text class="tsk-alert-t">{{ cronWarn }}</text>
+								</view>
+							</view>
+						</prox-field>
+						<view class="tsk-form2">
+							<view class="tsk-form-col">
+								<prox-field label="执行时区 *"><prox-input v-model="formTz" placeholder="例如 Asia/Shanghai"></prox-input></prox-field>
+							</view>
+							<view class="tsk-form-col">
+								<prox-field label="任务状态"><prox-select :model-value="formOn ? '启用' : '停用'" :options="onOpts" placeholder="请选择" @update:model-value="setFormOn"></prox-select></prox-field>
+							</view>
+							<view class="tsk-form-col">
+								<prox-field label="重叠执行">
+									<prox-select v-model="formOverlap" :options="overlapOpts" placeholder="请选择"></prox-select>
+									<text class="tsk-hint">禁止重叠表示上一次未结束时，本次触发会跳过并记录日志。</text>
+								</prox-field>
+							</view>
+							<view class="tsk-form-col">
+								<prox-field label="排序"><prox-input v-model="formSort" type="number"></prox-input></prox-field>
+							</view>
+						</view>
+					</view>
+
+					<view v-if="curHandler != null && curHandler.params.length > 0" class="tsk-sec">
+						<view class="tsk-sec-head">
+							<view class="tsk-sec-head-main">
+								<text class="tsk-sec-title">任务参数</text>
+								<text class="tsk-sec-sub">按处理器能力填写运行参数，建议优先使用默认值。</text>
+							</view>
+							<prox-btn cls="text" text="恢复默认参数" @click="resetParams"></prox-btn>
+						</view>
+						<view class="tsk-param-grid">
+							<view v-for="(p, pi) in curParams" :key="p.key" class="tsk-param-col">
+								<view class="tsk-param">
+									<text class="tsk-param-lb">{{ p.label }}</text>
+									<text v-if="p.desc.length > 0" class="tsk-param-ds">{{ p.desc }}</text>
+									<prox-input v-if="p.type == 'number'" :model-value="paramText(pi)" type="number" @update:model-value="setParamText(pi, $event)"></prox-input>
+									<prox-switch v-else-if="p.type == 'boolean'" variant="u" :model-value="paramOn(pi)" @update:model-value="setParamOn(pi, $event)"></prox-switch>
+									<prox-input v-else :model-value="paramText(pi)" @update:model-value="setParamText(pi, $event)"></prox-input>
+								</view>
+							</view>
+						</view>
+					</view>
+
+					<view class="tsk-sec">
+						<view class="tsk-sec-head">
+							<view class="tsk-sec-head-main">
+								<text class="tsk-sec-title">补充说明</text>
+								<text class="tsk-sec-sub">记录维护说明、变更背景或特殊执行约束。</text>
+							</view>
+						</view>
+						<prox-field label="备注" full>
+							<prox-textarea v-model="formRemark" :rows="4" :maxlength="500" placeholder="请输入任务备注"></prox-textarea>
+							<text class="tsk-count">{{ formRemark.length }} / 500</text>
+						</prox-field>
+					</view>
+				</view>
+
+				<view class="tsk-side">
+					<view class="tsk-side-hero">
+						<text class="tsk-side-cap">当前处理器</text>
+						<text class="tsk-side-nm">{{ curHandler != null ? curHandler.label : '-' }}</text>
+						<text class="tsk-side-ds">{{ curHandler != null ? curHandler.desc : '请选择一个处理器' }}</text>
+					</view>
+					<view class="tsk-side-card">
+						<text class="tsk-side-h5">配置摘要</text>
+						<view v-for="kv in summaryPairs" :key="kv.label" class="tsk-kv-row">
+							<text class="tsk-kv-k">{{ kv.label }}</text>
+							<text class="tsk-kv-v">{{ kv.value }}</text>
+						</view>
+					</view>
+					<view class="tsk-side-card">
+						<text class="tsk-side-h5">推荐设置</text>
+						<text v-for="tip in taskTips" :key="tip" class="tsk-tip">{{ tip }}</text>
+					</view>
+					<view class="tsk-side-card">
+						<text class="tsk-side-h5">默认参数</text>
+						<template v-if="curHandler != null && curHandler.params.length > 0">
+							<view v-for="p in curParams" :key="p.key" class="tsk-kv-row">
+								<text class="tsk-kv-k">{{ p.label }}</text>
+								<text class="tsk-kv-v">{{ defParamText(p) }}</text>
+							</view>
+						</template>
+						<prox-empty v-else text="当前处理器暂无默认参数"></prox-empty>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<view class="tsk-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="tsk-dialog-act"><prox-btn cls="primary" text="保存" @click="saveTask"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 配置 Cron 表达式（nt2-1000） -->
+		<prox-form-dialog :model-value="cronOpen" variant="legacy" wide title="配置 Cron 表达式" @close="closeCron">
+			<prox-cron-editor :model-value="formCron" :tz="formTz" @change="onCronChange"></prox-cron-editor>
+			<template v-slot:footer>
+				<view class="tsk-dialog-act"><prox-btn text="取消" @click="closeCron"></prox-btn></view>
+				<view class="tsk-dialog-act"><prox-btn cls="primary" text="确认使用" :disabled="cronDraft.length == 0 || !cronDraftValid" @click="confirmCron"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 定时任务：数据/处理器/校验/toast 照复刻版 NoticeTaskPage.vue 的 scheduler/task 分支，
+	// 执行后往共享日志缓存追加一条（任务日志页可见），「日志」带编码关键字跳日志页。
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	import { normalizeCron, cronValid, cronDescribe, cronWarnings, cronNextRuns } from '../../components/prox-cron-editor/cron.uts'
+	import { handlers, handlerOf, handlerLabel, defaultParams, copyParams, sharedTasks, setSharedTasks, sharedLogs, setSharedLogs, setSharedLogKeyword } from './data.uts'
+	import type { HandlerDef, ParamDef, ParamState, TaskItem, LogItem } from './data.uts'
+
+	type SelOpt = { label: string, value: string }
+	type Kv = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function toast(title: string): void {
+		uni.showToast({ title: title, icon: 'none' })
+	}
+
+	const handlerList: HandlerDef[] = handlers
+	const onOpts: SelOpt[] = selOpts(['启用', '停用'])
+	const overlapOpts: SelOpt[] = selOpts(['禁止重叠', '允许重叠'])
+	const taskTips: string[] = [
+		'日志清理类任务建议安排在业务低峰期执行，例如凌晨 2 点到 4 点。',
+		'涉及删除或回收的任务建议使用“禁止重叠”，避免上一次未结束时再次执行。',
+		'任务编码建议长期稳定，便于后续接入告警、监控与审计检索。',
+	]
+
+	const tasks = ref<TaskItem[]>(sharedTasks())
+	const searchBarOn = ref(false)
+	const kw = ref('')
+	const fHandler = ref('')
+	const fStatus = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+
+	const dlg = ref('')
+	const editId = ref(0)
+	const formName = ref('')
+	const formCode = ref('')
+	const formHandler = ref('')
+	const formCron = ref('')
+	const formTz = ref('')
+	const formSort = ref('1')
+	const formOn = ref(true)
+	const formOverlap = ref('禁止重叠')
+	const formRemark = ref('')
+	const formParams = ref<ParamState[]>([])
+
+	const cronOpen = ref(false)
+	const cronDraft = ref('')
+	const cronDraftValid = ref(false)
+
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmKind = ref('') // delete / run
+	const confirmTargetId = ref(0)
+
+	const sorted = computed<TaskItem[]>(() => {
+		const out: TaskItem[] = []
+		for (let i: number = 0; i < tasks.value.length; i++) out.push(tasks.value[i])
+		out.sort((a: TaskItem, b: TaskItem): number => a.sort - b.sort)
+		return out
+	})
+	const filtered = computed<TaskItem[]>(() => {
+		const k: string = kw.value.trim().toLowerCase()
+		const out: TaskItem[] = []
+		for (let i: number = 0; i < sorted.value.length; i++) {
+			const t: TaskItem = sorted.value[i]
+			const hit: boolean = (k.length == 0 || t.name.toLowerCase().indexOf(k) >= 0 || t.code.toLowerCase().indexOf(k) >= 0)
+				&& (fHandler.value.length == 0 || t.handler == fHandler.value)
+				&& (fStatus.value.length == 0 || (fStatus.value == '启用') == t.on)
+			if (hit) out.push(t)
+		}
+		return out
+	})
+	const totalPages = computed<number>(() => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
+	const pagedList = computed<TaskItem[]>(() => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: TaskItem[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const tableCols = computed<PtCol[]>(() => [
+		ptCol('name', '任务名称', 180), ptCol('code', '任务编码', 180), ptCol('handler', '处理器', 150),
+		ptCol('cron', 'Cron 表达式', 160), ptCol('status', '状态', 90), ptCol('last', '最近执行', 100),
+		ptCol('lastTime', '上次执行', 170), ptCol('nextTime', '下次执行', 170), ptCol('ops', '操作', 280)
+	])
+	function linkAct(key: string, label: string, color: string): PtAct {
+		const a: PtAct = ptAct(key, '', color, 'rgba(0,0,0,0)')
+		a.label = label
+		return a
+	}
+	function resultColor(r: string): string {
+		if (r == '成功') return 'green'
+		if (r == '失败') return 'red'
+		return 'gray'
+	}
+	const tableRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const t: TaskItem = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				linkAct('edit', '编辑', '#377DFF'), linkAct('run', '执行', '#377DFF'),
+				linkAct('toggle', t.on ? '停用' : '启用', '#377DFF'), linkAct('logs', '日志', '#377DFF'),
+				linkAct('delete', '删除', '#FF4D4F')
+			]
+			out.push(ptRow(t.id, [
+				ptCell('name', 'bold', t.name), ptCell('code', 'mono', t.code),
+				ptCell('handler', 'text', handlerLabel(t.handler)), ptCell('cron', 'mono', t.cron),
+				ptPill('status', t.on ? '启用' : '停用', t.on ? 'green' : 'gray'),
+				ptPill('last', t.lastResult, resultColor(t.lastResult)),
+				ptCell('lastTime', 'text', t.lastTime), ptCell('nextTime', 'text', t.nextTime), ops
+			]))
+		}
+		return out
+	})
+
+	// 筛选卡
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => {
+		const handlerOpts: FilterOption[] = [{ label: '全部处理器', value: '' }]
+		for (let i: number = 0; i < handlers.length; i++) handlerOpts.push({ label: handlers[i].label, value: handlers[i].value })
+		return [
+			{ label: '关键字', key: 'kw', type: '', placeholder: '请输入任务名称或编码', value: kw.value, options: [] as FilterOption[] },
+			{ label: '处理器', key: 'handler', type: 'select', placeholder: '请选择处理器', value: fHandler.value, options: handlerOpts },
+			{ label: '状态', key: 'status', type: 'select', placeholder: '请选择状态', value: fStatus.value, options: [{ label: '全部状态', value: '' }, { label: '启用', value: '启用' }, { label: '停用', value: '停用' }] as FilterOption[] },
+		] as FilterField[]
+	})
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'handler') fHandler.value = value
+		else if (key == 'status') fStatus.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		fHandler.value = ''
+		fStatus.value = ''
+		pageNo.value = 1
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+	}
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function goLogs(): void {
+		setSharedLogKeyword('')
+		uni.redirectTo({ url: '/pages/task/log' })
+	}
+	function replaceTasks(next: TaskItem[]): void {
+		tasks.value = next
+		setSharedTasks(next)
+	}
+	function findTask(id: number): TaskItem | null {
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			if (tasks.value[i].id == id) return tasks.value[i]
+		}
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const t: TaskItem | null = findTask(id)
+		if (t == null) return
+		if (actKey == 'edit') openTask(t)
+		else if (actKey == 'run') askRun(t)
+		else if (actKey == 'toggle') toggleTaskOn(t)
+		else if (actKey == 'logs') {
+			setSharedLogKeyword(t.code)
+			uni.redirectTo({ url: '/pages/task/log' })
+		} else if (actKey == 'delete') askDelete(t)
+	}
+	function toggleTaskOn(t: TaskItem): void {
+		const next: TaskItem[] = []
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			const x: TaskItem = tasks.value[i]
+			if (x.id == t.id) {
+				next.push({ id: x.id, name: x.name, code: x.code, handler: x.handler, cron: x.cron, cronDesc: x.cronDesc, tz: x.tz, sort: x.sort, on: !x.on, overlap: x.overlap, remark: x.remark, params: x.params, lastResult: x.lastResult, lastCost: x.lastCost, lastTime: x.lastTime, nextTime: x.nextTime })
+			} else next.push(x)
+		}
+		replaceTasks(next)
+		toast(t.on ? '任务已停用' : '任务已启用')
+	}
+
+	// 表单
+	const curHandler = computed<HandlerDef | null>(() => handlerOf(formHandler.value))
+	const curParams = computed<ParamDef[]>(() => {
+		const h: HandlerDef | null = curHandler.value
+		return h != null ? h.params : [] as ParamDef[]
+	})
+	const cronErr = computed<boolean>(() => formCron.value.length > 0 && !cronValid(formCron.value))
+	const cronDescText = computed<string>(() => cronDescribe(formCron.value))
+	const cronNextText = computed<string>(() => {
+		const runs: string[] = cronNextRuns(formCron.value, 1)
+		return runs.length > 0 ? runs[0] : '暂无'
+	})
+	const cronWarn = computed<string>(() => {
+		const w: string[] = cronWarnings(formCron.value)
+		return w.length > 0 ? w[0] : ''
+	})
+	const summaryPairs = computed<Kv[]>(() => [
+		{ label: '任务编码', value: formCode.value.length > 0 ? formCode.value : '未填写' },
+		{ label: '执行状态', value: formOn.value ? '启用' : '停用' },
+		{ label: '重叠执行', value: formOverlap.value.length > 0 ? formOverlap.value : '禁止重叠' },
+		{ label: '执行时区', value: formTz.value.length > 0 ? formTz.value : '未填写' },
+		{ label: 'Cron', value: formCron.value.length > 0 ? formCron.value : '未填写' },
+		{ label: '参数项数', value: formParams.value.length.toString() },
+	] as Kv[])
+	function defParamText(p: ParamDef): string {
+		if (p.type == 'boolean') return p.defOn ? '是' : '否'
+		return p.defText.length == 0 ? '-' : p.defText
+	}
+	function paramText(pi: number): string {
+		return pi < formParams.value.length ? formParams.value[pi].text : ''
+	}
+	function paramOn(pi: number): boolean {
+		return pi < formParams.value.length ? formParams.value[pi].on : false
+	}
+	function setParamText(pi: number, v: string): void {
+		const next: ParamState[] = copyParams(formParams.value)
+		if (pi < next.length) next[pi].text = v
+		formParams.value = next
+	}
+	function setParamOn(pi: number, v: boolean): void {
+		const next: ParamState[] = copyParams(formParams.value)
+		if (pi < next.length) next[pi].on = v
+		formParams.value = next
+	}
+	function setFormOn(v: string): void {
+		formOn.value = v == '启用'
+	}
+	function genTaskCode(): void {
+		const code: string = formHandler.value + '_' + (formOn.value ? 'AUTO' : 'DRAFT')
+		formCode.value = code.length > 100 ? code.substring(0, 100) : code
+	}
+	function pickHandler(h: HandlerDef): void {
+		const first: boolean = formHandler.value.length == 0 || formHandler.value == h.value
+		formHandler.value = h.value
+		if (formCron.value.length == 0 || !first) formCron.value = h.defaultCron
+		if (formTz.value.trim().length == 0 || !first) formTz.value = h.tz
+		const next: ParamState[] = defaultParams(h)
+		if (first) {
+			for (let i: number = 0; i < next.length; i++) {
+				for (let j: number = 0; j < formParams.value.length; j++) {
+					if (formParams.value[j].key == next[i].key) {
+						next[i].text = formParams.value[j].text
+						next[i].on = formParams.value[j].on
+					}
+				}
+			}
+		}
+		formParams.value = next
+		if (formCode.value.trim().length == 0) genTaskCode()
+	}
+	function applyRecommend(): void {
+		const h: HandlerDef | null = curHandler.value
+		if (h == null) return
+		formCron.value = h.defaultCron
+		formTz.value = h.tz
+		toast('已应用推荐调度配置')
+	}
+	function resetParams(): void {
+		const h: HandlerDef | null = curHandler.value
+		if (h == null) return
+		formParams.value = defaultParams(h)
+		toast('参数已恢复默认值')
+	}
+	function openTask(t: TaskItem | null): void {
+		if (t != null) {
+			editId.value = t.id
+			formName.value = t.name
+			formCode.value = t.code
+			formHandler.value = t.handler
+			formCron.value = t.cron
+			formTz.value = t.tz
+			formSort.value = t.sort.toString()
+			formOn.value = t.on
+			formOverlap.value = t.overlap
+			formRemark.value = t.remark
+			formParams.value = copyParams(t.params)
+		} else {
+			const h: HandlerDef = handlers[0]
+			editId.value = 0
+			formName.value = ''
+			formCode.value = ''
+			formHandler.value = h.value
+			formCron.value = h.defaultCron
+			formTz.value = h.tz
+			formSort.value = (tasks.value.length + 1).toString()
+			formOn.value = true
+			formOverlap.value = '禁止重叠'
+			formRemark.value = ''
+			formParams.value = defaultParams(h)
+			genTaskCode()
+		}
+		dlg.value = 'task'
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+	function codeValid(code: string): boolean {
+		// /^[A-Z][A-Z0-9_:-]{2,99}$/
+		if (code.length < 3 || code.length > 100) return false
+		const first: string = code.charAt(0)
+		if (first < 'A' || first > 'Z') return false
+		for (let i: number = 1; i < code.length; i++) {
+			const c: string = code.charAt(i)
+			const ok: boolean = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == ':' || c == '-'
+			if (!ok) return false
+		}
+		return true
+	}
+	function saveTask(): void {
+		if (formName.value.trim().length == 0) { toast('请输入任务名称'); return }
+		if (formCode.value.trim().length == 0) { toast('请输入任务编码'); return }
+		const code: string = formCode.value.trim().toUpperCase()
+		if (!codeValid(code)) { toast('任务编码需为大写英文、数字、下划线或冒号组合'); return }
+		if (formHandler.value.length == 0) { toast('请选择任务处理器'); return }
+		if (formCron.value.trim().length == 0) { toast('请输入 Cron 表达式'); return }
+		if (!cronValid(formCron.value)) { toast('Cron 表达式校验失败'); return }
+		if (formTz.value.trim().length == 0) { toast('请输入执行时区'); return }
+		const sortNum: number = parseInt(formSort.value)
+		if (editId.value > 0) {
+			const next: TaskItem[] = []
+			for (let i: number = 0; i < tasks.value.length; i++) {
+				const x: TaskItem = tasks.value[i]
+				if (x.id == editId.value) {
+					next.push({ id: x.id, name: formName.value.trim(), code: code, handler: formHandler.value, cron: normalizeCron(formCron.value), cronDesc: cronDescribe(formCron.value), tz: formTz.value.trim(), sort: isNaN(sortNum) ? x.sort : sortNum, on: formOn.value, overlap: formOverlap.value, remark: formRemark.value, params: copyParams(formParams.value), lastResult: x.lastResult, lastCost: x.lastCost, lastTime: x.lastTime, nextTime: x.nextTime })
+				} else next.push(x)
+			}
+			replaceTasks(next)
+			toast('保存成功')
+		} else {
+			const runs: string[] = cronNextRuns(formCron.value, 1)
+			const next: TaskItem[] = []
+			for (let i: number = 0; i < tasks.value.length; i++) next.push(tasks.value[i])
+			next.push({
+				id: Date.now(), name: formName.value.trim(), code: code, handler: formHandler.value,
+				cron: normalizeCron(formCron.value), cronDesc: cronDescribe(formCron.value), tz: formTz.value.trim(),
+				sort: isNaN(sortNum) ? tasks.value.length + 1 : sortNum, on: formOn.value, overlap: formOverlap.value,
+				remark: formRemark.value, params: copyParams(formParams.value), lastResult: '未执行', lastCost: '—',
+				lastTime: '—', nextTime: runs.length > 0 ? runs[0] : '—'
+			})
+			replaceTasks(next)
+			pageNo.value = 1
+			toast('新增成功')
+		}
+		dlg.value = ''
+	}
+
+	// Cron 编排器
+	function openCronEditor(): void {
+		cronDraft.value = normalizeCron(formCron.value)
+		cronDraftValid.value = cronValid(cronDraft.value)
+		cronOpen.value = true
+	}
+	function onCronChange(draft: string, valid: boolean): void {
+		cronDraft.value = draft
+		cronDraftValid.value = valid
+	}
+	function closeCron(): void {
+		cronOpen.value = false
+	}
+	function confirmCron(): void {
+		if (!cronDraftValid.value) return
+		formCron.value = normalizeCron(cronDraft.value)
+		cronOpen.value = false
+	}
+
+	// 执行 / 删除确认
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed<ConfirmInfo>(() => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '确定', primary: false }))
+	function askDelete(t: TaskItem): void {
+		confirmKind.value = 'delete'
+		confirmTargetId.value = t.id
+		confirmTitle.value = '删除定时任务'
+		confirmDesc.value = '确定删除任务“' + t.name + '”吗？'
+	}
+	function askRun(t: TaskItem): void {
+		confirmKind.value = 'run'
+		confirmTargetId.value = t.id
+		confirmTitle.value = '执行定时任务'
+		confirmDesc.value = '确定立即执行任务“' + t.name + '”吗？'
+	}
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		const t: TaskItem | null = findTask(confirmTargetId.value)
+		if (confirmKind.value == 'delete' && t != null) {
+			const next: TaskItem[] = []
+			for (let i: number = 0; i < tasks.value.length; i++) {
+				if (tasks.value[i].id != t.id) next.push(tasks.value[i])
+			}
+			replaceTasks(next)
+			toast('删除成功')
+		} else if (confirmKind.value == 'run' && t != null) {
+			runTask(t)
+		}
+		closeConfirm()
+		if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+	}
+	function runTask(t: TaskItem): void {
+		const costMs: number = Math.round(400 + Math.random() * 2400)
+		const cost: string = (costMs / 1000).toFixed(2) + 's'
+		const next: TaskItem[] = []
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			const x: TaskItem = tasks.value[i]
+			if (x.id == t.id) {
+				next.push({ id: x.id, name: x.name, code: x.code, handler: x.handler, cron: x.cron, cronDesc: x.cronDesc, tz: x.tz, sort: x.sort, on: x.on, overlap: x.overlap, remark: x.remark, params: x.params, lastResult: '成功', lastCost: cost, lastTime: '2026-12-19 06:40', nextTime: x.nextTime })
+			} else next.push(x)
+		}
+		replaceTasks(next)
+		const logs: LogItem[] = sharedLogs()
+		let maxId: number = 1000
+		for (let i: number = 0; i < logs.length; i++) {
+			if (logs[i].id > maxId) maxId = logs[i].id
+		}
+		const id: number = maxId + 1
+		const endSec: number = Math.min(9, Math.round(costMs / 1000))
+		const newLogs: LogItem[] = [{
+			id: id, logNo: 'LOG' + id.toString(), task: t.name, code: t.code, handler: t.handler,
+			trigger: '手动触发', status: '成功', start: '2026-12-19 06:40:00',
+			end: '2026-12-19 06:40:0' + endSec.toString(), cost: cost, costMs: costMs,
+			desc: '手动立即执行完成', operator: '萧亦',
+			output: '[06:40:00] 手动触发，操作人 萧亦\n[06:40:00] 任务开始，处理器 ' + handlerLabel(t.handler) + '\n[06:40:02] 任务结束，耗时 ' + cost,
+			error: ''
+		} as LogItem]
+		for (let i: number = 0; i < logs.length; i++) newLogs.push(logs[i])
+		setSharedLogs(newLogs)
+		toast('任务已触发执行')
+	}
+</script>
+
+<style>
+	@import './task.css';
+</style>

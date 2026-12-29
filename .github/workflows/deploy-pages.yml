@@ -1,0 +1,100 @@
+name: 部署 GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  # 与本地开发一致的 HBuilderX 版本（uni-app x 蒸汽模式 Web 需 5.41）
+  HBUILDERX_VERSION: 5.41.2026122701-alpha
+  HBUILDERX_SHA256: 4ab6cef602fc63ab11fb99b2b5e663c3c2f613fede3ea21e5e63c083b1413302
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 缓存 HBuilderX 编译器
+        id: cache-hbuilderx
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/hbuilderx
+          key: hbuilderx-${{ env.HBUILDERX_VERSION }}-slim
+
+      - name: 下载 HBuilderX（仅编译所需插件）
+        if: steps.cache-hbuilderx.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 3 -o /tmp/hbuilderx.tar.gz \
+            "https://download1.dcloud.net.cn/download/HBuilderX.${HBUILDERX_VERSION}.linux_x64.full.tar.gz"
+          echo "${HBUILDERX_SHA256}  /tmp/hbuilderx.tar.gz" | sha256sum -c -
+          mkdir -p ~/.cache/hbuilderx
+          tar --no-same-owner -xzf /tmp/hbuilderx.tar.gz -C ~/.cache/hbuilderx --strip-components=1 \
+            HBuilderX/plugins/node \
+            HBuilderX/plugins/uniapp-cli-vite \
+            HBuilderX/plugins/uniapp-uts-v1
+          rm /tmp/hbuilderx.tar.gz
+
+      - name: 设置 Pages 子路径 base
+        # 项目站地址为 https://xiaoyi0523.github.io/lingmeng-uniapp-X/，history 路由 base 必须为 /lingmeng-uniapp-X/（脚本按仓库名动态生成）；
+        # 只改 CI 工作区里的 manifest.json，仓库内保持 base "/"，本地/服务器部署不受影响
+        run: |
+          python3 - <<'PY'
+          import json, os
+          repo = os.environ["GITHUB_REPOSITORY"].split("/")[-1]
+          with open("manifest.json", encoding="utf-8") as f:
+              manifest = json.load(f)
+          manifest["h5"]["router"]["base"] = f"/{repo}/"
+          with open("manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          print("base =", manifest["h5"]["router"]["base"])
+          PY
+
+      - name: 编译 Web（uni-app x 蒸汽模式）
+        env:
+          HX_APP_ROOT: /home/runner/.cache/hbuilderx
+          UNI_INPUT_DIR: ${{ github.workspace }}
+          UNI_PLATFORM: h5
+          NODE_ENV: production
+          UNI_OUTPUT_DIR: ${{ github.workspace }}/dist-pages
+        working-directory: /home/runner/.cache/hbuilderx/plugins/uniapp-cli-vite
+        run: |
+          ../node/node --no-warnings \
+            node_modules/@dcloudio/vite-plugin-uni/bin/uni.js build -p h5
+          # 编译器缺模块时会以 0 退出，必须断言产物存在
+          test -f "$UNI_OUTPUT_DIR/index.html"
+
+      - name: history 路由回退
+        # GitHub Pages 无 try_files，子路由刷新会 404；
+        # 复制 index.html 为 404.html 后 Pages 对未知路径返回它，SPA 再按路径渲染
+        run: |
+          cp dist-pages/index.html dist-pages/404.html
+          touch dist-pages/.nojekyll
+
+      - name: 配置 Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: 上传 Pages 产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-pages
+
+      - name: 部署到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,477 @@
+<template>
+	<!-- 审批待办：待办中心（Hero+概览+筛选+富表格+详情/五种动作） -->
+	<prox-shell title="审批待办" crumb="审批" active-module="workflow" active-page="/workflow/task">
+		<view class="wf-page">
+			<prox-wf-hero title="审批待办中心" desc="集中处理当前账号的待办审批与已办记录，支持查看申请详情、审批意见与完整流转轨迹。" :stats="overviewStats">
+				<prox-btn text="刷新数据" @click="refreshData"></prox-btn>
+			</prox-wf-hero>
+
+			<view class="wf-search-gap">
+				<prox-search-card title="审批筛选" desc="快速切换待办与已办，并按流程模板或关键字定位审批任务。" :cols="2" :fields="searchFields"
+					@change="onSearchChange" @reset="resetFilter" @query="queryFilter">
+					<template v-slot:extra>
+						<prox-seg blue v-model="scope" :options="scopeOpts" @update:model-value="onScopeChange"></prox-seg>
+					</template>
+				</prox-search-card>
+			</view>
+
+			<prox-card cls="wf-table-card">
+				<prox-rich-table :columns="tableCols" :rows="tableRows" :empty-text="scope == '待办审批' ? '暂无待处理审批任务' : '暂无已办记录'"
+					:total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize"></prox-rich-table>
+			</prox-card>
+		</view>
+
+		<!-- 审批任务详情抽屉（wf2-drawer960） -->
+		<prox-drawer-form :model-value="detailOn" variant="legacy" wide title="审批任务详情" :show-footer="false" @close="closeDetail">
+			<view class="wf-detail-head">
+				<view class="wf-detail-main">
+					<text class="wf-detail-t">{{ detailTask.title }}</text>
+					<text class="wf-detail-meta">任务编号：{{ detailTask.no }} · 流程：{{ detailTask.flow }} · 节点：{{ detailTask.node }}</text>
+				</view>
+				<view class="wf-detail-acts">
+					<view class="wf-pill-gap"><prox-status-pill variant="wf" :text="detailTask.status" :color="detailTask.status == '已取消' ? 'gray' : ''"></prox-status-pill></view>
+					<template v-if="detailTask.status == '待处理'">
+						<view class="wf-pill-gap"><prox-btn text="评论" @click="openAction('comment')"></prox-btn></view>
+						<view class="wf-pill-gap"><prox-btn text="转交" @click="openAction('transfer')"></prox-btn></view>
+						<view class="wf-pill-gap"><prox-btn text="加签" @click="openAction('addSign')"></prox-btn></view>
+						<view class="wf-pill-gap"><prox-btn cls="danger" text="驳回申请" @click="openAction('reject')"></prox-btn></view>
+						<prox-btn cls="primary" text="审批通过" @click="openAction('approve')"></prox-btn>
+					</template>
+				</view>
+			</view>
+			<view class="wf-meta-wrap">
+				<prox-kv-grid variant="meta" :cols="4" :items="detailMeta"></prox-kv-grid>
+			</view>
+			<prox-detail-section title="申请表单" desc="审批时查看发起快照，避免流程定义更新影响处理判断。">
+				<view class="wf-kv-wrap">
+					<prox-kv-grid variant="kv" :items="detailKv"></prox-kv-grid>
+				</view>
+			</prox-detail-section>
+			<prox-detail-section :title="detailTask.status == '待处理' ? '本节点审批人' : '本节点审批结果'"
+				:desc="detailTask.status == '待处理' ? '展示该节点实际生成的审批任务。该节点共有 1 个审批人，任意一人处理后节点即可继续流转。' : '展示该节点已生成任务的最终状态。'">
+				<view class="wf-kv-wrap">
+					<prox-flow-trail variant="node" :items="detailNodeItems"></prox-flow-trail>
+				</view>
+			</prox-detail-section>
+			<prox-detail-section title="任务记录" desc="展示当前任务相关的审批动作与备注。">
+				<view class="wf-kv-wrap">
+					<prox-flow-trail v-if="detailRecords.length > 0" variant="record" :items="detailRecords"></prox-flow-trail>
+					<text v-else class="wf-hint">暂无审批操作记录。</text>
+				</view>
+			</prox-detail-section>
+		</prox-drawer-form>
+
+		<!-- 审批动作弹窗（wf2-560）：通过/驳回/评论/转交/加签 -->
+		<prox-form-dialog :model-value="actionOn" variant="legacy" cls="wf-560" :title="actionTitle" @close="closeAction">
+			<view v-if="actionKind == 'addSign'" class="wf-alert-tip" style="margin-bottom: 32rpx">
+				<text class="wf-alert-tip-t">当前节点为或签，任一审批人通过后，其他待办会自动取消，包含加签人的待办。</text>
+			</view>
+			<view class="wf-form">
+				<view v-if="actionKind == 'transfer' || actionKind == 'addSign'" class="wf-form-gap">
+					<prox-field :label="actionKind == 'transfer' ? '转交人' : '加签人'">
+						<prox-select v-model="actionTarget" :options="peopleOpts" :placeholder="actionKind == 'transfer' ? '请选择转交人' : '请选择加签人'"></prox-select>
+					</prox-field>
+				</view>
+				<prox-field :label="actionFieldLabel">
+					<prox-textarea v-model="actionOpinion" :rows="3" :placeholder="actionPlaceholder"></prox-textarea>
+				</prox-field>
+			</view>
+			<template v-slot:footer>
+				<view class="wf-dialog-act"><prox-btn text="取消" @click="actionOn = false"></prox-btn></view>
+				<view class="wf-dialog-act"><prox-btn :cls="actionKind == 'reject' ? 'danger' : 'primary'" :text="actionConfirmText" @click="doAction"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 审批待办：待办中心，照复刻版 task 分支。
+	import { ref, computed } from 'vue'
+	import { rtCell, rtPill, rtAct, rtRow, rtCol } from '../../components/prox-rich-table/types.uts'
+	import type { RtCell, RtCol, RtRow } from '../../components/prox-rich-table/types.uts'
+	import {
+		getFlows, setFlows, getApps, setApps, getTasks, setTasks
+	} from './data.uts'
+	import type { WfFlow, WfApp, WfTask, WfTrail } from './data.uts'
+
+	type SelOpt = { label: string, value: string }
+	type SearchField = {
+		label: string, key: string, type: string, placeholder: string, value: string,
+		key2: string, placeholder2: string, value2: string, options: SelOpt[]
+	}
+	type HeroStat = { label: string, value: string, sub: string }
+	type KvItem = { label: string, value: string, dot: string }
+	type TrailItem = { title: string, who: string, note: string, time: string, status: string, color: string, cur: boolean }
+	type LocalRecord = { taskId: number, title: string, who: string, note: string, time: string }
+	function toast(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+
+	const tasks = ref<WfTask[]>(getTasks())
+	const tick = ref(0)
+	const kw = ref('')
+	const f1 = ref('')
+	const scope = ref('待办审批')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const detailId = ref(-1)
+	const detailOn = ref(false) // 受控开关：detailId 留到 @close 再清，防离场闪空/空引用
+	const actionKind = ref('')
+	const actionOn = ref(false) // 受控开关：actionKind 留到 @close 再清，防离场标题/分区闪空
+	const actionOpinion = ref('')
+	const actionTarget = ref('')
+	const localRecords = ref<LocalRecord[]>([])
+	const scopeOpts: SelOpt[] = [{ label: '待办审批', value: '待办审批' }, { label: '已办记录', value: '已办记录' }]
+	const peopleOpts: SelOpt[] = [
+		{ label: '刘洋', value: '刘洋' }, { label: '王芳', value: '王芳' }, { label: '张伟', value: '张伟' },
+		{ label: '陈静', value: '陈静' }, { label: '郑爽', value: '郑爽' }, { label: '周婷', value: '周婷' }
+	]
+
+	const flowNames = computed<string[]>(() => {
+		const flows: WfFlow[] = getFlows()
+		const out: string[] = []
+		for (let i: number = 0; i < flows.length; i++) {
+			if (out.indexOf(flows[i].name) < 0) out.push(flows[i].name)
+		}
+		return out
+	})
+	const filtered = computed<WfTask[]>(() => {
+		const k: string = kw.value.trim()
+		const out: WfTask[] = []
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			const t: WfTask = tasks.value[i]
+			const hitScope: boolean = scope.value == '待办审批' ? t.status == '待处理' : t.status != '待处理'
+			const hitKw: boolean = k.length == 0 || t.title.indexOf(k) >= 0 || t.no.indexOf(k) >= 0 || t.flow.indexOf(k) >= 0
+			if (hitScope && hitKw && (f1.value.length == 0 || t.flow == f1.value)) out.push(t)
+		}
+		return out
+	})
+	const pagedList = computed<WfTask[]>(() => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: WfTask[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	const overviewStats = computed<HeroStat[]>(() => {
+		let pending: number = 0
+		let done: number = 0
+		let passToday: number = 6
+		let rejectToday: number = 1
+		let urgent: number = 0
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			const t: WfTask = tasks.value[i]
+			if (t.status == '待处理') {
+				pending++
+				if (t.pri == '紧急') urgent++
+			} else done++
+			if (t.status == '已通过' && t.time.indexOf('2026-12-19') == 0) passToday++
+			if (t.status == '已驳回' && t.time.indexOf('2026-12-19') == 0) rejectToday++
+		}
+		return [
+			{ label: '待办审批', value: '' + pending, sub: '当前仍未处理的审批任务' },
+			{ label: '已办数量', value: '' + done, sub: '已处理完成的审批记录' },
+			{ label: '今日通过', value: '' + passToday, sub: '今日完成并通过的审批' },
+			{ label: '今日驳回', value: '' + rejectToday, sub: '今日驳回终止的审批' },
+			{ label: '紧急待办', value: '' + urgent, sub: '需要优先处理的审批事项' }
+		]
+	})
+	const searchFields = computed<SearchField[]>(() => {
+		const flowOptions: SelOpt[] = [{ label: '全部流程模板', value: '' }]
+		for (let i: number = 0; i < flowNames.value.length; i++) flowOptions.push({ label: flowNames.value[i], value: flowNames.value[i] })
+		return [
+			{ label: '关键字', key: 'kw', type: '', placeholder: '搜索流程名称 / 实例标题 / 任务编号', value: kw.value, key2: '', placeholder2: '', value2: '', options: [] as SelOpt[] },
+			{ label: '流程模板', key: 'f1', type: 'select', placeholder: '流程模板', value: f1.value, key2: '', placeholder2: '', value2: '', options: flowOptions }
+		]
+	})
+	function onSearchChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		pageNo.value = 1
+	}
+	function onScopeChange(v: string): void {
+		scope.value = v
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		kw.value = ''
+		f1.value = ''
+		pageNo.value = 1
+		toast('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast('查询完成', '已按条件筛选')
+	}
+	function refreshData(): void {
+		toast('数据已刷新', '待办数据已更新')
+	}
+
+	const tableCols = computed<RtCol[]>(() => [
+		rtCol('idx', '序号', 60), rtCol('info', '审批任务', 280), rtCol('status', '状态 / 优先级', 180),
+		rtCol('applicant', '申请人', 180), rtCol('time', '分配 / 处理时间', 220), rtCol('ops', '操作', 240)
+	])
+	const tableRows = computed<RtRow[]>(() => {
+		const out: RtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const t: WfTask = pagedList.value[i]
+			const info: RtCell = rtCell('info', 'main', t.title)
+			info.lines = [t.flow + ' · ' + t.node, '任务编号 ' + t.no]
+			const st: RtCell = rtCell('status', 'pills', '')
+			st.pills = [rtPill(t.status, t.status == '已取消' ? 'gray' : ''), rtPill(t.pri, '')]
+			const applicant: RtCell = rtCell('applicant', 'lines', '')
+			applicant.lines = [t.applicant, t.dept.length > 0 ? t.dept : '未分配部门']
+			const time: RtCell = rtCell('time', 'lines', '')
+			time.lines = [t.time, t.status == '待处理' ? '尚未处理' : t.wait]
+			const ops: RtCell = rtCell('ops', 'acts', '')
+			ops.acts = [rtAct('view', '查看', '')]
+			if (t.status == '待处理') {
+				ops.acts.push(rtAct('approve', '通过', ''))
+				ops.acts.push(rtAct('reject', '驳回', '#FF4D4F'))
+			}
+			out.push(rtRow(t.id, [
+				rtCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				info, st, applicant, time, ops
+			]))
+		}
+		return out
+	})
+	function findTask(id: number): WfTask | null {
+		for (let i: number = 0; i < tasks.value.length; i++) if (tasks.value[i].id == id) return tasks.value[i]
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const t: WfTask | null = findTask(id)
+		if (t == null) return
+		detailId.value = t.id
+		detailOn.value = true
+		if (actKey == 'approve') openAction('approve')
+		else if (actKey == 'reject') openAction('reject')
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function syncTasks(): void {
+		setTasks(tasks.value)
+		tick.value = tick.value + 1
+	}
+
+	// 详情
+	const detailTask = computed<WfTask | null>(() => {
+		const _t: number = tick.value
+		if (detailId.value < 0) return null
+		return findTask(detailId.value)
+	})
+	const detailApp = computed<WfApp | null>(() => {
+		const t: WfTask | null = detailTask.value
+		if (t == null) return null
+		const apps: WfApp[] = getApps()
+		for (let i: number = 0; i < apps.length; i++) {
+			if (apps[i].no == t.no) return apps[i]
+		}
+		return null
+	})
+	const detailMeta = computed<KvItem[]>(() => {
+		const t: WfTask | null = detailTask.value
+		if (t == null) return [] as KvItem[]
+		const a: WfApp | null = detailApp.value
+		return [
+			{ label: '申请人', value: t.applicant + '（' + t.dept + '）', dot: '' },
+			{ label: '审批节点', value: t.node, dot: '' },
+			{ label: '实例状态', value: a != null ? a.status : t.status, dot: '' },
+			{ label: '分配时间', value: t.time, dot: '' },
+			{ label: '处理时间', value: t.status == '待处理' ? '尚未处理' : t.wait, dot: '' },
+			{ label: '审批人来源', value: '发起人上级', dot: '' },
+			{ label: '多人审批方式', value: '或签 · 1 人', dot: '' },
+			{ label: '审批意见', value: t.status == '待处理' ? '暂无审批意见' : t.wait, dot: '' }
+		]
+	})
+	const detailKv = computed<KvItem[]>(() => {
+		const t: WfTask | null = detailTask.value
+		const out: KvItem[] = []
+		if (t == null) return out
+		const a: WfApp | null = detailApp.value
+		if (a != null) {
+			for (let i: number = 0; i < a.detail.length; i++) out.push({ label: a.detail[i].label, value: a.detail[i].value, dot: '' })
+		} else {
+			out.push({ label: '流程分类', value: t.cat, dot: '' })
+			out.push({ label: '申请金额 / 规模', value: t.amount, dot: '' })
+		}
+		return out
+	})
+	const detailNodeItems = computed<TrailItem[]>(() => {
+		const t: WfTask | null = detailTask.value
+		if (t == null) return [] as TrailItem[]
+		return [{
+			title: t.node, who: '', note: '当前任务审批人：萧亦 · ' + t.assign, time: '',
+			status: t.status, color: t.status == '已取消' ? 'gray' : '', cur: true
+		}]
+	})
+	const detailRecords = computed<TrailItem[]>(() => {
+		const t: WfTask | null = detailTask.value
+		const out: TrailItem[] = []
+		if (t == null) return out
+		const a: WfApp | null = detailApp.value
+		if (a != null) {
+			for (let i: number = 0; i < a.trail.length; i++) {
+				const tr: WfTrail = a.trail[i]
+				out.push({ title: tr.name, who: tr.who, note: tr.note, time: tr.time, status: tr.state, color: '', cur: false })
+			}
+		} else {
+			out.push({ title: '提交申请', who: t.applicant, note: '提交' + t.flow, time: t.time, status: 'done', color: '', cur: false })
+		}
+		for (let i: number = 0; i < localRecords.value.length; i++) {
+			const r: LocalRecord = localRecords.value[i]
+			if (r.taskId == t.id) out.push({ title: r.title, who: r.who, note: r.note, time: r.time, status: 'done', color: '', cur: false })
+		}
+		return out
+	})
+	function closeDetail(): void {
+		detailOn.value = false
+		detailId.value = -1
+		actionKind.value = ''
+	}
+
+	// 动作弹窗
+	const actionTitle = computed<string>(() => {
+		if (actionKind.value == 'approve') return '审批通过'
+		if (actionKind.value == 'reject') return '审批驳回'
+		if (actionKind.value == 'comment') return '审批评论'
+		if (actionKind.value == 'transfer') return '转交审批任务'
+		if (actionKind.value == 'addSign') return '加签审批人'
+		return ''
+	})
+	const actionConfirmText = computed<string>(() => {
+		if (actionKind.value == 'approve') return '确认通过'
+		if (actionKind.value == 'reject') return '确认驳回'
+		if (actionKind.value == 'comment') return '发布评论'
+		if (actionKind.value == 'transfer') return '确认转交'
+		if (actionKind.value == 'addSign') return '确认加签'
+		return '确定'
+	})
+	const actionFieldLabel = computed<string>(() => {
+		if (actionKind.value == 'comment') return '评论内容'
+		if (actionKind.value == 'transfer') return '转交说明'
+		if (actionKind.value == 'addSign') return '加签原因'
+		return '审批意见'
+	})
+	const actionPlaceholder = computed<string>(() => {
+		if (actionKind.value == 'approve') return '请输入通过意见（可选），例如：同意，请按流程执行'
+		if (actionKind.value == 'reject') return '请输入驳回意见（可选），例如：信息缺失，请补充后重新提交'
+		if (actionKind.value == 'comment') return '请输入评论内容，例如：请补充说明后我再处理'
+		if (actionKind.value == 'transfer') return '请输入转交说明（可选）'
+		return '请输入加签原因（可选）'
+	})
+	function openAction(kind: string): void {
+		actionKind.value = kind
+		actionOn.value = true
+		actionOpinion.value = ''
+		actionTarget.value = ''
+	}
+	function closeAction(): void {
+		actionOn.value = false
+		actionKind.value = ''
+	}
+	function pushRecord(t: WfTask, title: string, note: string): void {
+		const next: LocalRecord[] = []
+		for (let i: number = 0; i < localRecords.value.length; i++) next.push(localRecords.value[i])
+		next.push({ taskId: t.id, title: title, who: '萧亦', note: note, time: '2026-12-19 06:24' })
+		localRecords.value = next
+	}
+	function applyDecision(t: WfTask, nextStatus: string, opinion: string, transferTo: string): void {
+		t.status = nextStatus
+		t.time = '2026-12-19 06:24'
+		if (nextStatus == '已取消') {
+			t.wait = '已转交 ' + (transferTo.length > 0 ? transferTo : '他人')
+			t.assign = '已转交 ' + (transferTo.length > 0 ? transferTo : '他人')
+		} else {
+			t.wait = '处理用时 刚刚'
+		}
+		syncTasks()
+		const apps: WfApp[] = getApps()
+		for (let i: number = 0; i < apps.length; i++) {
+			const a: WfApp = apps[i]
+			if (a.no != t.no) continue
+			for (let j: number = 0; j < a.trail.length; j++) {
+				if (a.trail[j].state == 'cur') {
+					a.trail[j].note = opinion
+					a.trail[j].time = '2026-12-19 06:24'
+					a.trail[j].state = nextStatus == '已驳回' ? 'rej' : 'done'
+				}
+			}
+			if (nextStatus == '已通过') {
+				a.status = '已通过'
+				a.node = '流程结束'
+				a.handler = '—'
+			} else if (nextStatus == '已驳回') {
+				a.status = '已驳回'
+				a.node = '流程结束'
+				a.handler = '—'
+			} else if (nextStatus == '已取消') {
+				a.handler = transferTo
+			}
+		}
+		setApps(apps)
+		const flows: WfFlow[] = getFlows()
+		for (let i: number = 0; i < flows.length; i++) {
+			if (flows[i].name == t.flow && nextStatus != '已取消' && flows[i].running > 0) {
+				flows[i].running = flows[i].running - 1
+			}
+		}
+		setFlows(flows)
+	}
+	function doAction(): void {
+		const t: WfTask | null = detailTask.value
+		if (t == null) return
+		const kind: string = actionKind.value
+		const opinion: string = actionOpinion.value.trim()
+		if (kind == 'approve' || kind == 'reject') {
+			const finalOpinion: string = opinion.length > 0 ? opinion : kind == 'approve' ? '同意，请按流程执行' : '信息缺失，请补充后重新提交'
+			applyDecision(t, kind == 'approve' ? '已通过' : '已驳回', finalOpinion, '')
+			toast(kind == 'approve' ? '审批已通过' : '审批已驳回', t.title + ' · ' + finalOpinion)
+			actionOn.value = false
+			detailOn.value = false
+		} else if (kind == 'comment') {
+			if (opinion.length == 0) {
+				toast('请输入评论内容', '')
+				return
+			}
+			pushRecord(t, '审批评论', opinion)
+			toast('评论已发布', t.title)
+			actionOn.value = false
+		} else if (kind == 'transfer') {
+			if (actionTarget.value.length == 0) {
+				toast('请选择转交人', '')
+				return
+			}
+			const target: string = actionTarget.value
+			pushRecord(t, '审批转交', '已转交给 ' + target + (opinion.length > 0 ? '：' + opinion : ''))
+			applyDecision(t, '已取消', '转交 ' + target + ' 处理', target)
+			toast('任务已转交', t.title + ' · 转交 ' + target + ' 处理')
+			actionOn.value = false
+			detailOn.value = false
+		} else if (kind == 'addSign') {
+			if (actionTarget.value.length == 0) {
+				toast('请选择加签人', '')
+				return
+			}
+			const target: string = actionTarget.value
+			pushRecord(t, '审批加签', '已加签 ' + target + (opinion.length > 0 ? '：' + opinion : ''))
+			const apps: WfApp[] = getApps()
+			for (let i: number = 0; i < apps.length; i++) {
+				if (apps[i].no == t.no) apps[i].handler = apps[i].handler + '、' + target
+			}
+			setApps(apps)
+			toast('已加签审批人', target + ' 将收到本节点待办')
+			actionOn.value = false
+		}
+	}
+</script>
+
+<style>
+	@import './workflow.css';
+</style>

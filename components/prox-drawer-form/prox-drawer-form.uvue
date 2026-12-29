@@ -1,0 +1,181 @@
+<template>
+	<!-- 抽屉表单（UDrawerForm）：右侧滑出；legacy 宽380/wide720，u 宽480/wide720，
+	     cls wf-drawer=560 / cr-drawer=720；遮罩/X 关闭走 close 事件 + update:modelValue -->
+	<!-- H5 传送到壳子根：弹窗原在内容 scroll-view 内，iOS 滚动容器形成层级陷阱，
+	     fixed+z-index 仍被顶栏/页签条盖住；移到 index.html 预置宿主下遮罩才能盖全屏且保留主题变量 -->
+	<!-- #ifdef H5 -->
+	<Teleport to="#prox-teleport-host">
+	<!-- #endif -->
+	<view v-if="visible" :class="maskCls" @click="close"></view>
+	<view v-if="visible" :class="panelCls" :style="drawerStyle">
+		<view class="pdrw-head">
+			<text class="pdrw-title">{{ title }}</text>
+			<view class="pdrw-x" @click="close">
+				<prox-icon name="x" :size="20" color="#606266"></prox-icon>
+			</view>
+		</view>
+		<scroll-view class="pdrw-body-scroll" scroll-y="true" :show-scrollbar="false">
+			<view class="pdrw-body">
+				<slot></slot>
+			</view>
+		</scroll-view>
+		<view v-if="showFooter" class="pdrw-foot">
+			<slot name="footer"></slot>
+		</view>
+	</view>
+	<!-- 离场动画期间的透明拦截层：防重复点击/点穿遮罩，动画结束随 visible 一起卸载 -->
+	<view v-if="visible && leaving" class="pdrw-blocker" @click.stop="noop"></view>
+	<!-- #ifdef H5 -->
+	</Teleport>
+	<!-- #endif -->
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+	const props = defineProps({
+		title: { type: String, default: '' },
+		wide: { type: Boolean, default: false },
+		variant: { type: String, default: '' },
+		cls: { type: String, default: '' },
+		headTag: { type: String, default: '' },
+		modelValue: { type: Boolean, default: true },
+		showFooter: { type: Boolean, default: true }
+	})
+	const emit = defineEmits(['update:modelValue', 'close'])
+
+
+	const winW = ref<number>(1200)
+	try {
+		winW.value = uni.getWindowInfo().windowWidth
+	} catch (_e: any) {
+		winW.value = 1200
+	}
+
+	const tier = computed<string>(() => winW.value < 768 ? 'phone' : (winW.value <= 1180 ? 'tablet' : 'desktop'))
+	function onWinResize(_res: any): void {
+		try {
+			winW.value = uni.getWindowInfo().windowWidth
+		} catch (_e: any) {}
+	}
+	onMounted((): void => { onWinResize(null); uni.onWindowResize(onWinResize) })
+	onUnmounted((): void => { uni.offWindowResize(onWinResize) })
+
+	const drawerStyle = computed<string>(() => {
+		if (tier.value == 'phone') return 'width:100%;'
+		let w = 480
+		if (props.cls == 'wf-drawer') w = 560
+		else if (props.cls == 'cr-drawer') w = 720
+		else if (props.variant == 'legacy') w = props.wide ? 720 : 380
+		else if (props.wide) w = 720
+		const maxW = winW.value * 0.94
+		if (w > maxW) w = maxW
+		return 'width:' + ((w) * 2).toString() + 'rpx;'
+	})
+
+	// 关闭动画：内部 visible 保留渲染，点遮罩/X 或父级置 modelValue=false 时先播离场
+	// （遮罩淡出 .18s + 面板 slide-out .24s，与入场一致），结束后再按原顺序
+	// emit update:modelValue=false + close；动画中 modelValue 重新 true 则取消定时器恢复。
+	// 父级 v-if 卸载型用法靠延后 emit 保住动画。
+	const visible = ref<boolean>(props.modelValue)
+	const leaving = ref<boolean>(false)
+	const restored = ref<boolean>(false)
+	let leaveTimer: number = 0
+	const maskCls = computed<string>(() => 'pdrw-mask' + (leaving.value ? ' pdrw-mask-out' : (restored.value ? ' pdrw-no-anim' : '')))
+	const panelCls = computed<string>(() => 'pdrw' + (leaving.value ? ' pdrw-out' : (restored.value ? ' pdrw-no-anim' : '')))
+	function startLeave(): void {
+		if (leaving.value || !visible.value) return
+		leaving.value = true
+		leaveTimer = setTimeout((): void => {
+			leaveTimer = 0
+			leaving.value = false
+			visible.value = false
+			emit('update:modelValue', false)
+			emit('close')
+		}, 240)
+	}
+	watch((): boolean => props.modelValue, (v: boolean): void => {
+		if (v) {
+			if (leaveTimer != 0) { clearTimeout(leaveTimer); leaveTimer = 0 }
+			restored.value = leaving.value
+			leaving.value = false
+			visible.value = true
+		} else {
+			startLeave()
+		}
+	})
+	onUnmounted((): void => { if (leaveTimer != 0) clearTimeout(leaveTimer) })
+
+	function noop(): void {}
+	function close(): void {
+		startLeave()
+	}
+</script>
+
+<style>
+	/* .drawer-mask：fixed 全屏 rgba(0,0,0,.35) */
+	.pdrw-mask {
+		position: fixed;
+		left: 0rpx;
+		top: 0rpx;
+		right: 0rpx;
+		bottom: 0rpx;
+		background-color: rgba(0, 0, 0, 0.35);
+		z-index: 100;
+	}
+	/* .drawer/.u-drawer：fixed 右侧通高 底 box 左阴影 */
+	.pdrw {
+		position: fixed;
+		top: 0rpx;
+		right: 0rpx;
+		bottom: 0rpx;
+		background-color: var(--prox-box, #FFFFFF);
+		flex-direction: column;
+		z-index: 101;
+		box-shadow: -16rpx 0rpx 56rpx rgba(0, 0, 0, 0.14);
+	}
+	/* .drawer-head 高60 内距0 20 底边框；标题 16px */
+	.pdrw-head {
+		height: 120rpx;
+		flex-direction: row;
+		align-items: center;
+		padding-left: 40rpx;
+		padding-right: 40rpx;
+		border-bottom-width: 2rpx;
+		border-bottom-style: solid;
+		border-bottom-color: var(--prox-border-soft, #EDEFF2);
+		flex-shrink: 0;
+	}
+	.pdrw-title { flex: 1; font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--prox-text, #303133); }
+	.pdrw-x { width: 72rpx; height: 72rpx; border-radius: var(--prox-r4, 12rpx); flex-direction: row; align-items: center; justify-content: center; flex-shrink: 0; }
+	.pdrw-body-scroll { flex: 1; min-height: 0rpx; }
+	.pdrw-body { padding-top: 40rpx; padding-bottom: 40rpx; padding-left: 40rpx; padding-right: 40rpx; flex-direction: column; }
+	.pdrw-foot {
+		flex-direction: row;
+		align-items: center;
+		flex-wrap: wrap;
+		padding-top: 32rpx;
+		padding-bottom: 32rpx;
+		padding-left: 40rpx;
+		padding-right: 40rpx;
+		border-top-width: 2rpx;
+		border-top-style: solid;
+		border-top-color: var(--prox-border-soft, #EDEFF2);
+		flex-shrink: 0;
+	}
+
+/* C组交互动画移植（对照复刻版 03/14/30/19/28 CSS） */
+@keyframes pdrwFadeIn{from{opacity:0}to{opacity:1}}
+@keyframes pdrwSlideIn{from{transform:translateX(120rpx);opacity:0.4}to{transform:none;opacity:1}}
+.pdrw-mask{animation:pdrwFadeIn 0.18s ease;}
+.pdrw{animation:pdrwSlideIn 0.24s ease;}
+.pdrw-x{transition:background-color 0.15s ease,transform 0.15s ease;}
+.pdrw-x:hover{background-color:var(--prox-gray200,#F2F4F5);transform:rotate(90deg);}
+
+/* 关闭动画（入场反向、时长一致；forwards 停在终态等定时器卸载） */
+@keyframes pdrwFadeOut{from{opacity:1}to{opacity:0}}
+@keyframes pdrwSlideOut{from{transform:translateX(0rpx);opacity:1}to{transform:translateX(120rpx);opacity:0.4}}
+.pdrw-mask-out{animation:pdrwFadeOut 0.18s ease forwards;}
+.pdrw-out{animation:pdrwSlideOut 0.24s ease forwards;}
+.pdrw-no-anim{animation:none;}
+.pdrw-blocker{position:fixed;left:0rpx;top:0rpx;right:0rpx;bottom:0rpx;z-index:102;}
+</style>

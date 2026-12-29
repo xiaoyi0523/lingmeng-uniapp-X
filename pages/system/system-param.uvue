@@ -1,0 +1,539 @@
+<template>
+	<!-- 参数设置：Hero + 4 统计卡 + 筛选 3 + 表格勾选（布尔行内开关即改）+ 新增/批量删除 + wide 弹窗左表单右预览 -->
+	<prox-shell title="参数设置" crumb="系统" active-module="system" active-page="/system/system-param">
+		<view class="sys-page">
+			<!-- Hero -->
+			<prox-page-head title="参数设置" desc="统一管理系统运行参数、登录体验、安全策略与审计策略。支持分组维护、内置保护、缓存刷新与按键名读取，便于后续业务模块复用。" :show-fav="false">
+						<view class="sys-hero-act"><prox-status-pill variant="tag" color="gray" :text="'缓存项：' + params.length"></prox-status-pill></view>
+						<view class="sys-hero-act"><prox-status-pill variant="tag" color="gray" :text="'分组数：' + groups.length"></prox-status-pill></view>
+						<view class="sys-hero-act"><prox-status-pill variant="tag" color="gray" text="最近刷新：2026-12-19 05:18"></prox-status-pill></view>
+								</prox-page-head>
+
+			<!-- 统计卡 -->
+			<view class="sys-row">
+				<view v-for="s in stats" :key="s.label" class="sys-col sys-w25">
+					<prox-kpi :label="s.label" :value="s.value" :icon="s.icon" :color="s.color" :foot="s.desc"></prox-kpi>
+				</view>
+			</view>
+
+			<!-- 筛选卡（prox-filter-card 自动渲染，change 写回原筛选状态） -->
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<!-- 参数列表 -->
+			<prox-card cls="sys-table-card">
+				<prox-card-head title="参数列表" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2);"></prox-card-head>
+				<prox-table title="参数列表" :columns="tableCols" :rows="tableRows" :selectable="true" :has-search="true"
+					empty-text="暂无符合条件的参数" :total="filtered.length" :page="pageNo" :size="pageSize" :page-sizes="paramPageSizes"
+					@action="onTableAction" @toggle="toggleSel" @toggle-all="onToggleAll" @page="goPageNo" @size="setPageSize"
+					@search-toggle="onSearchToggle" @switch="onTableSwitch">
+					<prox-btn cls="primary" text="新增参数" @click="openParam(null)"></prox-btn>
+					<view style="margin-left: 16rpx"><prox-btn text="批量删除" @click="batchDelete"></prox-btn></view>
+					<view v-if="selCount > 0" style="margin-left: 24rpx"><prox-status-pill color="blue" :text="'已选 ' + (selCount) + ' 项'"></prox-status-pill></view>
+					<view style="margin-left: 16rpx"><prox-status-pill color="gray" :text="'当前页 ' + (pagedList.length) + ' 条'"></prox-status-pill></view>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 参数弹窗：左表单右预览 -->
+		<prox-form-dialog :model-value="dlg == 'param'" variant="legacy" wide :title="editId > 0 ? '编辑参数' : '新增参数'" @close="closeDlg">
+					<view class="sys-row">
+						<view class="sys-col sys-w64" style="padding-bottom: 0rpx">
+							<prox-card cls="sys-note">
+								<text class="sys-note-t" style="font-weight: 600; color: var(--prox-text, #303133)">参数信息</text>
+								<text class="sys-note-t">配置键名、分组和值内容，保存后可刷新缓存使新值生效。</text></prox-card>
+							<text style="font-size: 30rpx; font-weight: 600; color: var(--prox-text, #303133); margin-bottom: 28rpx">基础信息</text>
+							<view class="sys-form-grid">
+								<view class="sys-form-col">
+									<prox-field label="参数名称"><prox-input v-model="fName" placeholder="例如：密码最小长度"></prox-input></prox-field>
+								</view>
+								<view class="sys-form-col">
+									<prox-field label="参数键名"><prox-input v-model="fKey" placeholder="例如：security.password.min_length" :disabled="editId > 0"></prox-input></prox-field>
+								</view>
+								<view class="sys-form-col">
+									<prox-field label="分组编码"><prox-input v-model="fGroupCode" placeholder="例如：security"></prox-input></prox-field>
+								</view>
+								<view class="sys-form-col">
+									<prox-field label="分组名称"><prox-input v-model="fGroup" placeholder="例如：安全策略"></prox-input></prox-field>
+								</view>
+								<view class="sys-form-col">
+									<prox-field label="参数类型"><prox-select :model-value="paramTypeLabel(fType)" :options="selOpts(typeOptions)" @update:model-value="setParamType($event)"></prox-select></prox-field>
+								</view>
+								<view class="sys-form-col">
+									<prox-field label="排序"><prox-stepper v-model="fSort" :min="0" :max="999"></prox-stepper></prox-field>
+								</view>
+							</view>
+							<text style="font-size: 30rpx; font-weight: 600; color: var(--prox-text, #303133); margin-bottom: 28rpx">状态与内容</text>
+							<view class="sys-form-grid">
+								<view class="sys-form-col">
+									<prox-field label="状态"><prox-switch variant="status" v-model="fOn" :label="fOn ? '启用' : '禁用'"></prox-switch></prox-field>
+								</view>
+								<view class="sys-form-col">
+									<prox-field label="内置参数"><prox-switch variant="status" v-model="fBuiltin" :label="fBuiltin ? '内置参数' : '自定义参数'"></prox-switch></prox-field>
+								</view>
+								<view class="sys-form-full">
+									<prox-field label="默认值"><prox-input v-model="fDefValue" placeholder="可选，用于记录兜底值或回滚基线"></prox-input></prox-field>
+								</view>
+								<view class="sys-form-full">
+									<prox-field label="参数值">
+									<prox-select v-if="paramTypeLabel(fType) == '布尔值'" v-model="fValue" :options="selOpts(boolOpts)" placeholder="请选择布尔值"></prox-select>
+									<prox-textarea v-else-if="paramTypeLabel(fType) == '多行文本' || paramTypeLabel(fType) == 'JSON 对象'" v-model="fValue" placeholder="请输入参数值"></prox-textarea>
+									<prox-input v-else v-model="fValue" placeholder="请输入参数值"></prox-input>
+								</prox-field>
+								</view>
+								<view class="sys-form-full">
+									<prox-field label="扩展配置"><prox-textarea v-model="fOptions" placeholder="可选，支持 JSON 对象，如下拉选项、说明元数据等"></prox-textarea></prox-field>
+								</view>
+								<view class="sys-form-full" style="padding-bottom: 0rpx">
+									<prox-field label="备注"><prox-textarea v-model="fRemark" placeholder="请输入参数用途、影响范围或维护说明"></prox-textarea></prox-field>
+								</view>
+							</view>
+						</view>
+						<view class="sys-col sys-w36" style="padding-bottom: 0rpx">
+							<prox-card cls="sys-muted" style="padding: 36rpx">
+								<text style="font-size: 30rpx; font-weight: 600; color: var(--prox-text, #303133); margin-bottom: 16rpx">配置预览</text>
+									<prox-kv :pairs="previewPairs"></prox-kv>
+								<text style="font-size: 30rpx; font-weight: 600; color: var(--prox-text, #303133); margin-top: 32rpx; margin-bottom: 16rpx">维护建议</text>
+								<text style="font-size: 26rpx; line-height: 44rpx; color: var(--prox-text2, #606266)">· 键名建议采用“业务域.模块.字段”的层级命名。</text>
+								<text style="font-size: 26rpx; line-height: 44rpx; color: var(--prox-text2, #606266)">· 内置参数用于平台底层策略，建议限制删除和变更范围。</text>
+								<text style="font-size: 26rpx; line-height: 44rpx; color: var(--prox-text2, #606266)">· JSON 类型可承载复杂配置，但需要保持结构稳定。</text>
+								<text style="font-size: 26rpx; line-height: 44rpx; color: var(--prox-text2, #606266)">· 修改完成后建议执行一次缓存刷新，确保新值及时生效。</text>
+							</prox-card>
+						</view>
+					</view>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="保存" @click="saveParam"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 删除确认 -->
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 参数设置：演示数据照复刻版 sysData.js 逐字搬运（参数 12）；筛选实时生效，
+	// 布尔参数行内开关即改并回写更新时间/更新人，内置参数不可删，批量删除跳过内置。
+	import { ref, computed } from 'vue'
+	import { ptCell, ptCol, ptRow, ptAct, ptPill } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	type KvPair = {
+		label: string
+		value: string
+		pill: boolean
+		color: string
+		mono: boolean
+	}
+	function kvPair(label: string, value: string): KvPair {
+		return { label: label, value: value, pill: false, color: '', mono: false }
+	}
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+
+	type Param = {
+		id: number
+		name: string
+		key: string
+		value: string
+		group: string
+		groupCode: string
+		type: string
+		builtin: boolean
+		on: boolean
+		sort: number
+		defValue: string
+		optionsText: string
+		remark: string
+		updated: string
+		by: string
+	}
+	type Stat = {
+		label: string
+		value: string
+		icon: string
+		color: string
+		soft: string
+		desc: string
+	}
+
+	function createParams(): Param[] {
+		return [
+			{ id: 1, name: '站点名称', key: 'site.name', value: 'Lingmeng Pro X', group: '基础', groupCode: '', type: '文本', builtin: true, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-18 10:02', by: '萧亦' },
+			{ id: 2, name: '默认分页条数', key: 'ui.pageSize', value: '10', group: '界面', groupCode: '', type: '数字', builtin: true, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-15 14:26', by: '刘洋' },
+			{ id: 3, name: '登录失败锁定次数', key: 'auth.lockTimes', value: '5', group: '安全', groupCode: '', type: '数字', builtin: true, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-14 09:51', by: '萧亦' },
+			{ id: 4, name: '密码最小长度', key: 'auth.pwdMinLength', value: '8', group: '安全', groupCode: '', type: '数字', builtin: true, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-14 09:52', by: '刘洋' },
+			{ id: 5, name: '开放注册', key: 'auth.registerOpen', value: 'true', group: '安全', groupCode: '', type: '开关', builtin: false, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-12 17:38', by: '萧亦' },
+			{ id: 6, name: '上传大小上限（MB）', key: 'upload.maxSize', value: '50', group: '上传', groupCode: '', type: '数字', builtin: false, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-11 11:20', by: '赵磊' },
+			{ id: 7, name: '文件上传开关', key: 'upload.enable', value: 'true', group: '上传', groupCode: '', type: '开关', builtin: false, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-11 11:21', by: '赵磊' },
+			{ id: 8, name: '订单超时取消（分钟）', key: 'mall.orderTimeout', value: '30', group: '商城', groupCode: '', type: '数字', builtin: false, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-09 15:47', by: '陈静' },
+			{ id: 9, name: '库存预警阈值', key: 'mall.stockWarn', value: '20', group: '商城', groupCode: '', type: '数字', builtin: false, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-09 15:48', by: '孙鹏' },
+			{ id: 10, name: '列表默认排序', key: 'ui.defaultSort', value: 'desc', group: '界面', groupCode: '', type: '文本', builtin: false, on: false, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-06 10:15', by: '刘洋' },
+			{ id: 11, name: '通知保留天数', key: 'notice.keepDays', value: '90', group: '通知', groupCode: '', type: '数字', builtin: false, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-04 13:02', by: '周婷' },
+			{ id: 12, name: '主题色', key: 'ui.brandColor', value: '#377DFF', group: '界面', groupCode: '', type: '文本', builtin: true, on: true, sort: 1, defValue: '', optionsText: '', remark: '', updated: '2026-12-02 09:44', by: '李娜' },
+		]
+	}
+
+	const params = ref(createParams())
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(10)
+	const selIds = ref<number[]>([])
+	const dlg = ref('')
+	const editId = ref(0)
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmId = ref(0) // 0=批量删除，>0=单条参数 id
+	const searchBarOn = ref(true)
+	const paramPageSizes: number[] = [5, 10, 20]
+	const boolOpts: string[] = ['true', 'false']
+	const typeOptions: string[] = ['单行文本', '多行文本', '数字', '布尔值', 'JSON 对象']
+	let nextId: number = 1000
+
+	// 表单字段
+	const fName = ref('')
+	const fKey = ref('')
+	const fValue = ref('')
+	const fGroup = ref('基础')
+	const fGroupCode = ref('base')
+	const fType = ref('单行文本')
+	const fBuiltin = ref(false)
+	const fOn = ref(true)
+	const fSort = ref(1)
+	const fDefValue = ref('')
+	const fOptions = ref('')
+	const fRemark = ref('')
+
+	function paramTypeLabel(t: string): string {
+		if (t == '文本') return '单行文本'
+		if (t == '开关') return '布尔值'
+		return t
+	}
+	const previewPairs = computed((): KvPair[] => {
+		return [
+			kvPair('键名', fKey.value.length > 0 ? fKey.value : '-'),
+			kvPair('分组', fGroup.value.length > 0 ? fGroup.value : '-'),
+			kvPair('类型', paramTypeLabel(fType.value)),
+			kvPair('状态', fOn.value ? '启用' : '禁用'),
+			kvPair('值预览', fValue.value.length > 0 ? fValue.value : '-')
+		]
+	})
+
+	const groups = computed((): string[] => {
+		const out: string[] = []
+		for (let i: number = 0; i < params.value.length; i++) {
+			if (out.indexOf(params.value[i].group) < 0) out.push(params.value[i].group)
+		}
+		return out
+	})
+	const selCount = computed((): number => selIds.value.length)
+	const stats = computed((): Stat[] => {
+		let onCount: number = 0
+		let builtinCount: number = 0
+		for (let i: number = 0; i < params.value.length; i++) {
+			if (params.value[i].on) onCount++
+			if (params.value[i].builtin) builtinCount++
+		}
+		return [
+			{ label: '参数总量', value: '' + params.value.length, icon: 'database', color: '#377DFF', soft: 'rgba(55,125,255,0.12)', desc: '全局数量，不受列表筛选影响' },
+			{ label: '启用参数', value: '' + onCount, icon: 'check', color: '#12B76A', soft: 'rgba(18,183,106,0.12)', desc: '当前会参与读取和缓存的有效参数' },
+			{ label: '内置参数', value: '' + builtinCount, icon: 'shield', color: '#F59E0B', soft: 'rgba(245,158,11,0.14)', desc: '平台基础参数，建议谨慎修改' },
+			{ label: '参数分组', value: '' + groups.value.length, icon: 'folder', color: '#8B7CF6', soft: 'rgba(139,124,246,0.12)', desc: '可按业务域划分不同配置命名空间' },
+		]
+	})
+	const filtered = computed((): Param[] => {
+		const out: Param[] = []
+		for (let i: number = 0; i < params.value.length; i++) {
+			const p: Param = params.value[i]
+			const hitKw: boolean = kw.value.length == 0 || (p.name + p.key + p.remark).indexOf(kw.value) >= 0
+			const hitF1: boolean = f1.value.length == 0 || p.group == f1.value
+			const hitF2: boolean = f2.value.length == 0 || paramTypeLabel(p.type) == f2.value
+			if (hitKw && hitF1 && hitF2) out.push(p)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pageNums = computed((): number[] => {
+		const out: number[] = []
+		for (let p: number = 1; p <= totalPages.value; p++) out.push(p)
+		return out
+	})
+	const pagedList = computed((): Param[] => {
+		const out: Param[] = []
+		const start: number = (pageNo.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+
+	const allSel = computed((): boolean => {
+		if (pagedList.value.length == 0) return false
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			if (selIds.value.indexOf(pagedList.value[i].id) < 0) return false
+		}
+		return true
+	})
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('name', '参数名称', 160), ptCol('key', '参数键名', 200),
+		ptCol('group', '分组', 90), ptCol('type', '类型', 100), ptCol('value', '当前值', 170),
+		ptCol('on', '状态', 90), ptCol('builtin', '属性', 90), ptCol('updated', '最后更新', 120),
+		ptCol('by', '更新人', 90), ptCol('ops', '操作', 106)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const p: Param = pagedList.value[i]
+			let valueCell: PtCell = ptCell('value', 'link', p.value)
+			if (paramTypeLabel(p.type) == '布尔值') {
+				valueCell = ptCell('value', 'switch', p.value == 'true' ? '开启' : '关闭')
+				valueCell.on = p.value == 'true'
+			} else {
+				valueCell = ptCell('value', 'link', p.value)
+			}
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('edit', 'edit', '#377DFF', 'rgba(55,125,255,0.12)'), ptAct('delete', 'trash', '#FF4D4F', 'rgba(245,108,108,0.12)')]
+			const r: PtRow = ptRow(p.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				ptCell('name', 'bold', p.name), ptCell('key', 'mono', p.key),
+				ptCell('group', 'text', p.group), ptCell('type', 'text', paramTypeLabel(p.type)),
+				valueCell,
+				ptPill('on', p.on ? '启用' : '停用', p.on ? 'green' : 'gray'),
+				ptPill('builtin', p.builtin ? '内置' : '自定义', p.builtin ? 'orange' : 'gray'),
+				ptCell('updated', 'text', p.updated.substring(0, 10)), ptCell('by', 'text', p.by), ops
+			])
+			r.checked = isSel(p.id)
+			out.push(r)
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < params.value.length; i++) {
+			if (params.value[i].id == id) {
+				if (actKey == 'edit') openParam(params.value[i])
+				else if (actKey == 'delete') confirmDelete(params.value[i])
+			}
+		}
+	}
+	function onTableSwitch(id: number, colKey: string): void {
+		for (let i: number = 0; i < params.value.length; i++) {
+			if (params.value[i].id == id) toggleBool(params.value[i])
+		}
+	}
+	function onToggleAll(v: boolean): void {
+		if (v != allSel.value) toggleSelAll()
+	}
+	function toggleSelAll(): void {
+		if (allSel.value) {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) {
+				let inPage: boolean = false
+				for (let j: number = 0; j < pagedList.value.length; j++) {
+					if (pagedList.value[j].id == selIds.value[i]) inPage = true
+				}
+				if (!inPage) next.push(selIds.value[i])
+			}
+			selIds.value = next
+		} else {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) next.push(selIds.value[i])
+			for (let j: number = 0; j < pagedList.value.length; j++) {
+				if (next.indexOf(pagedList.value[j].id) < 0) next.push(pagedList.value[j].id)
+			}
+			selIds.value = next
+		}
+	}
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+
+	function copyParam(p: Param): Param {
+		return { id: p.id, name: p.name, key: p.key, value: p.value, group: p.group, groupCode: p.groupCode, type: p.type, builtin: p.builtin, on: p.on, sort: p.sort, defValue: p.defValue, optionsText: p.optionsText, remark: p.remark, updated: p.updated, by: p.by }
+	}
+	function toggleBool(p: Param): void {
+		const v: boolean = p.value != 'true'
+		const next: Param[] = []
+		for (let i: number = 0; i < params.value.length; i++) {
+			if (params.value[i].id == p.id) {
+				const np: Param = copyParam(params.value[i])
+				np.value = v ? 'true' : 'false'
+				np.updated = '2026-12-19 12:40'
+				np.by = '萧亦'
+				next.push(np)
+			} else {
+				next.push(params.value[i])
+			}
+		}
+		params.value = next
+		uni.showToast({ title: '参数已更新 ' + p.name + ' = ' + (v ? 'true' : 'false'), icon: 'none' })
+	}
+
+	// prox-filter-card 字段（value 随原筛选状态，change 写回原 ref 并回第一页）
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键词', key: 'kw', type: '', placeholder: '请输入参数名称、键名或备注', value: kw.value, options: [] as FilterOption[] },
+		{ label: '分组', key: 'f1', type: 'select', placeholder: '请选择分组', value: f1.value, options: filterOpts(groups.value, '全部分组') },
+		{ label: '参数类型', key: 'f2', type: 'select', placeholder: '请选择参数类型', value: f2.value, options: filterOpts(typeOptions, '全部类型') },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function isSel(id: number): boolean {
+		return selIds.value.indexOf(id) >= 0
+	}
+	function toggleSel(id: number): void {
+		const next: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < selIds.value.length; i++) {
+			if (selIds.value[i] == id) {
+				found = true
+			} else {
+				next.push(selIds.value[i])
+			}
+		}
+		if (!found) next.push(id)
+		selIds.value = next
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function setParamType(v: string): void {
+		fType.value = v
+		if (v == '布尔值' && fValue.value != 'true') fValue.value = 'false'
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+
+	function openParam(p: Param | null): void {
+		editId.value = p != null ? p.id : 0
+		fName.value = p != null ? p.name : ''
+		fKey.value = p != null ? p.key : ''
+		fValue.value = p != null ? p.value : ''
+		fGroup.value = p != null ? p.group : '基础'
+		fGroupCode.value = p != null ? p.groupCode : 'base'
+		fType.value = p != null ? p.type : '单行文本'
+		fBuiltin.value = p != null ? p.builtin : false
+		fOn.value = p != null ? p.on : true
+		fSort.value = p != null ? p.sort : 1
+		fDefValue.value = p != null ? p.defValue : ''
+		fOptions.value = p != null ? p.optionsText : ''
+		fRemark.value = p != null ? p.remark : ''
+		dlg.value = 'param'
+	}
+	function saveParam(): void {
+		if (fName.value.trim().length == 0 || fKey.value.trim().length == 0) {
+			uni.showToast({ title: '请填写名称和键名', icon: 'none' })
+			return
+		}
+		if (editId.value > 0) {
+			const next: Param[] = []
+			for (let i: number = 0; i < params.value.length; i++) {
+				const p: Param = params.value[i]
+				if (p.id == editId.value) {
+					next.push({ id: p.id, name: fName.value, key: fKey.value, value: fValue.value, group: fGroup.value, groupCode: fGroupCode.value, type: fType.value, builtin: fBuiltin.value, on: fOn.value, sort: fSort.value, defValue: fDefValue.value, optionsText: fOptions.value, remark: fRemark.value, updated: '2026-12-19 12:40', by: '萧亦' })
+				} else {
+					next.push(p)
+				}
+			}
+			params.value = next
+			uni.showToast({ title: '参数已更新 ' + fName.value + '，缓存已刷新', icon: 'none' })
+		} else {
+			nextId++
+			const next: Param[] = [{ id: nextId, name: fName.value, key: fKey.value, value: fValue.value, group: fGroup.value, groupCode: fGroupCode.value, type: fType.value, builtin: fBuiltin.value, on: fOn.value, sort: fSort.value, defValue: fDefValue.value, optionsText: fOptions.value, remark: fRemark.value, updated: '2026-12-19 12:40', by: '萧亦' }]
+			for (let i: number = 0; i < params.value.length; i++) next.push(params.value[i])
+			params.value = next
+			uni.showToast({ title: '参数已新增 ' + fName.value, icon: 'none' })
+		}
+		closeDlg()
+	}
+
+	function confirmDelete(p: Param): void {
+		if (p.builtin) {
+			uni.showToast({ title: '系统内置参数不可删除', icon: 'none' })
+			return
+		}
+		confirmId.value = p.id
+		confirmTitle.value = '确认删除'
+		confirmDesc.value = '确定要删除「' + p.name + '」吗？删除后不可恢复。'
+	}
+	function batchDelete(): void {
+		if (selCount.value == 0) {
+			uni.showToast({ title: '请先勾选参数', icon: 'none' })
+			return
+		}
+		confirmId.value = 0
+		confirmTitle.value = '批量删除'
+		confirmDesc.value = '确定删除已选的 ' + selCount.value + ' 项参数吗？'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '删除', primary: false }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+	}
+	function doConfirm(): void {
+		if (confirmId.value > 0) {
+			let name: string = ''
+			const next: Param[] = []
+			for (let i: number = 0; i < params.value.length; i++) {
+				if (params.value[i].id == confirmId.value) {
+					name = params.value[i].name
+				} else {
+					next.push(params.value[i])
+				}
+			}
+			params.value = next
+			uni.showToast({ title: '已删除参数 ' + name, icon: 'none' })
+		} else {
+			const next: Param[] = []
+			for (let i: number = 0; i < params.value.length; i++) {
+				const p: Param = params.value[i]
+				// 内置参数受保护，批量删除时跳过（同复刻版 guard）
+				if (!isSel(p.id) || p.builtin) next.push(p)
+			}
+			params.value = next
+			selIds.value = []
+			uni.showToast({ title: '已删除所选参数', icon: 'none' })
+		}
+		closeConfirm()
+		if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+	}
+</script>
+
+<style>
+	@import './system.css';
+</style>

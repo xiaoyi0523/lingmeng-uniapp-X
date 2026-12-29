@@ -1,0 +1,166 @@
+<template>
+	<!-- 模板小图表：移植复刻版 components/template/TplSpark.vue。
+	     kind bar/dbl 柱状、line/area 折线、donut 环；几何逐字照源码
+	     （viewBox 320x90、柱宽 320/n、末柱不透明其余 .55、折线 mx*1.12/mn*.82）。
+	     实现差异：手写 SVG 改 data-URI image（同 prox-icon/prox-chart），只生成一次静态图；
+	     入场/悬停/点击按复刻版 chartMotion（柱 scaleY 620ms POP、线 clip 920ms DRAW、
+	     环 scale/rotate 780ms POP、点击高亮 + cx-pop 提示框），热区为等分透明列 -->
+	<view :class="kind == 'donut' ? 'pspk-root pspk-root-donut' : 'pspk-root'">
+		<image :class="'pspk-img pspk-in-' + kind" :src="src" mode="scaleToFill"></image>
+		<view v-if="hitCount > 0" class="pspk-hits">
+			<view v-for="i in hitIndexes" :key="i" :class="hitCls(i)" @click="onPoint(i)"></view>
+		</view>
+		<view v-if="tipText.length > 0" :class="kind == 'donut' ? 'pspk-tip pspk-tip-donut' : 'pspk-tip'" :style="tipStyle">
+			<text class="pspk-tip-t">{{ tipText }}</text>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref } from 'vue'
+
+	const props = defineProps({
+		data: { type: Array, default: (): number[] => [] as number[] },
+		color: { type: String, default: '#377DFF' },
+		kind: { type: String, default: 'line' }
+	})
+	const emit = defineEmits(['point'])
+
+	const tipIndex = ref<number>(-1)
+	const nums = computed<number[]>(() => props.data as number[])
+	const hitCount = computed<number>(() => props.kind == 'donut' ? (nums.value.length > 0 ? 1 : 0) : nums.value.length)
+	const hitIndexes = computed<number[]>(() => {
+		const out: number[] = []
+		for (let i: number = 0; i < hitCount.value; i++) out.push(i)
+		return out
+	})
+	function hitCls(i: number): string {
+		if (tipIndex.value == i) return 'pspk-hit pspk-hit-on'
+		if (tipIndex.value >= 0 && props.kind != 'donut') return 'pspk-hit pspk-hit-dim'
+		return 'pspk-hit'
+	}
+	function fmt(v: number): string {
+		return (Math.round(v * 10) / 10).toString()
+	}
+	const tipText = computed<string>(() => {
+		const i: number = tipIndex.value
+		if (i < 0 || i >= nums.value.length) return ''
+		if (props.kind == 'donut') {
+			const a: number = nums.value[0]
+			const b: number = nums.value.length > 1 ? nums.value[1] : 0
+			const total: number = a + b > 0 ? a + b : 1
+			return fmt(a) + ' / ' + fmt(a + b) + ' · ' + fmt(a / total * 100) + '%'
+		}
+		if (props.kind == 'dbl') return fmt(nums.value[i]) + ' / ' + fmt(Math.round(nums.value[i] * 0.72))
+		return fmt(nums.value[i])
+	})
+	const tipStyle = computed<string>(() => {
+		if (props.kind == 'donut') return ''
+		const n: number = Math.max(1, nums.value.length)
+		let pct: number = (tipIndex.value + 0.5) / n * 100
+		if (pct < 14) pct = 14
+		if (pct > 86) pct = 86
+		return 'left:' + pct.toString() + '%;'
+	})
+	function onPoint(i: number): void {
+		tipIndex.value = tipIndex.value == i ? -1 : i
+		if (tipIndex.value >= 0) emit('point', i, nums.value[i])
+	}
+
+	function encodeSvg(s: string): string {
+		let out: string = s.split('#').join('%23')
+		out = out.split('<').join('%3C')
+		out = out.split('>').join('%3E')
+		out = out.split('"').join('%22')
+		out = out.split(' ').join('%20')
+		return 'data:image/svg+xml;charset=utf-8,' + out
+	}
+	function f1(v: number): string {
+		return v.toFixed(1)
+	}
+
+	const src = computed<string>(() => {
+		const d: number[] = nums.value
+		if (props.kind == 'donut') {
+			const a: number = d.length > 0 ? d[0] : 0
+			const b: number = d.length > 1 ? d[1] : 0
+			const total: number = a + b > 0 ? a + b : 1
+			const dash: string = f1(289 * a / total)
+			const svg: string = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">'
+				+ '<circle cx="60" cy="60" r="46" fill="none" stroke="#e6e8f7" stroke-width="16"/>'
+				+ '<circle cx="60" cy="60" r="46" fill="none" stroke="' + props.color + '" stroke-width="16" stroke-dasharray="' + dash + ' 289" transform="rotate(-90 60 60)"/>'
+				+ '</svg>'
+			return encodeSvg(svg)
+		}
+		let body: string = ''
+		if (props.kind == 'bar' || props.kind == 'dbl') {
+			let mx: number = 0
+			for (let i: number = 0; i < d.length; i++) if (d[i] > mx) mx = d[i]
+			mx = mx * 1.15
+			if (mx <= 0) mx = 1
+			const bw: number = 320 / Math.max(1, d.length)
+			for (let i: number = 0; i < d.length; i++) {
+				if (props.kind == 'bar') {
+					const h: number = d[i] / mx * 84
+					body += '<rect x="' + f1(i * bw + bw * 0.22) + '" y="' + f1(90 - h) + '" width="' + f1(bw * 0.56) + '" height="' + f1(h) + '" rx="3" fill="' + props.color + '" opacity="' + (i == d.length - 1 ? '1' : '0.55') + '"/>'
+				} else {
+					const v2: number = Math.round(d[i] * 0.72)
+					const h1: number = d[i] / mx * 84
+					const h2: number = v2 / mx * 84
+					body += '<rect x="' + f1(i * bw + bw * 0.14) + '" y="' + f1(90 - h1) + '" width="' + f1(bw * 0.32) + '" height="' + f1(h1) + '" rx="2.5" fill="' + props.color + '"/>'
+					body += '<rect x="' + f1(i * bw + bw * 0.52) + '" y="' + f1(90 - h2) + '" width="' + f1(bw * 0.32) + '" height="' + f1(h2) + '" rx="2.5" fill="#C9D6F2"/>'
+				}
+			}
+		} else {
+			let mx: number = 0
+			let mn: number = 0
+			if (d.length > 0) {
+				mx = d[0]
+				mn = d[0]
+				for (let i: number = 0; i < d.length; i++) {
+					if (d[i] > mx) mx = d[i]
+					if (d[i] < mn) mn = d[i]
+				}
+			}
+			mx = mx * 1.12
+			mn = mn * 0.82
+			if (mx - mn <= 0) mx = mn + 1
+			let line: string = ''
+			for (let i: number = 0; i < d.length; i++) {
+				const x: number = d.length > 1 ? 4 + i * (320 - 8) / (d.length - 1) : 160
+				const y: number = 90 - 4 - (d[i] - mn) / (mx - mn) * (90 - 12)
+				line += (i > 0 ? 'L' : 'M') + f1(x) + ' ' + f1(y) + ' '
+			}
+			if (props.kind == 'area' && d.length > 1) {
+				body += '<path d="' + line + 'L316 90 L4 90 Z" fill="' + props.color + '" opacity="0.13"/>'
+			}
+			if (d.length > 0) {
+				body += '<path d="' + line + '" fill="none" stroke="' + props.color + '" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'
+			}
+		}
+		return encodeSvg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 90" preserveAspectRatio="none">' + body + '</svg>')
+	})
+</script>
+
+<style>
+	.pspk-root { position: relative; width: 100%; height: 180rpx; }
+	.pspk-root-donut { width: 240rpx; height: 240rpx; }
+	.pspk-img { width: 100%; height: 100%; }
+	/* 入场（chartMotion：柱 620ms POP 底边生长、线/面 920ms DRAW 左→右揭示、环 780ms POP） */
+	.pspk-in-bar, .pspk-in-dbl { transform-origin: 50% 100%; animation: pspk-grow-y 0.62s cubic-bezier(0.34, 1.45, 0.64, 1); }
+	.pspk-in-line, .pspk-in-area { animation: pspk-draw 0.92s cubic-bezier(0.4, 0, 0.2, 1) 0.06s backwards; }
+	.pspk-in-donut { animation: pspk-ring-in 0.78s cubic-bezier(0.34, 1.45, 0.64, 1); }
+	@keyframes pspk-grow-y { from { transform: scaleY(0); opacity: 0.4; } to { transform: scaleY(1); opacity: 1; } }
+	@keyframes pspk-draw { from { clip-path: inset(0rpx 100% 0rpx 0rpx); opacity: 0; } to { clip-path: inset(0rpx 0% 0rpx 0rpx); opacity: 1; } }
+	@keyframes pspk-ring-in { from { transform: scale(0.65) rotate(-50deg); opacity: 0; } to { transform: scale(1) rotate(0deg); opacity: 1; } }
+	.pspk-hits { position: absolute; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; flex-direction: row; }
+	.pspk-hit { flex: 1; border-radius: var(--prox-r4, 12rpx); transition: background-color 0.28s ease; }
+	.pspk-hit:hover { background-color: rgba(55, 125, 255, 0.08); }
+	.pspk-hit-on { background-color: rgba(55, 125, 255, 0.13); }
+	.pspk-hit-dim { background-color: rgba(0, 0, 0, 0); }
+	/* tooltip（复刻版 .cx-pop） */
+	.pspk-tip { position: absolute; top: 4rpx; background-color: rgba(20, 24, 34, 0.93); border-radius: var(--prox-r7, 20rpx); padding-top: 12rpx; padding-bottom: 12rpx; padding-left: 20rpx; padding-right: 20rpx; box-shadow: 0rpx 24rpx 60rpx rgba(15, 23, 42, 0.3); transform: translateX(-50%); animation: pspk-pop 0.26s cubic-bezier(0.34, 1.4, 0.64, 1); }
+	.pspk-tip-donut { top: auto; bottom: 4rpx; left: 50%; }
+	.pspk-tip-t { font-size: 25rpx; color: #FFFFFF; }
+	@keyframes pspk-pop { from { opacity: 0; transform: translateX(-50%) scale(0.88); } to { opacity: 1; transform: translateX(-50%) scale(1); } }
+</style>

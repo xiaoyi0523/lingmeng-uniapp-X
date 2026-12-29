@@ -1,0 +1,381 @@
+<template>
+	<!-- Cron 编排器：移植复刻版 nt2-crondlg（调度编排器/快捷预设/可视化/高级模式 +
+	     右栏表达式摘要/调度校验/未来执行/风险提醒）。modelValue 为初始表达式，
+	     每次变更 emit change(draft, valid)，父级据此启用「确认使用」。 -->
+	<view class="pce">
+		<view class="pce-main">
+			<view class="pce-sec">
+				<view class="pce-orch-head">
+					<view class="pce-orch-main">
+						<text class="pce-h4">调度编排器</text>
+						<text class="pce-sub">默认使用可视化模式，高级模式用于兼容复杂 Cron。</text>
+					</view>
+					<prox-seg :model-value="tab" :options="tabOpts" @update:model-value="setTab"></prox-seg>
+				</view>
+			</view>
+			<view class="pce-sec">
+				<view class="pce-sec-head">
+					<text class="pce-sec-b">快捷预设</text>
+					<text class="pce-sec-small">常用商业化任务频率，适合快速落地</text>
+				</view>
+				<view class="pce-presets">
+					<view v-for="p in presets" :key="p.label" class="pce-preset-col">
+						<prox-option-card variant="preset" :title="p.label" :desc="p.description" :on="draft == p.expression" @click="pickPreset(p)"></prox-option-card>
+					</view>
+				</view>
+			</view>
+			<view v-if="tab == 'visual'" class="pce-sec">
+				<view class="pce-sec-head">
+					<text class="pce-sec-b">可视化配置</text>
+					<text class="pce-sec-small">减少误填，适合大部分运营和运维场景</text>
+				</view>
+				<view class="pce-mode-row">
+					<view v-for="m in modes" :key="m.value" class="pce-mode">
+						<prox-radio :model-value="mode" :value="m.value" :label="m.label" @update:model-value="setMode"></prox-radio>
+					</view>
+				</view>
+				<view class="pce-sentence">
+					<template v-if="mode == 'intervalMinutes'">
+						<text class="pce-word">每隔</text>
+						<view class="pce-num"><prox-input :model-value="minuteInterval" type="number" @update:model-value="setNum('minuteInterval', $event)"></prox-input></view>
+						<text class="pce-word">分钟执行一次</text>
+					</template>
+					<template v-else-if="mode == 'intervalHours'">
+						<text class="pce-word">每隔</text>
+						<view class="pce-num"><prox-input :model-value="hourInterval" type="number" @update:model-value="setNum('hourInterval', $event)"></prox-input></view>
+						<text class="pce-word">小时，在第</text>
+						<view class="pce-num"><prox-input :model-value="minute" type="number" @update:model-value="setNum('minute', $event)"></prox-input></view>
+						<text class="pce-word">分钟执行</text>
+					</template>
+					<template v-else-if="mode == 'weekly'">
+						<view class="pce-weeksel"><prox-select :model-value="weekday" :options="weekOpts" @update:model-value="setWeekday"></prox-select></view>
+						<view class="pce-num"><prox-input :model-value="hour" type="number" @update:model-value="setNum('hour', $event)"></prox-input></view>
+						<text class="pce-word">时</text>
+						<view class="pce-num"><prox-input :model-value="minute" type="number" @update:model-value="setNum('minute', $event)"></prox-input></view>
+						<text class="pce-word">分执行</text>
+					</template>
+					<template v-else-if="mode == 'monthly'">
+						<text class="pce-word">每月第</text>
+						<view class="pce-num"><prox-input :model-value="dayOfMonth" type="number" @update:model-value="setNum('dayOfMonth', $event)"></prox-input></view>
+						<text class="pce-word">日</text>
+						<view class="pce-num"><prox-input :model-value="hour" type="number" @update:model-value="setNum('hour', $event)"></prox-input></view>
+						<text class="pce-word">时</text>
+						<view class="pce-num"><prox-input :model-value="minute" type="number" @update:model-value="setNum('minute', $event)"></prox-input></view>
+						<text class="pce-word">分执行</text>
+					</template>
+					<template v-else>
+						<text class="pce-word">每天</text>
+						<view class="pce-num"><prox-input :model-value="hour" type="number" @update:model-value="setNum('hour', $event)"></prox-input></view>
+						<text class="pce-word">时</text>
+						<view class="pce-num"><prox-input :model-value="minute" type="number" @update:model-value="setNum('minute', $event)"></prox-input></view>
+						<text class="pce-word">分执行</text>
+					</template>
+				</view>
+				<view class="pce-sentence pce-sentence-gap">
+					<text class="pce-word">秒位</text>
+					<view class="pce-num"><prox-input :model-value="second" type="number" @update:model-value="setNum('second', $event)"></prox-input></view>
+					<text class="pce-small">默认 0 秒，推荐保持标准 6 位格式</text>
+				</view>
+			</view>
+			<view v-else class="pce-sec">
+				<view class="pce-sec-head">
+					<text class="pce-sec-b">高级模式</text>
+					<text class="pce-sec-small">支持直接输入 Cron，适合复杂任务编排</text>
+				</view>
+				<prox-textarea :model-value="draft" :rows="4" :maxlength="100" placeholder="请输入 Cron 表达式，例如 0 0 3 * * *" @update:model-value="setDraft"></prox-textarea>
+				<text class="pce-count">{{ draft.length }} / 100</text>
+				<view class="pce-fieldorder">
+					<text class="pce-fo-t">字段顺序：</text>
+					<view class="pce-fo-code"><text class="pce-fo-code-t">秒 分 时 日 月 周</text></view>
+					<text class="pce-fo-t">兼容 5 位和 6 位，推荐统一使用 6 位。</text>
+				</view>
+			</view>
+		</view>
+		<view class="pce-side">
+			<view class="pce-expr">
+				<text class="pce-expr-cap">表达式摘要</text>
+				<text class="pce-expr-strong">{{ draft.length > 0 ? draft : '未配置' }}</text>
+				<text class="pce-expr-tz">{{ tzText }}</text>
+				<view class="pce-pills">
+					<view v-for="(part, i) in draftParts" :key="i" class="pce-pill"><text class="pce-pill-t">{{ partLabels[i] }}: {{ part }}</text></view>
+				</view>
+			</view>
+			<view class="pce-sec">
+				<view class="pce-sec-head">
+					<text class="pce-sec-b">调度校验</text>
+					<prox-status-pill variant="wf" :text="validText" :color="validColor"></prox-status-pill>
+				</view>
+				<text class="pce-desc">{{ describeText }}</text>
+			</view>
+			<view class="pce-sec">
+				<view class="pce-sec-head">
+					<text class="pce-sec-b">未来执行</text>
+					<text class="pce-sec-small">{{ tzText }}</text>
+				</view>
+				<view v-if="nextRuns.length > 0" class="pce-nextruns">
+					<view v-for="r in nextRuns" :key="r" class="pce-nextrun">
+						<text class="pce-nextrun-b">{{ r }}</text>
+						<text class="pce-nextrun-s">{{ r }}</text>
+					</view>
+				</view>
+				<prox-empty v-else text="暂无预览"></prox-empty>
+			</view>
+			<view v-if="warnings.length > 0" class="pce-risk">
+				<text class="pce-risk-h">风险提醒</text>
+				<view v-for="w in warnings" :key="w" class="pce-risk-row">
+					<prox-icon name="alert" :size="14" color="#E8930C"></prox-icon>
+					<text class="pce-risk-t">{{ w }}</text>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { cronPresets, cronWeekDays, normalizeCron, cronValid, cronDescribe, cronWarnings, cronNextRuns } from './cron.uts'
+	import type { CronPreset } from './cron.uts'
+
+	type Opt = { label: string, value: string }
+	const props = defineProps({
+		modelValue: { type: String, default: '' },
+		tz: { type: String, default: 'Asia/Shanghai' }
+	})
+	const emit = defineEmits(['change'])
+
+	const presets: CronPreset[] = cronPresets
+	const tabOpts: Opt[] = [{ label: '可视化', value: 'visual' }, { label: '高级模式', value: 'manual' }]
+	const modes: Opt[] = [
+		{ label: '按分钟', value: 'intervalMinutes' }, { label: '按小时', value: 'intervalHours' },
+		{ label: '每日', value: 'daily' }, { label: '每周', value: 'weekly' }, { label: '每月', value: 'monthly' },
+	]
+	const weekOpts: Opt[] = []
+	for (let i: number = 0; i < cronWeekDays.length; i++) weekOpts.push({ label: cronWeekDays[i], value: i.toString() })
+	const partLabels: string[] = ['秒', '分', '时', '日', '月', '周']
+
+	const draft = ref('')
+	const tab = ref('visual')
+	const mode = ref('daily')
+	const second = ref('0')
+	const minute = ref('0')
+	const hour = ref('3')
+	const minuteInterval = ref('10')
+	const hourInterval = ref('1')
+	const weekday = ref('1')
+	const dayOfMonth = ref('1')
+
+	const tzText = computed<string>(() => props.tz.trim().length > 0 ? props.tz : 'Asia/Shanghai')
+	const valid = computed<boolean>(() => cronValid(draft.value))
+	const validText = computed<string>(() => draft.value.length == 0 ? '待校验' : (valid.value ? '有效' : '无效'))
+	const validColor = computed<string>(() => draft.value.length == 0 ? 'gray' : (valid.value ? 'green' : 'red'))
+	const describeText = computed<string>(() => cronDescribe(draft.value))
+	const warnings = computed<string[]>(() => cronWarnings(draft.value))
+	const nextRuns = computed<string[]>(() => cronNextRuns(draft.value, 5))
+	const draftParts = computed<string[]>(() => {
+		const parts: string[] = normalizeCron(draft.value).split(' ')
+		const out: string[] = []
+		if (parts.length == 6) {
+			for (let i: number = 0; i < 6; i++) out.push(parts[i])
+		}
+		return out
+	})
+
+	function notify(): void {
+		emit('change', draft.value, cronValid(draft.value))
+	}
+	function numText(v: string, fallback: number): string {
+		const n: number = parseInt(v)
+		return isNaN(n) ? fallback.toString() : n.toString()
+	}
+	function build(): string {
+		const sec: string = numText(second.value, 0)
+		if (mode.value == 'intervalMinutes') {
+			const mi: number = parseInt(minuteInterval.value)
+			return sec + ' ' + (mi == 1 ? '*' : '*/' + numText(minuteInterval.value, 10)) + ' * * * *'
+		}
+		if (mode.value == 'intervalHours') {
+			const hi: number = parseInt(hourInterval.value)
+			return sec + ' ' + numText(minute.value, 0) + ' ' + (hi == 1 ? '*' : '*/' + numText(hourInterval.value, 1)) + ' * * *'
+		}
+		if (mode.value == 'weekly') return sec + ' ' + numText(minute.value, 0) + ' ' + numText(hour.value, 3) + ' * * ' + weekday.value
+		if (mode.value == 'monthly') return sec + ' ' + numText(minute.value, 0) + ' ' + numText(hour.value, 3) + ' ' + numText(dayOfMonth.value, 1) + ' * *'
+		return sec + ' ' + numText(minute.value, 0) + ' ' + numText(hour.value, 3) + ' * * *'
+	}
+	function isNum(s: string): boolean {
+		if (s.length == 0) return false
+		for (let i: number = 0; i < s.length; i++) {
+			const c: string = s.charAt(i)
+			if (c < '0' || c > '9') return false
+		}
+		return true
+	}
+	function parse(cron: string): boolean {
+		const parts: string[] = normalizeCron(cron).split(' ')
+		if (parts.length != 6) return false
+		const sec: string = parts[0]
+		const min: string = parts[1]
+		const hr: string = parts[2]
+		const dom: string = parts[3]
+		const mon: string = parts[4]
+		const dow: string = parts[5]
+		if (isNum(sec) && (min == '*' || min.startsWith('*/')) && hr == '*' && dom == '*' && mon == '*' && dow == '*') {
+			mode.value = 'intervalMinutes'
+			second.value = sec
+			minuteInterval.value = min == '*' ? '1' : min.substring(2)
+			return true
+		}
+		if (isNum(sec) && isNum(min) && (hr == '*' || hr.startsWith('*/')) && dom == '*' && mon == '*' && dow == '*') {
+			mode.value = 'intervalHours'
+			second.value = sec
+			minute.value = min
+			hourInterval.value = hr == '*' ? '1' : hr.substring(2)
+			return true
+		}
+		if (isNum(sec) && isNum(min) && isNum(hr) && dom == '*' && mon == '*' && isNum(dow)) {
+			mode.value = 'weekly'
+			second.value = sec
+			minute.value = min
+			hour.value = hr
+			weekday.value = (parseInt(dow) % 7).toString()
+			return true
+		}
+		if (isNum(sec) && isNum(min) && isNum(hr) && isNum(dom) && mon == '*' && dow == '*') {
+			mode.value = 'monthly'
+			second.value = sec
+			minute.value = min
+			hour.value = hr
+			dayOfMonth.value = dom
+			return true
+		}
+		if (isNum(sec) && isNum(min) && isNum(hr) && dom == '*' && mon == '*' && dow == '*') {
+			mode.value = 'daily'
+			second.value = sec
+			minute.value = min
+			hour.value = hr
+			return true
+		}
+		return false
+	}
+	function syncDraft(): void {
+		if (tab.value == 'visual') draft.value = build()
+		notify()
+	}
+	function setTab(v: string): void {
+		tab.value = v
+		syncDraft()
+	}
+	function setMode(v: string): void {
+		mode.value = v
+		syncDraft()
+	}
+	function setNum(key: string, v: string): void {
+		if (key == 'second') second.value = v
+		else if (key == 'minute') minute.value = v
+		else if (key == 'hour') hour.value = v
+		else if (key == 'minuteInterval') minuteInterval.value = v
+		else if (key == 'hourInterval') hourInterval.value = v
+		else if (key == 'dayOfMonth') dayOfMonth.value = v
+		syncDraft()
+	}
+	function setWeekday(v: string): void {
+		weekday.value = v
+		syncDraft()
+	}
+	function setDraft(v: string): void {
+		draft.value = v
+		notify()
+	}
+	function pickPreset(p: CronPreset): void {
+		draft.value = p.expression
+		tab.value = parse(p.expression) ? 'visual' : 'manual'
+		notify()
+	}
+
+	// 初始化（openCronEditor）：draft 取当前表达式，解析成功进可视化，否则高级模式
+	draft.value = normalizeCron(props.modelValue).length > 0 ? normalizeCron(props.modelValue) : build()
+	tab.value = parse(draft.value) ? 'visual' : 'manual'
+	notify()
+</script>
+
+<style>
+	/* .nt2-crondlg：主栏 + 右栏320 间距16（窄屏右栏落到下方） */
+	.pce { flex-direction: row; flex-wrap: wrap; margin-left: -16rpx; margin-right: -16rpx; }
+	.pce-main { flex: 1; min-width: 0rpx; flex-basis: 680rpx; padding-left: 16rpx; padding-right: 16rpx; flex-direction: column; }
+	.pce-side { width: 640rpx; min-width: 0rpx; padding-left: 16rpx; padding-right: 16rpx; flex-direction: column; }
+	/* .nt2-cronsec：边框 圆角14(--r10) 底 box 内距16 下距14 */
+	.pce-sec {
+		border-width: 2rpx;
+		border-style: solid;
+		border-color: var(--prox-border-soft, #EDEFF2);
+		border-radius: var(--prox-r9, 28rpx);
+		background-color: var(--prox-box, #FFFFFF);
+		padding: 32rpx;
+		margin-bottom: 28rpx;
+		flex-direction: column;
+	}
+	.pce-orch-head { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+	.pce-orch-main { flex: 1; min-width: 0rpx; flex-basis: 400rpx; flex-direction: column; margin-right: 24rpx; }
+	.pce-h4 { font-size: 30rpx; line-height: 44rpx; font-weight: 600; color: var(--prox-text, #303133); }
+	.pce-sub { margin-top: 8rpx; font-size: 24rpx; line-height: 40rpx; color: var(--prox-text3, #909399); }
+	.pce-sec-head { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: 24rpx; }
+	.pce-sec-b { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--prox-text, #303133); }
+	.pce-sec-small { font-size: 24rpx; line-height: 36rpx; color: var(--prox-text3, #909399); }
+	.pce-presets { flex-direction: row; flex-wrap: wrap; margin-left: -8rpx; margin-right: -8rpx; }
+	.pce-preset-col { width: 50%; min-width: 320rpx; flex-grow: 1; padding-left: 8rpx; padding-right: 8rpx; padding-bottom: 16rpx; }
+	.pce-mode-row { flex-direction: row; flex-wrap: wrap; margin-bottom: 24rpx; }
+	.pce-mode { margin-right: 36rpx; margin-bottom: 16rpx; }
+	/* .nt2-sentence：虚线品牌边框 圆角12 muted 底 内距14/16 gap10 */
+	.pce-sentence {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		border-width: 2rpx;
+		border-style: dashed;
+		border-color: var(--prox-brand, #377DFF);
+		border-radius: var(--prox-r8, 24rpx);
+		background-color: var(--prox-muted, #F7F9FC);
+		padding-top: 28rpx;
+		padding-bottom: 28rpx;
+		padding-left: 32rpx;
+		padding-right: 32rpx;
+	}
+	.pce-sentence-gap { margin-top: 20rpx; }
+	.pce-word { font-size: 26rpx; line-height: 40rpx; color: var(--prox-text2, #606266); margin-right: 20rpx; }
+	.pce-small { font-size: 26rpx; line-height: 40rpx; color: var(--prox-text3, #909399); }
+	.pce-num { width: 220rpx; margin-right: 20rpx; }
+	.pce-weeksel { width: 240rpx; margin-right: 20rpx; }
+	.pce-count { text-align: right; font-size: 24rpx; line-height: 36rpx; color: var(--prox-text3, #909399); margin-top: 8rpx; }
+	.pce-fieldorder { flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 20rpx; }
+	.pce-fo-t { font-size: 24rpx; line-height: 36rpx; color: var(--prox-text2, #606266); }
+	.pce-fo-code { border-radius: 1998rpx; background-color: var(--prox-soft, #EEF4FF); padding-top: 4rpx; padding-bottom: 4rpx; padding-left: 16rpx; padding-right: 16rpx; margin-left: 16rpx; margin-right: 16rpx; }
+	.pce-fo-code-t { font-size: 24rpx; line-height: 36rpx; color: var(--prox-brand, #377DFF); }
+	/* .nt2-expr：深蓝渐变（ucss 无渐变取中间色 #303A57）圆角14 内距16 下距16 */
+	.pce-expr { border-radius: var(--prox-r9, 28rpx); background-color: #303A57; padding: 32rpx; margin-bottom: 32rpx; flex-direction: column; }
+	.pce-expr-cap { font-size: 24rpx; line-height: 36rpx; color: rgba(255, 255, 255, 0.7); margin-bottom: 16rpx; }
+	.pce-expr-strong { font-size: 28rpx; line-height: 56rpx; font-weight: 600; color: rgba(255, 255, 255, 0.95); margin-bottom: 12rpx; }
+	.pce-expr-tz { font-size: 24rpx; line-height: 36rpx; color: rgba(255, 255, 255, 0.65); }
+	.pce-pills { flex-direction: row; flex-wrap: wrap; margin-top: 24rpx; }
+	.pce-pill { border-width: 2rpx; border-style: solid; border-color: rgba(255, 255, 255, 0.1); border-radius: 1998rpx; background-color: rgba(255, 255, 255, 0.08); padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 16rpx; padding-right: 16rpx; margin-right: 12rpx; margin-bottom: 12rpx; }
+	.pce-pill-t { font-size: 22rpx; line-height: 32rpx; color: rgba(255, 255, 255, 0.82); }
+	.pce-desc { font-size: 26rpx; line-height: 56rpx; color: var(--prox-text, #303133); }
+	.pce-nextruns { flex-direction: column; }
+	.pce-nextrun { border-width: 2rpx; border-style: solid; border-color: var(--prox-border-soft, #EDEFF2); border-radius: var(--prox-r8, 24rpx); background-color: var(--prox-muted, #F7F9FC); padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 20rpx; flex-direction: column; }
+	.pce-nextrun-b { font-size: 26rpx; line-height: 40rpx; font-weight: 600; color: var(--prox-text, #303133); }
+	.pce-nextrun-s { margin-top: 4rpx; font-size: 24rpx; line-height: 36rpx; color: var(--prox-text3, #909399); }
+	.pce-risk { border-width: 2rpx; border-style: solid; border-color: var(--prox-border-soft, #EDEFF2); border-radius: var(--prox-r9, 28rpx); background-color: var(--prox-muted, #F7F9FC); padding: 32rpx; margin-bottom: 28rpx; flex-direction: column; }
+	.pce-risk-h { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--prox-text, #303133); margin-bottom: 16rpx; }
+	.pce-risk-row { flex-direction: row; align-items: flex-start; }
+	.pce-risk-t { flex: 1; margin-left: 12rpx; font-size: 24rpx; line-height: 48rpx; color: #92400E; }
+
+/* C组交互动画移植（对照复刻版 03/14/30/19/28 CSS） */
+@keyframes pcePageIn{from{opacity:0;transform:translateY(16rpx)}to{opacity:1;transform:none}}
+@keyframes pceFadeIn{from{opacity:0}to{opacity:1}}
+.pce-sec,.pce-expr{animation:pcePageIn 0.22s ease;}
+.pce-preset-col{transition:transform 0.15s ease;}
+.pce-mode{transition:opacity 0.15s ease;}
+.pce-mode:hover{opacity:0.8;}
+.pce-pill{transition:background-color 0.15s ease,transform 0.15s ease;}
+.pce-pill:hover{transform:translateY(-2rpx);}
+.pce-nextrun{animation:pceFadeIn 0.3s ease;transition:background-color 0.12s ease,transform 0.15s ease;}
+.pce-nextrun:hover{background-color:var(--prox-row-hover,#F5F7FA);transform:translateX(4rpx);}
+.pce-risk-row{animation:pceFadeIn 0.3s ease;}
+</style>

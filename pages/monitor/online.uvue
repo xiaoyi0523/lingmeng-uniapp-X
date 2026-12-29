@@ -1,0 +1,520 @@
+<template>
+	<!-- 在线用户：Hero 计数 + 4 指标 + 会话态势/处置建议 + 筛选 + 会话表格分页 + 详情抽屉 -->
+	<prox-shell title="在线用户" crumb="监控" active-module="monitor" active-page="/monitor/online-user">
+		<view class="mon-page">
+			<!-- Hero 页头（prox-page-header monitor，计数进 blocks） -->
+			<prox-page-header variant="monitor" title="在线用户" desc="统一查看当前在线会话、设备指纹、最近活跃时间与账号归属，支持按会话粒度强制下线，满足后台运营前的安全巡检需求。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<prox-btn cls="plain" text="刷新会话" @click="refreshNow"></prox-btn>
+				</template>
+			</prox-page-header>
+
+			<!-- 指标卡（prox-stat-card monitor） -->
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<prox-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, '')" :foot-r="foot('', m.footLv)"></prox-stat-card>
+				</view>
+			</view>
+
+			<!-- 会话态势 + 处置建议 -->
+			<view class="mon-row">
+				<view class="mon-col mon-w64">
+					<prox-card cls="mon-online-card">
+						<prox-card-head title="会话态势" sub="按活跃度和设备来源快速判断是否需要清理、复核或继续观察。" head-style="padding:0rpx">
+							<prox-status-pill variant="mon" :text="sessionStateLabel" :color="sessionStateColor"></prox-status-pill>
+						</prox-card-head>
+						<view class="mon-row" style="margin-top: 44rpx; margin-bottom: -32rpx">
+							<view class="mon-col mon-w33">
+								<prox-kpi label="活跃会话" :value="'' + activeCount" icon="smile" :color="cSuccess" :foot="activePct + '% 的会话仍在近期活跃'"></prox-kpi>
+							</view>
+							<view class="mon-col mon-w33">
+								<prox-kpi label="空闲会话" :value="'' + idleCount" icon="clock" :color="cWarning" :foot="idlePct + '% 的会话可作为清理候选'"></prox-kpi>
+							</view>
+							<view class="mon-col mon-w33">
+								<prox-kpi label="账号复用度" :value="'' + reuseCount" icon="users" :color="cPrimary" foot="同一账号多会话数量，用于识别跨设备登录"></prox-kpi>
+							</view>
+						</view>
+						<view class="mon-row" style="margin-top: 32rpx; margin-bottom: -32rpx">
+							<view class="mon-col mon-w50">
+								<view class="mon-subcard">
+									<prox-card-head title="浏览器分布" head-style="padding:0rpx">
+										<prox-status-pill variant="mon" :text="'集中度 ' + concentration" color="blue"></prox-status-pill>
+									</prox-card-head>
+									<prox-chart type="donut" :data="browserData" :labels="browserLabels" :colors="browserColors" donut-label="总会话" :height="190"></prox-chart>
+									<text class="mon-subfoot">{{ concentrationNote }}</text>
+								</view>
+							</view>
+							<view class="mon-col mon-w50">
+								<view class="mon-subcard">
+									<prox-card-head title="设备来源" head-style="padding:0rpx">
+										<prox-status-pill variant="mon" :text="devices.length + ' 类'" color="blue"></prox-status-pill>
+									</prox-card-head>
+									<view style="margin-top: 40rpx">
+										<view v-for="d in devices" :key="d.name" class="mon-device">
+											<view class="mon-device-top">
+												<view class="mon-device-main">
+													<prox-person-cell variant="info" :title="d.name" :icon="d.icon" :color="cPrimary"></prox-person-cell>
+												</view>
+												<text class="mon-device-ct">{{ d.count }}</text>
+												<text class="mon-device-pc">{{ d.pct }}%</text>
+											</view>
+											<view class="mon-device-bar"><prox-progress :value="d.pct" :color="cPrimary"></prox-progress></view>
+										</view>
+									</view>
+									<text class="mon-subfoot">检测到 {{ devices.length }} 类设备，PC 为主要来源</text>
+								</view>
+							</view>
+						</view>
+					</prox-card>
+				</view>
+
+				<view class="mon-col mon-w36">
+					<prox-card cls="mon-online-card">
+						<prox-card-head title="处置建议" sub="结合当前会话状态给出优先处理方向。" head-style="padding:0rpx">
+							<prox-status-pill variant="tag" :text="sessionAdvice" color="blue"></prox-status-pill>
+						</prox-card-head>
+						<view class="mon-list">
+							<view v-for="a in advices" :key="a.title" class="mon-advice mon-list-item">
+								<view class="mon-advice-main">
+									<prox-person-cell variant="info" :title="a.title" :sub="a.desc" :icon="a.icon" :color="a.color"></prox-person-cell>
+								</view>
+								<prox-status-pill v-if="a.pill.length > 0" variant="mon" :text="a.pill" :color="a.pillCls"></prox-status-pill>
+							</view>
+						</view>
+					</prox-card>
+				</view>
+			</view>
+
+			<!-- 筛选卡（prox-filter-card 自动渲染，change 写回原筛选状态） -->
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<!-- 在线会话列表 -->
+			<prox-card cls="mon-table-card">
+				<view class="mon-table-head">
+					<prox-card-head title="在线会话列表" sub="逐条查看账号、角色、来源、设备和活跃时间，必要时按会话强制下线。" head-style="padding:0rpx"></prox-card-head>
+				</view>
+				<prox-table title="在线会话列表" :columns="tableCols" :rows="tableRows" :selectable="true" :has-search="true"
+					empty-text="暂无符合条件的在线会话" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @toggle="toggleSel" @toggle-all="onToggleAll" @page="goPageNo" @size="setPageSize"
+					@search-toggle="onSearchToggle">
+					<prox-btn cls="danger" text="强制下线" :disabled="selCount == 0" @click="confirmBatchOffline"></prox-btn>
+					<view style="margin-left: 24rpx"><prox-status-pill variant="mon" :text="'当前页 ' + pagedList.length + ' 条'" color="gray"></prox-status-pill></view>
+					<view v-if="selCount > 0" style="margin-left: 16rpx"><prox-status-pill variant="mon" :text="'已选 ' + selCount + ' 项'" color="blue"></prox-status-pill></view>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 会话详情抽屉（prox-drawer-form + prox-kv） -->
+		<prox-drawer-form :model-value="detailOpen" title="在线会话详情" :wide="true" :show-footer="false" @close="onDetailClosed">
+			<prox-kv :pairs="detailPairs"></prox-kv>
+		</prox-drawer-form>
+
+		<!-- 强制下线确认（prox-confirm-dialog） -->
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 在线用户：筛选实时生效（同复刻版 computed），查询/重置给 toast 并回第一页；
+	// 强制下线走确认弹窗后从本地会话列表移除，指标与态势随之重算。
+	import { ref, computed } from 'vue'
+	import {
+		MonMetric, MonAdvice, MonBrowser, MonDevice, MonField, MonSession,
+		C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER, C_INFO, C_CYAN,
+		SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_DANGER, SOFT_INFO,
+		createSessions,
+		pagedSessions, pageCount
+	} from './data.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+
+	const sessions = ref(createSessions())
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f3 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const selIds = ref<number[]>([])
+	const detail = ref<MonSession | null>(null)
+	const detailOpen = ref(false) // 受控关闭：先置 false 播离场动画，数据留到 @close 再清
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmTargetId = ref(0) // 0=批量下线，>0=单条会话 id
+	const searchBarOn = ref(true)
+	const cPrimary: string = C_PRIMARY
+	const cSuccess: string = C_SUCCESS
+	const cWarning: string = C_WARNING
+
+	// prox-stat-card monitor 底部统计对象
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot {
+		return { label: label, value: value }
+	}
+	// prox-page-header monitor 统计块 / prox-kv 键值对 / prox-confirm-dialog 确认信息
+	type HeadBlock = { label: string, value: string, badge: string }
+	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '强制下线', primary: false }))
+	// prox-filter-card 字段模型（同 login-log 页口径）
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键词', key: 'kw', type: '', placeholder: '用户名 / 姓名 / IP / 部门', value: kw.value, options: [] as FilterOption[] },
+		{ label: '会话状态', key: 'f1', type: 'select', placeholder: '请选择会话状态', value: f1.value, options: [
+			{ label: '全部状态', value: '' }, { label: '活跃', value: '活跃' }, { label: '空闲', value: '空闲' }
+		] as FilterOption[] },
+		{ label: '设备类型', key: 'f2', type: 'select', placeholder: '请选择设备类型', value: f2.value, options: [
+			{ label: '全部设备', value: '' }, { label: 'PC', value: 'PC' }, { label: 'Mobile', value: 'Mobile' }
+		] as FilterOption[] },
+		{ label: '角色编码', key: 'f3', type: '', placeholder: '例如：R_SUPER', value: f3.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		else if (key == 'f3') f3.value = value
+		pageNo.value = 1
+	}
+
+	const activeCount = computed((): number => countStatus('活跃'))
+	const idleCount = computed((): number => countStatus('空闲'))
+	function countStatus(status: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			if (sessions.value[i].status == status) n++
+		}
+		return n
+	}
+	const userCount = computed((): number => {
+		const seen: string[] = []
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			if (seen.indexOf(sessions.value[i].account) < 0) seen.push(sessions.value[i].account)
+		}
+		return seen.length
+	})
+	const idlePct = computed((): number => sessions.value.length > 0 ? Math.round(idleCount.value / sessions.value.length * 100) : 0)
+	const activePct = computed((): number => sessions.value.length > 0 ? Math.round(activeCount.value / sessions.value.length * 100) : 0)
+	const reuseCount = computed((): number => sessions.value.length - userCount.value)
+	const selCount = computed((): number => selIds.value.length)
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '活跃会话', value: '' + activeCount.value, badge: '' },
+		{ label: '空闲会话', value: '' + idleCount.value, badge: '' },
+		{ label: '在线用户', value: '' + userCount.value, badge: '' }
+	])
+
+	function browserFamily(b: string): string {
+		if (b.startsWith('Chrome')) return 'Chrome'
+		if (b.startsWith('Safari')) return 'Safari'
+		if (b.startsWith('Edge')) return 'Edge'
+		if (b.startsWith('Firefox')) return 'Firefox'
+		return '其他'
+	}
+	const browsers = computed((): MonBrowser[] => {
+		const names: string[] = ['Chrome', 'Safari', 'Edge', 'Firefox']
+		const colors: string[] = [C_PRIMARY, C_CYAN, C_SUCCESS, C_WARNING]
+		const out: MonBrowser[] = []
+		for (let i: number = 0; i < names.length; i++) {
+			let n: number = 0
+			for (let j: number = 0; j < sessions.value.length; j++) {
+				if (browserFamily(sessions.value[j].browser) == names[i]) n++
+			}
+			if (n > 0) {
+				out.push({ name: names[i], color: colors[i], count: n, pct: sessions.value.length > 0 ? Math.round(n / sessions.value.length * 100) : 0 })
+			}
+		}
+		// 按数量降序（简单冒泡，条目最多 4 个）
+		for (let a: number = 0; a < out.length; a++) {
+			for (let b: number = a + 1; b < out.length; b++) {
+				if (out[b].count > out[a].count) {
+					const tmp: MonBrowser = out[a]
+					out[a] = out[b]
+					out[b] = tmp
+				}
+			}
+		}
+		return out
+	})
+	const topBrowser = computed((): MonBrowser => browsers.value.length > 0 ? browsers.value[0] : { name: '-', color: C_INFO, count: 0, pct: 0 })
+	const topShare = computed((): number => topBrowser.value.pct)
+	const concentration = computed((): string => topShare.value >= 70 ? '高' : topShare.value >= 45 ? '中' : '低')
+	const concentrationNote = computed((): string => topShare.value >= 70
+		? '浏览器来源较集中，建议重点保障主力浏览器兼容性，并留意少量来源的异常访问。'
+		: topShare.value >= 45
+			? '主力浏览器占比较高，建议优先关注大盘浏览器体验，再补长尾兼容性。'
+			: '浏览器来源较分散，建议结合设备类型与地区信息观察长尾来源。')
+	// prox-chart donut 数据（图例文案带排名与数量，占比由图表渲染）
+	const browserData = computed((): number[] => {
+		const out: number[] = []
+		for (let i: number = 0; i < browsers.value.length; i++) out.push(browsers.value[i].count)
+		return out
+	})
+	const browserLabels = computed((): string[] => {
+		const out: string[] = []
+		for (let i: number = 0; i < browsers.value.length; i++) out.push('#' + (i + 1) + ' ' + browsers.value[i].name + ' · ' + browsers.value[i].count)
+		return out
+	})
+	const browserColors = computed((): string[] => {
+		const out: string[] = []
+		for (let i: number = 0; i < browsers.value.length; i++) out.push(browsers.value[i].color)
+		return out
+	})
+	const devices = computed((): MonDevice[] => {
+		const out: MonDevice[] = []
+		const names: string[] = ['PC', 'Mobile']
+		const icons: string[] = ['monitor', 'message']
+		for (let i: number = 0; i < names.length; i++) {
+			let n: number = 0
+			for (let j: number = 0; j < sessions.value.length; j++) {
+				if (sessions.value[j].dtype == names[i]) n++
+			}
+			if (n > 0) {
+				out.push({ name: names[i], icon: icons[i], count: n, pct: sessions.value.length > 0 ? Math.round(n / sessions.value.length * 100) : 0 })
+			}
+		}
+		return out
+	})
+	const sessionStateLabel = computed((): string => idleCount.value > activeCount.value ? '空闲偏高' : activeCount.value > 20 ? '高活跃时段' : '状态平稳')
+	const sessionStateColor = computed((): string => idleCount.value > activeCount.value ? 'orange' : activeCount.value > 20 ? 'blue' : 'green')
+	const sessionAdvice = computed((): string => idleCount.value > activeCount.value ? '建议优先清理空闲会话' : activeCount.value > 20 ? '建议关注高活跃时段' : '当前会话状态平稳')
+
+	const metrics = computed((): MonMetric[] => [
+		{ label: '在线会话', value: '' + sessions.value.length, unit: '', icon: 'globe', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '会话', footLv: '活跃 ' + activeCount.value + '，空闲 ' + idleCount.value, footR: '', footRv: '', overview: false, big: false },
+		{ label: '在线用户', value: '' + userCount.value, unit: '', icon: 'users', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: sessions.value.length > 0 ? userCount.value / sessions.value.length * 100 : 0, footL: '账号', footLv: '去重后的当前在线账号数量', footR: '', footRv: '', overview: false, big: false },
+		{ label: '空闲占比', value: '' + idlePct.value, unit: '%', icon: 'clock', color: C_WARNING, soft: SOFT_WARNING, pct: idlePct.value, footL: '清理', footLv: idlePct.value >= 50 ? '建议优先清理长期空闲会话' : '空闲会话处于可控区间', footR: '', footRv: '', overview: false, big: false },
+		{ label: '浏览器来源', value: '' + browsers.value.length, unit: '', icon: 'globe', color: C_INFO, soft: SOFT_INFO, pct: topShare.value, footL: '主力', footLv: '主力来源 ' + topBrowser.value.name + '，占比 ' + topShare.value + '%', footR: '', footRv: '', overview: false, big: false },
+	])
+
+	const advices = computed((): MonAdvice[] => [
+		{
+			icon: 'target', color: C_PRIMARY, soft: SOFT_PRIMARY,
+			title: idlePct.value >= 50 ? '优先处理长期空闲会话' : '优先关注高权限在线账号',
+			pill: '', pillCls: '',
+			desc: idlePct.value >= 50 ? '空闲会话数量较高，建议先做清理，减少旧 token 残留和误占用风险。' : '先排查长时间在线、跨设备切换和异常来源的管理员会话，再处理长尾风险。'
+		},
+		{ icon: 'shield', color: C_DANGER, soft: SOFT_DANGER, title: '优先检查高权限账号', pill: '高优先级', pillCls: 'red', desc: '重点关注长时间在线、跨设备切换和异常地区登录的管理员会话。' },
+		{
+			icon: 'clock', color: C_WARNING, soft: SOFT_WARNING, title: '处理空闲会话',
+			pill: idleCount.value > 0 ? idleCount.value + ' 个待关注' : '状态正常',
+			pillCls: idleCount.value > 0 ? 'orange' : 'green',
+			desc: idleCount.value > 0 ? '上线前可以先清理长期空闲会话，减少旧 token 保留和误占用风险。' : '当前空闲会话压力较低，可以继续观察会话活跃变化。'
+		},
+		{ icon: 'database', color: C_PRIMARY, soft: SOFT_PRIMARY, title: '联动缓存监控', pill: '扩展能力', pillCls: 'gray', desc: 'Redis 接入后可继续串联会话续签、热点 Key 和命中率，排查异常来源会更直接。' },
+	])
+
+	// 筛选：关键词（姓名/账号/IP/部门）+ 状态 + 设备 + 角色编码包含
+	const filtered = computed((): MonSession[] => {
+		const k: string = kw.value.trim()
+		const roleKw: string = f3.value.trim().toUpperCase()
+		const out: MonSession[] = []
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			const s: MonSession = sessions.value[i]
+			const hitKw: boolean = k.length == 0 || s.name.indexOf(k) >= 0 || s.account.indexOf(k) >= 0 || s.ip.indexOf(k) >= 0 || s.dept.indexOf(k) >= 0
+			const hitF1: boolean = f1.value.length == 0 || s.status == f1.value
+			const hitF2: boolean = f2.value.length == 0 || s.dtype == f2.value
+			const hitF3: boolean = roleKw.length == 0 || s.roleCode.indexOf(roleKw) >= 0
+			if (hitKw && hitF1 && hitF2 && hitF3) out.push(s)
+		}
+		return out
+	})
+	const pagedList = computed((): MonSession[] => pagedSessions(filtered.value, pageNo.value, pageSize.value))
+	const totalPages = computed((): number => pageCount(filtered.value.length, pageSize.value))
+
+	const allSel = computed((): boolean => {
+		if (pagedList.value.length == 0) return false
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			if (selIds.value.indexOf(pagedList.value[i].id) < 0) return false
+		}
+		return true
+	})
+	const tableCols = computed((): PtCol[] => [
+		ptCol('account', '账号', 150), ptCol('dept', '部门 / 岗位', 170), ptCol('role', '角色', 120),
+		ptCol('ip', 'IP', 130), ptCol('dtype', '设备', 80), ptCol('browser', '浏览器', 130),
+		ptCol('status', '状态', 84), ptCol('lastAt', '最后活跃', 150), ptCol('online', '在线时长', 120),
+		ptCol('ops', '操作', 92)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const sess: MonSession = pagedList.value[i]
+			const acct: PtCell = ptCell('account', 'main', sess.name)
+			acct.sub = sess.account
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)'), ptAct('offline', 'x', '#FF4D4F', 'rgba(245,108,108,0.12)')]
+			const r: PtRow = ptRow(sess.id, [
+				acct, ptCell('dept', 'text', sess.dept + ' / ' + sess.post), ptCell('role', 'text', sess.role),
+				ptCell('ip', 'text', sess.ip), ptCell('dtype', 'text', sess.dtype), ptCell('browser', 'text', sess.browser),
+				ptPill('status', sess.status, sess.status == '活跃' ? 'green' : 'orange'),
+				ptCell('lastAt', 'text', sess.lastAt), ptCell('online', 'text', sess.online), ops
+			])
+			r.checked = isSel(sess.id)
+			out.push(r)
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			if (sessions.value[i].id == id) {
+				if (actKey == 'view') openSession(sessions.value[i])
+				else if (actKey == 'offline') confirmForceOffline(sessions.value[i])
+			}
+		}
+	}
+	function toggleSelAll(): void {
+		if (allSel.value) {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) {
+				let inPage: boolean = false
+				for (let j: number = 0; j < pagedList.value.length; j++) {
+					if (pagedList.value[j].id == selIds.value[i]) inPage = true
+				}
+				if (!inPage) next.push(selIds.value[i])
+			}
+			selIds.value = next
+		} else {
+			const next: number[] = []
+			for (let i: number = 0; i < selIds.value.length; i++) next.push(selIds.value[i])
+			for (let j: number = 0; j < pagedList.value.length; j++) {
+				if (next.indexOf(pagedList.value[j].id) < 0) next.push(pagedList.value[j].id)
+			}
+			selIds.value = next
+		}
+	}
+	function onToggleAll(v: boolean): void {
+		if (v != allSel.value) toggleSelAll()
+	}
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	const detailFields = computed((): MonField[] => {
+		const s: MonSession | null = detail.value
+		if (s == null) return []
+		return [
+			{ l: '用户名', v: s.account, span: false },
+			{ l: '姓名', v: s.name, span: false },
+			{ l: '所属部门', v: s.dept, span: false },
+			{ l: '岗位', v: s.post, span: false },
+			{ l: '角色', v: s.role, span: false },
+			{ l: '会话状态', v: s.status, span: false },
+			{ l: '是否当前会话', v: s.current ? '是' : '否', span: false },
+			{ l: 'IP 地址', v: s.ip, span: false },
+			{ l: '设备类型', v: s.dtype, span: false },
+			{ l: '浏览器', v: s.browser, span: false },
+			{ l: '操作系统', v: s.os, span: false },
+			{ l: '登录时间', v: s.login, span: false },
+			{ l: '最后活跃', v: s.lastAt, span: false },
+			{ l: '最近续签', v: s.renew, span: false },
+			{ l: '会话时长', v: s.online, span: false },
+			{ l: 'User Agent', v: s.ua, span: true },
+		]
+	})
+
+	const detailPairs = computed((): KvPair[] => {
+		const out: KvPair[] = []
+		for (let i: number = 0; i < detailFields.value.length; i++) {
+			out.push({ label: detailFields.value[i].l, value: detailFields.value[i].v, pill: '', color: '', mono: '' })
+		}
+		return out
+	})
+
+	function refreshNow(): void {
+		uni.showToast({ title: '会话已刷新，监控数据已更新', icon: 'none' })
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		f3.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function isSel(id: number): boolean {
+		return selIds.value.indexOf(id) >= 0
+	}
+	function toggleSel(id: number): void {
+		const next: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < selIds.value.length; i++) {
+			if (selIds.value[i] == id) {
+				found = true
+			} else {
+				next.push(selIds.value[i])
+			}
+		}
+		if (!found) next.push(id)
+		selIds.value = next
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openSession(s: MonSession): void {
+		detail.value = s
+		detailOpen.value = true
+	}
+	function closeDetail(): void {
+		detailOpen.value = false
+	}
+	function onDetailClosed(): void {
+		detailOpen.value = false
+		detail.value = null
+	}
+	function confirmForceOffline(s: MonSession): void {
+		confirmTargetId.value = s.id
+		confirmTitle.value = '强制下线'
+		confirmDesc.value = '确认强制下线账号“' + s.name + '”的当前会话吗？'
+	}
+	function confirmBatchOffline(): void {
+		if (selCount.value == 0) return
+		confirmTargetId.value = 0
+		confirmTitle.value = '批量强制下线'
+		confirmDesc.value = '确认强制下线选中的 ' + selCount.value + ' 个会话吗？'
+	}
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+	}
+	function doConfirm(): void {
+		if (confirmTargetId.value > 0) {
+			const targetId: number = confirmTargetId.value
+			let targetName: string = ''
+			const next: MonSession[] = []
+			for (let i: number = 0; i < sessions.value.length; i++) {
+				if (sessions.value[i].id == targetId) {
+					targetName = sessions.value[i].name + ' · ' + sessions.value[i].account
+				} else {
+					next.push(sessions.value[i])
+				}
+			}
+			sessions.value = next
+			const curDetail: MonSession | null = detail.value
+			if (curDetail != null && curDetail.id == targetId) closeDetail()
+			uni.showToast({ title: '会话已下线 ' + targetName, icon: 'none' })
+		} else {
+			const picked: number = selCount.value
+			const next: MonSession[] = []
+			for (let i: number = 0; i < sessions.value.length; i++) {
+				if (!isSel(sessions.value[i].id)) next.push(sessions.value[i])
+			}
+			sessions.value = next
+			selIds.value = []
+			uni.showToast({ title: '会话已下线 ' + picked + ' 个会话', icon: 'none' })
+		}
+		closeConfirm()
+		if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+	}
+</script>
+
+<style>
+	@import './monitor.css';
+</style>

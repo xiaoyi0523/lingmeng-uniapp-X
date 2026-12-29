@@ -1,0 +1,292 @@
+<template>
+	<!-- 物流公司：关键字/启用状态筛选 + 表格分页 + 新增/编辑抽屉（跟踪链接模板校验 {trackingNo}）+ 启停/删除确认 -->
+	<prox-shell title="物流公司" crumb="商城" active-module="mall" active-page="/mall/order-mgmt/express-company">
+		<view class="mp-page">
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="mp-table-card">
+				<prox-table title="物流公司列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无符合条件的物流公司" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="primary" icon="plus" text="新增物流公司" @click="openExpress(null)"></prox-btn>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<prox-drawer-form :model-value="dlg == 'express'" variant="legacy" :title="editId > 0 ? '编辑物流公司' : '新增物流公司'" @close="closeDlg">
+			<view class="mp-form-grid">
+				<view class="mp-form-col"><prox-field label="名称 *"><prox-input v-model="formName" placeholder="请输入物流公司名称"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="编码 *"><prox-input v-model="formCode" placeholder="请输入编码（如 SF、ZTO）"></prox-input></prox-field></view>
+				<view class="mp-form-full"><prox-field label="官网"><prox-input v-model="formSite" placeholder="请输入官网地址（可选，如 https://www.sf-express.com）"></prox-input></prox-field></view>
+				<view class="mp-form-full">
+					<prox-field label="跟踪链接模板">
+						<prox-input v-model="formTrack" placeholder="请输入跟踪链接模板（可选，需包含 {trackingNo} 占位符）"></prox-input>
+						<text class="mp-help">示例：https://www.sf-express.com/track?no={trackingNo}</text>
+					</prox-field>
+				</view>
+				<view class="mp-form-col"><prox-field label="排序"><prox-input v-model="formSort" type="number"></prox-input></prox-field></view>
+				<view class="mp-form-col"><prox-field label="启用状态"><prox-switch v-model="formOn" :label="formOn ? '启用' : '停用'"></prox-switch></prox-field></view>
+			</view>
+			<template v-slot:footer>
+				<view class="mp-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+				<view class="mp-dialog-act"><prox-btn cls="primary" text="保存" @click="saveExpress"></prox-btn></view>
+			</template>
+		</prox-drawer-form>
+
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 物流公司：筛选/启停/删除/保存口径照复刻版 expressPage12_list、m2ToggleOn、m2DeleteRow、saveExpress
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	function toast2(title: string, desc: string): void {
+		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
+	}
+
+	type ExpressCo = {
+		id: number, name: string, code: string, phone: string, site: string, track: string,
+		on: boolean, sort: number, updated: string, g: string
+	}
+	// 演示数据逐字复制自复刻版 MallPage.vue expressCos（6 条）
+	function createExpress(): ExpressCo[] {
+		return [
+			{ id: 1, name: '顺丰速运', code: 'SF', phone: '95338', site: 'sf-express.com', on: true, sort: 1, g: 'linear-gradient(135deg,#111827,#374151)', track: '', updated: '' },
+			{ id: 2, name: '京东物流', code: 'JD', phone: '950616', site: 'jdl.com', on: true, sort: 2, g: 'linear-gradient(135deg,#E1251B,#F2604C)', track: '', updated: '' },
+			{ id: 3, name: '中通快递', code: 'ZTO', phone: '95311', site: 'zto.com', on: true, sort: 3, g: 'linear-gradient(135deg,var(--brand),#22C3E6)', track: '', updated: '' },
+			{ id: 4, name: '圆通速递', code: 'YTO', phone: '95554', site: 'yto.net.cn', on: true, sort: 4, g: 'linear-gradient(135deg,#7C5CD6,#EC6FA5)', track: '', updated: '' },
+			{ id: 5, name: '韵达快递', code: 'YUNDA', phone: '95546', site: 'yundaex.com', on: true, sort: 5, g: 'linear-gradient(135deg,#F59E0B,#FDE68A)', track: '', updated: '' },
+			{ id: 6, name: '极兔速递', code: 'JT', phone: '956025', site: 'jtexpress.cn', on: false, sort: 6, g: 'linear-gradient(135deg,#E5484D,#EC6FA5)', track: '', updated: '' }
+		]
+	}
+
+	const companies = ref<ExpressCo[]>(createExpress())
+	const kw = ref('')
+	const f1 = ref('')
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const dlg = ref('')
+	const editId = ref(0)
+	const formName = ref('')
+	const formCode = ref('')
+	const formSite = ref('')
+	const formTrack = ref('')
+	const formSort = ref('1')
+	const formOn = ref(true)
+	const searchBarOn = ref(true)
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmKind = ref('')
+	const confirmTargetId = ref(0)
+
+	const filtered = computed((): ExpressCo[] => {
+		const out: ExpressCo[] = []
+		const kwUpper: string = kw.value.toUpperCase()
+		for (let i: number = 0; i < companies.value.length; i++) {
+			const c: ExpressCo = companies.value[i]
+			const hit: boolean =
+				(kw.value.length == 0 || c.name.indexOf(kw.value) >= 0 || c.code.indexOf(kwUpper) >= 0) &&
+				(f1.value.length == 0 || (f1.value == '启用') == c.on)
+			if (hit) out.push(c)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pagedList = computed((): ExpressCo[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: ExpressCo[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('name', '名称', 200), ptCol('code', '编码', 100),
+		ptCol('site', '官网', 240), ptCol('track', '跟踪链接模板', 260), ptCol('sort', '排序', 80),
+		ptCol('state', '状态', 100), ptCol('updated', '更新时间', 160), ptCol('ops', '操作', 200)
+	])
+	function actCell(acts: string[], labels: string[]): PtCell {
+		const c: PtCell = ptCell('ops', 'actions', '')
+		for (let i: number = 0; i < acts.length; i++) {
+			const danger: boolean = acts[i] == 'delete'
+			const a = ptAct(acts[i], '', danger ? '#FF4D4F' : '#377DFF', danger ? 'rgba(245,108,108,0.12)' : 'rgba(55,125,255,0.12)')
+			a.label = labels[i]
+			c.acts.push(a)
+		}
+		return c
+	}
+	function siteText(c: ExpressCo): string {
+		if (c.site.length == 0) return '—'
+		return c.site.startsWith('http') ? c.site : 'https://www.' + c.site
+	}
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const c: ExpressCo = pagedList.value[i]
+			const nameCell: PtCell = ptCell('name', 'file', c.name)
+			nameCell.icon = 'truck'
+			nameCell.color = '#FFFFFF'
+			nameCell.bg = '#377DFF'
+			out.push(ptRow(c.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				nameCell,
+				ptCell('code', 'mono', c.code),
+				ptCell('site', 'text', siteText(c)),
+				ptCell('track', 'mono', c.track.length > 0 ? c.track : '—'),
+				ptCell('sort', 'text', '' + c.sort),
+				ptPill('state', c.on ? '启用' : '停用', c.on ? 'green' : 'gray'),
+				ptCell('updated', 'text', c.updated.length > 0 ? c.updated : '2026-12-18 10:00'),
+				actCell(['edit', 'toggle', 'delete'], ['编辑', c.on ? '停用' : '启用', '删除'])
+			]))
+		}
+		return out
+	})
+	function findCo(id: number): ExpressCo | null {
+		for (let i: number = 0; i < companies.value.length; i++) {
+			if (companies.value[i].id == id) return companies.value[i]
+		}
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const c: ExpressCo | null = findCo(id)
+		if (c == null) return
+		if (actKey == 'edit') openExpress(c)
+		else if (actKey == 'toggle') askToggle(c)
+		else if (actKey == 'delete') askDelete(c)
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索名称 / 编码', value: kw.value, options: [] as FilterOption[] },
+		{ label: '启用状态', key: 'f1', type: 'select', placeholder: '请选择状态', value: f1.value, options: [{ label: '全部状态', value: '' }, { label: '启用', value: '启用' }, { label: '停用', value: '停用' }] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		pageNo.value = 1
+		toast2('筛选已重置', '')
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	function openExpress(c: ExpressCo | null): void {
+		if (c != null) {
+			editId.value = c.id
+			formName.value = c.name
+			formCode.value = c.code
+			formSite.value = c.site
+			formTrack.value = c.track
+			formSort.value = '' + c.sort
+			formOn.value = c.on
+		} else {
+			editId.value = 0
+			formName.value = ''
+			formCode.value = ''
+			formSite.value = ''
+			formTrack.value = ''
+			formSort.value = '' + (companies.value.length + 1)
+			formOn.value = true
+		}
+		dlg.value = 'express'
+	}
+	function closeDlg(): void { dlg.value = '' }
+	function saveExpress(): void {
+		if (formName.value.trim().length == 0 || formCode.value.trim().length == 0) {
+			toast2('请填写公司名称和编码', '')
+			return
+		}
+		if (formTrack.value.length > 0 && formTrack.value.indexOf('{trackingNo}') < 0) {
+			toast2('跟踪链接模板必须包含 {trackingNo} 占位符', '')
+			return
+		}
+		const sortNum: number = parseInt(formSort.value)
+		if (editId.value > 0) {
+			const next: ExpressCo[] = []
+			for (let i: number = 0; i < companies.value.length; i++) {
+				const x: ExpressCo = companies.value[i]
+				if (x.id == editId.value) {
+					next.push({ id: x.id, name: formName.value, code: formCode.value, phone: x.phone, site: formSite.value, track: formTrack.value, on: formOn.value, sort: isNaN(sortNum) ? x.sort : sortNum, updated: x.updated, g: x.g })
+				} else next.push(x)
+			}
+			companies.value = next
+			toast2('物流公司已更新', formName.value)
+		} else {
+			const next: ExpressCo[] = [{ id: Date.now(), name: formName.value, code: formCode.value, phone: '', site: formSite.value, track: formTrack.value, on: formOn.value, sort: isNaN(sortNum) ? companies.value.length + 1 : sortNum, updated: '', g: 'linear-gradient(135deg,var(--brand),#22C3E6)' }]
+			for (let i: number = 0; i < companies.value.length; i++) next.push(companies.value[i])
+			companies.value = next
+			toast2('物流公司已新增', formName.value)
+		}
+		dlg.value = ''
+	}
+	function askToggle(c: ExpressCo): void {
+		const next: boolean = !c.on
+		confirmKind.value = 'toggle'
+		confirmTargetId.value = c.id
+		confirmTitle.value = (next ? '启用' : '停用') + '物流公司'
+		confirmDesc.value = '确认' + (next ? '启用' : '停用') + '物流公司“' + c.name + '”吗？'
+		confirmOk.value = next ? '确认启用' : '确认停用'
+	}
+	function askDelete(c: ExpressCo): void {
+		confirmKind.value = 'delete'
+		confirmTargetId.value = c.id
+		confirmTitle.value = '删除物流公司'
+		confirmDesc.value = '确认删除物流公司“' + c.name + '”吗？删除后无法恢复。'
+		confirmOk.value = '确认删除'
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmKind.value == 'toggle' }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		confirmKind.value = ''
+	}
+	function doConfirm(): void {
+		const c: ExpressCo | null = findCo(confirmTargetId.value)
+		if (c != null && confirmKind.value == 'toggle') {
+			const nextOn: boolean = !c.on
+			const next: ExpressCo[] = []
+			for (let i: number = 0; i < companies.value.length; i++) {
+				const x: ExpressCo = companies.value[i]
+				if (x.id == c.id) next.push({ id: x.id, name: x.name, code: x.code, phone: x.phone, site: x.site, track: x.track, on: nextOn, sort: x.sort, updated: x.updated, g: x.g })
+				else next.push(x)
+			}
+			companies.value = next
+			toast2('物流公司' + (nextOn ? '已启用' : '已停用'), c.name)
+		} else if (c != null && confirmKind.value == 'delete') {
+			const next: ExpressCo[] = []
+			for (let i: number = 0; i < companies.value.length; i++) {
+				if (companies.value[i].id != c.id) next.push(companies.value[i])
+			}
+			companies.value = next
+			toast2('已删除物流公司', c.name)
+			if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+		}
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './mall.css';
+</style>

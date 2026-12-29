@@ -1,0 +1,92 @@
+<template>
+	<!-- 数字滚动：移植复刻版 ACountTo。挂载时从 0 以 easeOutCubic 缓动到目标值，
+	     千分位 + 小数位格式化手写（UTS 无 toLocaleString 选项版）。
+	     差异：原版多条动画并行不取消，此处新动画取消旧的且卸载清理定时器；
+	     value 变化时从当前显示值续滚（不回 0 跳变）；33ms 节流且格式化文本不变不赋值，
+	     一屏多个计数器时避免每帧全量重渲染；
+	     原版继承父级字体，此处 text 需显式字号/字重/颜色 prop（默认 14/400/主题文字色） -->
+	<text class="pct-root" :style="textStyle">{{ displayText }}</text>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+
+	const props = defineProps({
+		value: { type: Number, default: 0 },
+		prefix: { type: String, default: '' },
+		suffix: { type: String, default: '' },
+		decimals: { type: Number, default: 0 },
+		duration: { type: Number, default: 1400 },
+		separator: { type: Boolean, default: true },
+		fontSize: { type: Number, default: 14 },
+		fontWeight: { type: String, default: '400' },
+		color: { type: String, default: '' }
+	})
+
+	const display = ref(0)
+	let timer: number = 0
+	let lastText: string = ''
+
+	function format(v: number): string {
+		const neg: boolean = v < 0
+		const fixed: string = Math.abs(v).toFixed(props.decimals)
+		const dot: number = fixed.indexOf('.')
+		let intPart: string = dot >= 0 ? fixed.substring(0, dot) : fixed
+		const fracPart: string = dot >= 0 ? fixed.substring(dot) : ''
+		if (props.separator) {
+			let grouped: string = ''
+			let cnt: number = 0
+			for (let i: number = intPart.length - 1; i >= 0; i--) {
+				grouped = intPart.substring(i, i + 1) + grouped
+				cnt++
+				if (cnt == 3 && i > 0) {
+					grouped = ',' + grouped
+					cnt = 0
+				}
+			}
+			intPart = grouped
+		}
+		return (neg ? '-' : '') + intPart + fracPart
+	}
+
+	const displayText = computed<string>(() => props.prefix + format(display.value) + props.suffix)
+	const textStyle = computed<string>(() => {
+		let s: string = 'font-size:' + ((props.fontSize) * 2).toString() + 'rpx;font-weight:' + props.fontWeight + ';'
+		if (props.color.length > 0) s += 'color:' + props.color + ';'
+		return s
+	})
+
+	function run(fromZero: boolean): void {
+		if (timer != 0) { clearInterval(timer); timer = 0 }
+		const target: number = props.value
+		const from: number = fromZero ? 0 : display.value
+		if (from == target) { display.value = target; return }
+		const dur: number = props.duration > 0 ? props.duration : 1
+		const start: number = Date.now()
+		if (fromZero) display.value = 0
+		lastText = format(display.value)
+		timer = setInterval((): void => {
+			const r: number = Math.min(1, (Date.now() - start) / dur)
+			const next: number = from + (target - from) * (1 - Math.pow(1 - r, 3))
+			const text: string = format(next)
+			if (text != lastText || r >= 1) {
+				lastText = text
+				display.value = next
+			}
+			if (r >= 1) {
+				display.value = target
+				clearInterval(timer)
+				timer = 0
+			}
+		}, 33)
+	}
+
+	watch((): number => props.value, (): void => { run(false) })
+	onMounted((): void => { run(true) })
+	onUnmounted((): void => { if (timer != 0) clearInterval(timer) })
+</script>
+
+<style>
+	/* 数字不换行（ucss 用 lines:1 等价 white-space:nowrap）：窄卡里宁可整串溢出被裁，也不折行 */
+	.pct-root { color: var(--prox-text, #303133); lines: 1; }
+</style>

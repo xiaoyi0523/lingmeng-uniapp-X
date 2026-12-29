@@ -1,0 +1,636 @@
+<template>
+	<!-- 角色管理：5 字段筛选（工具栏搜索图标切换）+ 表格 + 行更多浮层菜单 + 角色/权限配置/数据权限弹窗 -->
+	<prox-shell title="角色管理" crumb="系统" active-module="system" active-page="/system/role">
+		<view class="sys-page">
+			<!-- 筛选卡（prox-filter-card 自动渲染，change 写回原筛选状态） -->
+			<prox-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+
+			<!-- 角色列表 -->
+			<prox-card cls="sys-table-card">
+				<prox-card-head title="角色列表" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--prox-border-soft, #EDEFF2);"></prox-card-head>
+				<prox-table title="角色列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true" :search-default="false"
+					empty-text="暂无符合条件的角色" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<prox-btn cls="plain" text="新增角色" @click="openRole(null)"></prox-btn>
+					<view style="margin-left: 24rpx"><prox-status-pill color="gray" :text="'当前页 ' + (pagedList.length) + ' 条'"></prox-status-pill></view>
+				</prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 行更多浮层菜单：H5 传送到壳子根，遮罩/菜单原在内容 scroll-view 内会被顶栏/页签条盖住 -->
+		<!-- #ifdef H5 -->
+		<Teleport to="#prox-teleport-host">
+		<!-- #endif -->
+		<view v-if="menuRole != null">
+			<view :class="'sys-mask' + (menuLeaving ? ' prox-fade-out sys-mask-out' : '')" @click="closeRoleMenu"></view>
+			<view :class="'sys-popmenu' + (menuLeaving ? ' prox-pop-out sys-popmenu-out' : '')" style="position: fixed; z-index: 125; right: 80rpx; top: 480rpx">
+				<view class="sys-popitem" @click="openDataPermFromMenu">
+					<prox-icon name="database" :size="15" color="#606266"></prox-icon>
+					<text class="sys-popitem-t">数据权限</text>
+				</view>
+				<view class="sys-popitem" @click="openPermFromMenu">
+					<prox-icon name="shield" :size="15" color="#606266"></prox-icon>
+					<text class="sys-popitem-t">菜单权限</text>
+				</view>
+				<view class="sys-popitem" @click="openRoleFromMenu">
+					<prox-icon name="edit" :size="15" color="#606266"></prox-icon>
+					<text class="sys-popitem-t">编辑角色</text>
+				</view>
+				<view class="sys-popitem" @click="deleteRoleFromMenu">
+					<prox-icon name="trash" :size="15" color="#FF4D4F"></prox-icon>
+					<text class="sys-popitem-red">删除角色</text>
+				</view>
+				<view v-if="menuLeaving" class="sys-popmenu-blocker" @click.stop="sysNoop"></view>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
+
+		<!-- 新增/编辑角色弹窗 -->
+		<prox-form-dialog :model-value="dlg == 'role'" variant="legacy" :title="editId > 0 ? '编辑角色' : '新增角色'" @close="closeDlg">
+					<view class="sys-form-grid">
+						<view class="sys-form-col">
+							<prox-field label="角色名称"><prox-input v-model="formName" placeholder="请输入角色名称"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="角色编码"><prox-input v-model="formCode" placeholder="请输入角色编码"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-full">
+							<prox-field label="描述"><prox-input v-model="formRemark" placeholder="请输入角色描述"></prox-input></prox-field>
+						</view>
+						<view class="sys-form-col">
+							<prox-field label="启用"><prox-switch variant="status" v-model="formOn" :label="formOn ? '启用' : '禁用'"></prox-switch></prox-field>
+						</view>
+					</view>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="提交" @click="saveRole"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 权限配置弹窗 -->
+		<prox-form-dialog :model-value="dlg == 'perm'" variant="legacy" wide title="权限配置" @close="closeDlg">
+					<view style="margin-bottom: 28rpx; align-self: flex-start"><prox-seg v-model="permTab" :options="selOpts(permTabs)"></prox-seg></view>
+					<scroll-view v-if="permTab == '菜单与按钮'" class="sys-checktree" :scroll-y="true">
+						<view v-for="g in permTree" :key="g.mod" class="sys-check-group">
+							<view class="sys-check-head"><prox-check :model-value="permGroupState(g) == 2" :half="permGroupState(g) == 1" :label="g.mod" @update:model-value="togglePermGroup(g)"></prox-check></view>
+							<view class="sys-check-items">
+								<view v-for="k in g.kids" :key="k" class="sys-check-item"><prox-check :model-value="isPerm(k)" :label="k" @update:model-value="togglePermKid(k)"></prox-check></view>
+							</view>
+						</view>
+					</scroll-view>
+					<scroll-view v-else class="sys-checktree" :scroll-y="true">
+						<view v-for="g in apiTree" :key="g.mod" class="sys-check-group">
+							<view class="sys-check-head"><prox-check :model-value="apiGroupState(g) == 2" :half="apiGroupState(g) == 1" :label="g.mod" @update:model-value="toggleApiGroup(g)"></prox-check></view>
+							<view class="sys-check-items">
+								<view v-for="k in g.kids" :key="k" class="sys-check-item"><prox-check :model-value="isApi(k)" :label="k" @update:model-value="toggleApiKid(k)"></prox-check></view>
+							</view>
+						</view>
+					</scroll-view>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="保存" @click="savePerm"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 数据权限弹窗 -->
+		<prox-form-dialog :model-value="dlg == 'dataPerm'" variant="legacy" wide title="数据权限" @close="closeDlg">
+					<prox-card cls="sys-note">
+						<text class="sys-note-t">数据权限会在后端强制生效。列表、详情、导出、删除等接口会按当前角色配置自动注入范围条件。</text></prox-card>
+					<view class="sys-dist-grid">
+						<view v-for="(sc, i) in scopeNames" :key="sc" class="sys-dist-col">
+							<prox-card cls="sys-scope-card">
+								<view class="sys-rowacts" style="justify-content: space-between; margin-bottom: 24rpx">
+									<text class="sys-bold">{{ sc }}</text>
+									<prox-switch variant="u" :model-value="scopeOn[i]" @update:model-value="toggleScopeOn(i)"></prox-switch>
+								</view>
+								<prox-select v-model="formScope" :options="selOpts(scopeOpts)"></prox-select>
+							</prox-card>
+						</view>
+					</view>
+					<view style="margin-top: 8rpx"><prox-field label="部门维度">
+					<scroll-view class="sys-checktree" :scroll-y="true">
+						<view v-for="x in deptRows" :key="x.id" class="sys-check-item" :style="'padding-left:' + ((x.depth * 24) * 2) + 'rpx'"><prox-check :model-value="isDeptId(x.id)" :label="x.name" @update:model-value="toggleDeptId(x.id)"></prox-check></view>
+					</scroll-view></prox-field></view>
+					<text class="sys-mini-hint" style="margin-top: 16rpx">当前版本会自动放大到所选部门及其子部门范围。</text>
+			<template v-slot:footer>
+					<view class="sys-dialog-act"><prox-btn text="取消" @click="closeDlg"></prox-btn></view>
+					<view class="sys-dialog-act"><prox-btn cls="primary" text="保存" @click="saveDataPerm"></prox-btn></view>
+			</template>
+		</prox-form-dialog>
+
+		<!-- 删除确认 -->
+		<prox-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></prox-confirm-dialog>
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+	// 角色管理：筛选卡工具栏搜索图标切换，实时过滤回第一页；
+	// 行更多浮层菜单打开数据权限/菜单权限/编辑/删除（super_admin 不可删），保存只改本地数据。
+	import { ref, computed, onUnmounted } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/prox-table/types.uts'
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+
+	type SysRole = {
+		id: number
+		name: string
+		code: string
+		scope: string
+		on: boolean
+		created: string
+		updated: string
+		remark: string
+		deptIds: number[]
+		apis: string[]
+		perms: string[]
+	}
+	type PermGroup = {
+		mod: string
+		kids: string[]
+	}
+	type DeptNode = {
+		id: number
+		name: string
+		kids: DeptNode[]
+	}
+	type DeptRow = {
+		id: number
+		name: string
+		depth: number
+	}
+
+	// 演示数据逐字复制自复刻版 src/utils/sysData.js（permTree/apiTree/roles 10 条/depts 13 节点树）
+	const permTree: PermGroup[] = [
+		{ mod: '仪表盘', kids: ['工作台', '控制台', '数据分析', '销售分析'] },
+		{ mod: '商城管理', kids: ['商品列表', '订单列表', '库存查询', '优惠券', '秒杀活动'] },
+		{ mod: '系统管理', kids: ['用户管理', '角色管理', '部门管理', '菜单管理', '字典管理', '操作日志'] },
+		{ mod: '审批中心', kids: ['审批待办', '我发起的', '审批模板', '流程设计'] },
+		{ mod: '通知中心', kids: ['通知管理', '消息模板'] },
+		{ mod: '内容管理', kids: ['文章管理', '素材中心', '评论管理'] },
+	]
+	const apiTree: PermGroup[] = [
+		{ mod: '系统接口', kids: ['GET /api/system/user', 'POST /api/system/user', 'PUT /api/system/role', 'DELETE /api/system/dict/item', 'GET /api/system/menu'] },
+		{ mod: '商城接口', kids: ['GET /api/mall/product', 'PUT /api/mall/product', 'GET /api/mall/order', 'POST /api/mall/order/export'] },
+		{ mod: '内容接口', kids: ['POST /api/content/article/publish', 'PUT /api/content/material', 'GET /api/content/comment'] },
+		{ mod: '文件接口', kids: ['POST /api/file/upload', 'DELETE /api/file', 'GET /api/file/list'] },
+	]
+	const statusOpts: string[] = ['启用', '禁用']
+	const permTabs: string[] = ['菜单与按钮', '接口权限']
+	const scopeNames: string[] = ['查看范围', '新增范围', '编辑范围', '删除范围', '导出范围', '审批范围', '分配范围']
+	const scopeOpts: string[] = ['全部数据', '本部门及以下', '本部门', '仅本人', '自定义部门']
+
+	function createRoles(): SysRole[] {
+		return [
+			{ id: 1, name: '超级管理员', code: 'super_admin', scope: '全部数据', on: true, created: '2025-10-18 09:00', updated: '', remark: '拥有全部权限，不可删除', deptIds: [], apis: ['GET /api/system/user', 'POST /api/system/user', 'PUT /api/system/role', 'DELETE /api/system/dict/item', 'GET /api/system/menu', 'GET /api/mall/product', 'PUT /api/mall/product', 'GET /api/mall/order', 'POST /api/mall/order/export', 'POST /api/content/article/publish', 'PUT /api/content/material', 'GET /api/content/comment', 'POST /api/file/upload', 'DELETE /api/file', 'GET /api/file/list'], perms: ['工作台', '控制台', '数据分析', '销售分析', '商品列表', '订单列表', '库存查询', '优惠券', '秒杀活动', '用户管理', '角色管理', '部门管理', '菜单管理', '字典管理', '操作日志', '审批待办', '我发起的', '审批模板', '流程设计', '通知管理', '消息模板', '文章管理', '素材中心', '评论管理'] },
+			{ id: 2, name: '系统管理员', code: 'sys_admin', scope: '全部数据', on: true, created: '2025-10-20 10:12', updated: '', remark: '系统配置与账号维护', deptIds: [], apis: ['GET /api/system/user', 'POST /api/system/user', 'PUT /api/system/role', 'GET /api/system/menu'], perms: ['工作台', '控制台', '用户管理', '角色管理', '部门管理', '菜单管理', '字典管理', '操作日志'] },
+			{ id: 3, name: '运营专员', code: 'operator', scope: '本部门及以下', on: true, created: '2025-11-02 14:30', updated: '', remark: '商城与内容日常运营', deptIds: [8], apis: ['GET /api/mall/product', 'PUT /api/mall/product', 'GET /api/mall/order', 'POST /api/content/article/publish'], perms: ['工作台', '数据分析', '商品列表', '订单列表', '优惠券', '秒杀活动', '文章管理', '素材中心'] },
+			{ id: 4, name: '财务审核', code: 'finance', scope: '本部门', on: true, created: '2025-11-05 09:26', updated: '', remark: '退款与对账审核', deptIds: [11], apis: ['GET /api/mall/order'], perms: ['工作台', '销售分析', '订单列表', '审批待办'] },
+			{ id: 5, name: '客服主管', code: 'support_lead', scope: '本部门及以下', on: true, created: '2025-11-08 16:44', updated: '', remark: '客服排班与工单分配', deptIds: [10], apis: ['GET /api/mall/order', 'GET /api/content/comment'], perms: ['工作台', '订单列表', '评论管理', '通知管理'] },
+			{ id: 6, name: '仓库管理员', code: 'warehouse', scope: '本部门', on: true, created: '2025-11-12 11:08', updated: '', remark: '出入库与盘点', deptIds: [13], apis: ['GET /api/mall/product'], perms: ['工作台', '商品列表', '库存查询'] },
+			{ id: 7, name: '内容编辑', code: 'editor', scope: '仅本人', on: true, created: '2025-11-15 15:37', updated: '', remark: '图文与素材维护', deptIds: [], apis: ['POST /api/content/article/publish', 'PUT /api/content/material', 'POST /api/file/upload'], perms: ['工作台', '文章管理', '素材中心', '评论管理'] },
+			{ id: 8, name: '数据分析师', code: 'analyst', scope: '全部数据', on: true, created: '2025-11-20 10:51', updated: '', remark: '只读报表与导出', deptIds: [], apis: ['GET /api/mall/order', 'POST /api/mall/order/export'], perms: ['工作台', '数据分析', '销售分析'] },
+			{ id: 9, name: '只读访客', code: 'guest', scope: '仅本人', on: false, created: '2025-12-01 09:14', updated: '', remark: '演示账号，默认停用', deptIds: [], apis: [], perms: ['工作台'] },
+			{ id: 10, name: '审批人', code: 'approver', scope: '本部门及以下', on: true, created: '2025-12-04 13:29', updated: '', remark: '流程节点审批', deptIds: [6], apis: [], perms: ['工作台', '审批待办', '我发起的'] },
+		]
+	}
+	function createDepts(): DeptNode[] {
+		return [
+			{
+				id: 1, name: 'Lingmeng 科技', kids: [
+					{
+						id: 2, name: '技术研发部', kids: [
+							{ id: 3, name: '前端组', kids: [] },
+							{ id: 4, name: '后端组', kids: [] },
+							{ id: 5, name: '移动端组', kids: [] },
+						]
+					},
+					{
+						id: 6, name: '产品设计部', kids: [
+							{ id: 7, name: '视觉设计组', kids: [] },
+						]
+					},
+					{ id: 8, name: '市场运营部', kids: [] },
+					{ id: 9, name: '销售一部', kids: [] },
+					{ id: 10, name: '客户成功部', kids: [] },
+					{ id: 11, name: '财务部', kids: [] },
+					{ id: 12, name: '人力资源部', kids: [] },
+					{ id: 13, name: '仓储物流部', kids: [] },
+				]
+			},
+		]
+	}
+
+	const roles = ref<SysRole[]>(createRoles())
+	const depts: DeptNode[] = createDepts()
+	const kw = ref('')
+	const f1 = ref('')
+	const f2 = ref('')
+	const f3 = ref('')
+	const f8 = ref('')
+	const searchBarOn = ref(false)
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const dlg = ref('')
+	const editId = ref(0)
+	const menuRole = ref<SysRole | null>(null)
+	const permTab = ref('菜单与按钮')
+	const formName = ref('')
+	const formCode = ref('')
+	const formRemark = ref('')
+	const formOn = ref(true)
+	const formPerms = ref<string[]>([])
+	const formApis = ref<string[]>([])
+	const formScope = ref('本部门')
+	const formDeptIds = ref<number[]>([])
+	const scopeOn = ref<boolean[]>([true, true, true, true, true, true, true])
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmTargetId = ref(0)
+	const confirmTargetName = ref('')
+
+	function copyStrs(src: string[]): string[] {
+		const out: string[] = []
+		for (let i: number = 0; i < src.length; i++) out.push(src[i])
+		return out
+	}
+	function copyNums(src: number[]): number[] {
+		const out: number[] = []
+		for (let i: number = 0; i < src.length; i++) out.push(src[i])
+		return out
+	}
+	function toggleStr(list: string[], v: string): string[] {
+		const next: string[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < list.length; i++) {
+			if (list[i] == v) found = true
+			else next.push(list[i])
+		}
+		if (!found) next.push(v)
+		return next
+	}
+	function toggleNum(list: number[], v: number): number[] {
+		const next: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < list.length; i++) {
+			if (list[i] == v) found = true
+			else next.push(list[i])
+		}
+		if (!found) next.push(v)
+		return next
+	}
+
+	// 筛选口径照复刻版 rolePage2_list
+	const filtered = computed((): SysRole[] => {
+		const out: SysRole[] = []
+		for (let i: number = 0; i < roles.value.length; i++) {
+			const r: SysRole = roles.value[i]
+			const hit: boolean =
+				(kw.value.length == 0 || r.name.indexOf(kw.value) >= 0) &&
+				(f1.value.length == 0 || r.code.indexOf(f1.value) >= 0) &&
+				(f2.value.length == 0 || r.remark.indexOf(f2.value) >= 0) &&
+				(f3.value.length == 0 || (f3.value == '启用') == r.on) &&
+				(f8.value.length == 0 || r.created.startsWith(f8.value))
+			if (hit) out.push(r)
+		}
+		return out
+	})
+	const totalPages = computed((): number => {
+		const n: number = Math.ceil(filtered.value.length / pageSize.value)
+		return n > 0 ? n : 1
+	})
+	const pageNums = computed((): number[] => {
+		const out: number[] = []
+		for (let p: number = 1; p <= totalPages.value; p++) out.push(p)
+		return out
+	})
+	const pagedList = computed((): SysRole[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: SysRole[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('id', '角色ID', 100), ptCol('name', '角色名称', 160), ptCol('code', '角色编码', 180),
+		ptCol('remark', '角色描述', 280), ptCol('status', '角色状态', 100), ptCol('created', '创建日期', 120),
+		ptCol('updated', '更新日期', 120), ptCol('ops', '操作', 90)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const r: SysRole = pagedList.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('more', 'more', '#606266', 'rgba(144,147,153,0.12)')]
+			out.push(ptRow(r.id, [
+				ptCell('id', 'text', '' + r.id), ptCell('name', 'bold', r.name), ptCell('code', 'mono', r.code),
+				ptCell('remark', 'text', r.remark.length > 0 ? r.remark : '—'),
+				ptPill('status', r.on ? '启用' : '禁用', r.on ? 'green' : 'orange'),
+				ptCell('created', 'text', r.created.substring(0, 10)),
+				ptCell('updated', 'text', (r.updated.length > 0 ? r.updated : r.created).substring(0, 10)), ops
+			]))
+		}
+		return out
+	})
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < roles.value.length; i++) {
+			if (roles.value[i].id == id && actKey == 'more') openRoleMenu(roles.value[i])
+		}
+	}
+	const deptRows = computed((): DeptRow[] => {
+		const out: DeptRow[] = []
+		flatDepts(depts, 0, out)
+		return out
+	})
+	function flatDepts(nodes: DeptNode[], depth: number, out: DeptRow[]): void {
+		for (let i: number = 0; i < nodes.length; i++) {
+			out.push({ id: nodes[i].id, name: nodes[i].name, depth: depth })
+			flatDepts(nodes[i].kids, depth + 1, out)
+		}
+	}
+	function curRole(): SysRole | null {
+		for (let i: number = 0; i < roles.value.length; i++) {
+			if (roles.value[i].id == editId.value) return roles.value[i]
+		}
+		return null
+	}
+
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	// prox-filter-card 字段（value 随原筛选状态，change 写回原 ref 并回第一页）
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '角色名称', key: 'kw', type: '', placeholder: '请输入角色名称', value: kw.value, options: [] as FilterOption[] },
+		{ label: '角色编码', key: 'f1', type: '', placeholder: '请输入角色编码', value: f1.value, options: [] as FilterOption[] },
+		{ label: '角色描述', key: 'f2', type: '', placeholder: '请输入角色描述', value: f2.value, options: [] as FilterOption[] },
+		{ label: '角色状态', key: 'f3', type: 'select', placeholder: '请选择状态', value: f3.value, options: filterOpts(statusOpts, '全部状态') },
+		{ label: '创建日期', key: 'f8', type: 'date', placeholder: '请选择日期范围', value: f8.value, options: [] as FilterOption[] },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') kw.value = value
+		else if (key == 'f1') f1.value = value
+		else if (key == 'f2') f2.value = value
+		else if (key == 'f3') f3.value = value
+		else if (key == 'f8') f8.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''
+		f1.value = ''
+		f2.value = ''
+		f3.value = ''
+		f8.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function goPageNo(p: number): void {
+		if (p < 1 || p > totalPages.value) return
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+	// 关闭动画：行菜单遮罩淡入 .18s + pop 入场 .16s，点遮罩/再点同行先播反向再卸载；
+	// 离场中再点同行取消恢复，点他行直接切换；菜单项打开弹窗/确认框属切换、即时收起不阻塞
+	const menuLeaving = ref<boolean>(false)
+	let menuTimer: number = 0
+	function sysNoop(): void {}
+	function cancelRoleMenuLeave(): void {
+		if (menuTimer != 0) { clearTimeout(menuTimer); menuTimer = 0 }
+		menuLeaving.value = false
+		menuRole.value = null
+	}
+	function openRoleMenu(r: SysRole): void {
+		const cur: SysRole | null = menuRole.value
+		if (menuLeaving.value) {
+			if (menuTimer != 0) { clearTimeout(menuTimer); menuTimer = 0 }
+			menuLeaving.value = false
+			if (cur == null || cur.id != r.id) menuRole.value = r
+			return
+		}
+		if (cur != null && cur.id == r.id) closeRoleMenu()
+		else menuRole.value = r
+	}
+	function closeRoleMenu(): void {
+		if (menuRole.value == null || menuLeaving.value) return
+		menuLeaving.value = true
+		menuTimer = setTimeout((): void => {
+			menuTimer = 0
+			menuLeaving.value = false
+			menuRole.value = null
+		}, 180)
+	}
+	onUnmounted((): void => { if (menuTimer != 0) clearTimeout(menuTimer) })
+	function openRole(r: SysRole | null): void {
+		cancelRoleMenuLeave()
+		if (r != null) {
+			editId.value = r.id
+			formName.value = r.name
+			formCode.value = r.code
+			formRemark.value = r.remark
+			formOn.value = r.on
+		} else {
+			editId.value = 0
+			formName.value = ''
+			formCode.value = ''
+			formRemark.value = ''
+			formOn.value = true
+		}
+		dlg.value = 'role'
+	}
+	function openRoleFromMenu(): void {
+		const r: SysRole | null = menuRole.value
+		if (r != null) openRole(r)
+	}
+	function saveRole(): void {
+		if (formName.value.trim().length == 0 || formCode.value.trim().length == 0) {
+			uni.showToast({ title: '请填写角色名称和编码', icon: 'none' })
+			return
+		}
+		if (editId.value > 0) {
+			const next: SysRole[] = []
+			for (let i: number = 0; i < roles.value.length; i++) {
+				const x: SysRole = roles.value[i]
+				if (x.id == editId.value) {
+					next.push({ id: x.id, name: formName.value, code: formCode.value, scope: x.scope, on: formOn.value, created: x.created, updated: '2026-12-19 12:40', remark: formRemark.value, deptIds: x.deptIds, apis: x.apis, perms: x.perms })
+				} else {
+					next.push(x)
+				}
+			}
+			roles.value = next
+			uni.showToast({ title: '角色已更新 ' + formName.value, icon: 'none' })
+		} else {
+			const next: SysRole[] = [{ id: Date.now(), name: formName.value, code: formCode.value, scope: '本部门', on: formOn.value, created: '2026-12-19 12:40', updated: '2026-12-19 12:40', remark: formRemark.value, deptIds: [], apis: [], perms: [] }]
+			for (let i: number = 0; i < roles.value.length; i++) next.push(roles.value[i])
+			roles.value = next
+			uni.showToast({ title: '角色已新增 ' + formName.value, icon: 'none' })
+		}
+		dlg.value = ''
+	}
+	function openPerm(r: SysRole): void {
+		editId.value = r.id
+		cancelRoleMenuLeave()
+		permTab.value = '菜单与按钮'
+		formPerms.value = copyStrs(r.perms)
+		formApis.value = copyStrs(r.apis)
+		dlg.value = 'perm'
+	}
+	function openPermFromMenu(): void {
+		const r: SysRole | null = menuRole.value
+		if (r != null) openPerm(r)
+	}
+	function isPerm(k: string): boolean {
+		return formPerms.value.indexOf(k) >= 0
+	}
+	function isApi(k: string): boolean {
+		return formApis.value.indexOf(k) >= 0
+	}
+	// 0=未选 1=半选 2=全选
+	function groupState(g: PermGroup, list: string[]): number {
+		let n: number = 0
+		for (let i: number = 0; i < g.kids.length; i++) {
+			if (list.indexOf(g.kids[i]) >= 0) n++
+		}
+		if (n == 0) return 0
+		return n == g.kids.length ? 2 : 1
+	}
+	function permGroupState(g: PermGroup): number {
+		return groupState(g, formPerms.value)
+	}
+	function apiGroupState(g: PermGroup): number {
+		return groupState(g, formApis.value)
+	}
+	function toggleGroup(g: PermGroup, list: string[]): string[] {
+		const all: boolean = groupState(g, list) == 2
+		let next: string[] = copyStrs(list)
+		for (let i: number = 0; i < g.kids.length; i++) {
+			const has: boolean = next.indexOf(g.kids[i]) >= 0
+			if (all && has) next = toggleStr(next, g.kids[i])
+			if (!all && !has) next = toggleStr(next, g.kids[i])
+		}
+		return next
+	}
+	function togglePermGroup(g: PermGroup): void {
+		formPerms.value = toggleGroup(g, formPerms.value)
+	}
+	function toggleApiGroup(g: PermGroup): void {
+		formApis.value = toggleGroup(g, formApis.value)
+	}
+	function togglePermKid(k: string): void {
+		formPerms.value = toggleStr(formPerms.value, k)
+	}
+	function toggleApiKid(k: string): void {
+		formApis.value = toggleStr(formApis.value, k)
+	}
+	function savePerm(): void {
+		const cur: SysRole | null = curRole()
+		if (cur == null) return
+		const next: SysRole[] = []
+		for (let i: number = 0; i < roles.value.length; i++) {
+			const x: SysRole = roles.value[i]
+			if (x.id == cur.id) {
+				next.push({ id: x.id, name: x.name, code: x.code, scope: x.scope, on: x.on, created: x.created, updated: x.updated, remark: x.remark, deptIds: x.deptIds, apis: copyStrs(formApis.value), perms: copyStrs(formPerms.value) })
+			} else {
+				next.push(x)
+			}
+		}
+		roles.value = next
+		uni.showToast({ title: '权限已保存 ' + cur.name + ' · 菜单按钮 ' + formPerms.value.length + ' 项 · 接口 ' + formApis.value.length + ' 项', icon: 'none' })
+		dlg.value = ''
+	}
+	function openDataPerm(r: SysRole): void {
+		editId.value = r.id
+		cancelRoleMenuLeave()
+		formScope.value = r.scope
+		formDeptIds.value = copyNums(r.deptIds)
+		scopeOn.value = [true, true, true, true, true, true, true]
+		dlg.value = 'dataPerm'
+	}
+	function openDataPermFromMenu(): void {
+		const r: SysRole | null = menuRole.value
+		if (r != null) openDataPerm(r)
+	}
+	function toggleScopeOn(i: number): void {
+		const next: boolean[] = []
+		for (let j: number = 0; j < scopeOn.value.length; j++) next.push(j == i ? !scopeOn.value[j] : scopeOn.value[j])
+		scopeOn.value = next
+	}
+	function isDeptId(id: number): boolean {
+		return formDeptIds.value.indexOf(id) >= 0
+	}
+	function toggleDeptId(id: number): void {
+		formDeptIds.value = toggleNum(formDeptIds.value, id)
+	}
+	function saveDataPerm(): void {
+		const cur: SysRole | null = curRole()
+		if (cur == null) return
+		const next: SysRole[] = []
+		for (let i: number = 0; i < roles.value.length; i++) {
+			const x: SysRole = roles.value[i]
+			if (x.id == cur.id) {
+				next.push({ id: x.id, name: x.name, code: x.code, scope: formScope.value, on: x.on, created: x.created, updated: x.updated, remark: x.remark, deptIds: copyNums(formDeptIds.value), apis: x.apis, perms: x.perms })
+			} else {
+				next.push(x)
+			}
+		}
+		roles.value = next
+		uni.showToast({ title: '数据权限已保存 ' + cur.name + ' · ' + formScope.value, icon: 'none' })
+		dlg.value = ''
+	}
+	function deleteRoleFromMenu(): void {
+		const r: SysRole | null = menuRole.value
+		cancelRoleMenuLeave()
+		if (r == null) return
+		if (r.code == 'super_admin') {
+			uni.showToast({ title: '超级管理员不可删除', icon: 'none' })
+			return
+		}
+		confirmTargetId.value = r.id
+		confirmTargetName.value = r.name
+		confirmTitle.value = '确认删除'
+		confirmDesc.value = '确定要删除「' + r.name + '」吗？删除后不可恢复。'
+	}
+	function closeDlg(): void {
+		dlg.value = ''
+	}
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '删除', primary: false }))
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+	}
+	function doConfirm(): void {
+		const next: SysRole[] = []
+		for (let i: number = 0; i < roles.value.length; i++) {
+			if (roles.value[i].id != confirmTargetId.value) next.push(roles.value[i])
+		}
+		roles.value = next
+		uni.showToast({ title: '已删除角色 ' + confirmTargetName.value, icon: 'none' })
+		closeConfirm()
+		if (pageNo.value > totalPages.value) pageNo.value = totalPages.value
+	}
+</script>
+
+<style>
+	@import './system.css';
+</style>

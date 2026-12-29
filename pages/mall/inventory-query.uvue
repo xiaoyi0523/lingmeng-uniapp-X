@@ -1,0 +1,282 @@
+<template>
+	<prox-shell title="库存查询" crumb="商城" active-module="mall" active-page="/mall/inventory-mgmt/inventory-query">
+
+		<view class="m2-page">
+			<prox-filter-card v-if="searchBarOn" variant="legacy" :fields="filterFields" :state="filterState" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></prox-filter-card>
+			<prox-card cls="m2-table-card">
+				<prox-table title="库存查询" :columns="tableCols" :rows="tableRows" :has-search="true"
+					empty-text="暂无符合条件的库存" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle"></prox-table>
+			</prox-card>
+		</view>
+
+		<!-- 库存详情抽屉 -->
+		<prox-drawer-form :model-value="detailOn" variant="legacy" wide title="库存详情" @close="closeDetail">
+			<view class="m2-inv-head">
+				<prox-mall2-thumb :icon="detail.icon" :bg="detail.g" :size="64"></prox-mall2-thumb>
+				<view class="m2-inv-head-tx">
+					<text class="m2-inv-name">{{ detail.product }}</text>
+					<text class="m2-inv-sub">规格: {{ detail.spec }} · {{ codeOf(detail) }}</text>
+				</view>
+			</view>
+			<prox-mall2-kv :pairs="detailPairs"></prox-mall2-kv>
+			<prox-mall2-sec title="最近库存变动记录">
+				<prox-btn cls="text sm" text="查看更多 →" @click="moreLogs"></prox-btn>
+			</prox-mall2-sec>
+			<prox-mall2-sub-table v-if="detailLogs.length > 0" :columns="logCols" :rows="logRows"></prox-mall2-sub-table>
+			<prox-mall2-empty v-else text="暂无库存变动记录"></prox-mall2-empty>
+			<template v-slot:footer>
+				<prox-btn text="关闭" @click="detailOn = false"></prox-btn>
+			</template>
+		</prox-drawer-form>
+
+	</prox-shell>
+</template>
+
+<script setup lang="uts">
+
+	// 库存查询：筛选/表格/详情抽屉（最近变动取 invLogs 同商品前 5），口径照复刻版 m2InvList
+	import { ref, computed } from 'vue'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/prox-table/types.uts'
+	import type { PtCell, PtCol, PtRow, PtAct } from '../../components/prox-table/types.uts'
+
+	type SelOpt = { label: string, value: string }
+	function selOpts(list: string[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	type FilterOption = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	function filterOpts(list: string[], allLabel: string): FilterOption[] {
+		const out: FilterOption[] = [{ label: allLabel, value: '' }]
+		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
+		return out
+	}
+	function textAct(key: string, label: string, color: string): PtAct {
+		const a: PtAct = ptAct(key, '', color, 'transparent')
+		a.label = label
+		return a
+	}
+	// 状态标签色（复刻版 m2TagColor 正则口径逐条转 indexOf）
+	function containsAny(s: string, list: string[]): boolean {
+		for (let i: number = 0; i < list.length; i++) {
+			if (s.indexOf(list[i]) >= 0) return true
+		}
+		return false
+	}
+	function tagColor(s: string): string {
+		if (containsAny(s, ['在售', '启用', '已完成', '已确认', '已发货', '已退款', '成功', '通过', '展示', '已同意', '默认', '已签收'])) return 'green'
+		if (containsAny(s, ['待', '草稿', '处理中', '盘点中', '退款中', '部分', '告警', '空闲'])) return 'orange'
+		if (containsAny(s, ['停用', '已下架', '已作废', '已取消', '已关闭', '失败', '驳回', '隐藏', '售罄', '异常', '缺货'])) return 'red'
+		return 'blue'
+	}
+	function toast2(title: string, sub: string): void {
+		uni.showToast({ title: sub.length > 0 ? title + ' ' + sub : title, icon: 'none' })
+	}
+	// 确认弹窗（复刻版 m2Ask）
+	const confirmTitle = ref('')
+	const confirmDesc = ref('')
+	const confirmOk = ref('确认')
+	const confirmPrimary = ref(true)
+	const pendingAct = ref('')
+	const pendingId = ref(0)
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmPrimary.value }))
+	function ask(title: string, desc: string, okText: string, primary: boolean, act: string, id: number): void {
+		confirmTitle.value = title
+		confirmDesc.value = desc
+		confirmOk.value = okText
+		confirmPrimary.value = primary
+		pendingAct.value = act
+		pendingId.value = id
+	}
+	function closeConfirm(): void {
+		confirmTitle.value = ''
+		confirmDesc.value = ''
+		pendingAct.value = ''
+		pendingId.value = 0
+	}
+
+	const warehouses: string[] = ['华中分拨仓', '华东中心仓', '华南前置仓', '华北中心仓']
+	// 演示数据逐字照复刻版 inventory（8 条）
+	type Inv = { id: number, product: string, spec: string, wh: string, avail: number, locked: number, warn: number, g: string, icon: string }
+	const inventory: Inv[] = [
+		{ id: 1, product: '无线蓝牙耳机 Pro', spec: '曜石黑', wh: '华中分拨仓', avail: 1286, locked: 42, warn: 100, g: 'linear-gradient(135deg,var(--brand),#22C3E6)', icon: 'zap' },
+		{ id: 2, product: '智能手表 S2 运动版', spec: '42mm 星空灰', wh: '华东中心仓', avail: 642, locked: 18, warn: 80, g: 'linear-gradient(135deg,#7C5CD6,#EC6FA5)', icon: 'clock' },
+		{ id: 3, product: '纯棉连帽卫衣', spec: '米色 / L', wh: '华中分拨仓', avail: 2310, locked: 96, warn: 200, g: 'linear-gradient(135deg,#F2604C,#F59E0B)', icon: 'tag' },
+		{ id: 4, product: '碳纤维登山杖', spec: '三节伸缩', wh: '华南前置仓', avail: 96, locked: 8, warn: 100, g: 'linear-gradient(135deg,#334155,#64748B)', icon: 'flag' },
+		{ id: 5, product: '机械键盘 K87 青轴', spec: '白色背光', wh: '华中分拨仓', avail: 0, locked: 0, warn: 50, g: 'linear-gradient(135deg,#1E3A8A,var(--brand))', icon: 'terminal' },
+		{ id: 6, product: '玻尿酸保湿面膜 10 片', spec: '补水型', wh: '华东中心仓', avail: 8640, locked: 320, warn: 500, g: 'linear-gradient(135deg,#EC6FA5,#F59E0B)', icon: 'sparkles' },
+		{ id: 7, product: '北欧实木边几', spec: '原木色', wh: '华北中心仓', avail: 318, locked: 12, warn: 60, g: 'linear-gradient(135deg,#0D9488,#2DD4BF)', icon: 'home' },
+		{ id: 8, product: '瑜伽垫 Pro 6mm', spec: '雾霾蓝', wh: '华南前置仓', avail: 1880, locked: 64, warn: 150, g: 'linear-gradient(135deg,#0EA5E9,#2DD4BF)', icon: 'activity' },
+	]
+	// 详情最近变动（复刻版 invLogs 8 条）
+	type InvLog = { id: number, time: string, product: string, wh: string, type: string, change: number, after: number, ref: string, by: string }
+	const invLogs: InvLog[] = [
+		{ id: 1, time: '2026-12-19 05:02', product: '无线蓝牙耳机 Pro', wh: '华中分拨仓', type: '销售出库', change: -42, after: 1286, ref: 'CK20261219001', by: '孙鹏' },
+		{ id: 2, time: '2026-12-18 19:55', product: '纯棉连帽卫衣', wh: '华东中心仓', type: '销售出库', change: -96, after: 2310, ref: 'CK20261218012', by: '胡敏' },
+		{ id: 3, time: '2026-12-18 18:44', product: '纯棉连帽卫衣', wh: '华东中心仓', type: '采购入库', change: 2310, after: 2406, ref: 'RK20261218008', by: '胡敏' },
+		{ id: 4, time: '2026-12-18 17:22', product: '智能手表 S2 运动版', wh: '华东中心仓', type: '调拨出库', change: -120, after: 642, ref: 'DB20261218006', by: '胡敏' },
+		{ id: 5, time: '2026-12-18 15:12', product: '玻尿酸保湿面膜 10 片', wh: '华中分拨仓', type: '采购入库', change: 8640, after: 8960, ref: 'RK20261218005', by: '孙鹏' },
+		{ id: 6, time: '2026-12-18 14:18', product: '维生素 C 泡腾片', wh: '华中分拨仓', type: '报损出库', change: -12, after: 5230, ref: 'CK20261218007', by: '孙鹏' },
+		{ id: 7, time: '2026-12-18 11:05', product: '北欧实木边几', wh: '华东中心仓', type: '调拨入库', change: 60, after: 318, ref: 'DB20261218002', by: '何佳' },
+		{ id: 8, time: '2026-12-18 08:00', product: '有机五常大米 5kg', wh: '华南前置仓', type: '盘点调整', change: 0, after: 1520, ref: 'PD20261218001', by: '郭亮' },
+	]
+	const kw = ref('')
+	const f1 = ref('')
+
+	const pageNo = ref(1)
+	const pageSize = ref(20)
+	const searchBarOn = ref(true)
+	const filterState = ref<UTSJSONObject>({})
+	function onSearchToggle(on: boolean): void {
+		searchBarOn.value = on
+	}
+	function goPageNo(p: number): void {
+		pageNo.value = p
+	}
+	function setPageSize(n: number): void {
+		pageSize.value = n
+		pageNo.value = 1
+	}
+
+	const detail = ref<Inv | null>(null)
+	const detailOn = ref(false) // 受控开关：detail 留到 @close 再清，防离场闪空/空引用
+
+	function codeOf(x: Inv): string {
+		return 'SKU-' + (1000 + x.id)
+	}
+	function fmtNum(n: number): string {
+		const neg: boolean = n < 0
+		let s: string = '' + Math.abs(Math.round(n))
+		let out: string = ''
+		while (s.length > 3) {
+			out = ',' + s.substring(s.length - 3) + out
+			s = s.substring(0, s.length - 3)
+		}
+		out = s + out
+		return neg ? '-' + out : out
+	}
+	function logType(x: InvLog): string {
+		if (x.type == '销售出库') return '出库'
+		if (x.type == '采购入库') return '入库'
+		if (x.type == '报损出库') return '手动调整'
+		return x.type
+	}
+	const filtered = computed((): Inv[] => {
+		const out: Inv[] = []
+		for (let i: number = 0; i < inventory.length; i++) {
+			const x: Inv = inventory[i]
+			const hit: boolean =
+				(f1.value.length == 0 || x.wh == f1.value) &&
+				(kw.value.length == 0 || (x.product + codeOf(x)).indexOf(kw.value) >= 0)
+			if (hit) out.push(x)
+		}
+		return out
+	})
+	const pagedList = computed((): Inv[] => {
+		const start: number = (pageNo.value - 1) * pageSize.value
+		const out: Inv[] = []
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	// 操作列为 prox-table 无行点击的替代入口（复刻版整行点击开详情）
+	const tableCols = computed((): PtCol[] => [
+		ptCol('idx', '序号', 60), ptCol('product', '商品名称', 220), ptCol('code', 'SKU 编码', 120),
+		ptCol('spec', '规格', 140), ptCol('wh', '仓库', 130), ptCol('avail', '可用库存', 110),
+		ptCol('locked', '锁定', 80), ptCol('transit', '在途', 80), ptCol('warn', '低库存阈值', 110),
+		ptCol('updated', '最近更新', 160), ptCol('ops', '操作', 90)
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const x: Inv = pagedList.value[i]
+			const prod: PtCell = ptCell('product', 'file', x.product)
+			prod.icon = x.icon
+			prod.color = '#FFFFFF'
+			prod.bg = '#377DFF'
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [textAct('view', '查看', '#377DFF')]
+			out.push(ptRow(x.id, [
+				ptCell('idx', 'text', '' + ((pageNo.value - 1) * pageSize.value + i + 1)),
+				prod, ptCell('code', 'mono', codeOf(x)), ptCell('spec', 'text', x.spec),
+				ptCell('wh', 'text', x.wh), ptCell('avail', 'bold', fmtNum(x.avail)),
+				ptCell('locked', 'text', '' + x.locked), ptCell('transit', 'text', '0'),
+				ptCell('warn', 'text', '' + x.warn), ptCell('updated', 'text', '2026-12-19 05:02'), ops
+			]))
+		}
+		return out
+	})
+	const filterFields = computed((): FilterField[] => [
+		{ label: '仓库', key: 'f1', type: 'select', placeholder: '请选择仓库', value: f1.value, options: filterOpts(warehouses, '全部仓库') },
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索 SKU 编码 / 商品名称', value: kw.value, options: [] as FilterOption[] },
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'f1') f1.value = value
+		else if (key == 'kw') kw.value = value
+		pageNo.value = 1
+	}
+	function resetFilter(): void {
+		filterState.value = {}
+		kw.value = ''; f1.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		toast2('查询完成', '已按条件筛选')
+	}
+	function onTableAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < inventory.length; i++) {
+			if (inventory[i].id == id) { detail.value = inventory[i]; detailOn.value = true }
+		}
+	}
+	function closeDetail(): void { detailOn.value = false; detail.value = null }
+	type KvPair = { label: string, value: string }
+	const detailPairs = computed((): KvPair[] => {
+		const d: Inv | null = detail.value
+		if (d == null) return []
+		return [
+			{ label: '仓库', value: d.wh }, { label: '可用库存', value: fmtNum(d.avail) },
+			{ label: '锁定库存', value: '' + d.locked }, { label: '在途库存', value: '0' },
+			{ label: '低库存阈值', value: d.warn > 0 ? '' + d.warn : '未设置' },
+			{ label: '最近更新', value: '2026-12-19 05:02' },
+		]
+	})
+	const detailLogs = computed((): InvLog[] => {
+		const out: InvLog[] = []
+		const d: Inv | null = detail.value
+		if (d == null) return out
+		for (let i: number = 0; i < invLogs.length && out.length < 5; i++) {
+			if (invLogs[i].product == d.product) out.push(invLogs[i])
+		}
+		return out
+	})
+	const logCols = computed((): PtCol[] => [
+		ptCol('type', '变动类型', 110), ptCol('bucket', '库存桶', 90), ptCol('change', '变动数量', 110),
+		ptCol('before', '变动前', 100), ptCol('after', '变动后', 100), ptCol('ref', '关联单号', 160),
+		ptCol('by', '操作人', 100), ptCol('time', '时间', 160)
+	])
+	const logRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < detailLogs.value.length; i++) {
+			const x: InvLog = detailLogs.value[i]
+			out.push(ptRow(x.id, [
+				ptCell('type', 'text', logType(x)), ptCell('bucket', 'text', '可用'),
+				ptPill('change', (x.change >= 0 ? '+' : '') + x.change, x.change >= 0 ? 'green' : 'red'),
+				ptCell('before', 'text', '' + (x.after - x.change)), ptCell('after', 'text', '' + x.after),
+				ptCell('ref', 'text', x.ref), ptCell('by', 'text', x.by), ptCell('time', 'text', x.time)
+			]))
+		}
+		return out
+	})
+	function moreLogs(): void {
+		toast2('库存日志', '在左侧菜单「库存日志」查看全部')
+	}
+
+</script>
+
+<style>
+	@import './mall2.css';
+</style>

@@ -1,0 +1,182 @@
+// 定时任务 / 任务日志演示数据：逐字照复刻版 NoticeTaskPage.vue 的 ntSeed + handlers2，
+// 并按其 normalizeNt2 归一化（编码大写下划线、Cron 6 位、时区 Asia/Shanghai、
+// 重叠 禁止/允许、日志 LOG 编号/操作人/耗时 ms/执行结果）。
+import { normalizeCron } from '../../components/prox-cron-editor/cron.uts'
+
+export type ParamDef = { key: string, label: string, desc: string, type: string, defText: string, defOn: boolean, min: number, max: number }
+export type ParamState = { key: string, text: string, on: boolean }
+export type HandlerDef = { value: string, label: string, cat: string, desc: string, defaultCron: string, tz: string, params: ParamDef[] }
+export type TaskItem = {
+	id: number, name: string, code: string, handler: string, cron: string, cronDesc: string,
+	tz: string, sort: number, on: boolean, overlap: string, remark: string,
+	params: ParamState[], lastResult: string, lastCost: string, lastTime: string, nextTime: string
+}
+export type LogItem = {
+	id: number, logNo: string, task: string, code: string, handler: string, trigger: string,
+	status: string, start: string, end: string, cost: string, costMs: number, desc: string,
+	operator: string, output: string, error: string
+}
+
+function pd(key: string, label: string, desc: string, type: string, defText: string, defOn: boolean, min: number, max: number): ParamDef {
+	return { key: key, label: label, desc: desc, type: type, defText: defText, defOn: defOn, min: min, max: max }
+}
+
+export const handlers: HandlerDef[] = [
+	{ value: 'CLEANUP_OPERATION_LOGS', label: '清理操作日志', cat: '日志维护', desc: '按保留天数分批清理历史操作日志，避免日志表持续膨胀影响查询性能。', defaultCron: '0 0 3 * * *', tz: 'Asia/Shanghai', params: [
+		pd('retentionDays', '保留天数', '超过该天数的操作日志将被清理', 'number', '180', false, 1, 3650),
+		pd('batchSize', '单批数量', '每批删除的日志条数，控制单次执行时长', 'number', '5000', false, 100, 50000),
+	] },
+	{ value: 'orderTimeoutJob', label: '订单超时关闭', cat: '订单交易', desc: '关闭超过时限未付款的订单并释放预占库存，保障库存周转。', defaultCron: '0 */5 * * * *', tz: 'Asia/Shanghai', params: [
+		pd('timeoutMinutes', '超时分钟数', '下单后未付款超过该分钟数自动关闭', 'number', '30', false, 5, 1440),
+		pd('releaseStock', '释放库存', '关闭订单时同步释放预占库存', 'boolean', '', true, 0, 0),
+	] },
+	{ value: 'inventorySyncJob', label: '库存同步', cat: '仓储库存', desc: '同步各仓库存到商城前台，含预占库存扣减与安全库存校验。', defaultCron: '0 */10 * * * *', tz: 'Asia/Shanghai', params: [
+		pd('warehouseScope', '仓库范围', '参与同步的仓库编码，多个以逗号分隔，留空为全部', 'string', '', false, 0, 0),
+		pd('fullSync', '全量同步', '开启后每次全量比对，关闭走增量同步', 'boolean', '', false, 0, 0),
+	] },
+	{ value: 'messagePushJob', label: '消息推送', cat: '消息通知', desc: '发送站内通知与短信队列，失败按策略自动重试。', defaultCron: '0 * * * * *', tz: 'Asia/Shanghai', params: [
+		pd('batchSize', '单批数量', '每批拉取的待发送消息条数', 'number', '200', false, 10, 5000),
+		pd('maxRetry', '最大重试次数', '单条消息发送失败后的最大重试次数', 'number', '3', false, 0, 10),
+	] },
+	{ value: 'couponExpireJob', label: '优惠券过期处理', cat: '营销活动', desc: '将过期优惠券置为已失效并回收未使用券包。', defaultCron: '0 0 0 * * *', tz: 'Asia/Shanghai', params: [
+		pd('recycleWallet', '回收券包', '同步回收用户券包中的过期券', 'boolean', '', true, 0, 0),
+	] },
+	{ value: 'reportGenerateJob', label: '报表生成', cat: '数据报表', desc: '生成前一日销售、库存与财务汇总报表，供经营分析使用。', defaultCron: '0 0 2 * * *', tz: 'Asia/Shanghai', params: [
+		pd('reportTypes', '报表类型', '需要生成的报表，多个以逗号分隔', 'string', '销售,库存,财务', false, 0, 0),
+	] },
+	{ value: 'dataBackupJob', label: '数据备份', cat: '数据安全', desc: '全量备份业务数据库到对象存储，并校验备份完整性。', defaultCron: '0 0 3 * * *', tz: 'Asia/Shanghai', params: [
+		pd('retentionDays', '保留天数', '备份文件保留天数，超期自动清理', 'number', '30', false, 1, 365),
+	] },
+	{ value: 'cacheCleanJob', label: '缓存清理', cat: '系统维护', desc: '清理过期缓存键与临时上传文件，释放存储空间。', defaultCron: '0 0 */6 * * *', tz: 'Asia/Shanghai', params: [
+		pd('tempFileHours', '临时文件保留小时', '超过该时长的临时文件将被清理', 'number', '24', false, 1, 720),
+	] },
+	{ value: 'reconcileJob', label: '财务对账', cat: '财务结算', desc: '与支付渠道流水逐笔对账，差异自动生成待办跟进。', defaultCron: '0 30 4 * * *', tz: 'Asia/Shanghai', params: [
+		pd('channels', '对账渠道', '参与对账的支付渠道，多个以逗号分隔', 'string', '微信支付,支付宝', false, 0, 0),
+	] },
+	{ value: 'logArchiveJob', label: '日志归档', cat: '日志维护', desc: '归档历史操作日志到冷存储，压缩后保留可检索。', defaultCron: '0 0 1 * * 1', tz: 'Asia/Shanghai', params: [
+		pd('archiveDays', '归档天数', '超过该天数的日志归档到冷存储', 'number', '90', false, 7, 3650),
+	] },
+	{ value: 'searchIndexJob', label: '搜索索引重建', cat: '搜索服务', desc: '全量重建商品搜索索引，日常增量同步之外的兜底校准。', defaultCron: '0 0 5 1 * *', tz: 'Asia/Shanghai', params: [
+		pd('indexName', '索引名称', '需要重建的搜索索引名称', 'string', 'product', false, 0, 0),
+	] },
+]
+
+export function handlerOf(value: string): HandlerDef | null {
+	for (let i: number = 0; i < handlers.length; i++) {
+		if (handlers[i].value == value) return handlers[i]
+	}
+	return null
+}
+export function handlerLabel(value: string): string {
+	const h: HandlerDef | null = handlerOf(value)
+	return h != null ? h.label : value
+}
+export function defaultParams(h: HandlerDef): ParamState[] {
+	const out: ParamState[] = []
+	for (let i: number = 0; i < h.params.length; i++) {
+		out.push({ key: h.params[i].key, text: h.params[i].defText, on: h.params[i].defOn })
+	}
+	return out
+}
+export function copyParams(list: ParamState[]): ParamState[] {
+	const out: ParamState[] = []
+	for (let i: number = 0; i < list.length; i++) out.push({ key: list[i].key, text: list[i].text, on: list[i].on })
+	return out
+}
+
+function task(id: number, name: string, code: string, handler: string, cron: string, cronDesc: string, sort: number, on: boolean, overlap: string, remark: string, lastResult: string, lastCost: string, lastTime: string, nextTime: string): TaskItem {
+	const h: HandlerDef | null = handlerOf(handler)
+	return {
+		id: id, name: name, code: code.replace(/-/g, '_').toUpperCase(), handler: handler,
+		cron: normalizeCron(cron), cronDesc: cronDesc, tz: 'Asia/Shanghai', sort: sort, on: on,
+		overlap: overlap == '跳过本次执行' ? '禁止重叠' : '允许重叠', remark: remark,
+		params: h != null ? defaultParams(h) : [] as ParamState[],
+		lastResult: lastResult, lastCost: lastCost, lastTime: lastTime, nextTime: nextTime
+	}
+}
+
+export function seedTasks(): TaskItem[] {
+	return [
+		task(1, '订单超时关闭', 'order-timeout-close', 'orderTimeoutJob', '*/5 * * * *', '每 5 分钟执行一次', 1, true, '跳过本次执行', '关闭超过 30 分钟未付款的订单并释放库存', '成功', '1.24s', '2026-12-19 06:30', '2026-12-19 06:35'),
+		task(2, '库存同步', 'inventory-sync', 'inventorySyncJob', '*/10 * * * *', '每 10 分钟执行一次', 2, true, '跳过本次执行', '同步各仓库存到商城前台，含预占库存扣减', '成功', '3.86s', '2026-12-19 06:30', '2026-12-19 06:40'),
+		task(3, '消息推送', 'message-push', 'messagePushJob', '* * * * *', '每分钟执行一次', 3, true, '并行执行', '发送站内通知与短信队列，失败自动重试 3 次', '成功', '0.42s', '2026-12-19 06:32', '2026-12-19 06:33'),
+		task(4, '优惠券过期处理', 'coupon-expire', 'couponExpireJob', '0 0 * * *', '每天 0 点执行', 4, true, '排队等待', '将过期优惠券置为已失效并回收未使用券包', '成功', '2.10s', '2026-12-19 00:00', '2026-12-20 00:00'),
+		task(5, '报表生成', 'report-generate', 'reportGenerateJob', '0 2 * * *', '每天凌晨 2 点执行', 5, true, '跳过本次执行', '生成前一日销售、库存与财务汇总报表', '失败', '48.20s', '2026-12-19 02:00', '2026-12-20 02:00'),
+		task(6, '数据备份', 'data-backup', 'dataBackupJob', '0 3 * * *', '每天凌晨 3 点执行', 6, true, '排队等待', '全量备份业务数据库到对象存储，保留最近 30 天', '成功', '6m 12s', '2026-12-19 03:00', '2026-12-20 03:00'),
+		task(7, '缓存清理', 'cache-clean', 'cacheCleanJob', '0 */6 * * *', '每 6 小时执行一次', 7, true, '跳过本次执行', '清理过期缓存键与临时上传文件', '成功', '0.95s', '2026-12-19 06:00', '2026-12-19 12:00'),
+		task(8, '财务对账', 'finance-reconcile', 'reconcileJob', '30 4 * * *', '每天 4 点 30 分执行', 8, true, '排队等待', '与支付渠道流水对账，差异自动生成待办', '成功', '1m 04s', '2026-12-19 04:30', '2026-12-20 04:30'),
+		task(9, '日志归档', 'log-archive', 'logArchiveJob', '0 1 * * 1', '每周一凌晨 1 点执行', 9, false, '跳过本次执行', '归档 90 天前的操作日志到冷存储', '成功', '2m 41s', '2026-12-14 01:00', '2026-12-21 01:00'),
+		task(10, '搜索索引重建', 'search-index-rebuild', 'searchIndexJob', '0 5 1 * *', '每月 1 日凌晨 5 点执行', 10, true, '跳过本次执行', '全量重建商品搜索索引，日常走增量同步', '未执行', '—', '—', '2027-01-01 05:00'),
+	]
+}
+
+function costMsOf(cost: string): number {
+	if (cost == '—') return -1
+	// 形如 1.24s / 6m 12s / 48.20s
+	let minutes: number = 0
+	let rest: string = cost
+	const mIdx: number = cost.indexOf('m ')
+	if (mIdx > 0) {
+		minutes = parseInt(cost.substring(0, mIdx))
+		rest = cost.substring(mIdx + 2)
+	}
+	const secs: number = parseFloat(rest.replace('s', ''))
+	return Math.round((minutes * 60 + secs) * 1000)
+}
+
+function log(id: number, taskName: string, code: string, handler: string, trigger: string, status: string, start: string, cost: string, desc: string, output: string, error: string): LogItem {
+	const trg: string = trigger == '重试触发' ? '手动触发' : trigger
+	const ms: number = costMsOf(cost)
+	return {
+		id: id, logNo: 'LOG' + id.toString(), task: taskName,
+		code: code.replace(/-/g, '_').toUpperCase(), handler: handler, trigger: trg,
+		status: status == '已跳过' ? '跳过' : status, start: start,
+		end: ms < 0 ? '—' : start, cost: cost, costMs: ms, desc: desc,
+		operator: trg == '手动触发' ? '萧亦' : '系统调度', output: output, error: error
+	}
+}
+
+export function seedLogs(): LogItem[] {
+	return [
+		log(1042, '消息推送', 'message-push', 'messagePushJob', '定时触发', '成功', '2026-12-19 06:32:00', '0.42s', '发送站内通知 12 条、短信 3 条，全部成功', '[06:32:00] 任务开始，处理器 messagePushJob\n[06:32:00] 读取待发送队列，共 15 条\n[06:32:01] 站内通知发送完成 12/12\n[06:32:01] 短信发送完成 3/3\n[06:32:01] 任务结束，耗时 0.42s', ''),
+		log(1041, '订单超时关闭', 'order-timeout-close', 'orderTimeoutJob', '定时触发', '成功', '2026-12-19 06:30:00', '1.24s', '关闭超时未付款订单 4 笔，释放库存 9 件', '[06:30:00] 任务开始，处理器 orderTimeoutJob\n[06:30:00] 扫描超时订单，命中 4 笔\n[06:30:01] 关闭订单并释放库存 9 件\n[06:30:01] 任务结束，耗时 1.24s', ''),
+		log(1040, '库存同步', 'inventory-sync', 'inventorySyncJob', '定时触发', '成功', '2026-12-19 06:30:00', '3.86s', '同步 3 个仓库共 2,486 个 SKU 库存', '[06:30:00] 任务开始，处理器 inventorySyncJob\n[06:30:01] 华中分拨仓同步完成 1,204 个 SKU\n[06:30:02] 华东中心仓同步完成 986 个 SKU\n[06:30:04] 华南仓同步完成 296 个 SKU\n[06:30:04] 任务结束，耗时 3.86s', ''),
+		log(1039, '缓存清理', 'cache-clean', 'cacheCleanJob', '定时触发', '成功', '2026-12-19 06:00:00', '0.95s', '清理过期缓存键 1,208 个、临时文件 36 个', '[06:00:00] 任务开始，处理器 cacheCleanJob\n[06:00:00] 清理过期缓存键 1,208 个\n[06:00:01] 清理临时文件 36 个，释放 128 MB\n[06:00:01] 任务结束，耗时 0.95s', ''),
+		log(1038, '财务对账', 'finance-reconcile', 'reconcileJob', '定时触发', '成功', '2026-12-19 04:30:00', '1m 04s', '对账流水 1,862 笔，差异 0 笔', '[04:30:00] 任务开始，处理器 reconcileJob\n[04:30:12] 拉取微信支付流水 1,204 笔\n[04:30:38] 拉取支付宝流水 658 笔\n[04:31:04] 对账完成，差异 0 笔\n[04:31:04] 任务结束，耗时 1m 04s', ''),
+		log(1037, '数据备份', 'data-backup', 'dataBackupJob', '定时触发', '成功', '2026-12-19 03:00:00', '6m 12s', '全量备份完成，备份文件 1.8 GB，已上传对象存储', '[03:00:00] 任务开始，处理器 dataBackupJob\n[03:04:20] 数据库导出完成，1.8 GB\n[03:06:12] 上传对象存储完成，校验一致\n[03:06:12] 任务结束，耗时 6m 12s', ''),
+		log(1036, '报表生成', 'report-generate', 'reportGenerateJob', '定时触发', '失败', '2026-12-19 02:00:00', '48.20s', '销售日报生成失败：数据源连接超时', '[02:00:00] 任务开始，处理器 reportGenerateJob\n[02:00:08] 库存报表生成完成\n[02:00:15] 财务报表生成完成\n[02:00:48] 销售日报查询超时，任务失败', 'Error: 查询销售日报超时（30s），数据源 read-replica-2 连接无响应\n    at reportGenerateJob (jobs/report.js:142)\n    at Scheduler.run (core/scheduler.js:88)'),
+		log(1035, '优惠券过期处理', 'coupon-expire', 'couponExpireJob', '定时触发', '成功', '2026-12-19 00:00:00', '2.10s', '失效过期优惠券 326 张，回收券包 41 个', '[00:00:00] 任务开始，处理器 couponExpireJob\n[00:00:01] 失效过期优惠券 326 张\n[00:00:02] 回收未使用券包 41 个\n[00:00:02] 任务结束，耗时 2.10s', ''),
+		log(1034, '报表生成', 'report-generate', 'reportGenerateJob', '手动触发', '成功', '2026-12-18 22:14:36', '39.64s', '手动补跑 12 月 17 日销售日报，生成成功', '[22:14:36] 手动触发，操作人 萧亦\n[22:15:16] 销售日报生成完成\n[22:15:16] 任务结束，耗时 39.64s', ''),
+		log(1033, '库存同步', 'inventory-sync', 'inventorySyncJob', '定时触发', '已跳过', '2026-12-18 21:40:00', '—', '上一次执行尚未结束，按重叠策略跳过本次', '[21:40:00] 检测到上一次执行仍在运行\n[21:40:00] 重叠策略为「跳过本次执行」，本次跳过', ''),
+		log(1032, '订单超时关闭', 'order-timeout-close', 'orderTimeoutJob', '定时触发', '成功', '2026-12-18 21:35:00', '0.98s', '关闭超时未付款订单 2 笔，释放库存 3 件', '[21:35:00] 任务开始，处理器 orderTimeoutJob\n[21:35:01] 关闭订单 2 笔，释放库存 3 件\n[21:35:01] 任务结束，耗时 0.98s', ''),
+		log(1031, '消息推送', 'message-push', 'messagePushJob', '定时触发', '失败', '2026-12-18 20:47:00', '12.36s', '短信通道返回限流，3 条短信发送失败待重试', '[20:47:00] 任务开始，处理器 messagePushJob\n[20:47:02] 站内通知发送完成 8/8\n[20:47:12] 短信通道限流，3 条发送失败', 'Error: 短信服务商返回 429 Too Many Requests\n    at messagePushJob (jobs/message.js:67)\n    at Scheduler.run (core/scheduler.js:88)'),
+		log(1030, '消息推送', 'message-push', 'messagePushJob', '重试触发', '成功', '2026-12-18 20:52:00', '1.08s', '重试发送失败短信 3 条，全部成功', '[20:52:00] 自动重试（第 1 次）\n[20:52:01] 短信发送完成 3/3\n[20:52:01] 任务结束，耗时 1.08s', ''),
+		log(1029, '日志归档', 'log-archive', 'logArchiveJob', '定时触发', '成功', '2026-12-14 01:00:00', '2m 41s', '归档操作日志 48,206 条到冷存储', '[01:00:00] 任务开始，处理器 logArchiveJob\n[01:02:41] 归档完成 48,206 条，压缩后 96 MB\n[01:02:41] 任务结束，耗时 2m 41s', ''),
+	]
+}
+
+// 跨页共享缓存（对照复刻版 ntCache 单例）：定时任务执行产生的日志、
+// 「日志」按钮带过去的关键字，在任务日志页打开时读同一份。
+let cacheTasks: TaskItem[] | null = null
+let cacheLogs: LogItem[] | null = null
+let cacheLogKeyword: string = ''
+export function sharedTasks(): TaskItem[] {
+	if (cacheTasks == null) cacheTasks = seedTasks()
+	return cacheTasks as TaskItem[]
+}
+export function setSharedTasks(list: TaskItem[]): void {
+	cacheTasks = list
+}
+export function sharedLogs(): LogItem[] {
+	if (cacheLogs == null) cacheLogs = seedLogs()
+	return cacheLogs as LogItem[]
+}
+export function setSharedLogs(list: LogItem[]): void {
+	cacheLogs = list
+}
+export function sharedLogKeyword(): string {
+	return cacheLogKeyword
+}
+export function setSharedLogKeyword(kw: string): void {
+	cacheLogKeyword = kw
+}

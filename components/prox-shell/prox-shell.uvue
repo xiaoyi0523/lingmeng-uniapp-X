@@ -7,7 +7,7 @@
 			<view class="rail-logo" :style="'background-color:' + brand + ';'">
 				<text class="rail-logo-text">L</text>
 			</view>
-			<scroll-view class="rail-scroll" scroll-y="true" :show-scrollbar="false">
+			<scroll-view class="rail-scroll" scroll-y="true" :show-scrollbar="false" :scroll-top="railScrollTop" :scroll-with-animation="false" @scroll="onRailScroll">
 				<view v-for="mod in modules" :key="mod.id" class="rail-item"
 					:style="railItemStyle(mod.id)" @click="onRailClick(mod.id)">
 					<prox-icon :name="mod.icon" :size="20" :color="mod.id == currentModule ? brand : cRailText"></prox-icon>
@@ -28,7 +28,7 @@
 				</view>
 				<text v-if="!effCollapsed" class="bname" :style="'color:' + cText + ';'">Lingmeng Pro X</text>
 			</view>
-			<scroll-view class="side-menu" scroll-y="true" :show-scrollbar="false">
+			<scroll-view class="side-menu" scroll-y="true" :show-scrollbar="false" :scroll-top="sideScrollTop" :scroll-with-animation="false" @scroll="onSideScroll">
 				<view v-for="grp in displayGroups" :key="grp.name">
 					<!-- 分组标题：12px 灰字，内距16/12/8 -->
 					<view v-if="!effCollapsed && grp.name.length > 0" class="menu-group-row" @click="toggleGroup(grp.name)"><text class="menu-group" :style="'color:' + cMenuText2 + ';'">{{ grp.name }}</text><view v-if="showAccordion" :class="closedGroups.includes(grp.name) ? 'menu-arrow' : 'menu-arrow menu-arrow-open'"><prox-icon name="chevD" :size="14" :color="cMenuText2"></prox-icon></view></view>
@@ -316,13 +316,13 @@
 					</view>
 				</view>
 				<view v-if="layoutMode == 'double'" class="drawer-cols">
-					<scroll-view class="drawer-mods" scroll-y="true" :show-scrollbar="false" :style="'border-right-color:' + cBorder + ';'">
+					<scroll-view class="drawer-mods" scroll-y="true" :show-scrollbar="false" :scroll-top="drawerModsScrollTop" :scroll-with-animation="false" @scroll="onDrawerModsScroll" :style="'border-right-color:' + cBorder + ';'">
 						<view v-for="mod in modules" :key="mod.id" class="drawer-mod" :style="drawerModStyle(mod.id)" @click="setDrawerModule(mod.id)">
 							<prox-icon :name="mod.icon" :size="20" :color="mod.id == drawerModule ? brand : cRailText"></prox-icon>
 							<text class="drawer-mod-text" :style="'color:' + (mod.id == drawerModule ? brand : cRailText) + ';'">{{ mod.name }}</text>
 						</view>
 					</scroll-view>
-					<scroll-view class="drawer-pages" scroll-y="true" :show-scrollbar="false">
+					<scroll-view class="drawer-pages" scroll-y="true" :show-scrollbar="false" :scroll-top="drawerScrollTop" :scroll-with-animation="false" @scroll="onDrawerScroll">
 						<view v-for="grp in drawerGroups" :key="grp.name">
 							<text v-if="grp.name.length > 0" class="drawer-group" :style="'color:' + cMenuText2 + ';'">{{ grp.name }}</text>
 							<view v-for="pg in grp.pages" :key="pg.path" class="drawer-item" :style="drawerItemStyle(pg)" @click="onDrawerPage(pg)">
@@ -333,7 +333,7 @@
 					</scroll-view>
 				</view>
 				<!-- 单列抽屉（垂直/侧边栏/悬浮=全模块分组，混合/水平=当前模块分组，与桌面 displayGroups 同口径） -->
-				<scroll-view v-else class="drawer-pages drawer-pages-single" scroll-y="true" :show-scrollbar="false">
+				<scroll-view v-else class="drawer-pages drawer-pages-single" scroll-y="true" :show-scrollbar="false" :scroll-top="drawerScrollTop" :scroll-with-animation="false" @scroll="onDrawerScroll">
 					<view v-for="grp in displayGroups" :key="grp.name">
 						<text v-if="grp.name.length > 0" class="drawer-group" :style="'color:' + cMenuText2 + ';'">{{ grp.name }}</text>
 						<view v-for="pg in grp.pages" :key="pg.path" class="drawer-item" :style="drawerItemStyle(pg)" @click="onDrawerPage(pg)">
@@ -1000,6 +1000,39 @@
 	const effCollapsed = computed<boolean>(() => tier.value == 'tablet' ? true : collapsed.value)
 	const drawerOpen = ref<boolean>(false)
 	const drawerModule = ref<string>(props.activeModule)
+	// 侧边栏状态缓存（切页壳子重新挂载，状态存全局 storage、setup 阶段同步读回，首帧即恢复不闪烁）：
+	// 当前模块、分组展开（closedGroups 见下方持久化读取）、侧栏/rail/抽屉滚动位置（按模块分开存）
+	function readScrollCache(key: string): number {
+		const v = uni.getStorageSync(key)
+		if (v != null && v.toString().length > 0) {
+			const n = parseFloat(v.toString())
+			if (!isNaN(n) && n > 0) { return n }
+		}
+		return 0
+	}
+	uni.setStorageSync('prox_current_module', props.activeModule)
+	const railScrollTop = ref<number>(readScrollCache('prox_rail_scroll'))
+	const sideScrollTop = ref<number>(readScrollCache('prox_side_scroll_' + props.activeModule))
+	const drawerModsScrollTop = ref<number>(readScrollCache('prox_drawer_mods_scroll'))
+	const drawerScrollTop = ref<number>(readScrollCache('prox_drawer_scroll_' + props.activeModule))
+	let lastRailScroll = railScrollTop.value
+	let lastSideScroll = sideScrollTop.value
+	let lastDrawerModsScroll = drawerModsScrollTop.value
+	let lastDrawerScroll = drawerScrollTop.value
+	let scrollSaveAt = 0
+	function saveScrollCache(force: boolean): void {
+		const now = Date.now()
+		if (!force && now - scrollSaveAt < 150) { return }
+		scrollSaveAt = now
+		uni.setStorageSync('prox_rail_scroll', lastRailScroll.toString())
+		uni.setStorageSync('prox_side_scroll_' + currentModule.value, lastSideScroll.toString())
+		uni.setStorageSync('prox_drawer_mods_scroll', lastDrawerModsScroll.toString())
+		uni.setStorageSync('prox_drawer_scroll_' + drawerModule.value, lastDrawerScroll.toString())
+	}
+	function onRailScroll(e: any): void { try { lastRailScroll = e.detail.scrollTop as number } catch (_e: any) {} saveScrollCache(false) }
+	function onSideScroll(e: any): void { try { lastSideScroll = e.detail.scrollTop as number } catch (_e: any) {} saveScrollCache(false) }
+	function onDrawerModsScroll(e: any): void { try { lastDrawerModsScroll = e.detail.scrollTop as number } catch (_e: any) {} saveScrollCache(false) }
+	function onDrawerScroll(e: any): void { try { lastDrawerScroll = e.detail.scrollTop as number } catch (_e: any) {} saveScrollCache(false) }
 	const openMenu = ref<string>('')
 	const lang = ref<string>('zh')
 	const showSearch = ref<boolean>(false)
@@ -1032,7 +1065,8 @@
 	const pageKey = ref<number>(0)
 	const refreshSpin = ref<boolean>(false)
 	const themeVt = ref<boolean>(false)
-	const rootCls = computed<string>(() => 'shell shell-' + tier.value + (themeVt.value ? ' shell-vt' : ''))
+	const shellBoot = ref<boolean>(true)
+	const rootCls = computed<string>(() => 'shell shell-' + tier.value + (themeVt.value ? ' shell-vt' : '') + (shellBoot.value ? ' shell-boot' : ''))
 	const toasts = ref<ToastItem[]>([])
 	let toastSeq = 0
 	// 浮层关闭动画状态：closing=true 时加 out 类播反向动画，延时到时再卸载（见下方 close* 函数）
@@ -1114,6 +1148,8 @@
 	if (savedCollapsed == true) { collapsed.value = true }
 	const savedLang = uni.getStorageSync('prox_lang') as string
 	if (savedLang == 'en' || savedLang == 'zh') { lang.value = savedLang }
+	const savedClosedGroups = uni.getStorageSync('prox_closed_groups') as string
+	if (savedClosedGroups != null && savedClosedGroups.length > 0) { closedGroups.value = savedClosedGroups.split(',') }
 	const savedFavs = uni.getStorageSync('prox_favs') as string
 	if (savedFavs != null && savedFavs.length > 0) { favPaths.value = savedFavs.split(',') }
 
@@ -1365,6 +1401,7 @@
 		} else {
 			closedGroups.value.push(name)
 		}
+		uni.setStorageSync('prox_closed_groups', closedGroups.value.join(','))
 	}
 	const iconBtnStyle = computed<string>(() => {
 		const r = Math.max(2, Math.floor(radius.value * 0.5))
@@ -1466,7 +1503,11 @@
 	}
 	function setDrawerModule(id: string): void {
 		if (drawerClosing.value) { return }
+		saveScrollCache(true)
 		drawerModule.value = id
+		uni.setStorageSync('prox_current_module', id)
+		lastDrawerScroll = readScrollCache('prox_drawer_scroll_' + id)
+		drawerScrollTop.value = lastDrawerScroll
 	}
 	function openTheme(): void {
 		if (themeTimer != 0) { clearTimeout(themeTimer); themeTimer = 0 }
@@ -1547,7 +1588,9 @@
 		showToast(name + '后续批次开放', '', 'info')
 	}
 	function onRailClick(id: string): void {
+		saveScrollCache(true)
 		currentModule.value = id
+		uni.setStorageSync('prox_current_module', id)
 		// 切模块进该模块首个页面（复刻版行为）；已在该模块内则只展开菜单不跳转
 		if (id != props.activeModule) {
 			for (let i = 0; i < modules.length; i++) {
@@ -1562,6 +1605,7 @@
 	}
 	function onPageClick(page: MenuPage): void {
 		if (page.path == props.activePage) { return }
+		saveScrollCache(true)
 		if (page.route.length > 0) {
 			uni.redirectTo({ url: page.route })
 		} else {
@@ -2078,6 +2122,10 @@
 		if (drawerTimer != 0) { clearTimeout(drawerTimer); drawerTimer = 0 }
 		drawerClosing.value = false
 		drawerModule.value = currentModule.value
+		lastDrawerModsScroll = readScrollCache('prox_drawer_mods_scroll')
+		drawerModsScrollTop.value = lastDrawerModsScroll
+		lastDrawerScroll = readScrollCache('prox_drawer_scroll_' + drawerModule.value)
+		drawerScrollTop.value = lastDrawerScroll
 		closePop()
 		drawerOpen.value = true
 	}
@@ -2107,10 +2155,12 @@
 		} catch (_e: any) {}
 		uni.onWindowResize(onWinResize)
 		syncThemeVarsToHtml()
+		setTimeout((): void => { shellBoot.value = false }, 60)
 		scrollActiveTab()
 		setTimeout((): void => { bindTabWheel() }, 120)
 	})
 	onUnmounted((): void => {
+		saveScrollCache(true)
 		uni.offWindowResize(onWinResize)
 		if (popTimer != 0) { clearTimeout(popTimer) }
 		if (drawerTimer != 0) { clearTimeout(drawerTimer) }
@@ -2992,6 +3042,7 @@
 	.menu-item:hover { background-color: var(--prox-menu-hover, #EDEFF0); }
 	.menu-item:active { background-color: var(--prox-menu-hover, #EDEFF0); }
 	.menu-sub { overflow: hidden; transition: height 0.3s ease-in-out; }
+	.shell-boot .menu-sub { transition: none; }
 	.menu-group-row { cursor: pointer; }
 	.menu-group-row:hover { opacity: 0.75; }
 	.menu-arrow { width: 28rpx; height: 28rpx; align-items: center; justify-content: center; flex-shrink: 0; transition: transform 0.3s ease-in-out; }

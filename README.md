@@ -1,113 +1,159 @@
-# Lingmeng Pro X（uni-app x 蒸汽模式）
+<div align="center">
 
-把复刻版 Lingmeng Pro X（`~/workspace/Lingmeng-Pro-X-Vue/`）转 uni-app x 蒸汽模式的工程。
-第一批：工程骨架 + 壳子组件 + 登录/注册 + 监控 5 页。
+# Lingmeng Pro X
 
-## ⚠️ appid 占位
+**基于 uni-app x 蒸汽模式的现代化后台管理平台**
 
-`manifest.json` 里 appid 为占位 `__UNI__PROX001`，正式打包/发行前必须换成在 DCloud
-开发者中心申请的正式 appid（HBuilderX 里打开 manifest 可视化界面重新获取即可）。
+98 个页面 · 138 个组件 · 手机 / 平板 / 桌面三端响应式
 
-## 工程配置
+[在线演示](https://xiaoyi0523.github.io/lingmeng-uniapp-X/) · [快速开始](#快速开始) · [页面模块](#页面模块) · [部署](#部署)
 
-- 蒸汽模式：`uni-app-x.vapor = true`、`vapor-render-target = bytecode`、
-  `vapor-default-script-lang = uts`、`styleIsolationVersion = "2"`
-- H5 路由：history 模式，base `/`
-- 全部 rpx 单位（750 基准，1 设计 px = 2rpx，与 lingmeng admin 一致）；
-  `transformPx: false`。蒸汽模式 Web 端 rpx 直转 vw 且不支持 pages.json 的
-  rpxCalc 封顶，`index.html` 内置宽屏适配脚本把基准封在 375（zoom），
-  桌面布局与原 px 版一致；App 端 rpx 按屏宽原生换算
-- easycom：`^prox-(.*)$` → `@/components/prox-$1/prox-$1.uvue`
+![uni-app x](https://img.shields.io/badge/uni--app%20x-蒸汽模式-377DFF)
+![UTS](https://img.shields.io/badge/UTS-类型安全-13DEB9)
+![HBuilderX](https://img.shields.io/badge/HBuilderX-5.41-FFAE1F)
+![Pages](https://img.shields.io/badge/页面-98-377DFF)
+![Components](https://img.shields.io/badge/组件-138-13DEB9)
 
-## 路由（第一批，pages.json 已注册）
+</div>
 
-| 路由 | 页面 |
+---
+
+## 项目介绍
+
+Lingmeng Pro X 是一套完整的后台管理平台前端实现，采用 **uni-app x 蒸汽模式（Vapor）** 开发，脚本语言为 UTS，样式为 ucss（rpx 单位）。同一套代码可编译为 Web、App（Android / iOS 字节码）与小程序。
+
+项目包含 AI Agent 首页、仪表盘、系统管理、监控、商城、审批、通知、任务、内容等完整业务模块，内置主题系统（深浅色、19 种主题色、六种菜单布局、圆角档位）、138 个自研 `prox-*` 组件与 21 类图表，所有页面均适配手机、平板、桌面三档布局，拖动浏览器窗口实时切换。
+
+## 特性
+
+- **蒸汽模式**：`vapor: true` + UTS + 字节码渲染目标，接近原生的运行性能
+- **98 页全量**：登录注册、AI Agent、仪表盘 12 页、系统 12 页、商城 22 页、组件菜单 20 页等全部落地，无占位页
+- **138 个组件**：壳子、表格、图表、弹窗、抽屉、富文本、表单控件等统一组件库，页面只拼装不自写
+- **主题系统**：浅色 / 深色 / 跟随系统、19 种主题色、16 种整体风格、六种菜单布局（双列 / 垂直 / 水平 / 混合 / 悬浮 / 侧边栏）、圆角六档全局生效、布局与界面显示细项可调，设置持久化
+- **三端响应式**：手机（<768）抽屉菜单与单栏布局、平板（768–1180）折叠侧栏、桌面（>1180）完整双栏；窗口缩放实时切档
+- **完整交互**：展开 / 关闭动画、页签横滑与右键菜单、弹窗内部滚动、表格勾选 / 排序 / 筛选 / 列设置 / 密度 / 全屏 / 导出 / 分页、图表悬停与触摸提示、AI 流式输出模拟
+- **自动部署**：推送 `main` 分支后 GitHub Actions 自动编译并部署到 GitHub Pages
+
+## 页面模块
+
+| 模块 | 页数 | 说明 |
+| --- | ---: | --- |
+| AI Agent | 1 | 一级首页沉浸布局，会话列表、工具调用过程展示、流式输出 |
+| 登录 / 注册 | 2 | 品牌视觉区 + 表单，验证码展示刷新 |
+| 仪表盘 | 12 | 分析看板、运营、销售、CRM、加密货币等数据大屏 |
+| 模板 | 5 | 卡片、横幅、图表、聊天、联系人日历 |
+| 组件菜单 | 20 | 按钮、表单、数据展示、反馈、导航、图标库、图像裁剪、Excel、视频、富文本、二维码、拖拽等 |
+| 系统管理 | 12 | 用户、角色、部门、岗位、字典、参数、文件中心、菜单、日志、意见反馈、网站配置 |
+| 监控 | 5 | 监控总览、在线用户、服务器、缓存、安全审计 |
+| 商城 | 22 | 商品、订单、库存、运营全链路 |
+| 审批 | 4 | 待办、已办、我发起的、审批详情 |
+| 通知 | 2 | 收件箱、通知中心 |
+| 任务 / 日志 | 3 | 定时任务、任务日志、更新日志 |
+| 内容 | 4 | 文章、分类、标签、评论 |
+| 结果 / 异常 | 5 | 成功、失败、403 / 404 / 500 |
+
+## 技术栈
+
+| 层 | 选型 |
 | --- | --- |
-| `pages/auth/login` | 登录 |
-| `pages/auth/register` | 注册 |
-| `pages/monitor/overview` | 监控总览 |
-| `pages/monitor/online` | 在线用户 |
-| `pages/monitor/server` | 服务器监控 |
-| `pages/monitor/cache` | 缓存监控 |
-| `pages/monitor/security` | 安全审计 |
+| 框架 | uni-app x（蒸汽模式 Vapor） |
+| 脚本 | UTS |
+| 样式 | ucss，rpx 单位（750 基准，1 设计 px = 2rpx） |
+| 组件 | 自研 `prox-*` 组件库（138 件，easycom 自动注册） |
+| 图表 | 自研 SVG / Canvas 图表组件（21 类） |
+| 图标 | 自研 `prox-icon`（118 个 SVG 路径，data-URI 渲染） |
+| 构建 | HBuilderX 5.41 uni 编译器 |
+| 部署 | GitHub Actions → GitHub Pages |
 
-全部 `navigationStyle: custom`、`backgroundColor: #FAFBFC`，导航由壳子组件承担。
+工程配置要点：
 
-## 壳子组件 prox-shell
+- 蒸汽模式：`uni-app-x.vapor = true`、`vapor-render-target = bytecode`、`vapor-default-script-lang = uts`、`styleIsolationVersion = "2"`
+- H5 路由：history 模式，base `/`
+- easycom：`^prox-(.*)$` → `@/components/prox-$1/prox-$1.uvue`
+- Web 端 rpx 适配：蒸汽模式 Web 把 rpx 直转 vw，`index.html` 内置探针自校准脚本，把 750rpx 恒定校准为 375px，手机、桌面与开发版尺寸一致；App 端 rpx 按屏宽原生换算
 
-业务页用法（监控页示例）：
+## 快速开始
+
+### 环境要求
+
+- [HBuilderX](https://www.dcloud.io/hbuilderx.html) 5.41 或更高版本（Web 蒸汽模式需要 5.41）
+
+### 运行
+
+```bash
+git clone https://github.com/xiaoyi0523/lingmeng-uniapp-X.git
+```
+
+用 HBuilderX 打开工程目录，运行到浏览器即可预览 Web 版；运行到手机或模拟器可体验 App 端。
+
+> **appid 说明**：`manifest.json` 中的 appid 为占位值 `__UNI__PROX001`，正式打包发行前请在 HBuilderX 的 manifest 可视化界面重新获取正式 appid。
+
+### 使用壳子组件
+
+业务页统一引入 `prox-shell`（侧边栏 + 顶栏 + 页签条），页面内容放默认插槽：
 
 ```vue
 <template>
 	<prox-shell title="监控总览" crumb="监控" active-module="monitor" active-page="/monitor/overview">
-		<!-- 页面内容放默认插槽 -->
+		<!-- 页面内容 -->
 	</prox-shell>
 </template>
 ```
 
-- props：`title`（页签/面包屑当前页）、`crumb`（面包屑前段）、
-  `activeModule`（模块 id，如 `monitor`）、`activePage`（复刻版 path，如 `/monitor/overview`）
-- 菜单数据内置复刻版全部 13 个模块（仪表盘/模板/组件/系统/监控/商城/审批/通知/任务/
-  内容/结果/异常/日志），二级菜单与复刻版 `core/state.js` 的 MODULES 逐项对应
-- 监控 5 页点击真跳转（`uni.redirectTo`），其余菜单项 toast「后续批次开放」
-- 顶栏搜索真过滤全部菜单，点击跳转/toast 规则同上
-- 页签 chip 显示当前页，点 × 回监控总览
-- 顶栏 ☰ 折叠侧栏（230 ↔ 64），状态持久化
+## 部署
 
-## 主题设置
+### GitHub Pages（自动）
 
-顶栏调色板按钮（或 rail 底部按钮）打开抽屉，实时生效于壳子并持久化
-（`uni.setStorageSync`，键名 `prox_dark/prox_brand/prox_brand_soft/prox_layout/prox_radius/prox_collapsed`）：
+推送到 `main` 分支即触发 `.github/workflows/deploy-pages.yml`：
 
-- 外观模式：浅色 / 深色（深色令牌对照复刻版 `html.dark`）
-- 主色：复刻版 19 色预设，默认经典蓝 `#377DFF`，选中底 `#E3EEFF`
-- 菜单布局：双栏（rail + 侧栏）/ 单栏（仅侧栏，全部模块分组展示）
-- 圆角档位：极小 2 / 小 5 / 中 12（默认）/ 大 16 / 超大 20
+1. 下载官方 HBuilderX 5.41 编译器（仅 node + uniapp-cli-vite + uniapp-uts-v1 三个插件，SHA256 校验，Actions 缓存复用）
+2. CI 内临时把 `manifest.json` 的 h5 router base 改为 `/lingmeng-uniapp-X/`（项目站子路径），仓库内保持 `/`，本地开发不受影响
+3. uni 编译器 production 编译 Web 版，产物复制 `404.html` 做 history 子路由刷新回退
+4. 部署到 GitHub Pages：https://xiaoyi0523.github.io/lingmeng-uniapp-X/
 
-注意：主题只作用于壳子本身；业务页内容区如需跟随深色/主色，需自行读同样的
-storage 键（后续批次可抽公共主题模块）。
+编译 Web 版不需要登录 DCloud 账号。
 
-## 图标 prox-icon
+### 自有服务器
 
-`<prox-icon name="grid" :size="20" color="#4D5875"></prox-icon>`
-图标名沿用复刻版图标键名，用 unicode/文本符号实现，不依赖 CDN iconfont，保证真显示。
+本地用 HBuilderX 编译 Web 版（或 uni 编译器 production build），把产物 `unpackage/dist/build/web` 上传到任意静态服务器；history 路由需配置回退到 `index.html`，例如 Nginx：
 
-## 数值对照（复刻版 03-shell.css + 32-calibrate.css 校准层）
-
-- rail：宽 80、内距 16/8；项 64×60、圆角 5、图标 20、文字 12、间距 8、选中 `#E3EEFF` 蓝字
-- 侧栏：宽 230（折叠 64）；品牌头高 60、品牌名 18/600；菜单项高 44、圆角 12、图标 20、字 14；
-  分组标题 12 灰字
-- 顶栏：高 60、内距 0/20；工具钮 36；搜索框 170×36；面包屑 14
-- 页签条：高 48、内距 0/20；chip 高 32、圆角 9、白底边框、选中品牌蓝边框
-- 内容区：内距 20、背景 `#FAFBFC`；主色 `#377DFF`
-- 主题抽屉：宽 344、距右 16 上下 12、圆角 16（05-theme-panel.css）
-
-## 目录
-
-```
-manifest.json / pages.json / main.uts / App.uvue / index.html
-styles/prox-tokens.css          设计令牌与工具类
-components/prox-shell/          壳子组件
-components/prox-icon/           图标组件
-pages/                          业务页（第一批由其他路负责）
+```nginx
+location / {
+    try_files $uri $uri/ /index.html;
+}
 ```
 
-## 响应式（手机/平板/桌面）
+## 目录结构
 
-断点：phone 窗口宽 <768、tablet 768–1180、desktop >1180。ucss 无 @media，
-壳子 `prox-shell` 用 `uni.onWindowResize` 监听窗口变化实时切档（拖动浏览器
-窗口跨断点即时变布局，不只首次加载），并向页面注入变量
-`--prox-pad/--prox-gap`（40/32/24rpx）与列宽
-`--prox-w2/w2t/w3/w4/w4p/w-main/w-side`，页面与组件用变量适配、回退值=桌面原值。
-phone：抽屉菜单、顶栏精简、页签横滑、表格横滑操作列固定右、弹窗全宽底部、
-筛选单列；tablet：rail+折叠侧栏、两列栅格；desktop 原样。
+```
+├── .github/workflows/     GitHub Actions 自动部署
+├── components/            prox-* 组件库（138 件）
+│   ├── prox-shell/        壳子（侧边栏 / 顶栏 / 页签条 / 主题面板）
+│   ├── prox-table/        表格（勾选 / 排序 / 筛选 / 列设置 / 导出 / 分页）
+│   ├── prox-chart/        图表
+│   ├── prox-dialog/       弹窗（Teleport 宿主，移动端全宽贴底）
+│   └── ...
+├── pages/                 98 个业务页面
+│   ├── agent/             AI Agent 首页
+│   ├── auth/              登录 / 注册
+│   ├── dashboard/         仪表盘（12 页）
+│   ├── system/            系统管理（12 页）
+│   ├── monitor/           监控（5 页）
+│   ├── mall/              商城（22 页）
+│   ├── widgets/           组件菜单（20 页）
+│   └── ...
+├── styles/                设计令牌与动画
+│   ├── prox-tokens.css
+│   └── prox-anim.css
+├── App.uvue               应用入口
+├── main.uts               启动脚本
+├── index.html             Web 入口（rpx 自校准、Teleport 宿主、滚动条隐藏）
+├── manifest.json          应用配置
+└── pages.json             页面注册（98 页）
+```
 
-## GitHub Pages 自动部署
+## 说明
 
-推送到 `main` 分支后，GitHub Actions（`.github/workflows/deploy-pages.yml`）会用
-HBuilderX 5.41 的 uni 编译器编译 Web 版并部署到 GitHub Pages：
-https://xiaoyi0523.github.io/lingmeng-uniapp-X/
-
-- CI 里把 `manifest.json` 的 h5 router base 临时改成 `/lingmeng-uniapp-X/`
-  （项目站子路径），仓库内仍为 `/`，本地开发与服务器部署不受影响
-- history 路由刷新子页面靠产物里的 `404.html`（index.html 副本）回退
+- 演示数据为前端内置，未接真实后端接口
+- AI Agent 的流式输出为前端模拟，未接真实模型
+- 已验证 Web 蒸汽模式手机与桌面视口；App 真机字节码、小程序端未经完整验证

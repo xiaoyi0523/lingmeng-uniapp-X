@@ -1,0 +1,349 @@
+<template>
+	<!-- 系统更新：版本/授权信息 + 检查下载站 → 下载 → 重启 → 数据表更新完整流程 -->
+	<lm-shell title="系统更新" crumb="系统" active-module="system" active-page="/system/update">
+		<view class="upd-page">
+			<lm-page-head title="系统更新" desc="检查并安装最新版本。更新过程将依次完成下载站测速、更新包下载、系统重启与数据表结构更新，期间请勿关闭页面。" :show-fav="false">
+				<lm-btn v-if="phase == 'idle'" cls="primary" icon="refresh" text="检查更新" @click="startUpdate"></lm-btn>
+				<lm-btn v-else-if="phase == 'done'" cls="primary" icon="check" text="已是最新版本" :disabled="true"></lm-btn>
+				<lm-btn v-else cls="primary" :loading="true" text="正在更新…" :disabled="true"></lm-btn>
+			</lm-page-head>
+
+			<!-- 版本与授权 -->
+			<view class="upd-info-row">
+				<view v-for="c in infoCards" :key="c.label" class="upd-info-col" :style="isPhone ? 'width: 50%; margin-bottom: 32rpx' : ''">
+					<lm-card cls="upd-info">
+						<view class="upd-info-top">
+							<text class="upd-info-l">{{ c.label }}</text>
+							<view :class="'upd-info-ic upd-info-ic-' + c.tone">
+								<lm-icon :name="c.icon" :size="18" :color="c.color"></lm-icon>
+							</view>
+						</view>
+						<view class="upd-info-vrow">
+							<text class="upd-info-v">{{ c.value }}</text>
+							<view v-if="c.badge.length > 0" class="upd-badge"><text class="upd-badge-t">{{ c.badge }}</text></view>
+						</view>
+						<text class="upd-info-d">{{ c.desc }}</text>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 更新流程 -->
+			<lm-section-card variant="demo" title="更新流程" :desc="phaseDesc">
+				<view class="upd-steps">
+					<lm-steps :steps="groupSteps" :current="groupCurrent"></lm-steps>
+				</view>
+
+				<!-- 当前状态 -->
+				<view :class="'upd-status upd-status-' + statusTone">
+					<view :class="running ? 'upd-status-ic upd-spin' : 'upd-status-ic'">
+						<lm-icon :name="statusIcon" :size="22" :color="statusColor"></lm-icon>
+					</view>
+					<view class="upd-status-main">
+						<text class="upd-status-t">{{ statusTitle }}</text>
+						<text class="upd-status-d">{{ statusDesc }}</text>
+					</view>
+					<text v-if="running || phase == 'done'" class="upd-status-pct">{{ overallPctText }}</text>
+				</view>
+
+				<!-- 下载进度 -->
+				<view v-if="stage >= 1" class="upd-block">
+					<view class="upd-block-head">
+						<text class="upd-block-t">更新包下载</text>
+						<text class="upd-block-r">{{ downloadMeta }}</text>
+					</view>
+					<lm-progress :value="downloadPct" :show-text="true"></lm-progress>
+					<view class="upd-nodes">
+						<view v-for="n in nodes" :key="n.name" :class="n.picked ? 'upd-node upd-node-on' : 'upd-node'">
+							<lm-icon name="globe" :size="16" :color="n.picked ? '#377DFF' : '#909399'"></lm-icon>
+							<text :class="n.picked ? 'upd-node-n upd-node-n-on' : 'upd-node-n'">{{ n.name }}</text>
+							<text class="upd-node-s">{{ n.speed }}</text>
+							<view v-if="n.picked" class="upd-badge"><text class="upd-badge-t">最快</text></view>
+						</view>
+					</view>
+				</view>
+
+				<!-- 数据表进度 -->
+				<view v-if="stage >= 8" class="upd-block">
+					<view class="upd-block-head">
+						<text class="upd-block-t">数据表结构更新</text>
+						<text class="upd-block-r">{{ tableMeta }}</text>
+					</view>
+					<lm-progress :value="tablePct" color="#12B76A" :show-text="true"></lm-progress>
+				</view>
+
+				<!-- 流程日志 -->
+				<view class="upd-log">
+					<view v-for="(s, i) in stages" :key="s.title" class="upd-log-row">
+						<view class="upd-log-rail">
+							<view :class="logDotCls(i)">
+								<lm-icon v-if="i < stage || phase == 'done'" name="check" :size="13" color="#FFFFFF"></lm-icon>
+								<view v-else-if="i == stage && running" class="upd-log-spin"></view>
+								<text v-else class="upd-log-num">{{ (i + 1).toString() }}</text>
+							</view>
+							<view v-if="i < stages.length - 1" :class="i < stage || phase == 'done' ? 'upd-log-line upd-log-line-done' : 'upd-log-line'"></view>
+						</view>
+						<view class="upd-log-main">
+							<text :class="logTitleCls(i)">{{ s.title }}</text>
+							<text v-if="i <= stage" class="upd-log-d">{{ s.desc }}</text>
+						</view>
+						<text v-if="i < stage || phase == 'done'" class="upd-log-time">{{ s.time }}</text>
+						<text v-else-if="i == stage && running" class="upd-log-doing">进行中</text>
+					</view>
+				</view>
+
+				<view v-if="phase == 'done'" class="upd-done-bar">
+					<lm-icon name="check" :size="18" color="#12B76A"></lm-icon>
+					<text class="upd-done-t">系统已更新至 v1.5.0，数据表结构已同步至最新版本</text>
+					<lm-btn cls="sm" text="再次检查" @click="resetUpdate"></lm-btn>
+				</view>
+			</lm-section-card>
+		</view>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 系统更新：版本/授权信息卡 + 全流程模拟（测速选站→下载进度→重启等待→表结构检查更新→完成），
+	// 阶段推进与进度由定时器驱动，卸载时清理；演示数据不接真实更新服务。
+	import { ref, computed, onUnmounted } from 'vue'
+	import { useWindow } from '../../utils/use-window.uts'
+
+	const windowState = useWindow(1280)
+	const isPhone = windowState.isPhone
+
+	type InfoCard = { label: string, value: string, desc: string, icon: string, color: string, tone: string, badge: string }
+	type Stage = { title: string, desc: string, time: string }
+	type Node = { name: string, speed: string, picked: boolean }
+
+	const phase = ref<string>('idle') // idle / running / done
+	const stage = ref<number>(-1) // 当前阶段下标，-1 未开始
+	const downloadPct = ref<number>(0)
+	const tablePct = ref<number>(0)
+	const currentVersion = ref<string>('v1.4.0')
+
+	const running = computed<boolean>(() => phase.value == 'running')
+
+	const infoCards = computed<InfoCard[]>(() => [
+		{ label: '当前版本号', value: currentVersion.value, desc: phase.value == 'done' ? '已更新至最新版本' : '发布于 2026-12-20', icon: 'tag', color: '#377DFF', tone: 'blue', badge: '' },
+		{ label: '最新版本号', value: 'v1.5.0', desc: phase.value == 'done' ? '当前已是最新版本' : '发现新版本，可立即更新', icon: 'zap', color: '#F59E0B', tone: 'amber', badge: phase.value == 'done' ? '' : 'NEW' },
+		{ label: '授权 ID', value: 'LM-8F3K-2026', desc: '绑定域名 lingmeng.cn', icon: 'key', color: '#7C5CD6', tone: 'purple', badge: '' },
+		{ label: '授权状态', value: '正版授权', desc: '授权到期 2027-12-31', icon: 'shield', color: '#12B76A', tone: 'green', badge: '已验证' },
+	])
+
+	// 流程阶段：与更新服务实际步骤一一对应
+	const stages: Stage[] = [
+		{ title: '检查最快下载站', desc: '已测速 4 个下载节点，华东节点延迟最低、带宽最高', time: '2s' },
+		{ title: '开始下载', desc: '从华东下载站拉取 v1.5.0 更新包（86.4 MB）', time: '18s' },
+		{ title: '下载成功', desc: '更新包完整性校验通过（SHA-256 一致）', time: '1s' },
+		{ title: '开始准备重启', desc: '已备份当前版本与配置，正在停止后台任务', time: '3s' },
+		{ title: '正在重启', desc: '系统服务重启中，页面将短暂不可用', time: '6s' },
+		{ title: '正在等待系统重启完成', desc: '轮询健康检查接口，等待服务恢复响应', time: '9s' },
+		{ title: '系统重启成功', desc: '服务已恢复，当前版本 v1.5.0', time: '1s' },
+		{ title: '开始检查数据表结构', desc: '对比 399 张数据表与新版本结构定义', time: '4s' },
+		{ title: '发现数据表需要更新', desc: '12 张表存在结构变更，正在生成更新计划', time: '1s' },
+		{ title: '正在更新数据表', desc: '逐表执行结构变更并校验索引完整性', time: '11s' },
+		{ title: '更新完成', desc: '系统与数据表均已更新至 v1.5.0', time: '—' },
+	]
+
+	const nodes: Node[] = [
+		{ name: '华东下载站', speed: '12 ms · 48 MB/s', picked: true },
+		{ name: '华南下载站', speed: '36 ms · 31 MB/s', picked: false },
+		{ name: '华北下载站', speed: '58 ms · 24 MB/s', picked: false },
+		{ name: '海外下载站', speed: '142 ms · 9 MB/s', picked: false },
+	]
+
+	const groupSteps = [
+		{ title: '下载更新包', desc: '测速选站' },
+		{ title: '系统重启', desc: '等待恢复' },
+		{ title: '数据表更新', desc: '结构同步' },
+		{ title: '更新完成', desc: 'v1.5.0' },
+	]
+	const groupCurrent = computed<number>(() => {
+		if (phase.value == 'done') return 4
+		if (stage.value < 0) return 0
+		if (stage.value <= 2) return 0
+		if (stage.value <= 6) return 1
+		if (stage.value <= 9) return 2
+		return 3
+	})
+
+	const phaseDesc = computed<string>(() => {
+		if (phase.value == 'idle') return '点击右上角「检查更新」开始，更新全程约 1 分钟。'
+		if (phase.value == 'done') return '更新已全部完成，系统运行正常。'
+		return '更新进行中，请勿关闭页面或重启服务器。'
+	})
+	const statusTitle = computed<string>(() => {
+		if (phase.value == 'idle') return '发现新版本 v1.5.0'
+		if (phase.value == 'done') return '更新完成'
+		return stages[stage.value].title
+	})
+	const statusDesc = computed<string>(() => {
+		if (phase.value == 'idle') return '当前 v1.4.0，正版授权有效期内可免费更新至 v1.5.0'
+		if (phase.value == 'done') return '系统重启成功，12 张数据表结构已更新完成'
+		return stages[stage.value].desc
+	})
+	const statusIcon = computed<string>(() => {
+		if (phase.value == 'done') return 'check'
+		if (phase.value == 'idle') return 'zap'
+		if (stage.value <= 2) return 'download'
+		if (stage.value <= 6) return 'refresh'
+		return 'database'
+	})
+	const statusTone = computed<string>(() => phase.value == 'done' ? 'green' : (phase.value == 'idle' ? 'amber' : 'blue'))
+	const statusColor = computed<string>(() => phase.value == 'done' ? '#12B76A' : (phase.value == 'idle' ? '#F59E0B' : '#377DFF'))
+
+	const overallPct = computed<number>(() => {
+		if (phase.value == 'done') return 100
+		if (stage.value < 0) return 0
+		let base: number = stage.value * 100 / stages.length
+		if (stage.value == 1) base += downloadPct.value / stages.length
+		if (stage.value == 9) base += tablePct.value / stages.length
+		return Math.min(99, Math.round(base))
+	})
+	const overallPctText = computed<string>(() => overallPct.value.toString() + '%')
+
+	const downloadMeta = computed<string>(() => {
+		if (downloadPct.value >= 100) return '86.4 MB · 已完成'
+		const got: number = Math.round(86.4 * downloadPct.value) / 100
+		return got.toString() + ' / 86.4 MB · 48 MB/s'
+	})
+	const tableMeta = computed<string>(() => {
+		if (tablePct.value >= 100) return '12 / 12 张表 · 已完成'
+		const done: number = Math.floor(12 * tablePct.value / 100)
+		return done.toString() + ' / 12 张表'
+	})
+
+	function logDotCls(i: number): string {
+		if (i < stage.value || phase.value == 'done') return 'upd-log-dot upd-log-dot-done'
+		if (i == stage.value && running.value) return 'upd-log-dot upd-log-dot-cur'
+		return 'upd-log-dot'
+	}
+	function logTitleCls(i: number): string {
+		if (i < stage.value || phase.value == 'done') return 'upd-log-t upd-log-t-done'
+		if (i == stage.value && running.value) return 'upd-log-t upd-log-t-cur'
+		return 'upd-log-t'
+	}
+
+	// 阶段时长（ms）：下载与表更新靠进度条推进，其余定时跳步
+	const stageDur: number[] = [1600, 0, 900, 1400, 1800, 2200, 900, 1500, 1100, 0, 600]
+	let timer: number = 0
+	let progressTimer: number = 0
+
+	function clearTimers(): void {
+		if (timer != 0) { clearTimeout(timer); timer = 0 }
+		if (progressTimer != 0) { clearInterval(progressTimer); progressTimer = 0 }
+	}
+	function nextStage(): void {
+		if (stage.value >= stages.length - 1) {
+			phase.value = 'done'
+			currentVersion.value = 'v1.5.0'
+			uni.showToast({ title: '系统更新完成，已升级至 v1.5.0', icon: 'none' })
+			return
+		}
+		stage.value++
+		runStage()
+	}
+	function runStage(): void {
+		const s: number = stage.value
+		if (s == 1 || s == 9) {
+			// 下载 / 数据表：进度条推进到 100 再进下一阶段
+			progressTimer = setInterval((): void => {
+				if (s == 1) {
+					downloadPct.value = Math.min(100, downloadPct.value + 4)
+					if (downloadPct.value >= 100) { clearTimers(); timer = setTimeout(nextStage, 500) }
+				} else {
+					tablePct.value = Math.min(100, tablePct.value + 5)
+					if (tablePct.value >= 100) { clearTimers(); timer = setTimeout(nextStage, 500) }
+				}
+			}, 110)
+			return
+		}
+		timer = setTimeout(nextStage, stageDur[s])
+	}
+	function startUpdate(): void {
+		if (running.value) return
+		phase.value = 'running'
+		stage.value = 0
+		downloadPct.value = 0
+		tablePct.value = 0
+		runStage()
+	}
+	function resetUpdate(): void {
+		clearTimers()
+		phase.value = 'idle'
+		stage.value = -1
+		downloadPct.value = 0
+		tablePct.value = 0
+		currentVersion.value = 'v1.4.0'
+	}
+	onUnmounted((): void => { clearTimers() })
+</script>
+
+<style>
+	@import './system.css';
+
+	.upd-page { flex-direction: column; }
+	/* 版本与授权信息卡：桌面四列、手机两列 */
+	.upd-info-row { flex-direction: row; flex-wrap: wrap; margin-left: -16rpx; margin-right: -16rpx; margin-bottom: 32rpx; }
+	.upd-info-col { width: 25%; padding-left: 16rpx; padding-right: 16rpx; box-sizing: border-box; }
+	.upd-info { padding: 36rpx; height: 100%; box-sizing: border-box; }
+	.upd-info-top { flex-direction: row; align-items: center; justify-content: space-between; }
+	.upd-info-l { font-size: 27rpx; color: var(--lm-text3, #909399); }
+	.upd-info-ic { width: 68rpx; height: 68rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; flex-shrink: 0; }
+	.upd-info-ic-blue { background-color: #EEF4FF; }
+	.upd-info-ic-amber { background-color: #FFF3E0; }
+	.upd-info-ic-purple { background-color: #F0EBFF; }
+	.upd-info-ic-green { background-color: #E7F8F0; }
+	.upd-info-vrow { flex-direction: row; align-items: center; margin-top: 20rpx; flex-wrap: wrap; }
+	.upd-info-v { font-size: 40rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.upd-info-d { margin-top: 10rpx; font-size: 25rpx; color: var(--lm-text3, #909399); line-height: 38rpx; }
+	.upd-badge { margin-left: 16rpx; padding-left: 16rpx; padding-right: 16rpx; padding-top: 4rpx; padding-bottom: 4rpx; border-radius: 1998rpx; background-color: #E7F8F0; flex-shrink: 0; }
+	.upd-badge-t { font-size: 22rpx; font-weight: 600; color: #12B76A; }
+
+	.upd-steps { padding-top: 12rpx; padding-bottom: 8rpx; overflow: visible; }
+	/* 当前状态条 */
+	.upd-status { flex-direction: row; align-items: center; margin-top: 36rpx; padding: 32rpx 36rpx; border-radius: var(--lm-r9, 28rpx); border-width: 2rpx; border-style: solid; }
+	.upd-status-blue { background-color: #EEF4FF; border-color: #D6E4FF; }
+	.upd-status-amber { background-color: #FFF8EC; border-color: #FFE7BD; }
+	.upd-status-green { background-color: #EAF9F1; border-color: #C6EFD9; }
+	.upd-status-ic { width: 84rpx; height: 84rpx; border-radius: 1998rpx; background-color: #FFFFFF; align-items: center; justify-content: center; flex-shrink: 0; }
+	.upd-spin { animation: upd-spin 1.6s linear infinite; }
+	@keyframes upd-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+	.upd-status-main { flex: 1; min-width: 0rpx; margin-left: 28rpx; }
+	.upd-status-t { font-size: 34rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.upd-status-d { margin-top: 6rpx; font-size: 27rpx; color: var(--lm-text2, #606266); line-height: 42rpx; }
+	.upd-status-pct { margin-left: 24rpx; font-size: 44rpx; font-weight: 700; color: var(--lm-brand, #377DFF); flex-shrink: 0; }
+
+	/* 进度区块 */
+	.upd-block { margin-top: 36rpx; padding: 32rpx 36rpx; border-radius: var(--lm-r9, 28rpx); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); overflow: visible; }
+	.upd-block-head { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 24rpx; flex-wrap: wrap; }
+	.upd-block-t { font-size: 30rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.upd-block-r { font-size: 26rpx; color: var(--lm-text3, #909399); }
+	.upd-nodes { flex-direction: row; flex-wrap: wrap; margin-top: 28rpx; margin-left: -10rpx; margin-right: -10rpx; }
+	.upd-node { flex-direction: row; align-items: center; margin: 10rpx; padding: 16rpx 24rpx; border-radius: 1998rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); }
+	.upd-node-on { border-color: #B9D2FF; background-color: #EEF4FF; }
+	.upd-node-n { margin-left: 12rpx; font-size: 26rpx; color: var(--lm-text2, #606266); }
+	.upd-node-n-on { color: var(--lm-brand, #377DFF); font-weight: 600; }
+	.upd-node-s { margin-left: 16rpx; font-size: 24rpx; color: var(--lm-text3, #909399); }
+
+	/* 流程日志时间线 */
+	.upd-log { margin-top: 40rpx; }
+	.upd-log-row { flex-direction: row; align-items: flex-start; }
+	.upd-log-rail { align-items: center; width: 56rpx; flex-shrink: 0; }
+	.upd-log-dot { width: 48rpx; height: 48rpx; border-radius: 1998rpx; background-color: var(--lm-box, #FFFFFF); border-width: 4rpx; border-style: solid; border-color: #DBDFE1; align-items: center; justify-content: center; }
+	.upd-log-dot-done { background-color: #12B76A; border-color: #12B76A; }
+	.upd-log-dot-cur { border-color: var(--lm-brand, #377DFF); box-shadow: 0rpx 0rpx 0rpx 8rpx var(--lm-soft, #EEF4FF); }
+	.upd-log-num { font-size: 23rpx; font-weight: 600; color: var(--lm-text3, #909399); }
+	.upd-log-spin { width: 26rpx; height: 26rpx; border-radius: 1998rpx; border-width: 5rpx; border-style: solid; border-color: #D6E4FF; border-top-color: var(--lm-brand, #377DFF); animation: upd-spin 0.8s linear infinite; }
+	.upd-log-line { width: 4rpx; flex: 1; min-height: 44rpx; background-color: var(--lm-gray200, #E6EAEB); }
+	.upd-log-line-done { background-color: #12B76A; }
+	.upd-log-main { flex: 1; min-width: 0rpx; margin-left: 24rpx; padding-bottom: 36rpx; }
+	.upd-log-t { font-size: 29rpx; color: var(--lm-text3, #909399); }
+	.upd-log-t-done { color: var(--lm-text2, #606266); }
+	.upd-log-t-cur { color: var(--lm-text, #303133); font-weight: 700; }
+	.upd-log-d { margin-top: 6rpx; font-size: 25rpx; color: var(--lm-text3, #909399); line-height: 40rpx; }
+	.upd-log-time { margin-left: 20rpx; font-size: 24rpx; color: var(--lm-text3, #909399); flex-shrink: 0; }
+	.upd-log-doing { margin-left: 20rpx; font-size: 24rpx; font-weight: 600; color: var(--lm-brand, #377DFF); flex-shrink: 0; }
+
+	.upd-done-bar { flex-direction: row; align-items: center; flex-wrap: wrap; margin-top: 8rpx; padding: 28rpx 32rpx; border-radius: var(--lm-r9, 28rpx); background-color: #EAF9F1; border-width: 2rpx; border-style: solid; border-color: #C6EFD9; }
+	.upd-done-t { flex: 1; min-width: 0rpx; margin-left: 16rpx; margin-right: 20rpx; font-size: 28rpx; font-weight: 600; color: #0E7A4A; line-height: 44rpx; }
+</style>

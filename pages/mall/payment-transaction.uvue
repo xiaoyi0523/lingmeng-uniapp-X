@@ -48,49 +48,28 @@
 	import { ref, computed } from 'vue'
 	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/lm-table/types.uts'
 	import type { PtCell, PtCol, PtRow, PtAct } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption, SelOpt } from '../../utils/types.uts'
+	import { filterOpts, selOpts } from '../../utils/options.uts'
+	import { toast2 } from '../../utils/feedback.uts'
+	import { containsAny, moneyPlain, tagColor } from '../../utils/format.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
 
-	type SelOpt = { label: string, value: string }
-	function selOpts(list: string[]): SelOpt[] {
-		const out: SelOpt[] = []
-		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
-		return out
-	}
-	type FilterOption = { label: string, value: string }
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
-	function filterOpts(list: string[], allLabel: string): FilterOption[] {
-		const out: FilterOption[] = [{ label: allLabel, value: '' }]
-		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
-		return out
-	}
 	function textAct(key: string, label: string, color: string): PtAct {
 		const a: PtAct = ptAct(key, '', color, 'transparent')
 		a.label = label
 		return a
 	}
 	// 状态标签色（复刻版 m2TagColor 正则口径逐条转 indexOf）
-	function containsAny(s: string, list: string[]): boolean {
-		for (let i: number = 0; i < list.length; i++) {
-			if (s.indexOf(list[i]) >= 0) return true
-		}
-		return false
-	}
-	function tagColor(s: string): string {
-		if (containsAny(s, ['在售', '启用', '已完成', '已确认', '已发货', '已退款', '成功', '通过', '展示', '已同意', '默认', '已签收'])) return 'green'
-		if (containsAny(s, ['待', '草稿', '处理中', '盘点中', '退款中', '部分', '告警', '空闲'])) return 'orange'
-		if (containsAny(s, ['停用', '已下架', '已作废', '已取消', '已关闭', '失败', '驳回', '隐藏', '售罄', '异常', '缺货'])) return 'red'
-		return 'blue'
-	}
-	function toast2(title: string, sub: string): void {
-		uni.showToast({ title: sub.length > 0 ? title + ' ' + sub : title, icon: 'none' })
-	}
 	// 确认弹窗（复刻版 m2Ask）
-	const confirmTitle = ref('')
-	const confirmDesc = ref('')
-	const confirmOk = ref('确认')
-	const confirmPrimary = ref(true)
+	const confirmState = useConfirm('确认', true)
+	const confirmTitle = confirmState.title
+	const confirmDesc = confirmState.desc
+	const confirmOk = confirmState.okText
+	const confirmPrimary = confirmState.primary
 	const pendingAct = ref('')
 	const pendingId = ref(0)
-	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
 	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmPrimary.value }))
 	function ask(title: string, desc: string, okText: string, primary: boolean, act: string, id: number): void {
 		confirmTitle.value = title
@@ -99,12 +78,6 @@
 		confirmPrimary.value = primary
 		pendingAct.value = act
 		pendingId.value = id
-	}
-	function closeConfirm(): void {
-		confirmTitle.value = ''
-		confirmDesc.value = ''
-		pendingAct.value = ''
-		pendingId.value = 0
 	}
 
 	// 演示数据逐字照复刻版 transactions（8 条）；buyer 取 orders 同单号买家
@@ -137,27 +110,20 @@
 	const f4 = ref('')
 	const fDate = ref('')
 
-	const pageNo = ref(1)
-	const pageSize = ref(20)
+	const pagination = usePagination(20, 1)
+	const pageNo = pagination.pageNo
+	const pageSize = pagination.pageSize
+	const goPageNo = pagination.goPageNo
+	const setPageSize = pagination.setPageSize
 	const searchBarOn = ref(true)
 	const filterState = ref<UTSJSONObject>({})
 	function onSearchToggle(on: boolean): void {
 		searchBarOn.value = on
 	}
-	function goPageNo(p: number): void {
-		pageNo.value = p
-	}
-	function setPageSize(n: number): void {
-		pageSize.value = n
-		pageNo.value = 1
-	}
 
 	const detail = ref<Txn | null>(null)
 	const detailOn = ref(false) // 受控开关：detail 留到 @close 再清，防离场闪空
 
-	function money(n: number): string {
-		return '¥' + n.toFixed(2)
-	}
 	function txnState(t: Txn): string {
 		if (t.status == '支付成功') return '成功'
 		if (t.status == '支付失败') return '失败'
@@ -194,6 +160,7 @@
 		}
 		return out
 	})
+	bindPaginationTotal(pagination, (): number => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
 	const pagedList = computed((): Txn[] => {
 		const start: number = (pageNo.value - 1) * pageSize.value
 		const out: Txn[] = []
@@ -217,7 +184,7 @@
 				ptCell('no', 'mono', t.no), ptCell('orderNo', 'mono', t.orderNo),
 				ptCell('channel', 'text', t.channel), ptCell('type', 'text', txnType(t)),
 				ptPill('status', txnState(t), tagColor(txnState(t))),
-				ptCell('amount', 'bold', money(t.amount)),
+				ptCell('amount', 'bold', moneyPlain(t.amount)),
 				txnType(t) == '退款' ? ptPill('flags', '退款', 'blue') : ptCell('flags', 'text', '—'),
 				ptCell('time', 'text', t.time), ops
 			]))
@@ -275,9 +242,9 @@
 		if (d == null) return []
 		const refunded: boolean = txnState(d) == '已全额退款'
 		return [
-			{ label: '金额', value: money(d.amount) }, { label: '货币', value: 'CNY' },
-			{ label: '已退款金额', value: money(refunded ? d.amount : 0) },
-			{ label: '可退款余额', value: money(refunded ? 0 : d.amount) },
+			{ label: '金额', value: moneyPlain(d.amount) }, { label: '货币', value: 'CNY' },
+			{ label: '已退款金额', value: moneyPlain(refunded ? d.amount : 0) },
+			{ label: '可退款余额', value: moneyPlain(refunded ? 0 : d.amount) },
 		]
 	})
 	const channelPairs = computed((): KvPair[] => {
@@ -316,7 +283,7 @@
 		if (d == null) return []
 		return [ptRow(d.id, [
 			ptCell('no', 'text', d.no), ptCell('status', 'text', txnState(d)),
-			ptCell('amount', 'bold', money(d.amount)), ptCell('channelNo', 'text', '—'),
+			ptCell('amount', 'bold', moneyPlain(d.amount)), ptCell('channelNo', 'text', '—'),
 			ptCell('time', 'text', d.time)
 		])]
 	})

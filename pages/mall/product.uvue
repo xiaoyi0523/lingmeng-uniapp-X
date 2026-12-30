@@ -323,34 +323,12 @@
 	import { mallPair, mallSpec } from '../../components/lm-mall-edit-rows/types.uts'
 	import type { MallPair, MallSpec } from '../../components/lm-mall-edit-rows/types.uts'
 	import type { MallProductInfo } from '../../components/lm-mall-product-detail/types.uts'
-	type SelOpt = { label: string, value: string }
-	function selOpts(list: string[]): SelOpt[] {
-		const out: SelOpt[] = []
-		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
-		return out
-	}
-	function toast2(title: string, desc: string): void {
-		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
-	}
-	function fmt(n: number): string {
-		const s: string = Math.round(Math.abs(n)).toString()
-		let out: string = ''
-		for (let i: number = 0; i < s.length; i++) {
-			if (i > 0 && (s.length - i) % 3 == 0) out += ','
-			out += s.charAt(i)
-		}
-		return (n < 0 ? '-' : '') + out
-	}
-	function money(n: number): string {
-		const v: number = Math.round(n * 100) / 100
-		const intPart: number = Math.floor(Math.abs(v))
-		const cents: number = Math.round((Math.abs(v) - intPart) * 100)
-		return (v < 0 ? '-¥' : '¥') + fmt(intPart) + '.' + (cents < 10 ? '0' + cents.toString() : cents.toString())
-	}
-	function num(s: string): number {
-		const v: number = parseFloat(s)
-		return isNaN(v) ? 0 : v
-	}
+	import type { ConfirmInfo, FilterOption, SelOpt } from '../../utils/types.uts'
+	import { selOpts } from '../../utils/options.uts'
+	import { toast2 } from '../../utils/feedback.uts'
+	import { fmtInt, money, parseNumOrZero } from '../../utils/format.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
 
 	type Product = {
 		id: number, name: string, code: string, cat: string, brand: string, price: number,
@@ -416,8 +394,11 @@
 	const fMax = ref('')
 	const dateFrom = ref('')
 	const dateTo = ref('')
-	const pageNo = ref(1)
-	const pageSize = ref(20)
+	const pagination = usePagination(20, 1)
+	const pageNo = pagination.pageNo
+	const pageSize = pagination.pageSize
+	const goPageNo = pagination.goPageNo
+	const setPageSize = pagination.setPageSize
 	const selIds = ref<number[]>([])
 	const detailId = ref(0)
 	const detailMode = ref('pc')
@@ -479,10 +460,11 @@
 	const whStrategy = ref('保留现有库存')
 	const whQty = ref('')
 	const whRemark = ref('')
-	const confirmTitle = ref('')
-	const confirmDesc = ref('')
-	const confirmOk = ref('确认')
-	const confirmKind = ref('')
+	const confirmState = useConfirm('确认')
+	const confirmTitle = confirmState.title
+	const confirmDesc = confirmState.desc
+	const confirmOk = confirmState.okText
+	const confirmKind = confirmState.kind
 	const confirmTargetId = ref(0)
 
 	function stateOf(p: Product): string {
@@ -522,7 +504,7 @@
 	const heroStats = computed((): MallStat[] => [
 		mallStat('在售商品', '' + countState('在售'), '当前可购买商品数'),
 		mallStatTag('库存告警', '' + warnCount.value, '库存 ≤ 20 需补货', warnCount.value > 0 ? '需处理' : '正常', warnCount.value > 0 ? 'orange' : 'green'),
-		mallStat('累计销量', fmt(totalSales.value), '全部商品销量合计')
+		mallStat('累计销量', fmtInt(totalSales.value), '全部商品销量合计')
 	])
 	const statCards = computed((): MallStat[] => [
 		mallStat('商品总数 SPU', '' + products.value.length, '全部商品档案'),
@@ -553,8 +535,8 @@
 			if (fStock.value == '售罄' && p.stock > 0) hit = false
 			if (fStock.value == '告警' && (p.stock <= 0 || p.stock > 20)) hit = false
 			if (fStock.value == '正常' && p.stock <= 20) hit = false
-			if (fMin.value.length > 0 && p.price < num(fMin.value)) hit = false
-			if (fMax.value.length > 0 && p.price > num(fMax.value)) hit = false
+			if (fMin.value.length > 0 && p.price < parseNumOrZero(fMin.value)) hit = false
+			if (fMax.value.length > 0 && p.price > parseNumOrZero(fMax.value)) hit = false
 			const day: string = p.created.substring(0, 10)
 			if (dateFrom.value.length > 0 && day < dateFrom.value) hit = false
 			if (dateTo.value.length > 0 && day > dateTo.value) hit = false
@@ -566,6 +548,7 @@
 		const n: number = Math.ceil(filtered.value.length / pageSize.value)
 		return n > 0 ? n : 1
 	})
+	bindPaginationTotal(pagination, (): number => totalPages.value)
 	const pagedList = computed((): Product[] => {
 		const start: number = (pageNo.value - 1) * pageSize.value
 		const out: Product[] = []
@@ -609,7 +592,7 @@
 		for (let i: number = 0; i < pagedList.value.length; i++) {
 			const p: Product = pagedList.value[i]
 			const info: PtCell = ptCell('info', 'main', p.name)
-			info.sub = p.code + ' · ' + p.cat + ' · 销量 ' + fmt(p.sales) + ' · ' + stateOf(p)
+			info.sub = p.code + ' · ' + p.cat + ' · 销量 ' + fmtInt(p.sales) + ' · ' + stateOf(p)
 			const price: PtCell = ptCell('price', 'main', money(p.price))
 			price.sub = '划线价 ' + money(p.market)
 			const stock: PtCell = ptCell('stock', 'main', '' + p.stock)
@@ -682,7 +665,6 @@
 	}
 	function onDetailToast(title: string, desc: string): void { toast2(title, desc) }
 
-	type FilterOption = { label: string, value: string }
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	function fopts(list: string[]): FilterOption[] {
 		const out: FilterOption[] = [{ label: '全部', value: '' }]
@@ -735,14 +717,6 @@
 	function queryFilter(): void {
 		pageNo.value = 1
 		toast2('查询完成', '已按条件筛选')
-	}
-	function goPageNo(p: number): void {
-		if (p < 1 || p > totalPages.value) return
-		pageNo.value = p
-	}
-	function setPageSize(n: number): void {
-		pageSize.value = n
-		pageNo.value = 1
 	}
 	function openProduct(p: Product | null): void {
 		step.value = 1
@@ -988,11 +962,11 @@
 		let market: number = 0
 		let cost: number = 0
 		for (let i: number = 0; i < formSkus.value.length; i++) {
-			stock += Math.round(num(formSkus.value[i].stock))
+			stock += Math.round(parseNumOrZero(formSkus.value[i].stock))
 			if (i == 0) {
-				price = num(formSkus.value[i].price)
-				market = num(formSkus.value[i].market)
-				cost = num(formSkus.value[i].cost)
+				price = parseNumOrZero(formSkus.value[i].price)
+				market = parseNumOrZero(formSkus.value[i].market)
+				cost = parseNumOrZero(formSkus.value[i].cost)
 			}
 		}
 		if (editId.value > 0) {
@@ -1097,13 +1071,7 @@
 			confirmOk.value = '确认移入'
 		}
 	}
-	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
 	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: confirmKind.value != 'delete' && confirmKind.value != 'batchRecycle' }))
-	function closeConfirm(): void {
-		confirmTitle.value = ''
-		confirmDesc.value = ''
-		confirmKind.value = ''
-	}
 	function doConfirm(): void {
 		const kind: string = confirmKind.value
 		if (kind == 'copy') {

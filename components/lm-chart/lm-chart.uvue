@@ -46,6 +46,9 @@
 
 <script setup lang="uts">
 	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+	import { fmtCoord1 } from '../../utils/format.uts'
+	import { encodeSvgDataUriLoose, escapeXmlText } from '../../utils/svg.uts'
+	import { useWindow } from '../../utils/use-window.uts'
 
 	type Layer = { src: string, cls: string, idx: number, delay: number, origin: string, dimmable: boolean }
 	type Zone = { idx: number, style: string }
@@ -78,12 +81,8 @@
 	const animKey = ref(0)
 
 	// 移动端图表高度封顶：SVG viewBox 600x252 宽幅，手机容器窄时按桌面高度会上下大片留白
-	const winW = ref<number>(1200)
-	function checkWinW(): void { try { winW.value = uni.getWindowInfo().windowWidth } catch (_e: any) {} }
-	const onWinResize = (): void => { checkWinW() }
-	checkWinW()
-	onMounted((): void => { checkWinW(); uni.onWindowResize(onWinResize) })
-	onUnmounted((): void => { uni.offWindowResize(onWinResize) })
+	const windowState = useWindow(1200)
+	const winW = windowState.winW
 	const effHeight = computed<number>(() => winW.value < 768 ? Math.min(props.height, 170) : props.height)
 	const rootStyle = computed<string>(() => 'height:' + (effHeight.value * 2).toString() + 'rpx;')
 	const nums = computed<number[]>(() => props.data as number[])
@@ -100,9 +99,6 @@
 	const actIdx = computed<number>(() => hoverIdx.value >= 0 ? hoverIdx.value : selIdx.value)
 
 	// ---- 数值格式化（坐标取整到 0.1 压 SVG 体积） ----
-	function fmt(v: number): string {
-		return (Math.round(v * 10) / 10).toString()
-	}
 	function fmt2(v: number): string {
 		return (Math.round(v * 100) / 100).toString()
 	}
@@ -129,21 +125,9 @@
 		if (whole <= 0) return '—'
 		return (Math.round(part / whole * 1000) / 10).toString() + '%'
 	}
-	function esc(s: string): string {
-		let out: string = s.split('&').join('&amp;')
-		out = out.split('<').join('&lt;')
-		out = out.split('>').join('&gt;')
-		return out
-	}
 	// SVG 属性全用单引号，只需转义 # < >（空格不编码，浏览器 URL 解析自动处理）
-	function encodeSvg(svg: string): string {
-		let out: string = svg.split('#').join('%23')
-		out = out.split('<').join('%3C')
-		out = out.split('>').join('%3E')
-		return 'data:image/svg+xml;charset=utf-8,' + out
-	}
 	function svgOf(body: string, defs: string): string {
-		return encodeSvg("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 252'>" + defs + body + '</svg>')
+		return encodeSvgDataUriLoose("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 252'>" + defs + body + '</svg>')
 	}
 	const GRAD_DEFS: string = "<defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'>"
 		+ "<stop offset='0%' stop-opacity='0.32'/><stop offset='100%' stop-opacity='0.02'/></linearGradient></defs>"
@@ -156,11 +140,11 @@
 		return m * 1.18
 	}
 	function smooth(pts: number[][]): string {
-		if (pts.length < 2) return pts.length > 0 ? 'M' + fmt(pts[0][0]) + ' ' + fmt(pts[0][1]) : ''
-		let o: string = 'M' + fmt(pts[0][0]) + ' ' + fmt(pts[0][1])
+		if (pts.length < 2) return pts.length > 0 ? 'M' + fmtCoord1(pts[0][0]) + ' ' + fmtCoord1(pts[0][1]) : ''
+		let o: string = 'M' + fmtCoord1(pts[0][0]) + ' ' + fmtCoord1(pts[0][1])
 		for (let s: number = 0; s < pts.length - 1; s++) {
 			const g: number = (pts[s][0] + pts[s + 1][0]) / 2
-			o += ' C' + fmt(g) + ' ' + fmt(pts[s][1]) + ',' + fmt(g) + ' ' + fmt(pts[s + 1][1]) + ',' + fmt(pts[s + 1][0]) + ' ' + fmt(pts[s + 1][1])
+			o += ' C' + fmtCoord1(g) + ' ' + fmtCoord1(pts[s][1]) + ',' + fmtCoord1(g) + ' ' + fmtCoord1(pts[s + 1][1]) + ',' + fmtCoord1(pts[s + 1][0]) + ' ' + fmtCoord1(pts[s + 1][1])
 		}
 		return o
 	}
@@ -183,7 +167,7 @@
 		if (labs.value.length == 0) return ''
 		let s: string = "<g font-size='11.5' fill='" + props.subColor + "' text-anchor='middle'>"
 		for (let i: number = 0; i < labs.value.length && i < centers.length; i++) {
-			s += "<text x='" + fmt(centers[i]) + "' y='240'>" + esc(labs.value[i]) + '</text>'
+			s += "<text x='" + fmtCoord1(centers[i]) + "' y='240'>" + escapeXmlText(labs.value[i]) + '</text>'
 		}
 		return s + '</g>'
 	}
@@ -262,7 +246,7 @@
 			for (let i: number = 0; i < pts.length; i++) centers.push(pts[i][0])
 			out.push(layer(svgOf(gridPath() + xLabels(centers), ''), 'pch-a-fade', -1, 0, '50% 50%', false))
 			if ((props.type == 'area' || data2.length > 0) && pts.length > 0) {
-				const d: string = smooth(pts) + ' L' + fmt(pts[pts.length - 1][0]) + ' 216 L' + fmt(pts[0][0]) + ' 216 Z'
+				const d: string = smooth(pts) + ' L' + fmtCoord1(pts[pts.length - 1][0]) + ' 216 L' + fmtCoord1(pts[0][0]) + ' 216 Z'
 				const defs: string = GRAD_DEFS.split("<stop ").join("<stop stop-color='" + col(0) + "' ")
 				out.push(layer(svgOf("<path d='" + d + "' fill='url(#g)'/>", defs), 'pch-a-clip', -1, 140, '50% 50%', true))
 			}
@@ -272,14 +256,14 @@
 			}
 			let dots: string = "<g fill='" + props.boxColor + "' stroke='" + col(0) + "' stroke-width='2.2'>"
 			for (let i: number = 0; i < pts.length; i++) {
-				dots += "<circle cx='" + fmt(pts[i][0]) + "' cy='" + fmt(pts[i][1]) + "' r='3.6'/>"
+				dots += "<circle cx='" + fmtCoord1(pts[i][0]) + "' cy='" + fmtCoord1(pts[i][1]) + "' r='3.6'/>"
 			}
 			out.push(layer(svgOf(dots + '</g>', ''), 'pch-a-points', -1, 360, '50% 50%', true))
 		} else if (props.type == 'bar') {
 			let stat: string = gridPath()
 			stat += "<g font-size='11.5' fill='" + props.subColor + "' text-anchor='end'>"
 			for (let i: number = 0; i < 5; i++) {
-				stat += "<text x='40' y='" + fmt(220 - i * 46.5) + "'>" + Math.round((max / 1.18) * (i / 4)).toString() + '</text>'
+				stat += "<text x='40' y='" + fmtCoord1(220 - i * 46.5) + "'>" + Math.round((max / 1.18) * (i / 4)).toString() + '</text>'
 			}
 			stat += '</g>'
 			const centers: number[] = []
@@ -290,9 +274,9 @@
 			for (let i: number = 0; i < n; i++) {
 				const cx: number = barCX(i, n)
 				const h: number = (data[i] / max) * 186
-				const rect: string = "<rect x='" + fmt(cx - w / 2) + "' y='" + fmt(216 - h) + "' width='" + fmt(w)
-					+ "' height='" + fmt(h) + "' rx='5' fill='" + col(0) + "' opacity='" + (i == n - 1 ? '1' : '0.78') + "'/>"
-				out.push(layer(svgOf(rect, ''), 'pch-a-bar', i, Math.min(i * 45, 380), fmt(cx / 6) + '% 85.7%', true))
+				const rect: string = "<rect x='" + fmtCoord1(cx - w / 2) + "' y='" + fmtCoord1(216 - h) + "' width='" + fmtCoord1(w)
+					+ "' height='" + fmtCoord1(h) + "' rx='5' fill='" + col(0) + "' opacity='" + (i == n - 1 ? '1' : '0.78') + "'/>"
+				out.push(layer(svgOf(rect, ''), 'pch-a-bar', i, Math.min(i * 45, 380), fmtCoord1(cx / 6) + '% 85.7%', true))
 			}
 		} else if (props.type == 'donut') {
 			let total: number = 0
@@ -306,18 +290,18 @@
 				pcts.push(Math.round(a * 100))
 				const dash: number = Math.max(0, a * circ - 3)
 				const seg: string = "<g transform='rotate(-90 210 126)'><circle cx='210' cy='126' r='78' fill='none' stroke='"
-					+ col(i) + "' stroke-width='30' stroke-dasharray='" + fmt(dash) + ' ' + fmt(circ)
-					+ "' stroke-dashoffset='" + fmt(-acc * circ) + "'/></g>"
+					+ col(i) + "' stroke-width='30' stroke-dasharray='" + fmtCoord1(dash) + ' ' + fmtCoord1(circ)
+					+ "' stroke-dashoffset='" + fmtCoord1(-acc * circ) + "'/></g>"
 				out.push(layer(svgOf(seg, ''), 'pch-a-donut', i, Math.min(i * 110, 550), '35% 50%', true))
 				acc += a
 			}
 			let stat: string = "<text x='210' y='122' text-anchor='middle' font-size='25' font-weight='700' fill='" + props.textColor + "'>" + groupNum(total) + '</text>'
 			stat += "<text x='210' y='146' text-anchor='middle' font-size='12.5' fill='" + props.subColor + "'>"
-				+ esc(props.donutLabel.length > 0 ? props.donutLabel : '总计') + '</text>'
+				+ escapeXmlText(props.donutLabel.length > 0 ? props.donutLabel : '总计') + '</text>'
 			stat += "<g font-size='13'>"
 			for (let i: number = 0; i < labs.value.length && i < data.length; i++) {
 				stat += "<circle cx='392' cy='" + (52 + i * 36).toString() + "' r='5.5' fill='" + col(i) + "'/>"
-				stat += "<text x='408' y='" + (57 + i * 36).toString() + "' fill='" + props.textColor + "' opacity='0.75'>" + esc(labs.value[i]) + '</text>'
+				stat += "<text x='408' y='" + (57 + i * 36).toString() + "' fill='" + props.textColor + "' opacity='0.75'>" + escapeXmlText(labs.value[i]) + '</text>'
 				stat += "<text x='572' y='" + (57 + i * 36).toString() + "' text-anchor='end' font-weight='600' fill='" + props.textColor + "'>" + pcts[i].toString() + '%</text>'
 			}
 			out.push(layer(svgOf(stat + '</g>', ''), 'pch-a-text', -1, 230, '50% 50%', false))
@@ -329,11 +313,11 @@
 				const w: number = 90 + (data[i] / top) * 330
 				const y: number = 22 + i * 44
 				const lab: string = i < labs.value.length ? labs.value[i] : ''
-				const body: string = "<rect x='" + fmt(300 - w / 2) + "' y='" + y.toString() + "' width='" + fmt(w)
+				const body: string = "<rect x='" + fmtCoord1(300 - w / 2) + "' y='" + y.toString() + "' width='" + fmtCoord1(w)
 					+ "' height='34' rx='7' fill='" + col(i) + "' opacity='" + fmt2(Math.max(0.12, 1 - i * 0.13)) + "'/>"
 					+ "<text x='300' y='" + (y + 22).toString() + "' text-anchor='middle' font-size='13.5' fill='#FFFFFF' font-weight='500'>"
-					+ esc(lab) + ' · ' + groupNum(data[i]) + '</text>'
-				out.push(layer(svgOf(body, ''), 'pch-a-funnel', i, Math.min(i * 110, 440), '50% ' + fmt((y + 17) / 2.52) + '%', true))
+					+ escapeXmlText(lab) + ' · ' + groupNum(data[i]) + '</text>'
+				out.push(layer(svgOf(body, ''), 'pch-a-funnel', i, Math.min(i * 110, 440), '50% ' + fmtCoord1((y + 17) / 2.52) + '%', true))
 			}
 		} else if (props.type == 'radar') {
 			const n: number = Math.max(1, data.length)
@@ -344,7 +328,7 @@
 				for (let i: number = 0; i < data.length; i++) {
 					const ang: number = -Math.PI / 2 + (i * 2 * Math.PI) / n
 					const r: number = 18 + (levels[g] / 100) * 82
-					pts += fmt(300 + Math.cos(ang) * r) + ',' + fmt(128 + Math.sin(ang) * r) + ' '
+					pts += fmtCoord1(300 + Math.cos(ang) * r) + ',' + fmtCoord1(128 + Math.sin(ang) * r) + ' '
 				}
 				grid += "<polygon points='" + pts + "' fill='none' stroke='" + props.gridColor + "'/>"
 			}
@@ -353,13 +337,13 @@
 			for (let i: number = 0; i < data.length; i++) {
 				const ang: number = -Math.PI / 2 + (i * 2 * Math.PI) / n
 				const r: number = 18 + (data[i] / 100) * 82
-				pts += fmt(300 + Math.cos(ang) * r) + ',' + fmt(128 + Math.sin(ang) * r) + ' '
+				pts += fmtCoord1(300 + Math.cos(ang) * r) + ',' + fmtCoord1(128 + Math.sin(ang) * r) + ' '
 			}
 			out.push(layer(svgOf("<polygon points='" + pts + "' fill='" + col(0) + "' fill-opacity='0.22' stroke='" + col(0) + "' stroke-width='2.4'/>", ''), 'pch-a-radar', -1, 80, '50% 50.8%', false))
 			let texts: string = "<g font-size='12.5' fill='" + props.textColor + "' opacity='0.75' text-anchor='middle'>"
 			for (let i: number = 0; i < labs.value.length && i < data.length; i++) {
 				const ang: number = -Math.PI / 2 + (i * 2 * Math.PI) / n
-				texts += "<text x='" + fmt(300 + Math.cos(ang) * 122) + "' y='" + fmt(132 + Math.sin(ang) * 112) + "'>" + esc(labs.value[i]) + '</text>'
+				texts += "<text x='" + fmtCoord1(300 + Math.cos(ang) * 122) + "' y='" + fmtCoord1(132 + Math.sin(ang) * 112) + "'>" + escapeXmlText(labs.value[i]) + '</text>'
 			}
 			out.push(layer(svgOf(texts + '</g>', ''), 'pch-a-text', -1, 230, '50% 50%', false))
 		} else if (props.type == 'gauge') {
@@ -367,11 +351,11 @@
 			const stat: string = "<path d='M110 216 A160 160 0 0 1 490 216' fill='none' stroke='" + props.trackColor + "' stroke-width='26' stroke-linecap='round'/>"
 				+ "<text x='300' y='196' text-anchor='middle' font-size='44' font-weight='700' fill='" + props.textColor + "'>" + fmtVal(v) + '%</text>'
 				+ "<text x='300' y='224' text-anchor='middle' font-size='13' fill='" + props.subColor + "'>"
-				+ esc(props.donutLabel.length > 0 ? props.donutLabel : '完成率') + '</text>'
+				+ escapeXmlText(props.donutLabel.length > 0 ? props.donutLabel : '完成率') + '</text>'
 			out.push(layer(svgOf(stat, ''), 'pch-a-text', -1, 120, '50% 50%', false))
 			const dash: number = Math.max(0, Math.min(100, v)) / 100 * 377
 			const arc: string = "<path d='M110 216 A160 160 0 0 1 490 216' fill='none' stroke='" + col(0)
-				+ "' stroke-width='26' stroke-linecap='round' stroke-dasharray='" + fmt(dash) + " 502'/>"
+				+ "' stroke-width='26' stroke-linecap='round' stroke-dasharray='" + fmtCoord1(dash) + " 502'/>"
 			out.push(layer(svgOf(arc, ''), 'pch-a-gauge', 0, 0, '50% 85.7%', false))
 		} else if (props.type == 'heat') {
 			const vals: number[] = heatValues()
@@ -382,7 +366,7 @@
 					body += "<use href='#c' x='" + (52 + c * 21).toString() + "' y='" + (26 + row * 26).toString()
 						+ "' opacity='" + fmt2(0.12 + vals[row * 24 + c] * 0.85) + "'/>"
 				}
-				out.push(layer(svgOf(body, defs), 'pch-a-heat', row, Math.min(row * 55, 380), '8.7% ' + fmt((36 + row * 26) / 2.52) + '%', true))
+				out.push(layer(svgOf(body, defs), 'pch-a-heat', row, Math.min(row * 55, 380), '8.7% ' + fmtCoord1((36 + row * 26) / 2.52) + '%', true))
 			}
 			const days: string[] = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 			let stat: string = "<g font-size='11.5' fill='" + props.subColor + "'>"
@@ -447,23 +431,23 @@
 			for (let i: number = 0; i < centers.length; i++) {
 				const left: number = i == 0 ? 40 : (centers[i - 1] + centers[i]) / 2
 				const right: number = i == centers.length - 1 ? 582 : (centers[i] + centers[i + 1]) / 2
-				out.push({ idx: i, style: 'left:' + fmt(left / 6) + '%;width:' + fmt((right - left) / 6) + '%;top:0%;height:100%;' })
+				out.push({ idx: i, style: 'left:' + fmtCoord1(left / 6) + '%;width:' + fmtCoord1((right - left) / 6) + '%;top:0%;height:100%;' })
 			}
 		} else if (props.type == 'funnel') {
 			for (let i: number = 0; i < data.length; i++) {
-				out.push({ idx: i, style: 'left:13%;width:74%;top:' + fmt((20 + i * 44) / 2.52) + '%;height:' + fmt(40 / 2.52) + '%;' })
+				out.push({ idx: i, style: 'left:13%;width:74%;top:' + fmtCoord1((20 + i * 44) / 2.52) + '%;height:' + fmtCoord1(40 / 2.52) + '%;' })
 			}
 		} else if (props.type == 'donut') {
 			// 图例行热区（原 legenddot 点击选段）
 			for (let i: number = 0; i < data.length; i++) {
-				out.push({ idx: i, style: 'left:61%;width:38%;top:' + fmt((38 + i * 36) / 2.52) + '%;height:' + fmt(34 / 2.52) + '%;' })
+				out.push({ idx: i, style: 'left:61%;width:38%;top:' + fmtCoord1((38 + i * 36) / 2.52) + '%;height:' + fmtCoord1(34 / 2.52) + '%;' })
 			}
 		} else if (props.type == 'radar') {
 			const n: number = Math.max(1, data.length)
 			for (let i: number = 0; i < data.length; i++) {
 				const ang: number = -Math.PI / 2 + (i * 2 * Math.PI) / n
 				const r: number = 18 + (data[i] / 100) * 82
-				out.push({ idx: i, style: 'left:' + fmt((300 + Math.cos(ang) * r) / 6) + '%;top:' + fmt((128 + Math.sin(ang) * r) / 2.52) + '%;width:76rpx;height:76rpx;margin-left:-38rpx;margin-top:-38rpx;' })
+				out.push({ idx: i, style: 'left:' + fmtCoord1((300 + Math.cos(ang) * r) / 6) + '%;top:' + fmtCoord1((128 + Math.sin(ang) * r) / 2.52) + '%;width:76rpx;height:76rpx;margin-left:-38rpx;margin-top:-38rpx;' })
 			}
 		} else if (props.type == 'gauge') {
 			out.push({ idx: 0, style: 'left:16%;width:68%;top:8%;height:84%;' })
@@ -513,14 +497,14 @@
 		props.interactive && actIdx.value >= 0
 		&& (props.type == 'line' || props.type == 'area' || props.type == 'bar'))
 	const guideStyle = computed<string>(() =>
-		'left:' + fmt(anchorOf(actIdx.value)[0]) + '%;border-left-color:' + col(0) + ';')
+		'left:' + fmtCoord1(anchorOf(actIdx.value)[0]) + '%;border-left-color:' + col(0) + ';')
 	const showMarker = computed<boolean>(() =>
 		props.interactive && actIdx.value >= 0
 		&& (props.type == 'line' || props.type == 'area' || props.type == 'radar'))
 	const markerStyle = computed<string>(() => {
 		const a: number[] = anchorOf(actIdx.value)
 		const s: string = selIdx.value == actIdx.value ? 'scale(1.85)' : 'scale(1.5)'
-		return 'left:' + fmt(a[0]) + '%;top:' + fmt(a[1]) + '%;border-color:' + col(0) + ';transform:translate(-50%,-50%) ' + s + ';'
+		return 'left:' + fmtCoord1(a[0]) + '%;top:' + fmtCoord1(a[1]) + '%;border-color:' + col(0) + ';transform:translate(-50%,-50%) ' + s + ';'
 	})
 
 	// ---- 信息框内容（原 infoFor 口径） ----
@@ -589,7 +573,7 @@
 		const below: boolean = a[1] < 41
 		return {
 			show: true, head: head, rows: rows, below: below,
-			style: 'left:' + fmt(x) + '%;top:' + fmt(a[1]) + '%;'
+			style: 'left:' + fmtCoord1(x) + '%;top:' + fmtCoord1(a[1]) + '%;'
 		}
 	})
 

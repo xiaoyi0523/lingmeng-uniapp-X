@@ -47,28 +47,11 @@
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { emptyAsForm } from '../../components/lm-mall-aftersale-form/types.uts'
 	import type { MallAsForm, MallAsItem, MallAsOrder } from '../../components/lm-mall-aftersale-form/types.uts'
-	function toast2(title: string, desc: string): void {
-		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
-	}
-	function fmt(n: number): string {
-		const s: string = Math.round(Math.abs(n)).toString()
-		let out: string = ''
-		for (let i: number = 0; i < s.length; i++) {
-			if (i > 0 && (s.length - i) % 3 == 0) out += ','
-			out += s.charAt(i)
-		}
-		return (n < 0 ? '-' : '') + out
-	}
-	function money(n: number): string {
-		const v: number = Math.round(n * 100) / 100
-		const intPart: number = Math.floor(Math.abs(v))
-		const cents: number = Math.round((Math.abs(v) - intPart) * 100)
-		return (v < 0 ? '-¥' : '¥') + fmt(intPart) + '.' + (cents < 10 ? '0' + cents.toString() : cents.toString())
-	}
-	function num(s: string): number {
-		const v: number = parseFloat(s)
-		return isNaN(v) ? 0 : v
-	}
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { toast2 } from '../../utils/feedback.uts'
+	import { fmtInt, money, parseNumOrZero } from '../../utils/format.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
 
 	type Aftersale = {
 		id: number, no: string, orderNo: string, buyer: string, product: string, type: string,
@@ -114,8 +97,11 @@
 	const fStatus = ref('')
 	const dateFrom = ref('')
 	const dateTo = ref('')
-	const pageNo = ref(1)
-	const pageSize = ref(20)
+	const pagination = usePagination(20, 1)
+	const pageNo = pagination.pageNo
+	const pageSize = pagination.pageSize
+	const goPageNo = pagination.goPageNo
+	const setPageSize = pagination.setPageSize
 	const searchBarOn = ref(true)
 	const actKind = ref('')
 	const actOn = ref(false) // 受控开关：关闭先置 false 播离场，actKind 留到 @close 再清，防标题/分区闪空
@@ -126,10 +112,11 @@
 	const asOn = ref(false) // 受控开关：提交成功置 false 播滑出，@close 到达再卸载；兼防重复提交
 	const asForm = ref<MallAsForm>(emptyAsForm())
 	const asKw = ref('')
-	const confirmTitle = ref('')
-	const confirmDesc = ref('')
-	const confirmOk = ref('确认')
-	const confirmKind = ref('')
+	const confirmState = useConfirm('确认')
+	const confirmTitle = confirmState.title
+	const confirmDesc = confirmState.desc
+	const confirmOk = confirmState.okText
+	const confirmKind = confirmState.kind
 	const confirmTargetId = ref(0)
 
 	function statusColor(s: string): string {
@@ -159,6 +146,7 @@
 		const n: number = Math.ceil(filtered.value.length / pageSize.value)
 		return n > 0 ? n : 1
 	})
+	bindPaginationTotal(pagination, (): number => totalPages.value)
 	const pagedList = computed((): Aftersale[] => {
 		const start: number = (pageNo.value - 1) * pageSize.value
 		const out: Aftersale[] = []
@@ -308,13 +296,7 @@
 			confirmOk.value = '确认重试'
 		}
 	}
-	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
 	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOk.value, primary: true }))
-	function closeConfirm(): void {
-		confirmTitle.value = ''
-		confirmDesc.value = ''
-		confirmKind.value = ''
-	}
 	function doConfirm(): void {
 		const a: Aftersale | null = findAs(confirmTargetId.value)
 		if (a != null) {
@@ -332,7 +314,6 @@
 		closeConfirm()
 	}
 
-	type FilterOption = { label: string, value: string }
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	function fopts(list: string[]): FilterOption[] {
 		const out: FilterOption[] = [{ label: '全部', value: '' }]
@@ -371,14 +352,6 @@
 	function queryFilter(): void {
 		pageNo.value = 1
 		toast2('查询完成', '已按条件筛选')
-	}
-	function goPageNo(p: number): void {
-		if (p < 1 || p > totalPages.value) return
-		pageNo.value = p
-	}
-	function setPageSize(n: number): void {
-		pageSize.value = n
-		pageNo.value = 1
 	}
 	// 新增/查看售后单
 	function openAs(a: Aftersale | null): void {
@@ -430,7 +403,7 @@
 		else if (key == 'reasonCode') f.reasonCode = v
 		else if (key == 'reason') f.reason = v
 		else if (key == 'remark') f.remark = v
-		else if (key == 'imgs') f.imgs = Math.round(num(v))
+		else if (key == 'imgs') f.imgs = Math.round(parseNumOrZero(v))
 		asForm.value = f
 	}
 	function onAsItems(items: MallAsItem[]): void {
@@ -473,14 +446,14 @@
 			toast2('请至少勾选一条售后明细', '')
 			return
 		}
-		if (num(f.amount) <= 0) {
+		if (parseNumOrZero(f.amount) <= 0) {
 			toast2('请填写退款金额', '')
 			return
 		}
 		const no: string = 'AS' + Date.now()
 		const next: Aftersale[] = [{
 			id: Date.now(), no: no, orderNo: f.orderNo, buyer: f.buyer, product: f.product,
-			type: f.type, amount: num(f.amount), status: '待审核', time: '2026-12-19 06:12',
+			type: f.type, amount: parseNumOrZero(f.amount), status: '待审核', time: '2026-12-19 06:12',
 			reason: f.reason.length > 0 ? f.reason : f.reasonCode, refundFlow: '', flowNo: ''
 		}]
 		for (let i: number = 0; i < aftersales.value.length; i++) next.push(aftersales.value[i])

@@ -357,11 +357,16 @@
 	import type { RtCell, RtCol, RtRow } from '../../components/lm-rich-table/types.uts'
 	import {
 		getCats, getFlows, setFlows, wfTemplates, wfTplCats, wfTplLib, wfFieldGroups,
-		buildNodes, copyNodes, wfNode, fmtNum
+		buildNodes, copyNodes, wfNode
 	} from './data.uts'
 	import type { WfFlow, WfNode, WfTplLib, WfFormField } from './data.uts'
+	import type { ConfirmInfo, SelOpt } from '../../utils/types.uts'
+	import { selOpts } from '../../utils/options.uts'
+	import { toast2 } from '../../utils/feedback.uts'
+	import { fmtInt } from '../../utils/format.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
 
-	type SelOpt = { label: string, value: string }
 	type SearchField = {
 		label: string, key: string, type: string, placeholder: string, value: string,
 		key2: string, placeholder2: string, value2: string, options: SelOpt[]
@@ -371,22 +376,17 @@
 	type TrailItem = { title: string, who: string, note: string, time: string, status: string, color: string, cur: boolean }
 	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
 	type VersionItem = { version: string, label: string, time: string }
-	function selOpts(list: string[]): SelOpt[] {
-		const out: SelOpt[] = []
-		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
-		return out
-	}
-	function toast(title: string, desc: string): void {
-		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
-	}
 
 	const flows = ref<WfFlow[]>(getFlows())
 	const tick = ref(0)
 	const kw = ref('')
 	const f1 = ref('')
 	const f2 = ref('')
-	const pageNo = ref(1)
-	const pageSize = ref(20)
+	const pagination = usePagination(20, 1)
+	const pageNo = pagination.pageNo
+	const pageSize = pagination.pageSize
+	const goPageNo = pagination.goPageNo
+	const setPageSize = pagination.setPageSize
 	const dlg = ref('')
 	const focusMode = ref(false)
 	const tplCat = ref('全部')
@@ -425,11 +425,13 @@
 	const permReadOff = ref<number[]>([])
 	const permEditOn = ref<number[]>([])
 
-	const confirmTitle = ref('')
-	const confirmDesc = ref('')
+	const confirmState = useConfirm('确定', true)
+	const confirmTitle = confirmState.title
+	const confirmDesc = confirmState.desc
+	const closeConfirm = confirmState.close
 	const confirmOkText = ref('确定')
-	const confirmPrimary = ref(true)
-	const confirmKind = ref('')
+	const confirmPrimary = confirmState.primary
+	const confirmKind = confirmState.kind
 	const confirmTargetId = ref(-1)
 	const confirmTargetName = ref('')
 	const confirmNextStatus = ref('')
@@ -468,6 +470,7 @@
 		}
 		return out
 	})
+	bindPaginationTotal(pagination, (): number => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
 	const pagedList = computed<WfFlow[]>(() => {
 		const start: number = (pageNo.value - 1) * pageSize.value
 		const out: WfFlow[] = []
@@ -490,7 +493,7 @@
 			{ label: '启用中', value: '' + enabled, sub: '可直接发起的流程数量' },
 			{ label: '草稿中', value: '' + draft, sub: '待打磨或待校验的流程' },
 			{ label: '停用中', value: '' + stopped, sub: '暂时关闭但仍保留的流程' },
-			{ label: '累计实例', value: fmtNum(runs), sub: '所有定义已发起的实例数量' }
+			{ label: '累计实例', value: fmtInt(runs), sub: '所有定义已发起的实例数量' }
 		]
 	})
 	const searchFields = computed<SearchField[]>(() => {
@@ -513,18 +516,18 @@
 		f1.value = ''
 		f2.value = ''
 		pageNo.value = 1
-		toast('筛选已重置', '')
+		toast2('筛选已重置', '')
 	}
 	function queryFilter(): void {
 		pageNo.value = 1
-		toast('查询完成', '已按条件筛选')
+		toast2('查询完成', '已按条件筛选')
 	}
 	function refreshData(): void {
-		toast('数据已刷新', '流程定义已更新')
+		toast2('数据已刷新', '流程定义已更新')
 	}
 	function toggleFocus(): void {
 		focusMode.value = !focusMode.value
-		toast(focusMode.value ? '已进入专注模式' : '已退出专注模式', '')
+		toast2(focusMode.value ? '已进入专注模式' : '已退出专注模式', '')
 	}
 
 	const tableCols = computed<RtCol[]>(() => [
@@ -547,7 +550,7 @@
 			const scale: RtCell = rtCell('scale', 'lines', '')
 			scale.lines = ['申请字段 ' + f.fields, '审批节点 ' + f.nodes]
 			const run: RtCell = rtCell('run', 'lines', '')
-			run.lines = ['实例 ' + fmtNum(f.runs), '任务 ' + f.running]
+			run.lines = ['实例 ' + fmtInt(f.runs), '任务 ' + f.running]
 			const upd: RtCell = rtCell('updated', 'lines', '')
 			upd.lines = [f.updated, '更新人 ' + f.by]
 			const ops: RtCell = rtCell('ops', 'acts', '')
@@ -577,13 +580,6 @@
 		else if (actKey == 'archive') toggleFlowStatus(f, '归档')
 		else if (actKey == 'delete') deleteFlow(f)
 	}
-	function goPageNo(p: number): void {
-		pageNo.value = p
-	}
-	function setPageSize(n: number): void {
-		pageSize.value = n
-		pageNo.value = 1
-	}
 	function syncFlows(): void {
 		setFlows(flows.value)
 		tick.value = tick.value + 1
@@ -606,20 +602,14 @@
 	}
 	function deleteFlow(f: WfFlow): void {
 		if (f.running > 0) {
-			toast('无法删除', '「' + f.name + '」还有 ' + f.running + ' 条进行中申请')
+			toast2('无法删除', '「' + f.name + '」还有 ' + f.running + ' 条进行中申请')
 			return
 		}
 		askConfirm('delete', '删除流程', '确认删除流程“' + f.name + '”吗？删除后不可恢复。', '确定', false, f, '')
 	}
-	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
 	const confirmInfo = computed<ConfirmInfo>(() => ({
 		title: confirmTitle.value, desc: confirmDesc.value, okText: confirmOkText.value, primary: confirmPrimary.value
 	}))
-	function closeConfirm(): void {
-		confirmTitle.value = ''
-		confirmDesc.value = ''
-		confirmKind.value = ''
-	}
 	function doConfirm(): void {
 		const f: WfFlow | null = findFlow(confirmTargetId.value)
 		if (f != null) {
@@ -627,7 +617,7 @@
 				f.status = confirmNextStatus.value
 				if (confirmNextStatus.value != '启用') f.running = 0
 				f.updated = '2026-12-19 06:24'
-				toast('状态已变更', f.name + ' 已调整为' + confirmNextStatus.value)
+				toast2('状态已变更', f.name + ' 已调整为' + confirmNextStatus.value)
 			} else if (confirmKind.value == 'copy') {
 				const c: WfFlow = {
 					id: Date.now(), name: f.name + ' 副本', code: f.code + '-COPY', cat: f.cat, icon: f.icon, color: f.color,
@@ -637,14 +627,14 @@
 				const next: WfFlow[] = [c]
 				for (let i: number = 0; i < flows.value.length; i++) next.push(flows.value[i])
 				flows.value = next
-				toast('已复制流程', c.name + '（草稿）')
+				toast2('已复制流程', c.name + '（草稿）')
 			} else if (confirmKind.value == 'delete') {
 				const next: WfFlow[] = []
 				for (let i: number = 0; i < flows.value.length; i++) {
 					if (flows.value[i].id != f.id) next.push(flows.value[i])
 				}
 				flows.value = next
-				toast('已删除流程', f.name)
+				toast2('已删除流程', f.name)
 			}
 			syncFlows()
 		}
@@ -692,7 +682,7 @@
 		syncFlows()
 		dlg.value = ''
 		enterDesigner(f, 'info')
-		toast('已从模板创建', t.name + '，请完善基础信息后发布')
+		toast2('已从模板创建', t.name + '，请完善基础信息后发布')
 	}
 	function createCustom(): void {
 		const f: WfFlow = {
@@ -706,7 +696,7 @@
 		syncFlows()
 		dlg.value = ''
 		enterDesigner(f, 'info')
-		toast('已创建空白流程', '先填写流程名称与分类')
+		toast2('已创建空白流程', '先填写流程名称与分类')
 	}
 	function pad3(n: number): string {
 		if (n < 10) return '00' + n
@@ -814,7 +804,7 @@
 		f.updated = '2026-12-19 06:24'
 		if (f.status == '启用') f.status = '草稿'
 		syncFlows()
-		toast('草稿已保存', f.name + ' 共 ' + designerNodes.value.length + ' 个节点')
+		toast2('草稿已保存', f.name + ' 共 ' + designerNodes.value.length + ' 个节点')
 	}
 	function setFlowName(v: string): void {
 		const f: WfFlow | null = designerFlow.value
@@ -840,7 +830,7 @@
 		selField.value = next.length - 1
 		const f: WfFlow | null = designerFlow.value
 		if (f != null) { f.fields = next.length; syncFlows() }
-		toast('字段已添加', type + '，在右侧修改字段属性')
+		toast2('字段已添加', type + '，在右侧修改字段属性')
 	}
 	function deleteField(): void {
 		if (selField.value < 0) return
@@ -852,7 +842,7 @@
 		selField.value = -1
 		const f: WfFlow | null = designerFlow.value
 		if (f != null) { f.fields = next.length; syncFlows() }
-		toast('字段已删除', '保存草稿后生效')
+		toast2('字段已删除', '保存草稿后生效')
 	}
 	function updateSelField(label: string, type: string, required: boolean, placeholder: string): void {
 		const cur: WfFormField | null = selFieldObj.value
@@ -904,7 +894,7 @@
 		addAt.value = -1
 		selNode.value = at
 		syncFlows()
-		toast('节点已添加', def.name + '，在右侧修改属性')
+		toast2('节点已添加', def.name + '，在右侧修改属性')
 	}
 	function deleteNode(): void {
 		const f: WfFlow | null = designerFlow.value
@@ -917,7 +907,7 @@
 		f.nodes = next.length
 		selNode.value = -1
 		syncFlows()
-		toast('节点已删除', '保存草稿后生效')
+		toast2('节点已删除', '保存草稿后生效')
 	}
 	function updateSelNode(patch: WfNode): void {
 		const f: WfFlow | null = designerFlow.value
@@ -1002,13 +992,13 @@
 		return next
 	}
 	function onCanvasTool(key: string): void {
-		if (key == 'undo') toast('撤销', '演示画布暂无可撤销操作')
-		else if (key == 'redo') toast('重做', '演示画布暂无可重做操作')
+		if (key == 'undo') toast2('撤销', '演示画布暂无可撤销操作')
+		else if (key == 'redo') toast2('重做', '演示画布暂无可重做操作')
 		else if (key == 'focus') selNode.value = -1
-		else if (key == 'fit') toast('已适配画布', designerNodes.value.length + ' 个节点')
+		else if (key == 'fit') toast2('已适配画布', designerNodes.value.length + ' 个节点')
 		else if (key == 'export') {
 			const f: WfFlow | null = designerFlow.value
-			toast('已导出 PNG', (f != null ? f.name : '') + ' 流程图')
+			toast2('已导出 PNG', (f != null ? f.name : '') + ' 流程图')
 		}
 	}
 	// 发布检查 wf2Diagnostics
@@ -1062,7 +1052,7 @@
 	}
 	function confirmPublish(): void {
 		if (hasBlocker.value) {
-			toast('存在阻塞项，暂时不能发布', '请先处理发布检查中的阻塞项')
+			toast2('存在阻塞项，暂时不能发布', '请先处理发布检查中的阻塞项')
 			return
 		}
 		const f: WfFlow | null = designerFlow.value
@@ -1076,7 +1066,7 @@
 		f.version = 'v' + (Math.round((v + 0.1) * 10) / 10).toFixed(1)
 		publishOpen.value = false
 		syncFlows()
-		toast('已发布新版流程', f.name + ' ' + f.version + ' 已生效，员工可发起申请')
+		toast2('已发布新版流程', f.name + ' ' + f.version + ' 已生效，员工可发起申请')
 	}
 	// 试运行
 	const previewFields = computed<WfFormField[]>(() => {
@@ -1098,7 +1088,7 @@
 		{ label: '待处理问题', value: '' + previewIssues.value, dot: '' }
 	])
 	function fillPreview(): void {
-		toast('已填充示例数据', '试运行示例已带入')
+		toast2('已填充示例数据', '试运行示例已带入')
 	}
 	function runPreview(): void {
 		let tasks: number = 0
@@ -1112,7 +1102,7 @@
 		previewTasks.value = tasks
 		previewIssues.value = issues
 		previewDone.value = true
-		toast('试运行完成', '命中 ' + designerNodes.value.length + ' 个节点，生成 ' + tasks + ' 个任务')
+		toast2('试运行完成', '命中 ' + designerNodes.value.length + ' 个节点，生成 ' + tasks + ' 个任务')
 	}
 	function closePreview(): void {
 		previewOpen.value = false
@@ -1138,7 +1128,7 @@
 		]
 	})
 	function reloadVersion(): void {
-		toast('已重新加载', '版本详情已刷新')
+		toast2('已重新加载', '版本详情已刷新')
 	}
 	function rollbackVersion(): void {
 		const f: WfFlow | null = designerFlow.value
@@ -1146,7 +1136,7 @@
 		f.status = '草稿'
 		versionOpen.value = false
 		syncFlows()
-		toast('已生成回滚草稿，请检查后重新发布', f.name)
+		toast2('已生成回滚草稿，请检查后重新发布', f.name)
 	}
 	function closeVersion(): void {
 		versionOpen.value = false

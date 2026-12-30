@@ -146,6 +146,7 @@ location / {
 │   ├── mall/              商城（22 页）
 │   ├── widgets/           组件菜单（20 页）
 │   └── ...
+├── utils/                 通用工具（选项 / 提示 / 格式化 / SVG / 校验 / 响应式 / 分页 / 确认框）
 ├── styles/                设计令牌与动画
 │   ├── lm-tokens.css
 │   └── lm-anim.css

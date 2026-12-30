@@ -137,34 +137,11 @@
 	import type { MallOrderInfo, MallTxn } from '../../components/lm-mall-order-detail/types.uts'
 	import { emptyAsForm } from '../../components/lm-mall-aftersale-form/types.uts'
 	import type { MallAsForm, MallAsItem, MallAsOrder } from '../../components/lm-mall-aftersale-form/types.uts'
-	type SelOpt = { label: string, value: string }
-	function selOpts(list: string[]): SelOpt[] {
-		const out: SelOpt[] = []
-		for (let i: number = 0; i < list.length; i++) out.push({ label: list[i], value: list[i] })
-		return out
-	}
-	function toast2(title: string, desc: string): void {
-		uni.showToast({ title: desc.length > 0 ? title + ' ' + desc : title, icon: 'none' })
-	}
-	function fmt(n: number): string {
-		const s: string = Math.round(Math.abs(n)).toString()
-		let out: string = ''
-		for (let i: number = 0; i < s.length; i++) {
-			if (i > 0 && (s.length - i) % 3 == 0) out += ','
-			out += s.charAt(i)
-		}
-		return (n < 0 ? '-' : '') + out
-	}
-	function money(n: number): string {
-		const v: number = Math.round(n * 100) / 100
-		const intPart: number = Math.floor(Math.abs(v))
-		const cents: number = Math.round((Math.abs(v) - intPart) * 100)
-		return (v < 0 ? '-¥' : '¥') + fmt(intPart) + '.' + (cents < 10 ? '0' + cents.toString() : cents.toString())
-	}
-	function num(s: string): number {
-		const v: number = parseFloat(s)
-		return isNaN(v) ? 0 : v
-	}
+	import type { FilterOption, SelOpt } from '../../utils/types.uts'
+	import { selOpts } from '../../utils/options.uts'
+	import { toast2 } from '../../utils/feedback.uts'
+	import { fmtInt, money, parseNumOrZero } from '../../utils/format.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
 
 	type Order = {
 		id: number, no: string, buyer: string, phone: string, product: string, qty: number,
@@ -219,8 +196,11 @@
 	const fFulfil = ref('')
 	const dateFrom = ref('')
 	const dateTo = ref('')
-	const pageNo = ref(1)
-	const pageSize = ref(20)
+	const pagination = usePagination(20, 1)
+	const pageNo = pagination.pageNo
+	const pageSize = pagination.pageSize
+	const goPageNo = pagination.goPageNo
+	const setPageSize = pagination.setPageSize
 	const detailId = ref(0)
 	const searchBarOn = ref(true)
 	const actKind = ref('')
@@ -314,6 +294,7 @@
 		const n: number = Math.ceil(filtered.value.length / pageSize.value)
 		return n > 0 ? n : 1
 	})
+	bindPaginationTotal(pagination, (): number => totalPages.value)
 	const pagedList = computed((): Order[] => {
 		const start: number = (pageNo.value - 1) * pageSize.value
 		const out: Order[] = []
@@ -363,7 +344,7 @@
 		return o.goodsAmount > 0 ? o.goodsAmount : o.amount
 	})
 	const actPaid = computed((): boolean => { const o: Order | null = actOrder.value; return o != null && payState(o) == '已支付' })
-	const priceTotal = computed((): number => actGoods.value + num(ofFreight.value) - num(ofDiscount.value))
+	const priceTotal = computed((): number => actGoods.value + parseNumOrZero(ofFreight.value) - parseNumOrZero(ofDiscount.value))
 	const actTitle = computed((): string => {
 		if (actKind.value == 'pay') return '标记付款'
 		if (actKind.value == 'ship') return '新增发货单'
@@ -447,7 +428,6 @@
 		else openAct(o, actKey)
 	}
 
-	type FilterOption = { label: string, value: string }
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	function fopts(list: string[]): FilterOption[] {
 		const out: FilterOption[] = [{ label: '全部', value: '' }]
@@ -487,14 +467,6 @@
 	function queryFilter(): void {
 		pageNo.value = 1
 		toast2('查询完成', '已按条件筛选')
-	}
-	function goPageNo(p: number): void {
-		if (p < 1 || p > totalPages.value) return
-		pageNo.value = p
-	}
-	function setPageSize(n: number): void {
-		pageSize.value = n
-		pageNo.value = 1
 	}
 	function cloneOrder(o: Order): Order {
 		return { id: o.id, no: o.no, buyer: o.buyer, phone: o.phone, product: o.product, qty: o.qty, amount: o.amount, goodsAmount: o.goodsAmount, discount: o.discount, freight: o.freight, pay: o.pay, status: o.status, time: o.time, addr: o.addr, remark: o.remark, express: o.express, tracking: o.tracking, g: o.g, icon: o.icon }
@@ -569,8 +541,8 @@
 			updateOrder(o.id, (c: Order): void => { c.status = '已取消' })
 			toast2('订单已取消', o.no)
 		} else if (kind == 'price') {
-			const freight: number = num(ofFreight.value)
-			const discount: number = num(ofDiscount.value)
+			const freight: number = parseNumOrZero(ofFreight.value)
+			const discount: number = parseNumOrZero(ofDiscount.value)
 			const goods: number = actGoods.value
 			updateOrder(o.id, (c: Order): void => {
 				c.goodsAmount = goods
@@ -626,7 +598,7 @@
 		else if (key == 'reasonCode') f.reasonCode = v
 		else if (key == 'reason') f.reason = v
 		else if (key == 'remark') f.remark = v
-		else if (key == 'imgs') f.imgs = Math.round(num(v))
+		else if (key == 'imgs') f.imgs = Math.round(parseNumOrZero(v))
 		asForm.value = f
 	}
 	function onAsItems(items: MallAsItem[]): void {
@@ -665,7 +637,7 @@
 			toast2('请至少勾选一条售后明细', '')
 			return
 		}
-		if (num(f.amount) <= 0) {
+		if (parseNumOrZero(f.amount) <= 0) {
 			toast2('请填写退款金额', '')
 			return
 		}

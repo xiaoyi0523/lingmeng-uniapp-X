@@ -2,12 +2,6 @@
 	<!-- 系统更新：版本/授权信息 + 检查下载站 → 下载 → 重启 → 数据表更新完整流程 -->
 	<lm-shell title="系统更新" crumb="系统" active-module="system" active-page="/system/update">
 		<view class="upd-page">
-			<lm-page-head title="系统更新" desc="检查并安装最新版本。更新过程将依次完成下载站测速、更新包下载、系统重启与数据表结构更新，期间请勿关闭页面。" :show-fav="false">
-				<lm-btn v-if="phase == 'idle'" cls="primary" icon="refresh" text="检查更新" @click="startUpdate"></lm-btn>
-				<lm-btn v-else-if="phase == 'done'" cls="primary" icon="check" text="已是最新版本" :disabled="true"></lm-btn>
-				<lm-btn v-else cls="primary" :loading="true" text="正在更新…" :disabled="true"></lm-btn>
-			</lm-page-head>
-
 			<!-- 版本与授权 -->
 			<view class="upd-info-row">
 				<view v-for="c in infoCards" :key="c.label" class="upd-info-col" :style="isPhone ? 'width: 50%; margin-bottom: 32rpx' : ''">
@@ -98,6 +92,45 @@
 				</view>
 			</lm-section-card>
 		</view>
+		<!-- 检查更新：右下角悬浮（H5 传送宿主，避免内容滚动容器层级陷阱） -->
+		<!-- #ifdef H5 -->
+		<Teleport to="#lm-teleport-host">
+		<!-- #endif -->
+		<view :class="fabCls" @click="onFabClick">
+			<view :class="phase == 'checking' || running ? 'upd-fab-ic upd-spin' : 'upd-fab-ic'">
+				<lm-icon :name="fabIcon" :size="20" color="#FFFFFF"></lm-icon>
+			</view>
+			<text class="upd-fab-t">{{ fabText }}</text>
+			<view v-if="phase == 'idle'" class="upd-fab-dot"></view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
+
+		<!-- 新版本弹窗：新增/优化/修复/其他四类更新内容，确认后才开始更新 -->
+		<lm-dialog v-model="showChangelog" title="发现新版本 v1.5.0" :wide="true">
+			<view class="upd-cl-head">
+				<text class="upd-cl-ver">v1.4.0</text>
+				<text class="upd-cl-arrow">→</text>
+				<text class="upd-cl-ver upd-cl-ver-new">v1.5.0</text>
+				<view class="upd-badge"><text class="upd-badge-t">正版授权可免费更新</text></view>
+			</view>
+			<text class="upd-cl-sub">更新将依次完成下载站测速、更新包下载、系统重启与数据表结构更新，期间请勿关闭页面。是否立即更新？</text>
+			<view v-for="g in changelog" :key="g.type" class="upd-cl-group">
+				<view class="upd-cl-ghead">
+					<view :class="'upd-cl-tag upd-cl-tag-' + g.tone"><text :class="'upd-cl-tag-t upd-cl-tag-t-' + g.tone">{{ g.type }}</text></view>
+					<text class="upd-cl-count">{{ g.items.length.toString() }} 项</text>
+				</view>
+				<view v-for="it in g.items" :key="it" class="upd-cl-item">
+					<view :class="'upd-cl-dot upd-cl-dot-' + g.tone"></view>
+					<text class="upd-cl-item-t">{{ it }}</text>
+				</view>
+			</view>
+			<template #footer>
+				<lm-btn text="暂不更新" @click="showChangelog = false"></lm-btn>
+				<lm-btn cls="primary" icon="download" text="立即更新" @click="confirmUpdate"></lm-btn>
+			</template>
+		</lm-dialog>
 	</lm-shell>
 </template>
 
@@ -114,7 +147,8 @@
 	type Stage = { title: string, desc: string, time: string }
 	type Node = { name: string, speed: string, picked: boolean }
 
-	const phase = ref<string>('idle') // idle / running / done
+	const phase = ref<string>('idle') // idle / checking / running / done
+	const showChangelog = ref<boolean>(false)
 	const stage = ref<number>(-1) // 当前阶段下标，-1 未开始
 	const downloadPct = ref<number>(0)
 	const tablePct = ref<number>(0)
@@ -151,6 +185,24 @@
 		{ name: '海外下载站', speed: '142 ms · 9 MB/s', picked: false },
 	]
 
+	type ChangeGroup = { type: string, tone: string, items: string[] }
+	// 本次版本更新内容：新增 / 优化 / 修复 / 其他四类
+	const changelog: ChangeGroup[] = [
+		{ type: '新增', tone: 'green', items: ['系统更新页：版本与授权信息、下载站测速、重启与数据表更新全流程', '检查更新悬浮入口与新版本更新日志弹窗'] },
+		{ type: '优化', tone: 'blue', items: ['侧边栏状态缓存，切页不再跳回顶部', '表格横向滚动不再吞掉页面纵向滚动', '抽取 utils 通用工具层，组件前缀统一为 lm'] },
+		{ type: '修复', tone: 'amber', items: ['弹窗内下拉菜单点击无反应', '热力图点击后选中格与提示框被裁剪'] },
+		{ type: '其他', tone: 'gray', items: ['推送 Git 后由 GitHub Actions 自动打包部署', 'README 补齐项目介绍与在线站点链接'] },
+	]
+
+	const fabText = computed<string>(() => {
+		if (phase.value == 'checking') return '检查中…'
+		if (running.value) return '更新中 ' + overallPctText.value
+		if (phase.value == 'done') return '已是最新版本'
+		return '检查更新'
+	})
+	const fabIcon = computed<string>(() => phase.value == 'done' ? 'check' : 'refresh')
+	const fabCls = computed<string>(() => 'upd-fab' + (phase.value == 'done' ? ' upd-fab-done' : ''))
+
 	const groupSteps = [
 		{ title: '下载更新包', desc: '测速选站' },
 		{ title: '系统重启', desc: '等待恢复' },
@@ -167,7 +219,8 @@
 	})
 
 	const phaseDesc = computed<string>(() => {
-		if (phase.value == 'idle') return '点击右上角「检查更新」开始，更新全程约 1 分钟。'
+		if (phase.value == 'idle') return '点击右下角「检查更新」，发现新版本后会弹窗确认，更新全程约 1 分钟。'
+		if (phase.value == 'checking') return '正在检查最新版本…'
 		if (phase.value == 'done') return '更新已全部完成，系统运行正常。'
 		return '更新进行中，请勿关闭页面或重启服务器。'
 	})
@@ -259,6 +312,21 @@
 		}
 		timer = setTimeout(nextStage, stageDur[s])
 	}
+	let checkTimer: number = 0
+	function onFabClick(): void {
+		if (running.value || phase.value == 'checking') return
+		if (phase.value == 'done') { uni.showToast({ title: '当前已是最新版本 v1.5.0', icon: 'none' }); return }
+		phase.value = 'checking'
+		checkTimer = setTimeout((): void => {
+			checkTimer = 0
+			phase.value = 'idle'
+			showChangelog.value = true
+		}, 1100)
+	}
+	function confirmUpdate(): void {
+		showChangelog.value = false
+		startUpdate()
+	}
 	function startUpdate(): void {
 		if (running.value) return
 		phase.value = 'running'
@@ -274,8 +342,9 @@
 		downloadPct.value = 0
 		tablePct.value = 0
 		currentVersion.value = 'v1.4.0'
+		showChangelog.value = false
 	}
-	onUnmounted((): void => { clearTimers() })
+	onUnmounted((): void => { clearTimers(); if (checkTimer != 0) clearTimeout(checkTimer) })
 </script>
 
 <style>
@@ -346,4 +415,38 @@
 
 	.upd-done-bar { flex-direction: row; align-items: center; flex-wrap: wrap; margin-top: 8rpx; padding: 28rpx 32rpx; border-radius: var(--lm-r9, 28rpx); background-color: #EAF9F1; border-width: 2rpx; border-style: solid; border-color: #C6EFD9; }
 	.upd-done-t { flex: 1; min-width: 0rpx; margin-left: 16rpx; margin-right: 20rpx; font-size: 28rpx; font-weight: 600; color: #0E7A4A; line-height: 44rpx; }
+
+	/* 检查更新悬浮按钮：固定右下角，盖在内容之上、弹窗之下 */
+	.upd-fab { position: fixed; right: 48rpx; bottom: 48rpx; z-index: 150; flex-direction: row; align-items: center; padding: 28rpx 40rpx; border-radius: 1998rpx; background-color: var(--lm-brand, #377DFF); box-shadow: 0rpx 16rpx 44rpx rgba(55, 125, 255, 0.38); }
+	.upd-fab-done { background-color: #12B76A; box-shadow: 0rpx 16rpx 44rpx rgba(18, 183, 106, 0.35); }
+	.upd-fab-ic { align-items: center; justify-content: center; }
+	.upd-fab-t { margin-left: 16rpx; font-size: 30rpx; font-weight: 600; color: #FFFFFF; }
+	.upd-fab-dot { position: absolute; top: 10rpx; right: 14rpx; width: 18rpx; height: 18rpx; border-radius: 1998rpx; background-color: #FA5150; border-width: 4rpx; border-style: solid; border-color: #FFFFFF; }
+
+	/* 新版本弹窗更新日志 */
+	.upd-cl-head { flex-direction: row; align-items: center; flex-wrap: wrap; }
+	.upd-cl-ver { font-size: 40rpx; font-weight: 700; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.upd-cl-arrow { font-size: 36rpx; color: #909399; }
+	.upd-cl-ver-new { color: var(--lm-brand, #377DFF); margin-left: 20rpx; }
+	.upd-cl-sub { margin-top: 20rpx; font-size: 27rpx; color: var(--lm-text2, #606266); line-height: 44rpx; }
+	.upd-cl-group { margin-top: 36rpx; }
+	.upd-cl-ghead { flex-direction: row; align-items: center; }
+	.upd-cl-tag { padding: 6rpx 22rpx; border-radius: 1998rpx; }
+	.upd-cl-tag-green { background-color: #E7F8F0; }
+	.upd-cl-tag-blue { background-color: #EEF4FF; }
+	.upd-cl-tag-amber { background-color: #FFF3E0; }
+	.upd-cl-tag-gray { background-color: #F2F4F5; }
+	.upd-cl-tag-t { font-size: 25rpx; font-weight: 700; }
+	.upd-cl-tag-t-green { color: #12B76A; }
+	.upd-cl-tag-t-blue { color: #377DFF; }
+	.upd-cl-tag-t-amber { color: #D97706; }
+	.upd-cl-tag-t-gray { color: #606266; }
+	.upd-cl-count { margin-left: 16rpx; font-size: 24rpx; color: var(--lm-text3, #909399); }
+	.upd-cl-item { flex-direction: row; align-items: flex-start; margin-top: 18rpx; padding-left: 8rpx; }
+	.upd-cl-dot { width: 14rpx; height: 14rpx; border-radius: 1998rpx; margin-top: 14rpx; margin-right: 20rpx; flex-shrink: 0; }
+	.upd-cl-dot-green { background-color: #12B76A; }
+	.upd-cl-dot-blue { background-color: #377DFF; }
+	.upd-cl-dot-amber { background-color: #F59E0B; }
+	.upd-cl-dot-gray { background-color: #C0C4CC; }
+	.upd-cl-item-t { flex: 1; min-width: 0rpx; font-size: 28rpx; color: var(--lm-text2, #606266); line-height: 44rpx; }
 </style>

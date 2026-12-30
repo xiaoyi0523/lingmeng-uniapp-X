@@ -23,10 +23,6 @@
 
 			<!-- 更新流程 -->
 			<lm-section-card variant="demo" title="更新流程" :desc="phaseDesc">
-				<view class="upd-steps">
-					<lm-steps :steps="groupSteps" :current="groupCurrent"></lm-steps>
-				</view>
-
 				<!-- 当前状态 -->
 				<view :class="'upd-status upd-status-' + statusTone">
 					<view :class="running ? 'upd-status-ic upd-spin' : 'upd-status-ic'">
@@ -63,6 +59,17 @@
 						<text class="upd-block-r">{{ tableMeta }}</text>
 					</view>
 					<lm-progress :value="tablePct" color="#12B76A" :show-text="true"></lm-progress>
+					<!-- 逐表逐字段执行日志：正在创建表 / 正在为表写入字段，自动滚到最新一条 -->
+					<scroll-view class="upd-table-log" scroll-y="true" :show-scrollbar="false" :scroll-top="tableLogScrollTop" :scroll-with-animation="false">
+						<view v-for="(op, i) in visibleTableOps" :key="op.doing" class="upd-table-row">
+							<view v-if="i < tableOpIndex || phase == 'done'" class="upd-table-ic upd-table-ic-done">
+								<lm-icon name="check" :size="12" color="#FFFFFF"></lm-icon>
+							</view>
+							<view v-else class="upd-table-spin"></view>
+							<text :class="i < tableOpIndex || phase == 'done' ? 'upd-table-t upd-table-t-done' : 'upd-table-t'">{{ i < tableOpIndex || phase == 'done' ? op.done : op.doing }}</text>
+							<text :class="i < tableOpIndex || phase == 'done' ? 'upd-table-s upd-table-s-done' : 'upd-table-s'">{{ i < tableOpIndex || phase == 'done' ? '完成' : '执行中' }}</text>
+						</view>
+					</scroll-view>
 				</view>
 
 				<!-- 流程日志 -->
@@ -146,12 +153,16 @@
 	type InfoCard = { label: string, value: string, desc: string, icon: string, color: string, tone: string, badge: string }
 	type Stage = { title: string, desc: string, time: string }
 	type Node = { name: string, speed: string, picked: boolean }
+	type TableOp = { doing: string, done: string }
 
 	const phase = ref<string>('idle') // idle / checking / running / done
 	const showChangelog = ref<boolean>(false)
 	const stage = ref<number>(-1) // 当前阶段下标，-1 未开始
 	const downloadPct = ref<number>(0)
 	const tablePct = ref<number>(0)
+	const tableOpIndex = ref<number>(-1) // 当前执行到的数据表操作下标，-1 未开始，等于总数表示全部完成
+	const tableLogScrollTop = ref<number>(0)
+	let tableLogSeq: number = 0
 	const currentVersion = ref<string>('v1.4.0')
 
 	const running = computed<boolean>(() => phase.value == 'running')
@@ -174,7 +185,7 @@
 		{ title: '系统重启成功', desc: '服务已恢复，当前版本 v1.5.0', time: '1s' },
 		{ title: '开始检查数据表结构', desc: '对比 399 张数据表与新版本结构定义', time: '4s' },
 		{ title: '发现数据表需要更新', desc: '12 张表存在结构变更，正在生成更新计划', time: '1s' },
-		{ title: '正在更新数据表', desc: '逐表执行结构变更并校验索引完整性', time: '11s' },
+		{ title: '正在更新数据表', desc: '逐表逐字段执行：创建新表、写入字段、创建索引并校验完整性', time: '11s' },
 		{ title: '更新完成', desc: '系统与数据表均已更新至 v1.5.0', time: '—' },
 	]
 
@@ -184,6 +195,40 @@
 		{ name: '华北下载站', speed: '58 ms · 24 MB/s', picked: false },
 		{ name: '海外下载站', speed: '142 ms · 9 MB/s', picked: false },
 	]
+
+
+	// 数据表更新计划：12 张表逐表逐字段执行，日志逐条推进（新建表 / 写入字段 / 建索引 / 校验）
+	const tableOps: TableOp[] = [
+		{ doing: '正在创建 sys_update_log 表', done: '已创建 sys_update_log 表' },
+		{ doing: '正在为 sys_update_log 表写入 version 字段', done: '已为 sys_update_log 表写入 version 字段' },
+		{ doing: '正在为 sys_update_log 表写入 status 字段', done: '已为 sys_update_log 表写入 status 字段' },
+		{ doing: '正在为 sys_update_log 表写入 started_at 字段', done: '已为 sys_update_log 表写入 started_at 字段' },
+		{ doing: '正在为 sys_update_log 表写入 finished_at 字段', done: '已为 sys_update_log 表写入 finished_at 字段' },
+		{ doing: '正在创建 sys_license 表', done: '已创建 sys_license 表' },
+		{ doing: '正在为 sys_license 表写入 license_id 字段', done: '已为 sys_license 表写入 license_id 字段' },
+		{ doing: '正在为 sys_license 表写入 expire_at 字段', done: '已为 sys_license 表写入 expire_at 字段' },
+		{ doing: '正在为 sys_user 表写入 last_login_ip 字段', done: '已为 sys_user 表写入 last_login_ip 字段' },
+		{ doing: '正在为 sys_user 表写入 last_login_at 字段', done: '已为 sys_user 表写入 last_login_at 字段' },
+		{ doing: '正在为 sys_role 表写入 data_scope 字段', done: '已为 sys_role 表写入 data_scope 字段' },
+		{ doing: '正在为 sys_menu 表写入 sort_order 字段', done: '已为 sys_menu 表写入 sort_order 字段' },
+		{ doing: '正在为 sys_config 表写入 group_key 字段', done: '已为 sys_config 表写入 group_key 字段' },
+		{ doing: '正在为 sys_dict 表写入 dict_type 字段', done: '已为 sys_dict 表写入 dict_type 字段' },
+		{ doing: '正在创建 note_draft 表', done: '已创建 note_draft 表' },
+		{ doing: '正在为 note_draft 表写入 user_id 字段', done: '已为 note_draft 表写入 user_id 字段' },
+		{ doing: '正在为 note_draft 表写入 content 字段', done: '已为 note_draft 表写入 content 字段' },
+		{ doing: '正在为 note_post 表写入 view_count 字段', done: '已为 note_post 表写入 view_count 字段' },
+		{ doing: '正在为 note_comment 表写入 reply_count 字段', done: '已为 note_comment 表写入 reply_count 字段' },
+		{ doing: '正在为 mall_order 表写入 coupon_amount 字段', done: '已为 mall_order 表写入 coupon_amount 字段' },
+		{ doing: '正在为 mall_order 表写入 refund_status 字段', done: '已为 mall_order 表写入 refund_status 字段' },
+		{ doing: '正在为 mall_product 表写入 sales_count 字段', done: '已为 mall_product 表写入 sales_count 字段' },
+		{ doing: '正在创建 user_wallet_log 表', done: '已创建 user_wallet_log 表' },
+		{ doing: '正在为 user_wallet_log 表写入 change_amount 字段', done: '已为 user_wallet_log 表写入 change_amount 字段' },
+		{ doing: '正在为 user_wallet_log 表写入 balance_after 字段', done: '已为 user_wallet_log 表写入 balance_after 字段' },
+		{ doing: '正在为 sys_update_log 表创建 idx_version 索引', done: '已为 sys_update_log 表创建 idx_version 索引' },
+		{ doing: '正在为 note_post 表创建 idx_user_created 索引', done: '已为 note_post 表创建 idx_user_created 索引' },
+		{ doing: '正在校验 12 张数据表结构完整性', done: '已校验 12 张数据表结构完整性' },
+	]
+	const visibleTableOps = computed<TableOp[]>(() => tableOps.slice(0, Math.min(tableOpIndex.value + 1, tableOps.length)))
 
 	type ChangeGroup = { type: string, tone: string, items: string[] }
 	// 本次版本更新内容：新增 / 优化 / 修复 / 其他四类
@@ -203,20 +248,6 @@
 	const fabIcon = computed<string>(() => phase.value == 'done' ? 'check' : 'refresh')
 	const fabCls = computed<string>(() => 'upd-fab' + (phase.value == 'done' ? ' upd-fab-done' : ''))
 
-	const groupSteps = [
-		{ title: '下载更新包', desc: '测速选站' },
-		{ title: '系统重启', desc: '等待恢复' },
-		{ title: '数据表更新', desc: '结构同步' },
-		{ title: '更新完成', desc: 'v1.5.0' },
-	]
-	const groupCurrent = computed<number>(() => {
-		if (phase.value == 'done') return 4
-		if (stage.value < 0) return 0
-		if (stage.value <= 2) return 0
-		if (stage.value <= 6) return 1
-		if (stage.value <= 9) return 2
-		return 3
-	})
 
 	const phaseDesc = computed<string>(() => {
 		if (phase.value == 'idle') return '点击右下角「检查更新」，发现新版本后会弹窗确认，更新全程约 1 分钟。'
@@ -232,6 +263,7 @@
 	const statusDesc = computed<string>(() => {
 		if (phase.value == 'idle') return '当前 v1.4.0，正版授权有效期内可免费更新至 v1.5.0'
 		if (phase.value == 'done') return '系统重启成功，12 张数据表结构已更新完成'
+		if (stage.value == 9 && tableOpIndex.value >= 0 && tableOpIndex.value < tableOps.length) return tableOps[tableOpIndex.value].doing + '…'
 		return stages[stage.value].desc
 	})
 	const statusIcon = computed<string>(() => {
@@ -260,9 +292,9 @@
 		return got.toString() + ' / 86.4 MB · 48 MB/s'
 	})
 	const tableMeta = computed<string>(() => {
-		if (tablePct.value >= 100) return '12 / 12 张表 · 已完成'
-		const done: number = Math.floor(12 * tablePct.value / 100)
-		return done.toString() + ' / 12 张表'
+		if (tablePct.value >= 100) return tableOps.length.toString() + ' / ' + tableOps.length.toString() + ' 项 · 12 / 12 张表 · 已完成'
+		const done: number = Math.max(0, Math.min(tableOpIndex.value, tableOps.length))
+		return done.toString() + ' / ' + tableOps.length.toString() + ' 项 · 共 12 张表'
 	})
 
 	function logDotCls(i: number): string {
@@ -281,6 +313,13 @@
 	let timer: number = 0
 	let progressTimer: number = 0
 
+	// 日志自动滚到最新一条：scroll-top 每次换值才触发，用递增大值钳制到底部
+	function scrollTableLog(): void {
+		tableLogSeq++
+		tableLogScrollTop.value = 999999 + tableLogSeq
+		// 新行渲染后内容才长高，补滚一次确保当前「正在…」行露出来
+		setTimeout((): void => { tableLogSeq++; tableLogScrollTop.value = 999999 + tableLogSeq }, 80)
+	}
 	function clearTimers(): void {
 		if (timer != 0) { clearTimeout(timer); timer = 0 }
 		if (progressTimer != 0) { clearInterval(progressTimer); progressTimer = 0 }
@@ -297,17 +336,25 @@
 	}
 	function runStage(): void {
 		const s: number = stage.value
-		if (s == 1 || s == 9) {
-			// 下载 / 数据表：进度条推进到 100 再进下一阶段
+		if (s == 1) {
+			// 下载：进度条推进到 100 再进下一阶段
 			progressTimer = setInterval((): void => {
-				if (s == 1) {
-					downloadPct.value = Math.min(100, downloadPct.value + 4)
-					if (downloadPct.value >= 100) { clearTimers(); timer = setTimeout(nextStage, 500) }
-				} else {
-					tablePct.value = Math.min(100, tablePct.value + 5)
-					if (tablePct.value >= 100) { clearTimers(); timer = setTimeout(nextStage, 500) }
-				}
+				downloadPct.value = Math.min(100, downloadPct.value + 4)
+				if (downloadPct.value >= 100) { clearTimers(); timer = setTimeout(nextStage, 500) }
 			}, 110)
+			return
+		}
+		if (s == 9) {
+			// 数据表：逐表逐字段推进，每条操作先显示「正在…」，下一条出现时上一条变「已…完成」
+			tableOpIndex.value = 0
+			tablePct.value = 0
+			scrollTableLog()
+			progressTimer = setInterval((): void => {
+				tableOpIndex.value++
+				tablePct.value = Math.min(100, Math.round(tableOpIndex.value * 100 / tableOps.length))
+				scrollTableLog()
+				if (tableOpIndex.value >= tableOps.length) { clearTimers(); timer = setTimeout(nextStage, 700) }
+			}, 260)
 			return
 		}
 		timer = setTimeout(nextStage, stageDur[s])
@@ -333,6 +380,7 @@
 		stage.value = 0
 		downloadPct.value = 0
 		tablePct.value = 0
+		tableOpIndex.value = -1
 		runStage()
 	}
 	function resetUpdate(): void {
@@ -341,6 +389,7 @@
 		stage.value = -1
 		downloadPct.value = 0
 		tablePct.value = 0
+		tableOpIndex.value = -1
 		currentVersion.value = 'v1.4.0'
 		showChangelog.value = false
 	}
@@ -368,9 +417,8 @@
 	.upd-badge { margin-left: 16rpx; padding-left: 16rpx; padding-right: 16rpx; padding-top: 4rpx; padding-bottom: 4rpx; border-radius: 1998rpx; background-color: #E7F8F0; flex-shrink: 0; }
 	.upd-badge-t { font-size: 22rpx; font-weight: 600; color: #12B76A; }
 
-	.upd-steps { padding-top: 12rpx; padding-bottom: 8rpx; overflow: visible; }
 	/* 当前状态条 */
-	.upd-status { flex-direction: row; align-items: center; margin-top: 36rpx; padding: 32rpx 36rpx; border-radius: var(--lm-r9, 28rpx); border-width: 2rpx; border-style: solid; }
+	.upd-status { flex-direction: row; align-items: center; margin-top: 12rpx; padding: 32rpx 36rpx; border-radius: var(--lm-r9, 28rpx); border-width: 2rpx; border-style: solid; }
 	.upd-status-blue { background-color: #EEF4FF; border-color: #D6E4FF; }
 	.upd-status-amber { background-color: #FFF8EC; border-color: #FFE7BD; }
 	.upd-status-green { background-color: #EAF9F1; border-color: #C6EFD9; }
@@ -385,14 +433,25 @@
 	/* 进度区块 */
 	.upd-block { margin-top: 36rpx; padding: 32rpx 36rpx; border-radius: var(--lm-r9, 28rpx); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); overflow: visible; }
 	.upd-block-head { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 24rpx; flex-wrap: wrap; }
-	.upd-block-t { font-size: 30rpx; font-weight: 600; color: var(--lm-text, #303133); }
-	.upd-block-r { font-size: 26rpx; color: var(--lm-text3, #909399); }
+	.upd-block-t { font-size: 30rpx; font-weight: 600; color: var(--lm-text, #303133); flex-shrink: 0; }
+	.upd-block-r { flex: 1; min-width: 0rpx; margin-left: 24rpx; text-align: right; font-size: 26rpx; color: var(--lm-text3, #909399); }
 	.upd-nodes { flex-direction: row; flex-wrap: wrap; margin-top: 28rpx; margin-left: -10rpx; margin-right: -10rpx; }
 	.upd-node { flex-direction: row; align-items: center; margin: 10rpx; padding: 16rpx 24rpx; border-radius: 1998rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); }
 	.upd-node-on { border-color: #B9D2FF; background-color: #EEF4FF; }
 	.upd-node-n { margin-left: 12rpx; font-size: 26rpx; color: var(--lm-text2, #606266); }
 	.upd-node-n-on { color: var(--lm-brand, #377DFF); font-weight: 600; }
 	.upd-node-s { margin-left: 16rpx; font-size: 24rpx; color: var(--lm-text3, #909399); }
+
+	/* 数据表逐条执行日志：深色终端区，固定高度内滚动、自动落底 */
+	.upd-table-log { margin-top: 28rpx; height: 440rpx; padding: 24rpx 28rpx; border-radius: var(--lm-r9, 28rpx); background-color: #101828; box-sizing: border-box; }
+	.upd-table-row { flex-direction: row; align-items: center; padding-top: 10rpx; padding-bottom: 10rpx; }
+	.upd-table-ic { width: 36rpx; height: 36rpx; border-radius: 1998rpx; align-items: center; justify-content: center; flex-shrink: 0; }
+	.upd-table-ic-done { background-color: #12B76A; }
+	.upd-table-spin { width: 26rpx; height: 26rpx; margin-left: 5rpx; margin-right: 5rpx; border-radius: 1998rpx; border-width: 5rpx; border-style: solid; border-color: #344054; border-top-color: #53B1FD; animation: upd-spin 0.8s linear infinite; flex-shrink: 0; box-sizing: border-box; }
+	.upd-table-t { flex: 1; min-width: 0rpx; margin-left: 20rpx; font-size: 26rpx; line-height: 40rpx; color: #EAECF0; }
+	.upd-table-t-done { color: #98A2B3; }
+	.upd-table-s { margin-left: 20rpx; font-size: 23rpx; font-weight: 600; color: #53B1FD; flex-shrink: 0; }
+	.upd-table-s-done { color: #32D583; }
 
 	/* 流程日志时间线 */
 	.upd-log { margin-top: 40rpx; }

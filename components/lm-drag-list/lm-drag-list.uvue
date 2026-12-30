@@ -1,7 +1,9 @@
 <template>
 	<!-- 拖拽排序（复刻版 wg.dragLists 四例共用）：mode list 基础/过渡、table 表格、handle 指定元素。
 	     蒸汽无 HTML5 drag 事件，改触摸/鼠标拖动：按住行（或「移动」钮）上下拖，松手落位；
-	     拖动中行半透明并跟随位移，目标行高亮（对照 .dragging/.over） -->
+	     拖动中行跟随手指、中间行让位、目标行高亮（对照 .dragging/.over）。
+	     触摸移动必须 stop+prevent 且行设 touch-action:none（index.html），否则页面 scroll-view
+	     跟着滚；拖动行禁止 transition，否则 transform 被 0.5s 过渡拖住一抖一抖。 -->
 	<view>
 		<view v-if="mode == 'table' || mode == 'handle'" class="pdl-thead">
 			<text class="pdl-th pdl-c-name">姓名</text>
@@ -10,7 +12,7 @@
 		</view>
 		<view v-for="(p, i) in rows" :key="p.name"
 			:class="rowCls(i)" :style="rowStyle(i)"
-			@touchstart="onStart(i, $event)" @touchmove="onMove($event)" @touchend="onEnd"
+			@touchstart.stop="onStart(i, $event)" @touchmove.stop.prevent="onMove($event)" @touchend.stop="onEnd" @touchcancel.stop="onEnd"
 			@mousedown="onStart(i, $event)" @mousemove="onMove($event)" @mouseup="onEnd">
 			<template v-if="mode == 'table' || mode == 'handle'">
 				<text class="pdl-td pdl-c-name">{{ p.name }}</text>
@@ -42,6 +44,8 @@
 	const dragDy = ref(0)
 	let startY: number = 0
 	let rowH: number = 52
+	let pendingDy: number = 0
+	let rafId: number = 0
 
 	function syncFromProps(): void {
 		const src = props.items as DragRow[]
@@ -61,7 +65,14 @@
 		return c
 	}
 	function rowStyle(i: number): string {
-		if (fromIdx.value == i) return 'transform:translateY(' + ((dragDy.value) * 2).toString() + 'rpx);opacity:0.55;z-index:5;'
+		const from: number = fromIdx.value
+		if (from < 0) return ''
+		if (from == i) return 'transform:translateY(' + (dragDy.value * 2).toString() + 'rpx);opacity:0.85;z-index:5;position:relative;'
+		// 中间行让位：往下拖时 from 与 over 之间的行上移一行，往上拖时下移一行
+		const over: number = overIdx.value
+		const step: number = rowH * 2
+		if (over > from && i > from && i <= over) return 'transform:translateY(-' + step.toString() + 'rpx);'
+		if (over < from && i >= over && i < from) return 'transform:translateY(' + step.toString() + 'rpx);'
 		return ''
 	}
 	function eventY(e: any): number {
@@ -74,29 +85,68 @@
 		if (ev['clientY'] != null) return ev['clientY'] as number
 		return 0
 	}
+	// H5 宽屏有 zoom 校准，clientY 是视觉像素，换回布局像素行才跟手不滞后
+	function zoomFactor(): number {
+		let z: number = 1
+		// #ifdef H5
+		try {
+			const v = parseFloat((document.documentElement as any).style.zoom as string)
+			if (v > 0) z = v
+		} catch (_e: any) {}
+		// #endif
+		return z
+	}
+	function applyDy(dy: number): void {
+		// 钳在列表范围内，拖过头不飞出、不在边界反复横跳
+		const minDy: number = -fromIdx.value * rowH
+		const maxDy: number = (rows.value.length - 1 - fromIdx.value) * rowH
+		let d: number = dy
+		if (d < minDy) d = minDy
+		if (d > maxDy) d = maxDy
+		dragDy.value = d
+		let target: number = fromIdx.value + Math.round(d / rowH)
+		if (target < 0) target = 0
+		if (target > rows.value.length - 1) target = rows.value.length - 1
+		if (target != overIdx.value) overIdx.value = target
+	}
 	function onStart(i: number, e: any): void {
 		fromIdx.value = i
 		overIdx.value = i
 		dragDy.value = 0
+		pendingDy = 0
 		startY = eventY(e)
 		rowH = isTable.value ? 49 : 52
 	}
 	function onMove(e: any): void {
 		if (fromIdx.value < 0) return
-		const dy: number = eventY(e) - startY
-		dragDy.value = dy
-		let target: number = fromIdx.value + Math.round(dy / rowH)
-		if (target < 0) target = 0
-		if (target > rows.value.length - 1) target = rows.value.length - 1
-		overIdx.value = target
+		// 双保险：修饰符之外再 preventDefault，页面 scroll-view 不跟着滚
+		try { (e as any).preventDefault() } catch (_e: any) {}
+		pendingDy = (eventY(e) - startY) / zoomFactor()
+		// 一帧只更新一次，高频 touchmove 不反复重渲染整列
+		// #ifdef H5
+		if (rafId == 0) {
+			rafId = (window as any).requestAnimationFrame((): void => {
+				rafId = 0
+				if (fromIdx.value >= 0) applyDy(pendingDy)
+			}) as number
+		}
+		// #endif
+		// #ifndef H5
+		applyDy(pendingDy)
+		// #endif
 	}
 	function onEnd(): void {
 		if (fromIdx.value < 0) return
+		// #ifdef H5
+		if (rafId != 0) { (window as any).cancelAnimationFrame(rafId); rafId = 0 }
+		// #endif
+		applyDy(pendingDy)
 		const from: number = fromIdx.value
 		const to: number = overIdx.value
 		fromIdx.value = -1
 		overIdx.value = -1
 		dragDy.value = 0
+		pendingDy = 0
 		if (to >= 0 && to != from) {
 			const item: DragRow = rows.value.splice(from, 1)[0]
 			rows.value.splice(to, 0, item)
@@ -108,7 +158,8 @@
 <style>
 	.pdl-item { height: 92rpx; justify-content: center; padding-left: 32rpx; padding-right: 32rpx; margin-bottom: 12rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EEF0F3); border-radius: var(--lm-r5, 16rpx); background-color: var(--lm-box, #FFFFFF); }
 	.pdl-item-t { font-size: 28rpx; color: var(--lm-text, #303133); }
-	.pdl-anim { transition: all 0.5s; }
+	/* 过渡只给让位行；拖动行必须无过渡跟手，否则每帧 transform 都被动画追赶而抖动 */
+	.pdl-anim { transition: transform 0.25s ease, background-color 0.2s ease; }
 	.pdl-thead { flex-direction: row; background-color: var(--lm-soft, #F9FAFB); border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #EEF0F3); }
 	.pdl-th { padding: 24rpx 32rpx; font-size: 28rpx; font-weight: 600; color: var(--lm-text2, #4D5875); }
 	.pdl-trow { flex-direction: row; align-items: center; min-height: 96rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #EEF0F3); background-color: var(--lm-box, #FFFFFF); }
@@ -116,6 +167,6 @@
 	.pdl-c-name { flex: 1; }
 	.pdl-c-role { flex: 1; }
 	.pdl-c-act { width: 200rpx; padding-left: 32rpx; }
-	.pdl-dragging { border-color: var(--lm-brand, #377DFF); }
+	.pdl-dragging { border-color: var(--lm-brand, #377DFF); transition: none; }
 	.pdl-over { background-color: #EEF4FF; }
 </style>

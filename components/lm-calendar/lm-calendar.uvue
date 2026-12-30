@@ -1,0 +1,157 @@
+<template>
+	<!-- 日历：移植复刻版 TemplatePage calendar 分支 + 22/35 tplx-cal 数值。
+	     头：标题 16/500 + 上个月/今天/下个月连体钮（h32）；周头 日..六；
+	     格 h136（窄屏靠 min-width 折行替代 92 断点）、日期右上 14、选中底 #FFF7E6、
+	     事件签 py6 px12 12/24 500 圆角6 四色（primary/success/warning/danger 12% 底）。
+	     点格 emit add(day)，点事件 emit edit(index)（阻止冒泡），导航 emit move(delta)/today -->
+	<lm-card>
+		<view class="pcal">
+			<view class="pcal-head">
+				<text class="pcal-title">{{ title }}</text>
+				<view class="pcal-nav">
+					<view class="pcal-nav-btn pcal-nav-first" @click="onMove(-1)">
+						<text class="pcal-nav-t">上个月</text>
+					</view>
+					<view class="pcal-nav-btn pcal-nav-mid" @click="onToday">
+						<text class="pcal-nav-t">今天</text>
+					</view>
+					<view class="pcal-nav-btn pcal-nav-last" @click="onMove(1)">
+						<text class="pcal-nav-t">下个月</text>
+					</view>
+				</view>
+			</view>
+			<view class="pcal-grid">
+				<view v-for="d in weekHeads" :key="d" class="pcal-week">
+					<text class="pcal-week-t">{{ d }}</text>
+				</view>
+				<view v-for="(cell, i) in days" :key="i" :class="cellCls(cell, i)" @click="onAdd(cell.day)">
+					<text :class="cell.dim != 0 ? 'pcal-dnum pcal-dnum-dim' : 'pcal-dnum'">{{ pad2(cell.d) }}</text>
+					<scroll-view class="pcal-events" scroll-y="true">
+						<view v-for="(e, j) in cell.evs" :key="j" class="pcal-ev" :style="evStyle(e.type)" @click.stop="onEdit(e.idx)">
+							<text class="pcal-ev-t" :style="evTextStyle(e.type)">{{ e.content }}</text>
+						</view>
+					</scroll-view>
+				</view>
+			</view>
+		</view>
+	</lm-card>
+</template>
+
+<script setup lang="uts">
+	import type { CalEvent } from './types.uts'
+
+	const props = defineProps({
+		year: { type: Number, default: 2025 },
+		month: { type: Number, default: 1 },
+		sel: { type: String, default: '' },
+		events: { type: Array, default: (): CalEvent[] => [] as CalEvent[] }
+	})
+	const emit = defineEmits(['move', 'today', 'add', 'edit'])
+
+	const weekHeads: string[] = ['日', '一', '二', '三', '四', '五', '六']
+	type CellEv = { idx: number, content: string, type: string }
+	type Cell = { d: number, dim: number, day: string, sel: boolean, evs: CellEv[] }
+
+	const title = computed<string>(() => props.year.toString() + ' 年 ' + (props.month + 1).toString() + ' 月')
+	const eventList = computed<CalEvent[]>(() => props.events as CalEvent[])
+
+	function pad2(n: number): string {
+		return n < 10 ? '0' + n.toString() : n.toString()
+	}
+	function fmtDay(y: number, m: number, d: number): string {
+		return y.toString() + '-' + pad2(m + 1) + '-' + pad2(d)
+	}
+	function eventsOf(dayStr: string): CellEv[] {
+		const out: CellEv[] = []
+		for (let i: number = 0; i < eventList.value.length; i++) {
+			const e: CalEvent = eventList.value[i]
+			const end: string = e.endDate.length > 0 ? e.endDate : e.date
+			if (dayStr >= e.date && dayStr <= end) out.push({ idx: i, content: e.content, type: e.type })
+		}
+		return out
+	}
+	// 月历格照源码 calDays（周日起、前后月补齐到整周）
+	const days = computed<Cell[]>(() => {
+		const y: number = props.year
+		const m: number = props.month
+		const first: number = new Date(y, m, 1).getDay()
+		const total: number = new Date(y, m + 1, 0).getDate()
+		const prevTotal: number = new Date(y, m, 0).getDate()
+		const out: Cell[] = []
+		for (let i: number = first - 1; i >= 0; i--) {
+			const d: number = prevTotal - i
+			const pm: number = m == 0 ? 11 : m - 1
+			const py: number = m == 0 ? y - 1 : y
+			const day: string = fmtDay(py, pm, d)
+			out.push({ d: d, dim: -1, day: day, sel: false, evs: eventsOf(day) })
+		}
+		for (let d: number = 1; d <= total; d++) {
+			const day: string = fmtDay(y, m, d)
+			out.push({ d: d, dim: 0, day: day, sel: props.sel == day, evs: eventsOf(day) })
+		}
+		let nd: number = 1
+		while (out.length % 7 != 0) {
+			const nm: number = m == 11 ? 0 : m + 1
+			const ny: number = m == 11 ? y + 1 : y
+			const day: string = fmtDay(ny, nm, nd)
+			out.push({ d: nd, dim: 1, day: day, sel: false, evs: eventsOf(day) })
+			nd++
+		}
+		return out
+	})
+
+	function cellCls(cell: Cell, i: number): string {
+		let cls: string = 'pcal-cell'
+		if (i % 7 == 0) cls += ' pcal-cell-first'
+		if (cell.sel) cls += ' pcal-cell-sel'
+		return cls
+	}
+	// 事件四色照源码 calTypeStyle（color-mix 12% 改 rgba 近似）
+	function evStyle(type: string): string {
+		if (type == 'success') return 'background-color:rgba(0,216,159,0.12);'
+		if (type == 'warning') return 'background-color:rgba(245,158,11,0.12);'
+		if (type == 'danger') return 'background-color:rgba(229,72,77,0.12);'
+		return 'background-color:rgba(55,125,255,0.12);'
+	}
+	function evTextStyle(type: string): string {
+		if (type == 'success') return 'color:#00D89F;'
+		if (type == 'warning') return 'color:#D97706;'
+		if (type == 'danger') return 'color:#E5484D;'
+		return 'color:#377DFF;'
+	}
+	function onMove(delta: number): void {
+		emit('move', delta)
+	}
+	function onToday(): void {
+		emit('today')
+	}
+	function onAdd(day: string): void {
+		emit('add', day)
+	}
+	function onEdit(idx: number): void {
+		emit('edit', idx)
+	}
+</script>
+
+<style>
+	.pcal { padding: 40rpx; margin-bottom: 40rpx; }
+	.pcal-head { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; padding-bottom: 24rpx; margin-bottom: 8rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #EDEFF2); }
+	.pcal-title { font-size: 32rpx; line-height: 44rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.pcal-nav { flex-direction: row; align-items: center; }
+	.pcal-nav-btn { height: 64rpx; padding-left: 28rpx; padding-right: 28rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); background-color: var(--lm-box, #FFFFFF); align-items: center; justify-content: center; }
+	.pcal-nav-first { border-top-left-radius: var(--lm-r6, 18rpx); border-bottom-left-radius: var(--lm-r6, 18rpx); }
+	.pcal-nav-mid { border-left-width: 0rpx; }
+	.pcal-nav-last { border-left-width: 0rpx; border-top-right-radius: var(--lm-r6, 18rpx); border-bottom-right-radius: var(--lm-r6, 18rpx); }
+	.pcal-nav-t { font-size: 26rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.pcal-grid { flex-direction: row; flex-wrap: wrap; border-right-width: 2rpx; border-right-style: solid; border-right-color: var(--lm-border-soft, #EDEFF2); border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #EDEFF2); }
+	.pcal-week { width: 14.28%; flex-grow: 1; padding: 24rpx; align-items: center; }
+	.pcal-week-t { font-size: 28rpx; line-height: 40rpx; color: var(--lm-text2, #606266); }
+	.pcal-cell { width: 14.28%; flex-grow: 1; height: 272rpx; padding: 8rpx; border-top-width: 2rpx; border-top-style: solid; border-top-color: var(--lm-border-soft, #EDEFF2); border-left-width: 2rpx; border-left-style: solid; border-left-color: var(--lm-border-soft, #EDEFF2); position: relative; overflow: hidden; }
+	.pcal-cell-first { border-left-width: 0rpx; }
+	.pcal-cell-sel { background-color: #FFF7E6; }
+	.pcal-dnum { position: absolute; top: 8rpx; right: 8rpx; font-size: 28rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.pcal-dnum-dim { color: var(--lm-placeholder, #A8ABB2); }
+	.pcal-events { margin-top: 48rpx; max-height: 168rpx; padding-right: 8rpx; }
+	.pcal-ev { padding-top: 12rpx; padding-bottom: 12rpx; padding-left: 12rpx; padding-right: 12rpx; border-radius: var(--lm-r4, 12rpx); margin-bottom: 8rpx; }
+	.pcal-ev-t { font-size: 22rpx; line-height: 36rpx; height: 36rpx; overflow: hidden; font-weight: 500; lines: 1; text-overflow: ellipsis; }
+</style>

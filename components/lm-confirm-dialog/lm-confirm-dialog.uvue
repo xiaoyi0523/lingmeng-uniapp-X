@@ -1,0 +1,122 @@
+<template>
+	<!-- 确认弹窗（UConfirmDialog）：confirm { title, desc, okText, primary }
+	     variant: legacy(默认)/legacy-fn/mall/sys/buttons；primary=true 时确认键走主色，否则危险色
+	     （原 confirm.danger===false 语义）；mall 遮罩/X 不关闭；buttons 用 config.buttons 配置按钮组 -->
+	<lm-form-dialog
+		v-if="variant == 'buttons'"
+		variant="legacy"
+		:model-value="innerShow"
+		:title="cfg.title"
+		small
+		@update:model-value="onInnerUpdate">
+		<text class="pcd-desc">{{ cfg.desc }}</text>
+		<template v-slot:footer>
+			<view v-for="(b, i) in cfg.buttons" :key="i" class="pcd-btn-gap">
+				<lm-btn variant="config" :config="b" @click="onConfigBtn"></lm-btn>
+			</view>
+		</template>
+	</lm-form-dialog>
+	<lm-form-dialog
+		v-else-if="variant == 'sys'"
+		:title="cfm.title"
+		:model-value="innerShow"
+		@update:model-value="onInnerUpdate">
+		<text class="pcd-desc">{{ cfm.desc }}</text>
+		<template v-slot:footer>
+			<view class="pcd-btn-gap"><lm-btn cls="lg" text="取消" @click="cancel"></lm-btn></view>
+			<lm-btn :cls="(cfm.primary ? 'primary' : 'danger-plain') + ' lg'" :text="cfm.okText.length > 0 ? cfm.okText : '确认删除'" @click="ok"></lm-btn>
+		</template>
+	</lm-form-dialog>
+	<lm-form-dialog
+		v-else
+		variant="legacy"
+		:model-value="innerShow"
+		:title="cfm.title"
+		small
+		:closeable="variant != 'mall'"
+		@update:model-value="onInnerUpdate">
+		<text class="pcd-desc">{{ cfm.desc }}</text>
+		<template v-slot:footer>
+			<view class="pcd-btn-gap"><lm-btn text="取消" @click="cancel"></lm-btn></view>
+			<lm-btn v-if="variant == 'mall'" cls="danger" :text="cfm.okText.length > 0 ? cfm.okText : '确认删除'" @click="ok"></lm-btn>
+			<lm-btn v-else :cls="cfm.primary ? 'primary' : 'danger'" :text="cfm.okText.length > 0 ? cfm.okText : '确认'" @click="ok"></lm-btn>
+		</template>
+	</lm-form-dialog>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+
+	type ConfirmInfo = { title: string, desc: string, okText: string, primary: boolean }
+	type ConfirmBtn = { cls: string, text: string, icon: string, disabled: boolean, key: string, style: string }
+	type ConfirmConfig = { title: string, desc: string, buttons: ConfirmBtn[] }
+
+	const props = defineProps({
+		confirm: { type: Object, default: (): ConfirmInfo => ({ title: '', desc: '', okText: '', primary: false }) },
+		config: { type: Object, default: (): ConfirmConfig => ({ title: '', desc: '', buttons: [] as ConfirmBtn[] }) },
+		variant: { type: String, default: 'legacy' }
+	})
+	const emit = defineEmits(['close', 'confirm', 'cancel', 'button'])
+
+	const cfm = computed<ConfirmInfo>(() => props.confirm as ConfirmInfo)
+	const cfg = computed<ConfirmConfig>(() => props.config as ConfirmConfig)
+
+	// 关闭动画：内层 form-dialog 由 innerShow 受控。取消/确认/配置按钮先置 innerShow=false
+	// 播内层离场动画（遮罩淡出+面板 dlg-out/sheet-out），动画结束内层 emit
+	// update:modelValue=false 后再按原有顺序 emit 本组件事件，父级 v-if 卸载不截断动画。
+	// 遮罩/X 关闭由内层自行播动画后回调（pending 为空即此路径）；mall 传 closeable=false
+	// 使内层遮罩/X 不触发关闭（原语义），其取消/确认仍走 innerShow 动画关闭。
+	// pending 非空期间重复点击直接忽略（内层离场拦截层同时挡住按钮）。
+	const innerShow = ref<boolean>(true)
+	const pending = ref<string>('')
+	const pendingKey = ref<string>('')
+	function beginClose(action: string, key: string): void {
+		if (pending.value.length > 0) return
+		pending.value = action
+		pendingKey.value = key
+		innerShow.value = false
+	}
+	function cancel(): void {
+		beginClose('cancel', '')
+	}
+	function ok(): void {
+		// 原 legacy-fn/sys 内部调 confirm.fn 后 emit close；UTS 改统一 emit confirm + close，父级执行
+		beginClose('ok', '')
+	}
+	function onConfigBtn(key: string): void {
+		beginClose('button', key)
+	}
+	function onInnerUpdate(v: boolean): void {
+		if (v) return
+		const action: string = pending.value
+		const key: string = pendingKey.value
+		pending.value = ''
+		pendingKey.value = ''
+		if (action == 'cancel') {
+			emit('close')
+			emit('cancel')
+		} else if (action == 'ok') {
+			emit('confirm')
+			if (props.variant == 'legacy-fn' || props.variant == 'sys') emit('close')
+		} else if (action == 'button') {
+			emit('button', key)
+		} else if (props.variant == 'buttons') {
+			// 遮罩/X 关闭（buttons 变体原语义：只 emit close）
+			emit('close')
+		} else if (props.variant != 'mall') {
+			// 遮罩/X 关闭（原语义：同取消，close + cancel）
+			emit('close')
+			emit('cancel')
+		}
+		// mall 遮罩/X 已被 closeable=false 拦在内层，此处不关闭仅作兜底
+	}
+</script>
+
+<style>
+	.pcd-desc { font-size: 28rpx; line-height: 48rpx; color: #606266; }
+	.pcd-btn-gap { margin-right: 20rpx; flex-direction: row; }
+
+/* C组交互动画移植（对照复刻版 03/14/30/19/28 CSS） */
+@keyframes pcdPageIn{from{opacity:0;transform:translateY(16rpx)}to{opacity:1;transform:none}}
+.pcd-desc{animation:pcdPageIn 0.22s ease;}
+</style>

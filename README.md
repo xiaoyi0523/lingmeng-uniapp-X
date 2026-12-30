@@ -26,7 +26,7 @@
 
 **在线演示站点**：https://xiaoyi0523.github.io/lingmeng-uniapp-X/ （推送 `main` 分支后由 GitHub Actions 自动编译部署，手机与桌面浏览器均可直接打开体验）
 
-项目包含 AI Agent 首页、仪表盘、系统管理、监控、商城、审批、通知、任务、内容等完整业务模块，共 98 个页面，全部真实落地、无占位页；内置主题系统（深浅色、19 种主题色、六种菜单布局、圆角档位）、138 个自研 `prox-*` 组件与 21 类图表。所有页面均适配手机、平板、桌面三档布局，拖动浏览器窗口实时切换；弹窗、抽屉、表格、图表等交互均完整实现展开与关闭动画、内部滚动与点外部关闭。
+项目包含 AI Agent 首页、仪表盘、系统管理、监控、商城、审批、通知、任务、内容等完整业务模块，共 98 个页面，全部真实落地、无占位页；内置主题系统（深浅色、19 种主题色、六种菜单布局、圆角档位）、138 个自研 `lm-*` 组件与 21 类图表。所有页面均适配手机、平板、桌面三档布局，拖动浏览器窗口实时切换；弹窗、抽屉、表格、图表等交互均完整实现展开与关闭动画、内部滚动与点外部关闭。
 
 ## 特性
 
@@ -63,9 +63,9 @@
 | 框架 | uni-app x（蒸汽模式 Vapor） |
 | 脚本 | UTS |
 | 样式 | ucss，rpx 单位（750 基准，1 设计 px = 2rpx） |
-| 组件 | 自研 `prox-*` 组件库（138 件，easycom 自动注册） |
+| 组件 | 自研 `lm-*` 组件库（138 件，easycom 自动注册） |
 | 图表 | 自研 SVG / Canvas 图表组件（21 类） |
-| 图标 | 自研 `prox-icon`（118 个 SVG 路径，data-URI 渲染） |
+| 图标 | 自研 `lm-icon`（118 个 SVG 路径，data-URI 渲染） |
 | 构建 | HBuilderX 5.41 uni 编译器 |
 | 部署 | GitHub Actions → GitHub Pages |
 
@@ -73,7 +73,7 @@
 
 - 蒸汽模式：`uni-app-x.vapor = true`、`vapor-render-target = bytecode`、`vapor-default-script-lang = uts`、`styleIsolationVersion = "2"`
 - H5 路由：history 模式，base `/`
-- easycom：`^prox-(.*)$` → `@/components/prox-$1/prox-$1.uvue`
+- easycom：`^lm-(.*)$` → `@/components/lm-$1/lm-$1.uvue`
 - Web 端 rpx 适配：蒸汽模式 Web 把 rpx 直转 vw，`index.html` 内置探针自校准脚本，把 750rpx 恒定校准为 375px，手机、桌面与开发版尺寸一致；App 端 rpx 按屏宽原生换算
 
 ## 快速开始
@@ -90,17 +90,17 @@ git clone https://github.com/xiaoyi0523/lingmeng-uniapp-X.git
 
 用 HBuilderX 打开工程目录，运行到浏览器即可预览 Web 版；运行到手机或模拟器可体验 App 端。
 
-> **appid 说明**：`manifest.json` 中的 appid 为占位值 `__UNI__PROX001`，正式打包发行前请在 HBuilderX 的 manifest 可视化界面重新获取正式 appid。
+> **appid 说明**：`manifest.json` 中的 appid 为占位值 `__UNI__LM001`，正式打包发行前请在 HBuilderX 的 manifest 可视化界面重新获取正式 appid。
 
 ### 使用壳子组件
 
-业务页统一引入 `prox-shell`（侧边栏 + 顶栏 + 页签条），页面内容放默认插槽：
+业务页统一引入 `lm-shell`（侧边栏 + 顶栏 + 页签条），页面内容放默认插槽：
 
 ```vue
 <template>
-	<prox-shell title="监控总览" crumb="监控" active-module="monitor" active-page="/monitor/overview">
+	<lm-shell title="监控总览" crumb="监控" active-module="monitor" active-page="/monitor/overview">
 		<!-- 页面内容 -->
-	</prox-shell>
+	</lm-shell>
 </template>
 ```
 
@@ -131,11 +131,11 @@ location / {
 
 ```
 ├── .github/workflows/     GitHub Actions 自动部署
-├── components/            prox-* 组件库（138 件）
-│   ├── prox-shell/        壳子（侧边栏 / 顶栏 / 页签条 / 主题面板）
-│   ├── prox-table/        表格（勾选 / 排序 / 筛选 / 列设置 / 导出 / 分页）
-│   ├── prox-chart/        图表
-│   ├── prox-dialog/       弹窗（Teleport 宿主，移动端全宽贴底）
+├── components/            lm-* 组件库（138 件）
+│   ├── lm-shell/        壳子（侧边栏 / 顶栏 / 页签条 / 主题面板）
+│   ├── lm-table/        表格（勾选 / 排序 / 筛选 / 列设置 / 导出 / 分页）
+│   ├── lm-chart/        图表
+│   ├── lm-dialog/       弹窗（Teleport 宿主，移动端全宽贴底）
 │   └── ...
 ├── pages/                 98 个业务页面
 │   ├── agent/             AI Agent 首页
@@ -147,8 +147,8 @@ location / {
 │   ├── widgets/           组件菜单（20 页）
 │   └── ...
 ├── styles/                设计令牌与动画
-│   ├── prox-tokens.css
-│   └── prox-anim.css
+│   ├── lm-tokens.css
+│   └── lm-anim.css
 ├── App.uvue               应用入口
 ├── main.uts               启动脚本
 ├── index.html             Web 入口（rpx 自校准、Teleport 宿主、滚动条隐藏）

@@ -1,0 +1,679 @@
+<template>
+	<!-- 图表：移植复刻版 AChart + chartMotion 动效层。类型 line/area/bar/donut/funnel/radar/gauge/heat，
+	     几何与原版逐项一致（viewBox 600x252、平滑曲线、柱宽/环段/漏斗/雷达/热力伪随机序列种子 99）。
+	     实现：SVG 拆成多层 data-URI image 叠放（静态层 grid/轴/标签 + 逐图形层），
+	     入场逐图形（bar 逐柱 620ms POP 错峰 45ms、line/area clip 描绘 920ms、donut 逐段 760ms 错峰 110ms、
+	     funnel 逐层 600ms、radar 820ms 展开、gauge 弧 950ms 扫入、heat 逐行 430ms，参数照 chartMotion.js），
+	     hover/触摸出唯一信息框（.cx-pop 版式：标题 + 行式数值 + 关闭 ×），点击选中其余 dim 至 .3 并放大，
+	     再点取消；donut 图例行可 hover/点选对应环段；gauge/heat/radar 顶点同样有提示。
+	     热区按 viewBox 坐标百分比定位（aspectFit 留边时与图形有偏差，容器宽高比接近 600/252 时精确）。
+	     配色 colors prop 默认原版第一套色板；深色传 textColor/subColor/gridColor/boxColor/trackColor。
+	     新增可选 props：name/name2 系列名（tooltip 行名）、animate 入场开关、interactive 交互开关（迷你图关掉省热区）。
+	     emit：point(index, value) 点击（含取消选中时也发，与旧版一致）；hover(index) 悬停变化，-1 为离开 -->
+	<view class="pch-root" :style="rootStyle" @mouseleave="onLeave">
+		<view :key="animKey" class="pch-layers">
+			<image v-for="(ly, li) in layers" :key="li" :class="'pch-layer ' + ly.cls" :src="ly.src" :style="layerStyle(ly)" mode="aspectFit"></image>
+		</view>
+		<!-- line/bar 指示线 + 数据点标记 -->
+		<view v-if="showGuide" class="pch-guide" :style="guideStyle"></view>
+		<view v-if="showMarker" class="pch-marker" :style="markerStyle"></view>
+		<!-- 热区：line/area/bar 等分列（按点/柱中心切分） -->
+		<view v-if="interactive && zones.length > 0" class="pch-zones">
+			<view v-for="z in zones" :key="z.idx" class="pch-zone" :style="z.style"
+				@mouseenter="onHover(z.idx)" @touchstart="onHover(z.idx)" @click="onTap(z.idx)"></view>
+		</view>
+		<!-- 热区：heat 7x24 格 -->
+		<view v-if="interactive && type == 'heat'" class="pch-heat-zones">
+			<view v-for="r in heatRows" :key="r" class="pch-heat-row">
+				<view v-for="c in heatCols" :key="c" :class="heatCellCls(r, c)"
+					@mouseenter="onHover(r * 24 + c)" @touchstart="onHover(r * 24 + c)" @click="onTap(r * 24 + c)"></view>
+			</view>
+		</view>
+		<!-- 唯一信息框（.cx-pop：深底圆角 10、标题 13/600、行式数值、cxPop .26s） -->
+		<view v-if="tip.show" :class="tip.below ? 'pch-tip pch-tip-below' : 'pch-tip'" :style="tip.style">
+			<view class="pch-tip-x" @click="onCloseTip"><text class="pch-tip-x-t">×</text></view>
+			<text class="pch-tip-head">{{ tip.head }}</text>
+			<view v-for="(row, ri) in tip.rows" :key="ri" class="pch-tip-row">
+				<view class="pch-tip-k">
+					<view v-if="row.c.length > 0" class="pch-tip-dot" :style="'background-color:' + row.c + ';'"></view>
+					<text class="pch-tip-k-t">{{ row.k }}</text>
+				</view>
+				<text class="pch-tip-v">{{ row.v }}</text>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+
+	type Layer = { src: string, cls: string, idx: number, delay: number, origin: string, dimmable: boolean }
+	type Zone = { idx: number, style: string }
+	type TipRow = { k: string, v: string, c: string }
+	type Tip = { show: boolean, head: string, rows: TipRow[], style: string, below: boolean }
+
+	const props = defineProps({
+		type: { type: String, default: 'line' },
+		data: { type: Array, default: (): number[] => [] as number[] },
+		data2: { type: Array, default: (): number[] => [] as number[] },
+		labels: { type: Array, default: (): string[] => [] as string[] },
+		height: { type: Number, default: 250 },
+		donutLabel: { type: String, default: '' },
+		unit: { type: String, default: '' },
+		name: { type: String, default: '' },
+		name2: { type: String, default: '' },
+		animate: { type: Boolean, default: true },
+		interactive: { type: Boolean, default: true },
+		colors: { type: Array, default: (): string[] => ['#377DFF', '#22C3E6', '#2DD4BF', '#F59E0B', '#8B7CF6', '#F472B6'] as string[] },
+		textColor: { type: String, default: '#303133' },
+		subColor: { type: String, default: '#909399' },
+		gridColor: { type: String, default: '#EDEFF2' },
+		boxColor: { type: String, default: '#FFFFFF' },
+		trackColor: { type: String, default: '#E6EAEB' }
+	})
+	const emit = defineEmits(['point', 'hover'])
+
+	const hoverIdx = ref(-1)
+	const selIdx = ref(-1)
+	const animKey = ref(0)
+
+	// 移动端图表高度封顶：SVG viewBox 600x252 宽幅，手机容器窄时按桌面高度会上下大片留白
+	const winW = ref<number>(1200)
+	function checkWinW(): void { try { winW.value = uni.getWindowInfo().windowWidth } catch (_e: any) {} }
+	const onWinResize = (): void => { checkWinW() }
+	checkWinW()
+	onMounted((): void => { checkWinW(); uni.onWindowResize(onWinResize) })
+	onUnmounted((): void => { uni.offWindowResize(onWinResize) })
+	const effHeight = computed<number>(() => winW.value < 768 ? Math.min(props.height, 170) : props.height)
+	const rootStyle = computed<string>(() => 'height:' + (effHeight.value * 2).toString() + 'rpx;')
+	const nums = computed<number[]>(() => props.data as number[])
+	const nums2 = computed<number[]>(() => props.data2 as number[])
+	const labs = computed<string[]>(() => props.labels as string[])
+	const cols = computed<string[]>(() => {
+		const c = props.colors as string[]
+		return c.length > 0 ? c : ['#377DFF', '#22C3E6', '#2DD4BF', '#F59E0B', '#8B7CF6', '#F472B6'] as string[]
+	})
+	function col(i: number): string {
+		return cols.value[i % cols.value.length]
+	}
+	// 当前生效索引：悬停优先，其次点击选中
+	const actIdx = computed<number>(() => hoverIdx.value >= 0 ? hoverIdx.value : selIdx.value)
+
+	// ---- 数值格式化（坐标取整到 0.1 压 SVG 体积） ----
+	function fmt(v: number): string {
+		return (Math.round(v * 10) / 10).toString()
+	}
+	function fmt2(v: number): string {
+		return (Math.round(v * 100) / 100).toString()
+	}
+	function groupNum(v: number): string {
+		const s: string = Math.round(v).toString()
+		let out: string = ''
+		let cnt: number = 0
+		for (let i: number = s.length - 1; i >= 0; i--) {
+			out = s.substring(i, i + 1) + out
+			cnt++
+			if (cnt == 3 && i > 0 && s.substring(i - 1, i) != '-') {
+				out = ',' + out
+				cnt = 0
+			}
+		}
+		return out
+	}
+	function fmtVal(v: number): string {
+		if (v == Math.round(v)) return groupNum(v)
+		return (Math.round(v * 10) / 10).toString()
+	}
+	// 原 chartMotion fmtPct：一位小数去尾零
+	function fmtPct(part: number, whole: number): string {
+		if (whole <= 0) return '—'
+		return (Math.round(part / whole * 1000) / 10).toString() + '%'
+	}
+	function esc(s: string): string {
+		let out: string = s.split('&').join('&amp;')
+		out = out.split('<').join('&lt;')
+		out = out.split('>').join('&gt;')
+		return out
+	}
+	// SVG 属性全用单引号，只需转义 # < >（空格不编码，浏览器 URL 解析自动处理）
+	function encodeSvg(svg: string): string {
+		let out: string = svg.split('#').join('%23')
+		out = out.split('<').join('%3C')
+		out = out.split('>').join('%3E')
+		return 'data:image/svg+xml;charset=utf-8,' + out
+	}
+	function svgOf(body: string, defs: string): string {
+		return encodeSvg("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 252'>" + defs + body + '</svg>')
+	}
+	const GRAD_DEFS: string = "<defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'>"
+		+ "<stop offset='0%' stop-opacity='0.32'/><stop offset='100%' stop-opacity='0.02'/></linearGradient></defs>"
+
+	// ---- 原版几何 ----
+	function maxVal(): number {
+		let m: number = 1
+		for (let i: number = 0; i < nums.value.length; i++) if (nums.value[i] > m) m = nums.value[i]
+		for (let i: number = 0; i < nums2.value.length; i++) if (nums2.value[i] > m) m = nums2.value[i]
+		return m * 1.18
+	}
+	function smooth(pts: number[][]): string {
+		if (pts.length < 2) return pts.length > 0 ? 'M' + fmt(pts[0][0]) + ' ' + fmt(pts[0][1]) : ''
+		let o: string = 'M' + fmt(pts[0][0]) + ' ' + fmt(pts[0][1])
+		for (let s: number = 0; s < pts.length - 1; s++) {
+			const g: number = (pts[s][0] + pts[s + 1][0]) / 2
+			o += ' C' + fmt(g) + ' ' + fmt(pts[s][1]) + ',' + fmt(g) + ' ' + fmt(pts[s + 1][1]) + ',' + fmt(pts[s + 1][0]) + ' ' + fmt(pts[s + 1][1])
+		}
+		return o
+	}
+	function pointsOf(arr: number[], max: number): number[][] {
+		const out: number[][] = []
+		for (let i: number = 0; i < arr.length; i++) {
+			out.push([46 + i * (520 / Math.max(1, arr.length - 1)), 216 - (arr[i] / max) * 186])
+		}
+		return out
+	}
+	function barCX(i: number, n: number): number {
+		return 56 + i * (500 / n) + 500 / n / 2
+	}
+	function gridPath(): string {
+		let d: string = ''
+		for (let i: number = 0; i < 4; i++) d += 'M46 ' + (216 - i * 62).toString() + 'H576'
+		return "<path d='" + d + "' stroke='" + props.gridColor + "' stroke-dasharray='4 4' fill='none'/>"
+	}
+	function xLabels(centers: number[]): string {
+		if (labs.value.length == 0) return ''
+		let s: string = "<g font-size='11.5' fill='" + props.subColor + "' text-anchor='middle'>"
+		for (let i: number = 0; i < labs.value.length && i < centers.length; i++) {
+			s += "<text x='" + fmt(centers[i]) + "' y='240'>" + esc(labs.value[i]) + '</text>'
+		}
+		return s + '</g>'
+	}
+
+	// ---- heat 伪随机（原 ctx.ao 种子 99，只算一次缓存） ----
+	function imul32(a: number, b: number): number {
+		const aHi: number = Math.floor(a / 65536)
+		const aLo: number = a - aHi * 65536
+		const bHi: number = Math.floor(b / 65536)
+		const bLo: number = b - bHi * 65536
+		let r: number = (aLo * bLo + (aHi * bLo + aLo * bHi) * 65536) % 4294967296
+		if (r >= 2147483648) r = r - 4294967296
+		return r
+	}
+	function u32(x: number): number {
+		let r: number = x % 4294967296
+		if (r < 0) r += 4294967296
+		return r
+	}
+	function xorU(a: number, b: number): number {
+		const aS: number = a >= 2147483648 ? a - 4294967296 : a
+		const bS: number = b >= 2147483648 ? b - 4294967296 : b
+		return u32(aS ^ bS)
+	}
+	let heatCache: number[] = []
+	let heatMax: number = 0
+	function heatValues(): number[] {
+		if (heatCache.length == 168) return heatCache
+		let o: number = 99
+		const out: number[] = []
+		for (let i: number = 0; i < 168; i++) {
+			const x1: number = xorU(o, Math.floor(o / 32768))
+			o = u32(imul32(x1 >= 2147483648 ? x1 - 4294967296 : x1, 2246822519))
+			o = xorU(o, Math.floor(o / 8192))
+			const v: number = (o % 10000) / 10000
+			out.push(v)
+			if (v > heatMax) heatMax = v
+		}
+		heatCache = out
+		return out
+	}
+
+	// ---- 分层构建（memo：props 内容未变不重生成，父级传新数组引用也不重算） ----
+	const layerKey = computed<string>(() =>
+		props.type + '|' + nums.value.join(',') + '|' + nums2.value.join(',') + '|' + labs.value.join('~')
+		+ '|' + cols.value.join(',') + '|' + props.textColor + props.subColor + props.gridColor
+		+ props.boxColor + props.trackColor + '|' + props.donutLabel + '|' + (props.animate ? '1' : '0'))
+	let memoKey: string = ''
+	let memoLayers: Layer[] = []
+	const layers = computed<Layer[]>(() => {
+		if (layerKey.value == memoKey) return memoLayers
+		memoLayers = buildLayers()
+		memoKey = layerKey.value
+		return memoLayers
+	})
+	// 数据真正变化：清选中/悬停并重播入场（原 scheduleRefresh 语义）
+	watch((): string => layerKey.value, (): void => {
+		hoverIdx.value = -1
+		selIdx.value = -1
+		animKey.value++
+	})
+
+	function layer(src: string, cls: string, idx: number, delay: number, origin: string, dimmable: boolean): Layer {
+		return { src: src, cls: props.animate ? cls : '', idx: idx, delay: delay, origin: origin, dimmable: dimmable }
+	}
+
+	function buildLayers(): Layer[] {
+		const data: number[] = nums.value
+		const data2: number[] = nums2.value
+		const max: number = maxVal()
+		const out: Layer[] = []
+
+		if (props.type == 'line' || props.type == 'area') {
+			const pts: number[][] = pointsOf(data, max)
+			const centers: number[] = []
+			for (let i: number = 0; i < pts.length; i++) centers.push(pts[i][0])
+			out.push(layer(svgOf(gridPath() + xLabels(centers), ''), 'pch-a-fade', -1, 0, '50% 50%', false))
+			if ((props.type == 'area' || data2.length > 0) && pts.length > 0) {
+				const d: string = smooth(pts) + ' L' + fmt(pts[pts.length - 1][0]) + ' 216 L' + fmt(pts[0][0]) + ' 216 Z'
+				const defs: string = GRAD_DEFS.split("<stop ").join("<stop stop-color='" + col(0) + "' ")
+				out.push(layer(svgOf("<path d='" + d + "' fill='url(#g)'/>", defs), 'pch-a-clip', -1, 140, '50% 50%', true))
+			}
+			out.push(layer(svgOf("<path d='" + smooth(pts) + "' fill='none' stroke='" + col(0) + "' stroke-width='2.6' stroke-linecap='round'/>", ''), 'pch-a-clip', -1, 60, '50% 50%', true))
+			if (data2.length > 0) {
+				out.push(layer(svgOf("<path d='" + smooth(pointsOf(data2, max)) + "' fill='none' stroke='" + col(3) + "' stroke-width='2.4' stroke-linecap='round'/>", ''), 'pch-a-clip', -1, 200, '50% 50%', true))
+			}
+			let dots: string = "<g fill='" + props.boxColor + "' stroke='" + col(0) + "' stroke-width='2.2'>"
+			for (let i: number = 0; i < pts.length; i++) {
+				dots += "<circle cx='" + fmt(pts[i][0]) + "' cy='" + fmt(pts[i][1]) + "' r='3.6'/>"
+			}
+			out.push(layer(svgOf(dots + '</g>', ''), 'pch-a-points', -1, 360, '50% 50%', true))
+		} else if (props.type == 'bar') {
+			let stat: string = gridPath()
+			stat += "<g font-size='11.5' fill='" + props.subColor + "' text-anchor='end'>"
+			for (let i: number = 0; i < 5; i++) {
+				stat += "<text x='40' y='" + fmt(220 - i * 46.5) + "'>" + Math.round((max / 1.18) * (i / 4)).toString() + '</text>'
+			}
+			stat += '</g>'
+			const centers: number[] = []
+			for (let i: number = 0; i < data.length; i++) centers.push(barCX(i, data.length))
+			out.push(layer(svgOf(stat + xLabels(centers), ''), 'pch-a-fade', -1, 0, '50% 50%', false))
+			const n: number = data.length
+			const w: number = Math.min(34, (440 / Math.max(1, n)) * 0.55)
+			for (let i: number = 0; i < n; i++) {
+				const cx: number = barCX(i, n)
+				const h: number = (data[i] / max) * 186
+				const rect: string = "<rect x='" + fmt(cx - w / 2) + "' y='" + fmt(216 - h) + "' width='" + fmt(w)
+					+ "' height='" + fmt(h) + "' rx='5' fill='" + col(0) + "' opacity='" + (i == n - 1 ? '1' : '0.78') + "'/>"
+				out.push(layer(svgOf(rect, ''), 'pch-a-bar', i, Math.min(i * 45, 380), fmt(cx / 6) + '% 85.7%', true))
+			}
+		} else if (props.type == 'donut') {
+			let total: number = 0
+			for (let i: number = 0; i < data.length; i++) total += data[i]
+			const denom: number = total > 0 ? total : 1
+			const circ: number = 2 * Math.PI * 78
+			let acc: number = 0
+			const pcts: number[] = []
+			for (let i: number = 0; i < data.length; i++) {
+				const a: number = data[i] / denom
+				pcts.push(Math.round(a * 100))
+				const dash: number = Math.max(0, a * circ - 3)
+				const seg: string = "<g transform='rotate(-90 210 126)'><circle cx='210' cy='126' r='78' fill='none' stroke='"
+					+ col(i) + "' stroke-width='30' stroke-dasharray='" + fmt(dash) + ' ' + fmt(circ)
+					+ "' stroke-dashoffset='" + fmt(-acc * circ) + "'/></g>"
+				out.push(layer(svgOf(seg, ''), 'pch-a-donut', i, Math.min(i * 110, 550), '35% 50%', true))
+				acc += a
+			}
+			let stat: string = "<text x='210' y='122' text-anchor='middle' font-size='25' font-weight='700' fill='" + props.textColor + "'>" + groupNum(total) + '</text>'
+			stat += "<text x='210' y='146' text-anchor='middle' font-size='12.5' fill='" + props.subColor + "'>"
+				+ esc(props.donutLabel.length > 0 ? props.donutLabel : '总计') + '</text>'
+			stat += "<g font-size='13'>"
+			for (let i: number = 0; i < labs.value.length && i < data.length; i++) {
+				stat += "<circle cx='392' cy='" + (52 + i * 36).toString() + "' r='5.5' fill='" + col(i) + "'/>"
+				stat += "<text x='408' y='" + (57 + i * 36).toString() + "' fill='" + props.textColor + "' opacity='0.75'>" + esc(labs.value[i]) + '</text>'
+				stat += "<text x='572' y='" + (57 + i * 36).toString() + "' text-anchor='end' font-weight='600' fill='" + props.textColor + "'>" + pcts[i].toString() + '%</text>'
+			}
+			out.push(layer(svgOf(stat + '</g>', ''), 'pch-a-text', -1, 230, '50% 50%', false))
+		} else if (props.type == 'funnel') {
+			let top: number = 0
+			for (let i: number = 0; i < data.length; i++) if (data[i] > top) top = data[i]
+			if (top == 0) top = 1
+			for (let i: number = 0; i < data.length; i++) {
+				const w: number = 90 + (data[i] / top) * 330
+				const y: number = 22 + i * 44
+				const lab: string = i < labs.value.length ? labs.value[i] : ''
+				const body: string = "<rect x='" + fmt(300 - w / 2) + "' y='" + y.toString() + "' width='" + fmt(w)
+					+ "' height='34' rx='7' fill='" + col(i) + "' opacity='" + fmt2(Math.max(0.12, 1 - i * 0.13)) + "'/>"
+					+ "<text x='300' y='" + (y + 22).toString() + "' text-anchor='middle' font-size='13.5' fill='#FFFFFF' font-weight='500'>"
+					+ esc(lab) + ' · ' + groupNum(data[i]) + '</text>'
+				out.push(layer(svgOf(body, ''), 'pch-a-funnel', i, Math.min(i * 110, 440), '50% ' + fmt((y + 17) / 2.52) + '%', true))
+			}
+		} else if (props.type == 'radar') {
+			const n: number = Math.max(1, data.length)
+			const levels: number[] = [100, 75, 50, 25]
+			let grid: string = ''
+			for (let g: number = 0; g < levels.length; g++) {
+				let pts: string = ''
+				for (let i: number = 0; i < data.length; i++) {
+					const ang: number = -Math.PI / 2 + (i * 2 * Math.PI) / n
+					const r: number = 18 + (levels[g] / 100) * 82
+					pts += fmt(300 + Math.cos(ang) * r) + ',' + fmt(128 + Math.sin(ang) * r) + ' '
+				}
+				grid += "<polygon points='" + pts + "' fill='none' stroke='" + props.gridColor + "'/>"
+			}
+			out.push(layer(svgOf(grid, ''), 'pch-a-radargrid', -1, 0, '50% 50.8%', false))
+			let pts: string = ''
+			for (let i: number = 0; i < data.length; i++) {
+				const ang: number = -Math.PI / 2 + (i * 2 * Math.PI) / n
+				const r: number = 18 + (data[i] / 100) * 82
+				pts += fmt(300 + Math.cos(ang) * r) + ',' + fmt(128 + Math.sin(ang) * r) + ' '
+			}
+			out.push(layer(svgOf("<polygon points='" + pts + "' fill='" + col(0) + "' fill-opacity='0.22' stroke='" + col(0) + "' stroke-width='2.4'/>", ''), 'pch-a-radar', -1, 80, '50% 50.8%', false))
+			let texts: string = "<g font-size='12.5' fill='" + props.textColor + "' opacity='0.75' text-anchor='middle'>"
+			for (let i: number = 0; i < labs.value.length && i < data.length; i++) {
+				const ang: number = -Math.PI / 2 + (i * 2 * Math.PI) / n
+				texts += "<text x='" + fmt(300 + Math.cos(ang) * 122) + "' y='" + fmt(132 + Math.sin(ang) * 112) + "'>" + esc(labs.value[i]) + '</text>'
+			}
+			out.push(layer(svgOf(texts + '</g>', ''), 'pch-a-text', -1, 230, '50% 50%', false))
+		} else if (props.type == 'gauge') {
+			const v: number = data.length > 0 ? data[0] : 0
+			const stat: string = "<path d='M110 216 A160 160 0 0 1 490 216' fill='none' stroke='" + props.trackColor + "' stroke-width='26' stroke-linecap='round'/>"
+				+ "<text x='300' y='196' text-anchor='middle' font-size='44' font-weight='700' fill='" + props.textColor + "'>" + fmtVal(v) + '%</text>'
+				+ "<text x='300' y='224' text-anchor='middle' font-size='13' fill='" + props.subColor + "'>"
+				+ esc(props.donutLabel.length > 0 ? props.donutLabel : '完成率') + '</text>'
+			out.push(layer(svgOf(stat, ''), 'pch-a-text', -1, 120, '50% 50%', false))
+			const dash: number = Math.max(0, Math.min(100, v)) / 100 * 377
+			const arc: string = "<path d='M110 216 A160 160 0 0 1 490 216' fill='none' stroke='" + col(0)
+				+ "' stroke-width='26' stroke-linecap='round' stroke-dasharray='" + fmt(dash) + " 502'/>"
+			out.push(layer(svgOf(arc, ''), 'pch-a-gauge', 0, 0, '50% 85.7%', false))
+		} else if (props.type == 'heat') {
+			const vals: number[] = heatValues()
+			const defs: string = "<defs><rect id='c' width='17' height='21' rx='4' fill='" + col(0) + "'/></defs>"
+			for (let row: number = 0; row < 7; row++) {
+				let body: string = ''
+				for (let c: number = 0; c < 24; c++) {
+					body += "<use href='#c' x='" + (52 + c * 21).toString() + "' y='" + (26 + row * 26).toString()
+						+ "' opacity='" + fmt2(0.12 + vals[row * 24 + c] * 0.85) + "'/>"
+				}
+				out.push(layer(svgOf(body, defs), 'pch-a-heat', row, Math.min(row * 55, 380), '8.7% ' + fmt((36 + row * 26) / 2.52) + '%', true))
+			}
+			const days: string[] = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+			let stat: string = "<g font-size='11.5' fill='" + props.subColor + "'>"
+			for (let i: number = 0; i < days.length; i++) {
+				stat += "<text x='8' y='" + (41 + i * 26).toString() + "'>" + days[i] + '</text>'
+			}
+			stat += "<text x='52' y='240'>0 时</text><text x='300' y='240'>12 时</text><text x='520' y='240'>23 时</text></g>"
+			out.push(layer(svgOf(stat, ''), 'pch-a-text', -1, 230, '50% 50%', false))
+		}
+		return out
+	}
+
+	// 图层动态样式：只改 opacity/transform（不触发布局、不重载图片）
+	function layerStyle(ly: Layer): string {
+		let opacity: number = 1
+		let scale: string = 'scale(1,1)'
+		const sel: number = selIdx.value
+		const act: number = actIdx.value
+		if (ly.dimmable && sel >= 0) {
+			if (props.type == 'heat') {
+				if (ly.idx != Math.floor(sel / 24)) opacity = 0.35
+			} else if (ly.idx < 0) {
+				opacity = 0.35
+			} else if (ly.idx != sel) {
+				opacity = 0.3
+			}
+		}
+		if (ly.idx >= 0 && props.type != 'heat' && props.type != 'gauge') {
+			if (act == ly.idx && sel == ly.idx) scale = selScale()
+			else if (act == ly.idx) scale = hoverScale()
+		}
+		if (props.type == 'gauge' && ly.idx == 0 && act == 0) scale = sel == 0 ? 'scale(1.035,1.035)' : 'scale(1.02,1.02)'
+		return 'opacity:' + opacity.toString() + ';transform:' + scale + ';transform-origin:' + ly.origin
+			+ ';animation-delay:' + ly.delay.toString() + 'ms;'
+	}
+	// 原 19-chart-motion 悬停/选中缩放
+	function hoverScale(): string {
+		if (props.type == 'bar') return 'scale(1.05,1.03)'
+		if (props.type == 'donut') return 'scale(1.03,1.03)'
+		if (props.type == 'funnel') return 'scale(1.025,1.1)'
+		return 'scale(1,1)'
+	}
+	function selScale(): string {
+		if (props.type == 'bar') return 'scale(1.09,1.06)'
+		if (props.type == 'donut') return 'scale(1.055,1.055)'
+		if (props.type == 'funnel') return 'scale(1.04,1.17)'
+		return 'scale(1,1)'
+	}
+
+	// ---- 热区几何（viewBox 坐标 → 百分比） ----
+	const zones = computed<Zone[]>(() => {
+		const out: Zone[] = []
+		const data: number[] = nums.value
+		if (props.type == 'line' || props.type == 'area' || props.type == 'bar') {
+			const centers: number[] = []
+			if (props.type == 'bar') {
+				for (let i: number = 0; i < data.length; i++) centers.push(barCX(i, data.length))
+			} else {
+				const pts: number[][] = pointsOf(data, maxVal())
+				for (let i: number = 0; i < pts.length; i++) centers.push(pts[i][0])
+			}
+			for (let i: number = 0; i < centers.length; i++) {
+				const left: number = i == 0 ? 40 : (centers[i - 1] + centers[i]) / 2
+				const right: number = i == centers.length - 1 ? 582 : (centers[i] + centers[i + 1]) / 2
+				out.push({ idx: i, style: 'left:' + fmt(left / 6) + '%;width:' + fmt((right - left) / 6) + '%;top:0%;height:100%;' })
+			}
+		} else if (props.type == 'funnel') {
+			for (let i: number = 0; i < data.length; i++) {
+				out.push({ idx: i, style: 'left:13%;width:74%;top:' + fmt((20 + i * 44) / 2.52) + '%;height:' + fmt(40 / 2.52) + '%;' })
+			}
+		} else if (props.type == 'donut') {
+			// 图例行热区（原 legenddot 点击选段）
+			for (let i: number = 0; i < data.length; i++) {
+				out.push({ idx: i, style: 'left:61%;width:38%;top:' + fmt((38 + i * 36) / 2.52) + '%;height:' + fmt(34 / 2.52) + '%;' })
+			}
+		} else if (props.type == 'radar') {
+			const n: number = Math.max(1, data.length)
+			for (let i: number = 0; i < data.length; i++) {
+				const ang: number = -Math.PI / 2 + (i * 2 * Math.PI) / n
+				const r: number = 18 + (data[i] / 100) * 82
+				out.push({ idx: i, style: 'left:' + fmt((300 + Math.cos(ang) * r) / 6) + '%;top:' + fmt((128 + Math.sin(ang) * r) / 2.52) + '%;width:76rpx;height:76rpx;margin-left:-38rpx;margin-top:-38rpx;' })
+			}
+		} else if (props.type == 'gauge') {
+			out.push({ idx: 0, style: 'left:16%;width:68%;top:8%;height:84%;' })
+		}
+		return out
+	})
+	const heatRows: number[] = [0, 1, 2, 3, 4, 5, 6]
+	const heatCols: number[] = []
+	for (let c: number = 0; c < 24; c++) heatCols.push(c)
+	function heatCellCls(r: number, c: number): string {
+		const idx: number = r * 24 + c
+		if (selIdx.value == idx) return 'pch-heat-cell pch-heat-on'
+		if (hoverIdx.value == idx) return 'pch-heat-cell pch-heat-hover'
+		return 'pch-heat-cell'
+	}
+
+	// ---- 指示线 / 标记点 ----
+	function anchorOf(i: number): number[] {
+		const data: number[] = nums.value
+		if (props.type == 'line' || props.type == 'area') {
+			const pts: number[][] = pointsOf(data, maxVal())
+			if (i >= 0 && i < pts.length) return [pts[i][0] / 6, pts[i][1] / 2.52]
+		} else if (props.type == 'bar' && i >= 0 && i < data.length) {
+			return [barCX(i, data.length) / 6, (216 - (data[i] / maxVal()) * 186) / 2.52]
+		} else if (props.type == 'donut' && i >= 0 && i < data.length) {
+			let total: number = 0
+			for (let j: number = 0; j < data.length; j++) total += data[j]
+			const denom: number = total > 0 ? total : 1
+			let acc: number = 0
+			for (let j: number = 0; j < i; j++) acc += data[j] / denom
+			const ang: number = -Math.PI / 2 + (acc + data[i] / denom / 2) * 2 * Math.PI
+			return [(210 + Math.cos(ang) * 78) / 6, (126 + Math.sin(ang) * 78) / 2.52]
+		} else if (props.type == 'funnel' && i >= 0 && i < data.length) {
+			return [50, (22 + i * 44) / 2.52]
+		} else if (props.type == 'radar' && i >= 0 && i < data.length) {
+			const ang: number = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(1, data.length)
+			const r: number = 18 + (data[i] / 100) * 82
+			return [(300 + Math.cos(ang) * r) / 6, (128 + Math.sin(ang) * r) / 2.52]
+		} else if (props.type == 'gauge') {
+			return [50, 22]
+		} else if (props.type == 'heat' && i >= 0 && i < 168) {
+			return [(60.5 + (i % 24) * 21) / 6, (36.5 + Math.floor(i / 24) * 26) / 2.52]
+		}
+		return [50, 30]
+	}
+	const showGuide = computed<boolean>(() =>
+		props.interactive && actIdx.value >= 0
+		&& (props.type == 'line' || props.type == 'area' || props.type == 'bar'))
+	const guideStyle = computed<string>(() =>
+		'left:' + fmt(anchorOf(actIdx.value)[0]) + '%;border-left-color:' + col(0) + ';')
+	const showMarker = computed<boolean>(() =>
+		props.interactive && actIdx.value >= 0
+		&& (props.type == 'line' || props.type == 'area' || props.type == 'radar'))
+	const markerStyle = computed<string>(() => {
+		const a: number[] = anchorOf(actIdx.value)
+		const s: string = selIdx.value == actIdx.value ? 'scale(1.85)' : 'scale(1.5)'
+		return 'left:' + fmt(a[0]) + '%;top:' + fmt(a[1]) + '%;border-color:' + col(0) + ';transform:translate(-50%,-50%) ' + s + ';'
+	})
+
+	// ---- 信息框内容（原 infoFor 口径） ----
+	function valOf(i: number): number {
+		if (props.type == 'heat') {
+			const vals: number[] = heatValues()
+			return i >= 0 && i < 168 ? Math.round(vals[i] * 100) : 0
+		}
+		return i >= 0 && i < nums.value.length ? nums.value[i] : 0
+	}
+	const tip = computed<Tip>(() => {
+		const empty: Tip = { show: false, head: '', rows: [] as TipRow[], style: '', below: false }
+		if (!props.interactive) return empty
+		const i: number = actIdx.value
+		if (i < 0) return empty
+		const data: number[] = nums.value
+		const lab: string = i < labs.value.length ? labs.value[i] : ''
+		let head: string = lab.length > 0 ? lab : '第 ' + (i + 1).toString() + ' 项'
+		const rows: TipRow[] = []
+		if (props.type == 'line' || props.type == 'area' || props.type == 'bar') {
+			if (i >= data.length) return empty
+			rows.push({ k: props.name.length > 0 ? props.name : '数值', v: fmtVal(data[i]) + props.unit, c: col(0) })
+			if (nums2.value.length > i) {
+				rows.push({ k: props.name2.length > 0 ? props.name2 : '对比', v: fmtVal(nums2.value[i]) + props.unit, c: col(3) })
+			}
+			if (props.type == 'bar') {
+				let sum: number = 0
+				for (let j: number = 0; j < data.length; j++) sum += data[j]
+				rows.push({ k: '占比', v: fmtPct(data[i], sum), c: '' })
+			} else {
+				rows.push({ k: '占峰值', v: fmtPct(data[i], maxVal() / 1.18), c: '' })
+			}
+		} else if (props.type == 'donut') {
+			if (i >= data.length) return empty
+			let sum: number = 0
+			for (let j: number = 0; j < data.length; j++) sum += data[j]
+			rows.push({ k: '数值', v: fmtVal(data[i]) + props.unit, c: col(i) })
+			rows.push({ k: '占比', v: fmtPct(data[i], sum), c: '' })
+		} else if (props.type == 'funnel') {
+			if (i >= data.length) return empty
+			rows.push({ k: '数值', v: fmtVal(data[i]) + props.unit, c: col(i) })
+			rows.push({ k: '占首层', v: fmtPct(data[i], data.length > 0 ? data[0] : 0), c: '' })
+		} else if (props.type == 'radar') {
+			if (i >= data.length) return empty
+			rows.push({ k: props.name.length > 0 ? props.name : '数值', v: fmtVal(data[i]) + props.unit, c: col(0) })
+			rows.push({ k: '水平', v: fmtPct(data[i], 100), c: '' })
+		} else if (props.type == 'gauge') {
+			const v: number = data.length > 0 ? data[0] : 0
+			head = props.donutLabel.length > 0 ? props.donutLabel : '完成率'
+			rows.push({ k: '完成率', v: fmtVal(v) + '%', c: col(0) })
+			rows.push({ k: '剩余', v: fmtVal(Math.max(0, 100 - v)) + '%', c: '' })
+		} else if (props.type == 'heat') {
+			if (i >= 168) return empty
+			const vals: number[] = heatValues()
+			const days: string[] = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+			head = days[Math.floor(i / 24)] + ' ' + (i % 24).toString() + ' 时'
+			rows.push({ k: '访问量', v: Math.round(vals[i] * 100).toString() + ' 次', c: col(0) })
+			rows.push({ k: '相对热度', v: fmtPct(vals[i], heatMax), c: '' })
+		} else {
+			return empty
+		}
+		const a: number[] = anchorOf(i)
+		let x: number = a[0]
+		if (x < 19) x = 19
+		if (x > 81) x = 81
+		const below: boolean = a[1] < 41
+		return {
+			show: true, head: head, rows: rows, below: below,
+			style: 'left:' + fmt(x) + '%;top:' + fmt(a[1]) + '%;'
+		}
+	})
+
+	// ---- 交互 ----
+	function onHover(i: number): void {
+		if (!props.interactive) return
+		if (hoverIdx.value != i) {
+			hoverIdx.value = i
+			emit('hover', i)
+		}
+	}
+	function onLeave(): void {
+		if (hoverIdx.value != -1) {
+			hoverIdx.value = -1
+			emit('hover', -1)
+		}
+	}
+	function onTap(i: number): void {
+		if (!props.interactive) return
+		if (selIdx.value == i) {
+			selIdx.value = -1
+			hoverIdx.value = -1
+		} else {
+			selIdx.value = i
+			hoverIdx.value = i
+		}
+		emit('point', i, valOf(i))
+	}
+	function onCloseTip(): void {
+		selIdx.value = -1
+		onLeave()
+	}
+</script>
+
+<style>
+	.pch-root { position: relative; width: 100%; }
+	.pch-layers { position: absolute; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; }
+	/* 图层：入场动画只动 transform/opacity/clip-path；选中/悬停过渡照 19-chart-motion
+	   （opacity .28s、transform .3s cubic-bezier(.34,1.35,.64,1)） */
+	.pch-layer { position: absolute; left: 0rpx; top: 0rpx; width: 100%; height: 100%; transition: opacity 0.28s ease, transform 0.3s cubic-bezier(0.34, 1.35, 0.64, 1); }
+	/* 入场参数照 chartMotion.js entrance：EASE cubic-bezier(.22,.9,.3,1)、POP (.34,1.45,.64,1)、DRAW (.4,0,.2,1) */
+	.pch-a-fade { animation: pch-fade 0.52s cubic-bezier(0.22, 0.9, 0.3, 1) backwards; }
+	.pch-a-text { animation: pch-fade 0.46s cubic-bezier(0.22, 0.9, 0.3, 1) backwards; }
+	.pch-a-bar { animation: pch-grow-y 0.62s cubic-bezier(0.34, 1.45, 0.64, 1) backwards; }
+	.pch-a-clip { animation: pch-clip 0.92s cubic-bezier(0.4, 0, 0.2, 1) backwards; }
+	.pch-a-gauge { animation: pch-clip 0.95s cubic-bezier(0.4, 0, 0.2, 1) backwards; }
+	.pch-a-points { animation: pch-points 0.46s cubic-bezier(0.34, 1.45, 0.64, 1) backwards; }
+	.pch-a-donut { animation: pch-donut-in 0.76s cubic-bezier(0.4, 0, 0.2, 1) backwards; }
+	.pch-a-funnel { animation: pch-funnel-in 0.6s cubic-bezier(0.22, 0.9, 0.3, 1) backwards; }
+	.pch-a-radar { animation: pch-radar-in 0.82s cubic-bezier(0.34, 1.45, 0.64, 1) backwards; }
+	.pch-a-radargrid { animation: pch-radargrid-in 0.56s cubic-bezier(0.22, 0.9, 0.3, 1) backwards; }
+	.pch-a-heat { animation: pch-heat-in 0.43s cubic-bezier(0.34, 1.45, 0.64, 1) backwards; }
+	@keyframes pch-fade { from { opacity: 0; } to { opacity: 1; } }
+	@keyframes pch-grow-y { from { transform: scale(1, 0); } to { transform: scale(1, 1); } }
+	@keyframes pch-clip { from { clip-path: inset(0rpx 100% 0rpx 0rpx); opacity: 0; } to { clip-path: inset(0rpx 0% 0rpx 0rpx); opacity: 1; } }
+	@keyframes pch-points { from { opacity: 0; transform: scale(0.92, 0.92); } to { opacity: 1; transform: scale(1, 1); } }
+	@keyframes pch-donut-in { from { opacity: 0; transform: scale(0.8, 0.8); } to { opacity: 1; transform: scale(1, 1); } }
+	@keyframes pch-funnel-in { from { opacity: 0; transform: scale(0.15, 1); } to { opacity: 1; transform: scale(1, 1); } }
+	@keyframes pch-radar-in { from { opacity: 0; transform: scale(0.25, 0.25); } to { opacity: 1; transform: scale(1, 1); } }
+	@keyframes pch-radargrid-in { from { opacity: 0; transform: scale(0.9, 0.9); } to { opacity: 1; transform: scale(1, 1); } }
+	@keyframes pch-heat-in { from { opacity: 0; transform: scale(0.94, 0.3); } to { opacity: 1; transform: scale(1, 1); } }
+	/* 指示线 / 标记点（原 point 悬停 scale 1.5、选中 1.85） */
+	.pch-guide { position: absolute; top: 11.9%; height: 73.8%; width: 0rpx; border-left-width: 2rpx; border-left-style: dashed; opacity: 0.45; }
+	.pch-marker { position: absolute; width: 15rpx; height: 15rpx; border-radius: 50%; background-color: #FFFFFF; border-width: 4rpx; border-style: solid; transition: transform 0.3s cubic-bezier(0.34, 1.35, 0.64, 1); }
+	/* 热区：透明覆盖，不带背景过渡避免整图重绘 */
+	.pch-zones { position: absolute; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; }
+	.pch-zone { position: absolute; }
+	.pch-heat-zones { position: absolute; left: 8.7%; top: 10.3%; width: 84%; height: 72.2%; flex-direction: column; }
+	.pch-heat-row { flex: 1; flex-direction: row; }
+	.pch-heat-cell { flex: 1; border-radius: 8rpx; border-width: 2rpx; border-style: solid; border-color: rgba(0, 0, 0, 0); }
+	.pch-heat-hover { border-color: rgba(20, 24, 34, 0.45); }
+	.pch-heat-on { border-color: rgba(20, 24, 34, 0.85); background-color: rgba(255, 255, 255, 0.18); }
+	/* 信息框 .cx-pop：min-width 152 max-width 264、padding 10/12/9、radius 10、shadow 0 12 30 */
+	.pch-tip { position: absolute; min-width: 304rpx; max-width: 528rpx; background-color: rgba(20, 24, 34, 0.93); border-radius: var(--lm-r7, 20rpx); padding-top: 20rpx; padding-bottom: 18rpx; padding-left: 24rpx; padding-right: 24rpx; box-shadow: 0rpx 24rpx 60rpx rgba(15, 23, 42, 0.3); transform: translate(-50%, -100%); margin-top: -20rpx; animation: pch-pop 0.26s cubic-bezier(0.34, 1.4, 0.64, 1); }
+	.pch-tip-below { transform: translate(-50%, 0%); margin-top: 20rpx; animation: pch-pop-below 0.26s cubic-bezier(0.34, 1.4, 0.64, 1); }
+	@keyframes pch-pop { from { opacity: 0; transform: translate(-50%, -100%) scale(0.88, 0.88); } to { opacity: 1; transform: translate(-50%, -100%) scale(1, 1); } }
+	@keyframes pch-pop-below { from { opacity: 0; transform: translate(-50%, 0%) scale(0.88, 0.88); } to { opacity: 1; transform: translate(-50%, 0%) scale(1, 1); } }
+	.pch-tip-head { font-size: 26rpx; font-weight: 600; color: #FFFFFF; padding-right: 44rpx; margin-bottom: 4rpx; }
+	.pch-tip-row { flex-direction: row; justify-content: space-between; align-items: center; margin-top: 2rpx; }
+	.pch-tip-k { flex-direction: row; align-items: center; margin-right: 32rpx; }
+	.pch-tip-dot { width: 14rpx; height: 14rpx; border-radius: 50%; margin-right: 10rpx; }
+	.pch-tip-k-t { font-size: 25rpx; color: rgba(255, 255, 255, 0.75); }
+	.pch-tip-v { font-size: 25rpx; font-weight: 600; color: #FFFFFF; }
+	.pch-tip-x { position: absolute; top: 6rpx; right: 10rpx; width: 44rpx; height: 44rpx; align-items: center; justify-content: center; border-radius: var(--lm-r4, 12rpx); }
+	.pch-tip-x:hover { background-color: rgba(255, 255, 255, 0.14); }
+	.pch-tip-x-t { font-size: 30rpx; color: rgba(255, 255, 255, 0.65); }
+</style>

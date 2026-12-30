@@ -1,0 +1,162 @@
+<template>
+	<!-- 仪表盘环图/饼图/半环仪表/目标环（对照复刻版 dp2-donut/dp2-pie/dp2-gauge/dp2-target-ring 内联 SVG）
+	     variant: donut 多段环 / pie 实心饼 / gauge 半环分段 / target 单值进度环；中心文案 center/centerSub。
+	     性能：终态图只生成一次（旧版 30ms 定时器逐帧重生成+编码 SVG 并触发图片解码），
+	     入场改 CSS transform/opacity（chartMotion：环 780ms POP、饼 scale .55 650ms POP）；
+	     点击循环选中分段（其余段压暗 .3，同 cx-dim）+ cx-pop 提示（名称/值/占比），emit point -->
+	<view class="pdd" :style="rootStyle" @click="onTap">
+		<image :class="'pdd-img pdd-in-' + variant" :src="src" :style="rootStyle" mode="aspectFit"></image>
+		<view v-if="tipText.length > 0" class="pdd-tip">
+			<text class="pdd-tip-t">{{ tipText }}</text>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+	import type { DashSeg } from '../lm-dashboard-bars/types.uts'
+	const props = defineProps({
+		variant: { type: String, default: 'donut' },
+		segments: { type: Array, default: (): DashSeg[] => [] as DashSeg[] },
+		center: { type: String, default: '' },
+		centerSub: { type: String, default: '' },
+		size: { type: Number, default: 220 },
+		stroke: { type: Number, default: 17 },
+		value: { type: Number, default: 0 },
+		color: { type: String, default: '#3B82F6' },
+		textColor: { type: String, default: '#303133' },
+		subColor: { type: String, default: '#909399' },
+		trackColor: { type: String, default: '#EEF1F5' }
+	})
+	const emit = defineEmits(['point'])
+
+	const segs = computed<DashSeg[]>(() => props.segments as DashSeg[])
+	const total = computed<number>(() => {
+		let t: number = 0
+		for (let i: number = 0; i < segs.value.length; i++) t += segs.value[i].value
+		return t > 0 ? t : 1
+	})
+	const sel = ref<number>(-1)
+	function onTap(): void {
+		if (props.variant == 'target') {
+			sel.value = sel.value == 0 ? -1 : 0
+			if (sel.value >= 0) emit('point', 0, props.value)
+			return
+		}
+		if (segs.value.length == 0) return
+		sel.value = sel.value + 1 >= segs.value.length ? -1 : sel.value + 1
+		if (sel.value >= 0) emit('point', sel.value, segs.value[sel.value].value)
+	}
+	function fmt(v: number): string {
+		return (Math.round(v * 10) / 10).toString()
+	}
+	const tipText = computed<string>(() => {
+		if (sel.value < 0) return ''
+		if (props.variant == 'target') {
+			const v: string = fmt(props.value) + '%'
+			return props.centerSub.length > 0 ? props.centerSub + ' ' + v : v
+		}
+		if (sel.value >= segs.value.length) return ''
+		const s: DashSeg = segs.value[sel.value]
+		const pct: string = fmt(s.value / total.value * 100) + '%'
+		return (s.label.length > 0 ? s.label + ' ' : '') + fmt(s.value) + ' · ' + pct
+	})
+	function segOpacity(i: number): string {
+		return sel.value >= 0 && sel.value != i ? ' opacity="0.3"' : ''
+	}
+
+	const rootStyle = computed<string>(() => {
+		const h: number = props.variant == 'gauge' ? Math.round(props.size * 0.62) : props.size
+		return 'width:' + ((props.size) * 2).toString() + 'rpx;height:' + ((h) * 2).toString() + 'rpx;'
+	})
+	function esc(s: string): string {
+		return s.split('&').join('&amp;').split('<').join('&lt;').split('>').join('&gt;')
+	}
+	function f1(v: number): string {
+		return v.toFixed(1)
+	}
+	const src = computed<string>(() => {
+		const list: DashSeg[] = segs.value
+		const tot: number = total.value
+		let body: string = ''
+		if (props.variant == 'gauge') {
+			// 半环：viewBox 200x124，r=78 圆心(100,108)，从 180° 到 0°
+			const circ: number = Math.PI * 78
+			let acc: number = 0
+			for (let i: number = 0; i < list.length; i++) {
+				const frac: number = list[i].value / tot
+				body += '<circle cx="100" cy="108" r="78" fill="none" stroke="' + list[i].color + '" stroke-width="15" stroke-dasharray="' + f1(frac * circ) + ' ' + f1(2 * circ) + '" stroke-dashoffset="' + f1(-acc * circ) + '" transform="rotate(180 100 108)"' + segOpacity(i) + '/>'
+				acc += frac
+			}
+			body += '<text x="100" y="82" text-anchor="middle" font-size="13" fill="' + props.subColor + '">' + esc(props.centerSub) + '</text>'
+			body += '<text x="100" y="106" text-anchor="middle" font-size="24" font-weight="700" fill="' + props.textColor + '">' + esc(props.center) + '</text>'
+			return encode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 124">' + body + '</svg>')
+		}
+		if (props.variant == 'target') {
+			const circ: number = 2 * Math.PI * 80
+			const frac: number = Math.max(0, Math.min(100, props.value)) / 100
+			body += '<circle cx="100" cy="100" r="80" fill="none" stroke="' + props.trackColor + '" stroke-width="11"/>'
+			body += '<circle cx="100" cy="100" r="80" fill="none" stroke="' + props.color + '" stroke-width="11" stroke-linecap="round" stroke-dasharray="' + f1(frac * circ) + ' ' + f1(circ) + '" transform="rotate(125 100 100)"/>'
+			body += '<text x="100" y="102" text-anchor="middle" font-size="34" font-weight="700" fill="' + props.textColor + '">' + esc(props.center) + '</text>'
+			body += '<text x="100" y="126" text-anchor="middle" font-size="13" fill="' + props.subColor + '">' + esc(props.centerSub) + '</text>'
+			return encode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">' + body + '</svg>')
+		}
+		if (props.variant == 'pie') {
+			let acc: number = -Math.PI / 2
+			for (let i: number = 0; i < list.length; i++) {
+				const frac: number = list[i].value / tot
+				if (frac >= 0.999) {
+					body += '<circle cx="100" cy="100" r="80" fill="' + list[i].color + '"' + segOpacity(i) + '/>'
+				} else if (frac > 0) {
+					const ang: number = frac * 2 * Math.PI
+					const x1: number = 100 + 80 * Math.cos(acc)
+					const y1: number = 100 + 80 * Math.sin(acc)
+					const x2: number = 100 + 80 * Math.cos(acc + ang)
+					const y2: number = 100 + 80 * Math.sin(acc + ang)
+					const large: number = ang > Math.PI ? 1 : 0
+					body += '<path d="M100 100 L' + f1(x1) + ' ' + f1(y1) + ' A80 80 0 ' + large.toString() + ' 1 ' + f1(x2) + ' ' + f1(y2) + ' Z" fill="' + list[i].color + '"' + segOpacity(i) + '/>'
+				}
+				acc += frac * 2 * Math.PI
+			}
+			return encode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">' + body + '</svg>')
+		}
+		// donut
+		const circ: number = 2 * Math.PI * 78
+		let acc: number = 0
+		for (let i: number = 0; i < list.length; i++) {
+			const frac: number = list[i].value / tot
+			body += '<circle cx="100" cy="100" r="78" fill="none" stroke="' + list[i].color + '" stroke-width="' + props.stroke.toString() + '" stroke-dasharray="' + f1(frac * circ) + ' ' + f1(circ) + '" stroke-dashoffset="' + f1(-acc * circ) + '" transform="rotate(-90 100 100)"' + segOpacity(i) + '/>'
+			acc += frac
+		}
+		if (props.center.length > 0) {
+			const fs: number = props.center.length > 8 ? 19 : 26
+			body += '<text x="100" y="108" text-anchor="middle" font-size="' + fs.toString() + '" font-weight="700" fill="' + props.textColor + '">' + esc(props.center) + '</text>'
+		}
+		if (props.centerSub.length > 0) {
+			body += '<text x="100" y="128" text-anchor="middle" font-size="12" fill="' + props.subColor + '">' + esc(props.centerSub) + '</text>'
+		}
+		return encode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">' + body + '</svg>')
+	})
+	function encode(svg: string): string {
+		let out: string = svg.split('#').join('%23')
+		out = out.split('<').join('%3C')
+		out = out.split('>').join('%3E')
+		out = out.split('"').join('%22')
+		out = out.split(' ').join('%20')
+		return 'data:image/svg+xml;charset=utf-8,' + out
+	}
+</script>
+
+<style>
+	.pdd { position: relative; align-items: center; justify-content: center; align-self: center; transition: transform 0.3s cubic-bezier(0.34, 1.35, 0.64, 1); }
+	.pdd:hover { transform: scale(1.03); }
+	.pdd-img { }
+	.pdd-in-donut, .pdd-in-target, .pdd-in-gauge { animation: pdd-ring-in 0.78s cubic-bezier(0.34, 1.45, 0.64, 1); }
+	.pdd-in-pie { animation: pdd-pie-in 0.65s cubic-bezier(0.34, 1.45, 0.64, 1); }
+	@keyframes pdd-ring-in { from { transform: scale(0.65) rotate(-50deg); opacity: 0; } to { transform: scale(1) rotate(0deg); opacity: 1; } }
+	@keyframes pdd-pie-in { from { transform: scale(0.55); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+	/* tooltip（复刻版 .cx-pop） */
+	.pdd-tip { position: absolute; top: -64rpx; left: 50%; background-color: rgba(20, 24, 34, 0.93); border-radius: var(--lm-r7, 20rpx); padding-top: 12rpx; padding-bottom: 12rpx; padding-left: 20rpx; padding-right: 20rpx; box-shadow: 0rpx 24rpx 60rpx rgba(15, 23, 42, 0.3); transform: translateX(-50%); animation: pdd-pop 0.26s cubic-bezier(0.34, 1.4, 0.64, 1); }
+	.pdd-tip-t { font-size: 25rpx; color: #FFFFFF; }
+	@keyframes pdd-pop { from { opacity: 0; transform: translateX(-50%) scale(0.88); } to { opacity: 1; transform: translateX(-50%) scale(1); } }
+</style>

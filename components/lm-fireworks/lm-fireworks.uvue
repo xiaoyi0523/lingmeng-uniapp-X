@@ -1,0 +1,249 @@
+<template>
+	<!-- 礼花特效（复刻版 wgFire：fire 爆炸粒子 / red 红包雨 / snow 雪花，times 连发间隔 1s）
+	     性能优化（2026-12-28）：旧版每粒子一个 view 节点 + 16ms 定时器整组替换数组
+	     全量重渲染（烟火秀/暴风雪连发时数百节点 left/top 布局抖动）是卡顿根因。
+	     H5 改单 canvas 2d + rAF 绘制、粒子对象池复用、总数封顶，零 DOM 节点；
+	     非 H5 无 canvas 口径时走粒子 view 兜底（transform 位移 + 封顶降量）。 -->
+	<view :id="hostId" class="pfw-root" :style="rootStyle">
+		<view v-for="p in particles" :key="p.id" :class="'pfw-p' + (p.shape == 'rect' ? ' pfw-rect' : '')" :style="pStyle(p)">
+			<text v-if="p.glyph.length > 0" :style="glyphStyle(p)">{{ p.glyph }}</text>
+		</view>
+		<slot></slot>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, onUnmounted } from 'vue'
+
+	type Particle = { id: number, x: number, y: number, vx: number, vy: number, size: number, color: string, shape: string, glyph: string, life: number, maxLife: number, rot: number, vr: number }
+
+	const props = defineProps({
+		height: { type: Number, default: 420 }
+	})
+	const emit = defineEmits(['done'])
+
+	// 非 H5 兜底的响应式粒子（H5 canvas 路径不进响应式，零重渲染）
+	const particles = ref<Particle[]>([])
+	const rootStyle = computed<string>(() => 'height:' + ((props.height) * 2).toString() + 'rpx;')
+	const hostId: string = 'pfw-host-' + Math.floor(Math.random() * 1000000000).toString()
+
+	const COLORS: string[] = ['#377DFF', '#13DEB9', '#FFAE1F', '#FF4D4F', '#8B7CF6', '#F472B6', '#22C3E6']
+	// 粒子总数封顶：连发 10 轮时旧粒子未消亡也不无限叠加（旧版暴风雪可达 ~900 节点）
+	const MAX_PARTICLES: number = 480
+
+	let timer: number = 0
+	let nextId: number = 1
+	let widthPx: number = 900
+	// canvas 路径状态
+	let pool: Particle[] = []
+	let rafId: number = 0
+	let lastTs: number = 0
+	let canvasEl: any = null
+	let ctx2d: any = null
+	let stageW: number = 900
+	let stageH: number = 420
+	let scaleK: number = 1
+
+	function pStyle(p: Particle): string {
+		const alpha: number = Math.max(0, Math.min(1, p.life / p.maxLife))
+		// transform 位移走合成器，不再 left/top 触发布局
+		return 'width:' + ((p.size) * 2).toFixed(1) + 'rpx;height:' + ((p.size) * 2).toFixed(1) + 'rpx;background-color:' + p.color + ';opacity:' + alpha.toFixed(2) + ';transform:translate3d(' + ((p.x) * 2).toFixed(1) + 'rpx,' + ((p.y) * 2).toFixed(1) + 'rpx,0) rotate(' + p.rot.toFixed(0) + 'deg);'
+	}
+	function glyphStyle(p: Particle): string {
+		return 'font-size:' + ((p.size) * 2).toFixed(0) + 'rpx;line-height:' + ((p.size) * 2).toFixed(0) + 'rpx;'
+	}
+
+	// ---------- 物理步进（canvas / 兜底共用，dt 按 16ms 归一） ----------
+	function stepParticle(p: Particle, dt: number, boundH: number): boolean {
+		p.life -= dt
+		if (p.life <= 0 || p.y > boundH + 40 * scaleK) return false
+		const f: number = dt / 16
+		if (p.shape == 'burst') { p.vy += 0.14 * scaleK * f; p.vx *= Math.pow(0.985, f); p.vy *= Math.pow(0.99, f) }
+		else if (p.shape == 'snow') { p.vx = Math.sin((p.maxLife - p.life) / 420 + p.id) * 0.7 * scaleK }
+		else { p.vy += 0.03 * scaleK * f }
+		p.x += p.vx * f
+		p.y += p.vy * f
+		p.rot += p.vr * f
+		return true
+	}
+
+	// ---------- H5 canvas 路径 ----------
+	function ensureCanvas(): boolean {
+		// #ifdef H5
+		try {
+			const host: any = document.getElementById(hostId)
+			if (host == null) return false
+			if (canvasEl == null) {
+				canvasEl = document.createElement('canvas')
+				canvasEl.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;'
+				host.appendChild(canvasEl)
+				ctx2d = canvasEl.getContext('2d')
+			}
+			stageW = host.clientWidth > 0 ? host.clientWidth : 900
+			stageH = host.clientHeight > 0 ? host.clientHeight : props.height
+			scaleK = stageH / props.height
+			// backing 分辨率封顶：DPR 最多 1.5，礼花是柔边粒子不需要视网膜精度，省填充率
+			const dpr: number = Math.min((window as any).devicePixelRatio != null ? (window as any).devicePixelRatio as number : 1, 1.5)
+			const bw: number = Math.round(stageW * dpr)
+			const bh: number = Math.round(stageH * dpr)
+			if (canvasEl.width != bw || canvasEl.height != bh) {
+				canvasEl.width = bw
+				canvasEl.height = bh
+			}
+			return ctx2d != null
+		} catch (_e: any) { return false }
+		// #endif
+		return false
+	}
+	function drawFrame(ts: number): void {
+		rafId = 0
+		const dt: number = lastTs == 0 ? 16 : Math.min(50, Math.max(1, ts - lastTs))
+		lastTs = ts
+		// 物理 + 回收：swap-remove 原地删，不新建数组
+		for (let i: number = pool.length - 1; i >= 0; i--) {
+			if (!stepParticle(pool[i], dt, stageH)) {
+				pool[i] = pool[pool.length - 1]
+				pool.pop()
+			}
+		}
+		if (ctx2d != null && canvasEl != null) {
+			const sx: number = (canvasEl.width as number) / stageW
+			ctx2d.setTransform(sx, 0, 0, sx, 0, 0)
+			ctx2d.clearRect(0, 0, stageW, stageH)
+			for (let i: number = 0; i < pool.length; i++) {
+				const p: Particle = pool[i]
+				const alpha: number = Math.max(0, Math.min(1, p.life / p.maxLife))
+				ctx2d.globalAlpha = alpha
+				if (p.glyph.length > 0) {
+					ctx2d.save()
+					ctx2d.translate(p.x, p.y)
+					ctx2d.rotate(p.rot * Math.PI / 180)
+					ctx2d.font = p.size.toFixed(0) + 'px sans-serif'
+					ctx2d.textAlign = 'center'
+					ctx2d.textBaseline = 'middle'
+					ctx2d.fillText(p.glyph, 0, 0)
+					ctx2d.restore()
+				} else {
+					ctx2d.fillStyle = p.color
+					ctx2d.beginPath()
+					ctx2d.arc(p.x, p.y, p.size / 2, 0, Math.PI * 2)
+					ctx2d.fill()
+				}
+			}
+			ctx2d.globalAlpha = 1
+		}
+		if (pool.length > 0) {
+			// #ifdef H5
+			rafId = (window as any).requestAnimationFrame((t: number): void => { drawFrame(t) }) as number
+			// #endif
+		} else {
+			lastTs = 0
+			emit('done')
+		}
+	}
+	function ensureRaf(): void {
+		if (rafId != 0) return
+		// #ifdef H5
+		rafId = (window as any).requestAnimationFrame((t: number): void => { drawFrame(t) }) as number
+		// #endif
+	}
+
+	// ---------- 非 H5 兜底（粒子 view，降量 + transform） ----------
+	function ensureTimer(): void {
+		if (timer != 0) return
+		timer = setInterval((): void => { stepFallback() }, 16)
+	}
+	function stepFallback(): void {
+		const next: Particle[] = []
+		for (let i: number = 0; i < particles.value.length; i++) {
+			const p: Particle = particles.value[i]
+			if (stepParticle(p, 16, props.height)) next.push(p)
+		}
+		particles.value = next
+		if (next.length == 0 && timer != 0) {
+			clearInterval(timer)
+			timer = 0
+			emit('done')
+		}
+	}
+
+	// ---------- 生成 ----------
+	function spawnBurst(useCanvas: boolean): void {
+		const W: number = useCanvas ? stageW : widthPx
+		const H: number = useCanvas ? stageH : props.height
+		const cx: number = W * (0.25 + Math.random() * 0.5)
+		const cy: number = H * (0.25 + Math.random() * 0.35)
+		const room: number = MAX_PARTICLES - (useCanvas ? pool.length : particles.value.length)
+		const count: number = Math.min(90, Math.max(0, room))
+		for (let i: number = 0; i < count; i++) {
+			const ang: number = Math.random() * Math.PI * 2
+			const sp: number = (1.6 + Math.random() * 5.2) * scaleK
+			const p: Particle = {
+				id: nextId++, x: cx, y: cy,
+				vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 1.2 * scaleK,
+				size: (4 + Math.random() * 5) * scaleK, color: COLORS[i % COLORS.length],
+				shape: 'burst', glyph: '', life: 1300 + Math.random() * 700, maxLife: 2000,
+				rot: Math.random() * 360, vr: (Math.random() - 0.5) * 14
+			}
+			if (useCanvas) pool.push(p); else particles.value.push(p)
+		}
+	}
+	function spawnRain(kind: string, useCanvas: boolean): void {
+		const W: number = useCanvas ? stageW : widthPx
+		// 雪/红包寿命长，连发时靠封顶截断；单轮量略降视觉无差
+		const base: number = kind == 'snow' ? 70 : 48
+		const room: number = MAX_PARTICLES - (useCanvas ? pool.length : particles.value.length)
+		const count: number = Math.min(base, Math.max(0, room))
+		for (let i: number = 0; i < count; i++) {
+			const p: Particle = {
+				id: nextId++, x: Math.random() * W, y: (-30 - Math.random() * 160) * scaleK,
+				vx: (Math.random() - 0.5) * 1.2 * scaleK,
+				vy: (kind == 'snow' ? 0.9 + Math.random() * 1.4 : 1.8 + Math.random() * 2.2) * scaleK,
+				size: (kind == 'snow' ? 5 + Math.random() * 7 : 22 + Math.random() * 14) * scaleK,
+				color: kind == 'snow' ? '#B9D9F2' : 'transparent',
+				shape: kind, glyph: kind == 'red' ? '🧧' : '',
+				life: 4200 + Math.random() * 1600, maxLife: 5800,
+				rot: Math.random() * 40 - 20, vr: (Math.random() - 0.5) * 3
+			}
+			if (useCanvas) pool.push(p); else particles.value.push(p)
+		}
+	}
+
+	// kind: fire/red/snow；times>1 每秒连发（同 wgFire）
+	function fire(kind: string, times: number): void {
+		const info = uni.getSystemInfoSync()
+		widthPx = info.windowWidth > 0 ? Math.min(info.windowWidth, 1100) : 900
+		const useCanvas: boolean = ensureCanvas()
+		if (!useCanvas) scaleK = 1
+		const once = (): void => {
+			if (useCanvas) ensureCanvas()
+			if (kind == 'snow') spawnRain('snow', useCanvas)
+			else if (kind == 'red') spawnRain('red', useCanvas)
+			else spawnBurst(useCanvas)
+			if (useCanvas) ensureRaf(); else ensureTimer()
+		}
+		once()
+		if (times > 1) {
+			let n: number = 1
+			const t: number = setInterval((): void => {
+				once()
+				n++
+				if (n >= times) clearInterval(t)
+			}, 1000)
+		}
+	}
+	defineExpose({ fire })
+	onUnmounted(() => {
+		if (timer != 0) clearInterval(timer)
+		// #ifdef H5
+		if (rafId != 0) (window as any).cancelAnimationFrame(rafId)
+		// #endif
+		pool = []
+	})
+</script>
+
+<style>
+	.pfw-root { position: relative; overflow: hidden; border-radius: var(--lm-r8, 24rpx); }
+	.pfw-p { position: absolute; left: 0; top: 0; border-radius: 50%; }
+	.pfw-rect { border-radius: 4rpx; }
+</style>

@@ -1,0 +1,1367 @@
+<template>
+	<!-- 基础图表卡：移植复刻版 components/unified/UBaseChart.vue（src-style）。
+	     类型 bar/groupedBar/stackedBar/line/area/multiLine/hBar/hGrouped/hStacked/
+	     donut/halfDonut/pie/scatter/radar/candlestick/diverging/funnel/gauge/mixed/heatmap/treemap，
+	     几何/色板/niceMax/srcStyle 步进/平滑曲线/图例显隐/K线缩放照源码；
+	     卡高334 内距20 圆角12(--r8) 标题16/500 lh24 pb14，body256（22-template-align .tplx-charts），
+	     图区高=body-图例20/缩放26，viewBox 248 等比压到 236/230 显示（照源码 utc-plot flex 行为）。
+	     差异：SVG 改 data-URI image，画布宽固定源码默认 475 等比缩放；
+	     SVG 内文字/网格色走 textColor/subColor/gridColor/boxColor/trackColor（深色由页面传入）。
+	     交互（19-chart-motion）：热区覆盖层 hover/触摸出唯一信息框（.cx-pop 深底圆角10，
+	     cxPop .26s cubic-bezier(.34,1.4,.64,1)，跟随数据点且左右/上下钳制不溢出，离开隐藏），
+	     点击固定高亮、其余热区透明（复刻版 cx-dim 只降图形 opacity、无背景罩），再点取消；
+	     选中/悬停只动覆盖层，不重生成 SVG。图例点击显隐系列（.25s 过渡、hover 上移1）。
+	     入场动画逐图形感对照 lm-chart 的 chartMotion entrance 时长曲线，容器 transform/clip/opacity 近似。 -->
+	<view class="pbc-card">
+		<text class="pbc-title">{{ title }}</text>
+		<view class="pbc-body">
+			<view class="pbc-plot" :style="plotStyle">
+				<image :class="'pbc-img ' + animCls" :src="src" mode="scaleToFill"></image>
+				<view v-if="tooltip" class="pbc-hits">
+					<view v-for="h in hits" :key="h.key" :class="hitCls(h.idx)" :style="h.style"
+						@mouseenter="onHover(h.idx)" @mouseleave="onLeave(h.idx)"
+						@touchstart="onHover(h.idx)" @click="onPick(h.idx)"></view>
+				</view>
+				<view v-if="tooltip && tipRows.length > 0" :class="tipBelow ? 'pbc-tip pbc-tip-below' : 'pbc-tip'" :style="tipStyle">
+					<text class="pbc-tip-t">{{ tipTitle }}</text>
+					<view v-for="(r, i) in tipRows" :key="i" class="pbc-tip-row">
+						<view class="pbc-tip-dot" :style="'background-color:' + r.color + ';'"></view>
+						<text class="pbc-tip-n">{{ r.name }}</text>
+						<text class="pbc-tip-v">{{ r.value }}</text>
+					</view>
+				</view>
+			</view>
+			<view v-if="type == 'candlestick'" class="pbc-zoom">
+				<view class="pbc-zoom-track">
+					<view class="pbc-zoom-sel" :style="zoomSelStyle" @touchstart="zoomStart('move', $event)" @touchmove="zoomMove($event)" @touchend="zoomEnd"></view>
+					<view class="pbc-zoom-h" :style="zoomLStyle" @touchstart="zoomStart('l', $event)" @touchmove="zoomMove($event)" @touchend="zoomEnd">
+						<view class="pbc-zoom-hbar"></view>
+					</view>
+					<view class="pbc-zoom-h" :style="zoomRStyle" @touchstart="zoomStart('r', $event)" @touchmove="zoomMove($event)" @touchend="zoomEnd">
+						<view class="pbc-zoom-hbar"></view>
+					</view>
+				</view>
+			</view>
+			<view v-else-if="hasLegend" class="pbc-legend">
+				<view v-for="(sr, i) in colored" :key="sr.name" :class="isHidden(sr.name) ? 'pbc-leg pbc-leg-off' : 'pbc-leg'" @click="toggleLegend(sr.name)">
+					<view :class="isLineMark(sr) ? 'pbc-mk pbc-mk-line' : 'pbc-mk'" :style="'background-color:' + sr.color + ';'"></view>
+					<text class="pbc-leg-t">{{ sr.name }}</text>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref } from 'vue'
+	import type { BcSeries } from './types.uts'
+
+	type Colored = { name: string, data: number[], kind: string, points: number[][], itemsName: string[], itemsValue: number[], color: string }
+	type Hit = { key: number, idx: number, style: string, cx: number, cy: number }
+	type TipRow = { name: string, color: string, value: string }
+
+	const props = defineProps({
+		title: { type: String, default: '' },
+		type: { type: String, default: 'bar' },
+		labels: { type: Array, default: (): string[] => [] as string[] },
+		yLabels: { type: Array, default: (): string[] => [] as string[] },
+		series: { type: Array, default: (): BcSeries[] => [] as BcSeries[] },
+		legend: { type: Boolean, default: true },
+		centerText: { type: String, default: '' },
+		centerSub: { type: String, default: '' },
+		unit: { type: String, default: '' },
+		textColor: { type: String, default: '#303133' },
+		subColor: { type: String, default: '#909399' },
+		gridColor: { type: String, default: '#EDEFF2' },
+		boxColor: { type: String, default: '#FFFFFF' },
+		trackColor: { type: String, default: '#F2F4F5' },
+		// 新增可选：入场动画开关、tooltip/热区开关（默认开，不破坏现有用法）
+		animated: { type: Boolean, default: true },
+		tooltip: { type: Boolean, default: true }
+	})
+	// 新增可选 emit：point(数据下标，取消固定时为 -1)、legend(系列名, 是否已隐藏)
+	const emit = defineEmits(['point', 'legend'])
+
+	const PALETTE: string[] = ['#377DFF', '#22C3E6', '#2DD4BF', '#F59E0B', '#8B7CF6', '#F472B6', '#22C3E6', '#2DD4BF']
+	const W: number = 475
+	const hiddenNames = ref<string[]>([])
+	// zoomL/zoomR 为已提交缩放（驱动 SVG）；viewL/viewR 为拖拽中覆盖层位置，
+	// 只有可见 K 线切片真正变化时才提交，避免 touchmove 每帧重建 SVG+解码图片
+	const zoomL = ref(0)
+	const zoomR = ref(100)
+	const viewL = ref(0)
+	const viewR = ref(100)
+	let dragWhich: string = ''
+	let dragX: number = 0
+	let dragZoomL: number = 0
+	let dragZoomR: number = 100
+	const hoverIdx = ref(-1)
+	const pinIdx = ref(-1)
+	let leaveTimer: number = 0
+	// src 内容缓存：父级以新数组身份传同内容时不重建 SVG、不让 image 重新解码
+	let lastKey: string = ''
+	let lastSrc: string = ''
+
+	const colored = computed<Colored[]>(() => {
+		const raw: BcSeries[] = props.series as BcSeries[]
+		const out: Colored[] = []
+		for (let i: number = 0; i < raw.length; i++) {
+			const names: string[] = []
+			const values: number[] = []
+			for (let j: number = 0; j < raw[i].items.length; j++) {
+				names.push(raw[i].items[j].name)
+				values.push(raw[i].items[j].value)
+			}
+			out.push({
+				name: raw[i].name.length > 0 ? raw[i].name : '系列' + (i + 1).toString(),
+				data: raw[i].data, kind: raw[i].kind, points: raw[i].points,
+				itemsName: names, itemsValue: values,
+				color: i == 1 ? '#00D8A0' : PALETTE[i % PALETTE.length]
+			})
+		}
+		return out
+	})
+	function isHidden(name: string): boolean {
+		return hiddenNames.value.indexOf(name) >= 0
+	}
+	const visible = computed<Colored[]>(() => {
+		const out: Colored[] = []
+		for (let i: number = 0; i < colored.value.length; i++) {
+			if (!isHidden(colored.value[i].name)) out.push(colored.value[i])
+		}
+		return out
+	})
+	const hasLegend = computed<boolean>(() => {
+		if (props.type == 'gauge' || props.type == 'treemap' || props.type == 'candlestick') return false
+		return props.legend
+	})
+	const svgH = computed<number>(() => hasLegend.value || props.type == 'candlestick' ? 248 : 274)
+	// body 高 256：图例20 时图区236、缩放26 时230、无图例256（旧版按 viewBox 高 248/274 显示会溢出 body）
+	const plotStyle = computed<string>(() => 'height:' + (props.type == 'candlestick' ? '460' : hasLegend.value ? '472' : '512') + 'rpx;')
+	const horizontal = computed<boolean>(() => props.type == 'hBar' || props.type == 'hGrouped' || props.type == 'hStacked')
+	const labs = computed<string[]>(() => props.labels as string[])
+	const yLabs = computed<string[]>(() => props.yLabels as string[])
+	const animCls = computed<string>(() => {
+		if (!props.animated) return ''
+		const t: string = props.type
+		if (t == 'line' || t == 'area' || t == 'multiLine') return 'pbc-in-draw'
+		if (t == 'hBar' || t == 'hGrouped' || t == 'hStacked') return 'pbc-in-growx-l'
+		if (t == 'funnel') return 'pbc-in-growx'
+		if (t == 'donut' || t == 'halfDonut' || t == 'pie') return 'pbc-in-zoom'
+		if (t == 'radar' || t == 'treemap') return 'pbc-in-zoom-sm'
+		if (t == 'gauge') return 'pbc-in-fade-zoom'
+		if (t == 'scatter') return 'pbc-in-zoom-sm2'
+		if (t == 'heatmap') return 'pbc-in-heat'
+		return 'pbc-in-growy'
+	})
+
+	function toggleLegend(name: string): void {
+		const next: string[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < hiddenNames.value.length; i++) {
+			if (hiddenNames.value[i] == name) found = true
+			else next.push(hiddenNames.value[i])
+		}
+		if (!found) next.push(name)
+		hiddenNames.value = next
+		hoverIdx.value = -1
+		pinIdx.value = -1
+		emit('legend', name, !found)
+	}
+	function isLineMark(sr: Colored): boolean {
+		return props.type == 'line' || props.type == 'multiLine' || props.type == 'area' || sr.kind == 'line'
+	}
+
+	// ---- 悬停/点击（只动覆盖层状态，不进 src 依赖） ----
+	function onHover(idx: number): void {
+		if (leaveTimer != 0) {
+			clearTimeout(leaveTimer)
+			leaveTimer = 0
+		}
+		if (hoverIdx.value != idx) hoverIdx.value = idx
+	}
+	function onLeave(idx: number): void {
+		if (leaveTimer != 0) clearTimeout(leaveTimer)
+		// 延迟隐藏：列间移动/滑到信息框上不闪烁
+		leaveTimer = setTimeout((): void => {
+			leaveTimer = 0
+			if (hoverIdx.value == idx) hoverIdx.value = -1
+		}, 110)
+	}
+	function onPick(idx: number): void {
+		pinIdx.value = pinIdx.value == idx ? -1 : idx
+		hoverIdx.value = idx
+		emit('point', pinIdx.value)
+	}
+	function hitCls(idx: number): string {
+		if (pinIdx.value >= 0) return idx == pinIdx.value ? 'pbc-hit pbc-hit-on' : 'pbc-hit pbc-hit-dim'
+		if (idx == hoverIdx.value) return 'pbc-hit pbc-hit-hover'
+		return 'pbc-hit'
+	}
+	const activeIdx = computed<number>(() => hoverIdx.value >= 0 ? hoverIdx.value : pinIdx.value)
+
+	// K线缩放拖拽（原 zoomDown：轨道宽未知时源码兜底 300）
+	const zoomSelStyle = computed<string>(() => 'left:' + viewL.value.toString() + '%;width:' + (viewR.value - viewL.value).toString() + '%;')
+	const zoomLStyle = computed<string>(() => 'left:' + viewL.value.toString() + '%;')
+	const zoomRStyle = computed<string>(() => 'left:' + viewR.value.toString() + '%;')
+	function sliceOf(l: number, r: number, n: number): number[] {
+		let start: number = Math.floor(l / 100 * n)
+		let end: number = Math.ceil(r / 100 * n)
+		if (end < start + 4) end = start + 4
+		start = Math.max(0, Math.min(start, Math.max(0, n - 4)))
+		end = Math.min(n, end)
+		return [start, end]
+	}
+	function zoomStart(which: string, e: UniTouchEvent): void {
+		dragWhich = which
+		dragZoomL = viewL.value
+		dragZoomR = viewR.value
+		if (e.touches.length > 0) dragX = e.touches[0].clientX
+	}
+	function zoomMove(e: UniTouchEvent): void {
+		if (dragWhich.length == 0 || e.touches.length == 0) return
+		// 量化到 0.5%：减少覆盖层 style 更新次数
+		const d: number = Math.round((e.touches[0].clientX - dragX) / 300 * 200) / 2
+		let nl: number = dragZoomL
+		let nr: number = dragZoomR
+		if (dragWhich == 'l') {
+			nl = Math.max(0, Math.min(dragZoomR - 12, dragZoomL + d))
+		} else if (dragWhich == 'r') {
+			nr = Math.min(100, Math.max(dragZoomL + 12, dragZoomR + d))
+		} else {
+			const w: number = dragZoomR - dragZoomL
+			nl = Math.max(0, Math.min(100 - w, dragZoomL + d))
+			nr = nl + w
+		}
+		if (nl == viewL.value && nr == viewR.value) return
+		viewL.value = nl
+		viewR.value = nr
+		// 切片不变就不提交，SVG 不重建
+		const n: number = colored.value.length > 0 ? colored.value[0].points.length : 0
+		const cur: number[] = sliceOf(zoomL.value, zoomR.value, n)
+		const nxt: number[] = sliceOf(nl, nr, n)
+		if (cur[0] != nxt[0] || cur[1] != nxt[1]) {
+			zoomL.value = nl
+			zoomR.value = nr
+			pinIdx.value = -1
+			hoverIdx.value = -1
+		}
+	}
+	function zoomEnd(): void {
+		dragWhich = ''
+		zoomL.value = viewL.value
+		zoomR.value = viewR.value
+	}
+
+	// ---- 源码几何辅助 ----
+	function esc(t: string): string {
+		let out: string = t.split('&').join('&amp;')
+		out = out.split('<').join('&lt;')
+		return out
+	}
+	function niceMax(v: number): number {
+		if (v <= 0) return 1
+		const p: number = Math.pow(10, Math.floor(Math.log(v) / Math.LN10))
+		const n: number = v / p
+		const m: number = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10
+		return m * p
+	}
+	function fmt(v: number): string {
+		if (Math.round(v) == v) return Math.round(v).toString()
+		return (Math.round(v * 100) / 100).toString()
+	}
+	// 坐标取整：SVG 更短、光栅更快（475 宽画布 1 单位约 1 显示像素，无可见损失）
+	function ri(v: number): string {
+		return Math.round(v).toString()
+	}
+	type Geom = { l: number, r: number, t: number, b: number, pw: number, ph: number }
+	function geom(): Geom {
+		const l: number = horizontal.value ? 66 : 46
+		const r: number = W - (props.type == 'mixed' ? 46 : 16)
+		const t: number = 18
+		const b: number = svgH.value - 30
+		return { l: l, r: r, t: t, b: b, pw: r - l, ph: b - t }
+	}
+	function rangeOf(): number[] {
+		let mn: number = 0
+		let mx: number = 1
+		const vis: Colored[] = visible.value
+		if (props.type == 'stackedBar' || props.type == 'hStacked') {
+			for (let i: number = 0; i < labs.value.length; i++) {
+				let sum: number = 0
+				for (let j: number = 0; j < vis.length; j++) sum += i < vis[j].data.length ? vis[j].data[i] : 0
+				if (sum < mn) mn = sum
+				if (sum > mx) mx = sum
+			}
+		} else if (props.type == 'diverging') {
+			for (let i: number = 0; i < labs.value.length; i++) {
+				let pos: number = 0
+				let neg: number = 0
+				for (let j: number = 0; j < vis.length; j++) {
+					const v: number = i < vis[j].data.length ? vis[j].data[i] : 0
+					if (v >= 0) pos += v
+					else neg += v
+				}
+				if (pos > mx) mx = pos
+				if (neg < mn) mn = neg
+			}
+		} else {
+			for (let j: number = 0; j < vis.length; j++) {
+				if (props.type == 'mixed' && vis[j].kind == 'line') continue
+				for (let i: number = 0; i < vis[j].data.length; i++) {
+					if (vis[j].data[i] < mn) mn = vis[j].data[i]
+					if (vis[j].data[i] > mx) mx = vis[j].data[i]
+				}
+			}
+		}
+		if (mn < 0) {
+			const m: number = niceMax(Math.max(mx, -mn))
+			return [-m, m]
+		}
+		// srcStyle 步进
+		const raw: number = mx / 5
+		const pp: number = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10))
+		const nn: number = raw / pp
+		const step: number = (nn <= 1 ? 1 : nn <= 2 ? 2 : nn <= 2.5 ? 2.5 : nn <= 5 ? 5 : 10) * pp
+		return [0, step * Math.ceil(mx / step)]
+	}
+	// 网格线合并为一条 path、刻度文字共用 <g> 属性，缩短 SVG
+	function gridY(g: Geom, mn: number, mx: number): string {
+		let lines: string = ''
+		let texts: string = ''
+		for (let i: number = 0; i <= 5; i++) {
+			const v: number = mn + (mx - mn) * i / 5
+			const y: number = g.b - (v - mn) / (mx - mn) * g.ph
+			lines += 'M' + g.l.toString() + ' ' + ri(y) + 'H' + g.r.toString()
+			texts += '<text x="' + (g.l - 8).toString() + '" y="' + ri(y + 4) + '">' + fmt(v) + '</text>'
+		}
+		return '<path d="' + lines + '" stroke="' + props.gridColor + '" stroke-dasharray="4 4" fill="none"/>'
+			+ '<g font-size="12" fill="' + props.subColor + '" text-anchor="end">' + texts + '</g>'
+			+ '<line x1="' + g.l.toString() + '" y1="' + g.b.toString() + '" x2="' + g.r.toString() + '" y2="' + g.b.toString() + '" stroke="' + props.gridColor + '"/>'
+	}
+	function gridX(g: Geom, mn: number, mx: number): string {
+		let lines: string = ''
+		let texts: string = ''
+		for (let i: number = 0; i <= 5; i++) {
+			const v: number = mn + (mx - mn) * i / 5
+			const x: number = g.l + (v - mn) / (mx - mn) * g.pw
+			lines += 'M' + ri(x) + ' ' + g.t.toString() + 'V' + g.b.toString()
+			texts += '<text x="' + ri(x) + '" y="' + (g.b + 20).toString() + '">' + fmt(v) + '</text>'
+		}
+		return '<path d="' + lines + '" stroke="' + props.gridColor + '" stroke-dasharray="4 4" fill="none"/>'
+			+ '<g font-size="12" fill="' + props.subColor + '" text-anchor="middle">' + texts + '</g>'
+			+ '<line x1="' + g.l.toString() + '" y1="' + g.t.toString() + '" x2="' + g.l.toString() + '" y2="' + g.b.toString() + '" stroke="' + props.gridColor + '"/>'
+	}
+	function xLabels(g: Geom): string {
+		const n: number = labs.value.length
+		const band: number = g.pw / Math.max(1, n)
+		// 长数据抽稀标签（>24 个每 step 个显示一个），避免文字挤叠与无谓节点
+		const step: number = Math.max(1, Math.ceil(n / 24))
+		let texts: string = ''
+		for (let i: number = 0; i < n; i += step) {
+			texts += '<text x="' + ri(g.l + band * (i + 0.5)) + '" y="' + (g.b + 20).toString() + '">' + esc(labs.value[i]) + '</text>'
+		}
+		return '<g font-size="12" fill="' + props.subColor + '" text-anchor="middle">' + texts + '</g>'
+	}
+	function yLabelsSvg(g: Geom): string {
+		const n: number = labs.value.length
+		const band: number = g.ph / Math.max(1, n)
+		const step: number = Math.max(1, Math.ceil(n / 24))
+		let texts: string = ''
+		for (let i: number = 0; i < n; i += step) {
+			texts += '<text x="' + (g.l - 8).toString() + '" y="' + ri(g.t + band * (i + 0.5) + 4) + '">' + esc(labs.value[n - 1 - i]) + '</text>'
+		}
+		return '<g font-size="12" fill="' + props.subColor + '" text-anchor="end">' + texts + '</g>'
+	}
+	// 长折线 min-max 桶降采样：每桶保留极值点（按出现顺序），≤140 点，保形不丢峰谷
+	function linePts(g: Geom, data: number[], mn: number, mx: number): number[][] {
+		const band: number = g.pw / Math.max(1, data.length)
+		const idxs: number[] = []
+		if (data.length <= 140) {
+			for (let i: number = 0; i < data.length; i++) idxs.push(i)
+		} else {
+			const buckets: number = 70
+			const per: number = data.length / buckets
+			for (let b: number = 0; b < buckets; b++) {
+				const s: number = Math.floor(b * per)
+				const e: number = Math.min(data.length, Math.floor((b + 1) * per))
+				let lo: number = s
+				let hi: number = s
+				for (let i: number = s; i < e; i++) {
+					if (data[i] < data[lo]) lo = i
+					if (data[i] > data[hi]) hi = i
+				}
+				if (lo <= hi) {
+					idxs.push(lo)
+					if (hi != lo) idxs.push(hi)
+				} else {
+					idxs.push(hi)
+					idxs.push(lo)
+				}
+			}
+		}
+		const out: number[][] = []
+		for (let k: number = 0; k < idxs.length; k++) {
+			const i: number = idxs[k]
+			out.push([g.l + band * (i + 0.5), g.b - (data[i] - mn) / (mx - mn) * g.ph])
+		}
+		return out
+	}
+	function drawLine(pts: number[][], color: string, area: boolean, g: Geom): string {
+		if (pts.length == 0) return ''
+		let d: string = 'M' + ri(pts[0][0]) + ' ' + ri(pts[0][1])
+		if (pts.length > 2) {
+			for (let i: number = 0; i < pts.length - 1; i++) {
+				const p0: number[] = pts[Math.max(0, i - 1)]
+				const p1: number[] = pts[i]
+				const p2: number[] = pts[i + 1]
+				const p3: number[] = pts[Math.min(pts.length - 1, i + 2)]
+				d += 'C' + ri(p1[0] + (p2[0] - p0[0]) / 6) + ' ' + ri(p1[1] + (p2[1] - p0[1]) / 6)
+					+ ' ' + ri(p2[0] - (p3[0] - p1[0]) / 6) + ' ' + ri(p2[1] - (p3[1] - p1[1]) / 6)
+					+ ' ' + ri(p2[0]) + ' ' + ri(p2[1])
+			}
+		} else {
+			for (let i: number = 1; i < pts.length; i++) d += 'L' + ri(pts[i][0]) + ' ' + ri(pts[i][1])
+		}
+		let out: string = ''
+		if (area) {
+			out += '<path d="' + d + 'L' + ri(pts[pts.length - 1][0]) + ' ' + g.b.toString() + 'L' + ri(pts[0][0]) + ' ' + g.b.toString() + 'Z" fill="url(#pbc-g)"/>'
+		}
+		out += '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>'
+		return out
+	}
+	// 矩形子路径（无圆角系列合并成一条 path 用）
+	function rectSub(x: number, y: number, w: number, h: number): string {
+		if (w <= 0 || h <= 0) return ''
+		return 'M' + ri(x) + ' ' + ri(y) + 'h' + ri(w) + 'v' + ri(h) + 'h' + ri(-w) + 'Z'
+	}
+	function svgCartesian(): string {
+		const g: Geom = geom()
+		const rg: number[] = rangeOf()
+		const mn: number = rg[0]
+		const mx: number = rg[1]
+		const vis: Colored[] = visible.value
+		const n: number = labs.value.length
+		let out: string = ''
+		if (horizontal.value) {
+			out += gridX(g, mn, mx) + yLabelsSvg(g)
+			const band: number = g.ph / Math.max(1, n)
+			const x0: number = g.l + (0 - mn) / (mx - mn) * g.pw
+			if (props.type == 'hStacked') {
+				// 每系列一条合并 path
+				const paths: string[] = []
+				for (let j: number = 0; j < vis.length; j++) paths.push('')
+				const bh: number = Math.min(22, band * 0.52)
+				for (let ri2: number = 0; ri2 < n; ri2++) {
+					const i: number = n - 1 - ri2
+					const cy: number = g.t + band * (ri2 + 0.5)
+					let acc: number = 0
+					for (let j: number = 0; j < vis.length; j++) {
+						const v: number = i < vis[j].data.length ? vis[j].data[i] : 0
+						paths[j] += rectSub(x0 + acc / (mx - mn) * g.pw, cy - bh / 2, v / (mx - mn) * g.pw, bh)
+						acc += v
+					}
+				}
+				for (let j: number = 0; j < vis.length; j++) {
+					if (paths[j].length > 0) out += '<path d="' + paths[j] + '" fill="' + vis[j].color + '"/>'
+				}
+			} else {
+				const m: number = Math.max(1, vis.length)
+				const bh2: number = Math.min(20, band * 0.66 / m)
+				const total: number = m * bh2 + (m - 1) * 2
+				for (let ri2: number = 0; ri2 < n; ri2++) {
+					const i: number = n - 1 - ri2
+					const cy: number = g.t + band * (ri2 + 0.5)
+					for (let j: number = 0; j < vis.length; j++) {
+						const v: number = i < vis[j].data.length ? vis[j].data[i] : 0
+						const w: number = Math.max(0, v / (mx - mn) * g.pw)
+						out += '<rect x="' + ri(x0) + '" y="' + ri(cy - total / 2 + j * (bh2 + 2)) + '" width="' + ri(w) + '" height="' + ri(bh2) + '" rx="2" fill="' + vis[j].color + '"/>'
+					}
+				}
+			}
+			return out
+		}
+		out += gridY(g, mn, mx) + xLabels(g)
+		const bandV: number = g.pw / Math.max(1, n)
+		const y0: number = g.b - (0 - mn) / (mx - mn) * g.ph
+		if (props.type == 'line' || props.type == 'multiLine' || props.type == 'area') {
+			if (props.type == 'area' && vis.length > 0) {
+				out += '<defs><linearGradient id="pbc-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="' + vis[0].color + '" stop-opacity="0.38"/><stop offset="100%" stop-color="' + vis[0].color + '" stop-opacity="0.02"/></linearGradient></defs>'
+			}
+			for (let j: number = 0; j < vis.length; j++) {
+				out += drawLine(linePts(g, vis[j].data, mn, mx), vis[j].color, props.type == 'area', g)
+			}
+			return out
+		}
+		if (props.type == 'stackedBar' || props.type == 'diverging') {
+			const bw: number = Math.min(30, bandV * 0.52)
+			const paths: string[] = []
+			for (let j: number = 0; j < vis.length; j++) paths.push('')
+			for (let i: number = 0; i < n; i++) {
+				const cx: number = g.l + bandV * (i + 0.5)
+				let pos: number = 0
+				let neg: number = 0
+				for (let j: number = 0; j < vis.length; j++) {
+					const v: number = i < vis[j].data.length ? vis[j].data[i] : 0
+					if (props.type == 'diverging' && v < 0) {
+						const h1: number = Math.abs(v) / (mx - mn) * g.ph
+						const y1: number = y0 + Math.abs(neg) / (mx - mn) * g.ph
+						paths[j] += rectSub(cx - bw / 2, y1, bw, h1)
+						neg += v
+					} else {
+						const h2: number = v / (mx - mn) * g.ph
+						const y2: number = y0 - (pos + v) / (mx - mn) * g.ph
+						paths[j] += rectSub(cx - bw / 2, y2, bw, h2)
+						pos += v
+					}
+				}
+			}
+			for (let j: number = 0; j < vis.length; j++) {
+				if (paths[j].length > 0) out += '<path d="' + paths[j] + '" fill="' + vis[j].color + '"/>'
+			}
+			if (props.type == 'diverging') {
+				out += '<line x1="' + g.l.toString() + '" y1="' + ri(y0) + '" x2="' + g.r.toString() + '" y2="' + ri(y0) + '" stroke="' + props.gridColor + '"/>'
+			}
+			return out
+		}
+		const bars: Colored[] = []
+		for (let j: number = 0; j < vis.length; j++) {
+			if (!(props.type == 'mixed' && vis[j].kind == 'line')) bars.push(vis[j])
+		}
+		const m2: number = Math.max(1, bars.length)
+		const bw2: number = Math.min(30, bandV * 0.62 / m2)
+		const total2: number = m2 * bw2 + (m2 - 1) * 3
+		if (n > 90) {
+			// 长数据柱合并为每系列一条 path（省节点，圆角在该密度下不可见）
+			const paths: string[] = []
+			for (let j: number = 0; j < bars.length; j++) paths.push('')
+			for (let i: number = 0; i < n; i++) {
+				const cx: number = g.l + bandV * (i + 0.5)
+				for (let j: number = 0; j < bars.length; j++) {
+					const v: number = i < bars[j].data.length ? bars[j].data[i] : 0
+					const hh: number = v / (mx - mn) * g.ph
+					paths[j] += rectSub(cx - total2 / 2 + j * (bw2 + 3), y0 - hh, bw2, hh)
+				}
+			}
+			for (let j: number = 0; j < bars.length; j++) {
+				if (paths[j].length > 0) out += '<path d="' + paths[j] + '" fill="' + bars[j].color + '"/>'
+			}
+		} else {
+			for (let i: number = 0; i < n; i++) {
+				const cx: number = g.l + bandV * (i + 0.5)
+				for (let j: number = 0; j < bars.length; j++) {
+					const v: number = i < bars[j].data.length ? bars[j].data[i] : 0
+					const hh: number = v / (mx - mn) * g.ph
+					out += '<rect x="' + ri(cx - total2 / 2 + j * (bw2 + 3)) + '" y="' + ri(y0 - hh) + '" width="' + ri(bw2) + '" height="' + ri(hh) + '" rx="2" fill="' + bars[j].color + '"/>'
+				}
+			}
+		}
+		if (props.type == 'mixed') {
+			let lineSr: Colored | null = null
+			for (let j: number = 0; j < vis.length; j++) if (vis[j].kind == 'line') lineSr = vis[j]
+			let lraw: number = 1
+			if (lineSr != null) {
+				for (let i: number = 0; i < lineSr.data.length; i++) if (lineSr.data[i] > lraw) lraw = lineSr.data[i]
+			}
+			const lmax: number = niceMax(lraw * 1.15)
+			let texts: string = ''
+			for (let i: number = 0; i <= 5; i++) {
+				const v: number = lmax * i / 5
+				const y: number = g.b - v / lmax * g.ph
+				texts += '<text x="' + (g.r + 8).toString() + '" y="' + ri(y + 4) + '">' + fmt(v) + '%</text>'
+			}
+			out += '<g font-size="12" fill="' + props.subColor + '">' + texts + '</g>'
+			if (lineSr != null) out += drawLine(linePts(g, lineSr.data, 0, lmax), lineSr.color, false, g)
+		}
+		return out
+	}
+	function svgDonut(half: boolean): string {
+		const cx: number = W / 2
+		const cy: number = half ? 168 : svgH.value / 2
+		const r: number = half ? 104 : 84
+		const sw: number = half ? 30 : 36
+		const vis: Colored[] = visible.value
+		let total: number = 0
+		for (let j: number = 0; j < vis.length; j++) total += vis[j].data.length > 0 ? vis[j].data[0] : 0
+		if (total <= 0) total = 1
+		const circ: number = 2 * Math.PI * r
+		const arc: number = half ? circ / 2 : circ
+		let acc: number = 0
+		let out: string = '<g fill="none" stroke-width="' + sw.toString() + '" transform="rotate(' + (half ? '180' : '-90') + ' ' + ri(cx) + ' ' + ri(cy) + ')">'
+		for (let j: number = 0; j < vis.length; j++) {
+			const v: number = vis[j].data.length > 0 ? vis[j].data[0] : 0
+			const frac: number = v / total
+			const len: number = Math.max(0, frac * arc - 2)
+			out += '<circle cx="' + ri(cx) + '" cy="' + ri(cy) + '" r="' + r.toString() + '" stroke="' + vis[j].color + '" stroke-dasharray="' + ri(len) + ' ' + ri(circ) + '" stroke-dashoffset="' + ri(-acc * arc) + '"/>'
+			acc += frac
+		}
+		out += '</g>'
+		if (props.centerText.length > 0) {
+			out += '<text x="' + ri(cx) + '" y="' + ri(cy + (half ? -6 : 2)) + '" font-size="' + (half ? '26' : '22') + '" font-weight="700" fill="' + props.textColor + '" text-anchor="middle">' + esc(props.centerText) + '</text>'
+			if (props.centerSub.length > 0) {
+				out += '<text x="' + ri(cx) + '" y="' + ri(cy + (half ? 20 : 26)) + '" font-size="12.5" fill="' + props.subColor + '" text-anchor="middle">' + esc(props.centerSub) + '</text>'
+			}
+		}
+		return out
+	}
+	function svgPie(): string {
+		const cx: number = W * 0.34
+		const cy: number = svgH.value / 2
+		const r: number = Math.min(92, svgH.value / 2 - 16)
+		const vis: Colored[] = visible.value
+		let total: number = 0
+		for (let j: number = 0; j < vis.length; j++) total += vis[j].data.length > 0 ? vis[j].data[0] : 0
+		if (total <= 0) total = 1
+		let a0: number = -Math.PI / 2
+		let out: string = ''
+		for (let j: number = 0; j < vis.length; j++) {
+			const v: number = vis[j].data.length > 0 ? vis[j].data[0] : 0
+			const frac: number = v / total
+			const a1: number = a0 + frac * 2 * Math.PI
+			const x1: number = cx + r * Math.cos(a0)
+			const y1: number = cy + r * Math.sin(a0)
+			const x2: number = cx + r * Math.cos(a1)
+			const y2: number = cy + r * Math.sin(a1)
+			out += '<path d="M' + ri(cx) + ' ' + ri(cy) + 'L' + ri(x1) + ' ' + ri(y1) + 'A' + ri(r) + ' ' + ri(r) + ' 0 ' + (frac > 0.5 ? '1' : '0') + ' 1 ' + ri(x2) + ' ' + ri(y2) + 'Z" fill="' + vis[j].color + '" stroke="' + props.boxColor + '" stroke-width="2"/>'
+			a0 = a1
+		}
+		const lx: number = W * 0.58
+		const ly: number = cy - vis.length * 30 / 2 + 8
+		let texts: string = ''
+		for (let j: number = 0; j < vis.length; j++) {
+			const y: number = ly + j * 30
+			const v: number = vis[j].data.length > 0 ? vis[j].data[0] : 0
+			out += '<rect x="' + ri(lx) + '" y="' + ri(y - 9) + '" width="14" height="9" rx="2" fill="' + vis[j].color + '"/>'
+			texts += '<text x="' + ri(lx + 22) + '" y="' + ri(y) + '">' + esc(vis[j].name) + '　' + Math.round(v / total * 100).toString() + '%</text>'
+		}
+		out += '<g font-size="12.5" fill="' + props.subColor + '">' + texts + '</g>'
+		return out
+	}
+	function scatterMax(): number {
+		let mx: number = 10
+		const vis: Colored[] = visible.value
+		for (let j: number = 0; j < vis.length; j++) {
+			for (let i: number = 0; i < vis[j].points.length; i++) {
+				if (vis[j].points[i][0] > mx) mx = vis[j].points[i][0]
+				if (vis[j].points[i][1] > mx) mx = vis[j].points[i][1]
+			}
+		}
+		return niceMax(mx)
+	}
+	function svgScatter(): string {
+		const g: Geom = geom()
+		const mx: number = scatterMax()
+		const vis: Colored[] = visible.value
+		let out: string = gridY(g, 0, mx) + gridX(g, 0, mx)
+		for (let j: number = 0; j < vis.length; j++) {
+			// 长散点按步长抽稀绘制（≤400 点/系列），tooltip 热区同理
+			const stride: number = Math.max(1, Math.ceil(vis[j].points.length / 400))
+			let circles: string = ''
+			for (let i: number = 0; i < vis[j].points.length; i += stride) {
+				const x: number = g.l + vis[j].points[i][0] / mx * g.pw
+				const y: number = g.b - vis[j].points[i][1] / mx * g.ph
+				circles += '<circle cx="' + ri(x) + '" cy="' + ri(y) + '" r="6"/>'
+			}
+			out += '<g fill="' + vis[j].color + '" fill-opacity="0.78">' + circles + '</g>'
+		}
+		return out
+	}
+	function svgRadar(): string {
+		const cx: number = W / 2
+		const cy: number = svgH.value / 2 + 2
+		const R: number = Math.min(W, svgH.value) / 2 - 44
+		const n: number = Math.max(1, labs.value.length)
+		const vis: Colored[] = visible.value
+		let out: string = ''
+		const levels: number[] = [1, 0.75, 0.5, 0.25]
+		let grid: string = ''
+		for (let li: number = 0; li < levels.length; li++) {
+			let pts: string = ''
+			for (let i: number = 0; i < n; i++) {
+				const a: number = -Math.PI / 2 + i * 2 * Math.PI / n
+				pts += ri(cx + Math.cos(a) * R * levels[li]) + ',' + ri(cy + Math.sin(a) * R * levels[li]) + ' '
+			}
+			grid += '<polygon points="' + pts + '"/>'
+		}
+		for (let i: number = 0; i < n; i++) {
+			const a: number = -Math.PI / 2 + i * 2 * Math.PI / n
+			grid += '<line x1="' + ri(cx) + '" y1="' + ri(cy) + '" x2="' + ri(cx + Math.cos(a) * R) + '" y2="' + ri(cy + Math.sin(a) * R) + '"/>'
+		}
+		out += '<g fill="none" stroke="' + props.gridColor + '">' + grid + '</g>'
+		let texts: string = ''
+		for (let i: number = 0; i < n && i < labs.value.length; i++) {
+			const a: number = -Math.PI / 2 + i * 2 * Math.PI / n
+			texts += '<text x="' + ri(cx + Math.cos(a) * R * 1.16) + '" y="' + ri(cy + Math.sin(a) * R * 1.16 + 4) + '">' + esc(labs.value[i]) + '</text>'
+		}
+		out += '<g font-size="12.5" fill="' + props.subColor + '" text-anchor="middle">' + texts + '</g>'
+		for (let j: number = 0; j < vis.length; j++) {
+			let pts: string = ''
+			let dots: string = ''
+			for (let i: number = 0; i < vis[j].data.length; i++) {
+				const a: number = -Math.PI / 2 + i * 2 * Math.PI / n
+				const frac: number = Math.min(100, vis[j].data[i]) / 100
+				pts += ri(cx + Math.cos(a) * R * frac) + ',' + ri(cy + Math.sin(a) * R * frac) + ' '
+				dots += '<circle cx="' + ri(cx + Math.cos(a) * R * frac) + '" cy="' + ri(cy + Math.sin(a) * R * frac) + '" r="3"/>'
+			}
+			out += '<polygon points="' + pts + '" fill="' + vis[j].color + '" fill-opacity="0.18" stroke="' + vis[j].color + '" stroke-width="2"/>'
+			out += '<g fill="' + vis[j].color + '">' + dots + '</g>'
+		}
+		return out
+	}
+	// K 线可见切片聚合：>140 根时按桶合并 OHLC（开=首、收=尾、低=min、高=max）
+	function candleBars(): number[][] {
+		if (colored.value.length == 0) return [] as number[][]
+		const data: number[][] = colored.value[0].points
+		const sl: number[] = sliceOf(zoomL.value, zoomR.value, data.length)
+		const count: number = sl[1] - sl[0]
+		const out: number[][] = []
+		if (count <= 140) {
+			for (let i: number = sl[0]; i < sl[1]; i++) out.push([i, data[i][0], data[i][1], data[i][2], data[i][3]])
+			return out
+		}
+		const per: number = count / 140
+		for (let b: number = 0; b < 140; b++) {
+			const s: number = sl[0] + Math.floor(b * per)
+			const e: number = Math.min(sl[1], sl[0] + Math.floor((b + 1) * per))
+			if (e <= s) continue
+			let lo: number = data[s][2]
+			let hi: number = data[s][3]
+			for (let i: number = s; i < e; i++) {
+				if (data[i][2] < lo) lo = data[i][2]
+				if (data[i][3] > hi) hi = data[i][3]
+			}
+			out.push([s, data[s][0], data[e - 1][1], lo, hi])
+		}
+		return out
+	}
+	function svgCandle(): string {
+		const bars: number[][] = candleBars()
+		if (bars.length == 0) return ''
+		let mn: number = 1000000
+		let mx: number = -1000000
+		for (let i: number = 0; i < bars.length; i++) {
+			if (bars[i][3] < mn) mn = bars[i][3]
+			if (bars[i][4] > mx) mx = bars[i][4]
+		}
+		mn = Math.floor(mn / 10) * 10
+		mx = Math.ceil(mx / 10) * 10
+		if (mx <= mn) mx = mn + 10
+		const g: Geom = geom()
+		let out: string = gridY(g, mn, mx)
+		const count: number = bars.length
+		const band: number = g.pw / count
+		const bw: number = Math.min(16, band * 0.55)
+		// 影线与实体按涨/跌各合并一条 path
+		let wickUp: string = ''
+		let wickDn: string = ''
+		let bodyUp: string = ''
+		let bodyDn: string = ''
+		let texts: string = ''
+		const step: number = Math.ceil(count / 6)
+		for (let i: number = 0; i < count; i++) {
+			const cx: number = g.l + band * (i + 0.5)
+			const up: boolean = bars[i][2] >= bars[i][1]
+			const yHi: number = g.b - (bars[i][4] - mn) / (mx - mn) * g.ph
+			const yLo: number = g.b - (bars[i][3] - mn) / (mx - mn) * g.ph
+			const yTop: number = g.b - (Math.max(bars[i][1], bars[i][2]) - mn) / (mx - mn) * g.ph
+			const yBot: number = g.b - (Math.min(bars[i][1], bars[i][2]) - mn) / (mx - mn) * g.ph
+			const wick: string = 'M' + ri(cx) + ' ' + ri(yHi) + 'V' + ri(yLo)
+			const body: string = rectSub(cx - bw / 2, yTop, bw, Math.max(2, Math.abs(yBot - yTop)))
+			if (up) {
+				wickUp += wick
+				bodyUp += body
+			} else {
+				wickDn += wick
+				bodyDn += body
+			}
+			if (i % step == 0 && bars[i][0] < labs.value.length) {
+				texts += '<text x="' + ri(cx) + '" y="' + (g.b + 20).toString() + '">' + esc(labs.value[bars[i][0]]) + '</text>'
+			}
+		}
+		out += '<path d="' + wickUp + '" stroke="#12C6A0" stroke-width="1.5" fill="none"/>'
+		out += '<path d="' + wickDn + '" stroke="#FF6B6B" stroke-width="1.5" fill="none"/>'
+		out += '<path d="' + bodyUp + '" fill="#12C6A0"/>'
+		out += '<path d="' + bodyDn + '" fill="#FF6B6B"/>'
+		out += '<g font-size="11.5" fill="' + props.subColor + '" text-anchor="middle">' + texts + '</g>'
+		return out
+	}
+	function svgFunnel(): string {
+		if (visible.value.length == 0) return ''
+		const data: number[] = visible.value[0].data
+		let max: number = 0
+		for (let i: number = 0; i < data.length; i++) if (data[i] > max) max = data[i]
+		if (max <= 0) max = 1
+		const top: number = 14
+		const rowH: number = (svgH.value - 28) / Math.max(1, data.length)
+		const cx: number = W / 2
+		let out: string = ''
+		let texts: string = ''
+		for (let i: number = 0; i < data.length; i++) {
+			const wTop: number = 90 + data[i] / max * (W * 0.66)
+			const next: number = i + 1 < data.length ? data[i + 1] : data[i] * 0.82
+			const wBot: number = 90 + next / max * (W * 0.66)
+			const y: number = top + i * rowH
+			out += '<path d="M' + ri(cx - wTop / 2) + ' ' + ri(y) + 'L' + ri(cx + wTop / 2) + ' ' + ri(y) + 'L' + ri(cx + wBot / 2) + ' ' + ri(y + rowH - 3) + 'L' + ri(cx - wBot / 2) + ' ' + ri(y + rowH - 3) + 'Z" fill="' + PALETTE[i % PALETTE.length] + '"/>'
+			const lab: string = i < labs.value.length ? labs.value[i] : ''
+			texts += '<text x="' + ri(cx) + '" y="' + ri(y + rowH / 2 + 4) + '">' + esc(lab) + '　' + fmt(data[i]) + '</text>'
+		}
+		out += '<g font-size="13" fill="#FFFFFF" text-anchor="middle">' + texts + '</g>'
+		return out
+	}
+	function svgGauge(): string {
+		const v: number = colored.value.length > 0 && colored.value[0].data.length > 0 ? colored.value[0].data[0] : 0
+		const cx: number = W / 2
+		const cy: number = 196
+		const r: number = 104
+		const circ: number = 2 * Math.PI * r
+		const arc: number = circ / 2
+		let out: string = ''
+		out += '<g fill="none" stroke-width="18" transform="rotate(180 ' + ri(cx) + ' ' + cy.toString() + ')">'
+		out += '<circle cx="' + ri(cx) + '" cy="' + cy.toString() + '" r="' + r.toString() + '" stroke="' + props.trackColor + '" stroke-dasharray="' + ri(arc) + ' ' + ri(circ) + '"/>'
+		out += '<circle cx="' + ri(cx) + '" cy="' + cy.toString() + '" r="' + r.toString() + '" stroke="#377DFF" stroke-linecap="round" stroke-dasharray="' + ri(arc * Math.max(0, Math.min(100, v)) / 100) + ' ' + ri(circ) + '"/>'
+		out += '</g>'
+		let ticks: string = ''
+		for (let i: number = 0; i <= 10; i++) {
+			const a: number = Math.PI - i * Math.PI / 10
+			ticks += 'M' + ri(cx + Math.cos(a) * (r - 18)) + ' ' + ri(cy - Math.sin(a) * (r - 18)) + 'L' + ri(cx + Math.cos(a) * (r - 26)) + ' ' + ri(cy - Math.sin(a) * (r - 26))
+		}
+		out += '<path d="' + ticks + '" stroke="' + props.subColor + '" stroke-width="1.5" fill="none"/>'
+		out += '<g font-size="12" fill="' + props.subColor + '" text-anchor="middle">'
+		out += '<text x="' + ri(cx - r) + '" y="' + (cy + 24).toString() + '">0%</text>'
+		out += '<text x="' + ri(cx + r) + '" y="' + (cy + 24).toString() + '">100%</text></g>'
+		out += '<text x="' + ri(cx) + '" y="' + (cy - 18).toString() + '" font-size="34" font-weight="700" fill="' + props.textColor + '" text-anchor="middle">' + fmt(v) + '%</text>'
+		out += '<text x="' + ri(cx) + '" y="' + (cy + 12).toString() + '" font-size="13" fill="' + props.subColor + '" text-anchor="middle">' + esc(props.centerSub.length > 0 ? props.centerSub : '完成率') + '</text>'
+		return out
+	}
+	function shade(v: number, vmax: number): string {
+		// 量化到 16 档色阶，同档格子合并一条 path
+		const f: number = Math.round(Math.max(0, Math.min(1, v / vmax)) * 15) / 15
+		let r: number = 0
+		let gg: number = 0
+		let b: number = 0
+		if (f < 0.6) {
+			const k: number = f / 0.6
+			r = Math.round(234 + (68 - 234) * k)
+			gg = Math.round(242 + (138 - 242) * k)
+			b = 255
+		} else {
+			const k: number = (f - 0.6) / 0.4
+			r = Math.round(68 + (29 - 68) * k)
+			gg = Math.round(138 + (78 - 138) * k)
+			b = Math.round(255 + (216 - 255) * k)
+		}
+		return 'rgb(' + r.toString() + ',' + gg.toString() + ',' + b.toString() + ')'
+	}
+	function heatGeom(): number[] {
+		// [l, t, cellW, cellH, cols, rows, vmax]
+		if (colored.value.length == 0) return [46, 8, 0, 0, 0, 0, 100]
+		const data: number[][] = colored.value[0].points
+		let cols: number = 0
+		let rows: number = 0
+		let vmax: number = 0
+		for (let i: number = 0; i < data.length; i++) {
+			if (data[i][0] + 1 > cols) cols = data[i][0] + 1
+			if (data[i][1] + 1 > rows) rows = data[i][1] + 1
+			if (data[i][2] > vmax) vmax = data[i][2]
+		}
+		if (vmax <= 0) vmax = 100
+		const pw: number = W - 46 - 14
+		const gh: number = svgH.value - 84
+		return [46, 8, pw / Math.max(1, cols), gh / Math.max(1, rows), cols, rows, vmax]
+	}
+	function svgHeat(): string {
+		if (colored.value.length == 0) return ''
+		const data: number[][] = colored.value[0].points
+		const hg: number[] = heatGeom()
+		const l: number = hg[0]
+		const t: number = hg[1]
+		const cellW: number = hg[2]
+		const cellH: number = hg[3]
+		const vmax: number = hg[6]
+		const gh: number = svgH.value - 84
+		const byShade: string[] = []
+		const shadeKeys: string[] = []
+		for (let i: number = 0; i < data.length; i++) {
+			const key: string = shade(data[i][2], vmax)
+			let at: number = shadeKeys.indexOf(key)
+			if (at < 0) {
+				shadeKeys.push(key)
+				byShade.push('')
+				at = shadeKeys.length - 1
+			}
+			byShade[at] += rectSub(l + data[i][0] * cellW + 1, t + data[i][1] * cellH + 1, cellW - 2, cellH - 2)
+		}
+		let out: string = ''
+		for (let i: number = 0; i < shadeKeys.length; i++) {
+			out += '<path d="' + byShade[i] + '" fill="' + shadeKeys[i] + '"/>'
+		}
+		let texts: string = ''
+		for (let i: number = 0; i < labs.value.length; i++) {
+			texts += '<text x="' + ri(l + cellW * (i + 0.5)) + '" y="' + ri(t + gh + 18) + '" text-anchor="middle">' + esc(labs.value[i]) + '</text>'
+		}
+		const yl: string[] = yLabs.value.length > 0 ? yLabs.value : labs.value
+		for (let i: number = 0; i < yl.length; i++) {
+			texts += '<text x="' + (l - 7).toString() + '" y="' + ri(t + cellH * (i + 0.5) + 4) + '" text-anchor="end">' + esc(yl[i]) + '</text>'
+		}
+		out += '<g font-size="11.5" fill="' + props.subColor + '">' + texts + '</g>'
+		const bw: number = 190
+		const bx: number = W / 2 - bw / 2
+		const by: number = svgH.value - 26
+		out += '<defs><linearGradient id="pbc-h" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#377DFF" stop-opacity="0.12"/><stop offset="60%" stop-color="#377DFF"/><stop offset="100%" stop-color="#377DFF"/></linearGradient></defs>'
+		out += '<rect x="' + ri(bx) + '" y="' + by.toString() + '" width="' + bw.toString() + '" height="10" rx="2" fill="url(#pbc-h)"/>'
+		out += '<g font-size="11.5" fill="' + props.subColor + '">'
+		out += '<text x="' + ri(bx - 8) + '" y="' + (by + 10).toString() + '" text-anchor="end">Low</text>'
+		out += '<text x="' + ri(bx + bw + 8) + '" y="' + (by + 10).toString() + '">High</text></g>'
+		return out
+	}
+	const TREE_BOXES: number[][] = [
+		[0, 0, 0.42, 0.62], [0.42, 0, 0.33, 0.62], [0.75, 0, 0.25, 0.62],
+		[0, 0.62, 0.3, 0.38], [0.3, 0.62, 0.27, 0.38], [0.57, 0.62, 0.23, 0.38], [0.8, 0.62, 0.2, 0.38]
+	]
+	function svgTreemap(): string {
+		if (colored.value.length == 0) return ''
+		const sr: Colored = colored.value[0]
+		let out: string = ''
+		let names: string = ''
+		let values: string = ''
+		for (let i: number = 0; i < sr.itemsName.length; i++) {
+			const b: number[] = TREE_BOXES[i % TREE_BOXES.length]
+			const x: number = b[0] * W
+			const y: number = b[1] * svgH.value
+			const w: number = b[2] * W
+			const h: number = b[3] * svgH.value
+			out += '<rect x="' + ri(x + 1) + '" y="' + ri(y + 1) + '" width="' + ri(w - 2) + '" height="' + ri(h - 2) + '" rx="3" fill="' + PALETTE[i % PALETTE.length] + '"/>'
+			names += '<text x="' + ri(x + w / 2) + '" y="' + ri(y + h / 2 - 2) + '">' + esc(sr.itemsName[i]) + '</text>'
+			values += '<text x="' + ri(x + w / 2) + '" y="' + ri(y + h / 2 + 18) + '">' + fmt(sr.itemsValue[i]) + props.unit + '</text>'
+		}
+		out += '<g font-size="14" font-weight="600" fill="#FFFFFF" text-anchor="middle">' + names + '</g>'
+		out += '<g font-size="12" fill="rgba(255,255,255,0.85)" text-anchor="middle">' + values + '</g>'
+		return out
+	}
+	function svgInner(): string {
+		if (props.type == 'donut') return svgDonut(false)
+		if (props.type == 'halfDonut') return svgDonut(true)
+		if (props.type == 'pie') return svgPie()
+		if (props.type == 'scatter') return svgScatter()
+		if (props.type == 'radar') return svgRadar()
+		if (props.type == 'candlestick') return svgCandle()
+		if (props.type == 'funnel') return svgFunnel()
+		if (props.type == 'gauge') return svgGauge()
+		if (props.type == 'heatmap') return svgHeat()
+		if (props.type == 'treemap') return svgTreemap()
+		return svgCartesian()
+	}
+	function contentKey(): string {
+		let key: string = props.type + '|' + svgH.value.toString() + '|' + hiddenNames.value.join(',')
+			+ '|' + labs.value.join(',') + '|' + yLabs.value.join(',')
+			+ '|' + props.centerText + '|' + props.centerSub + '|' + props.unit
+			+ '|' + props.textColor + props.subColor + props.gridColor + props.boxColor + props.trackColor
+		if (props.type == 'candlestick' && colored.value.length > 0) {
+			const sl: number[] = sliceOf(zoomL.value, zoomR.value, colored.value[0].points.length)
+			key += '|z' + sl[0].toString() + '-' + sl[1].toString()
+		}
+		for (let i: number = 0; i < colored.value.length; i++) {
+			const sr: Colored = colored.value[i]
+			key += '|' + sr.name + ':' + sr.kind + ':' + sr.data.join(',')
+			for (let j: number = 0; j < sr.points.length; j++) key += ';' + sr.points[j].join(',')
+			for (let j: number = 0; j < sr.itemsName.length; j++) key += ';' + sr.itemsName[j] + '=' + sr.itemsValue[j].toString()
+		}
+		return key
+	}
+	const src = computed<string>(() => {
+		const key: string = contentKey()
+		if (key == lastKey && lastSrc.length > 0) return lastSrc
+		const svg: string = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W.toString() + ' ' + svgH.value.toString() + '" preserveAspectRatio="none">' + svgInner() + '</svg>'
+		// 单趟编码（旧版 5 次 split/join 全串扫描+分配）
+		const parts: string[] = []
+		for (let i: number = 0; i < svg.length; i++) {
+			const c: string = svg.substring(i, i + 1)
+			if (c == '%') parts.push('%25')
+			else if (c == '#') parts.push('%23')
+			else if (c == '<') parts.push('%3C')
+			else if (c == '>') parts.push('%3E')
+			else if (c == '"') parts.push('%22')
+			else if (c == ' ') parts.push('%20')
+			else parts.push(c)
+		}
+		lastKey = key
+		lastSrc = 'data:image/svg+xml;charset=utf-8,' + parts.join('')
+		return lastSrc
+	})
+
+	// ---- 热区（百分比定位，随图区等比缩放；不依赖 hover/pin，状态变化不重算） ----
+	function pct1(v: number): string {
+		return (Math.round(v * 10) / 10).toString()
+	}
+	function hitStyle(x: number, y: number, w: number, h: number): string {
+		return 'left:' + pct1(x / W * 100) + '%;top:' + pct1(y / svgH.value * 100)
+			+ '%;width:' + pct1(w / W * 100) + '%;height:' + pct1(h / svgH.value * 100) + '%;'
+	}
+	const hits = computed<Hit[]>(() => {
+		const out: Hit[] = []
+		if (!props.tooltip) return out
+		const t: string = props.type
+		const vis: Colored[] = visible.value
+		let key: number = 0
+		if (horizontal.value || t == 'bar' || t == 'groupedBar' || t == 'stackedBar' || t == 'line'
+			|| t == 'area' || t == 'multiLine' || t == 'diverging' || t == 'mixed') {
+			const g: Geom = geom()
+			const n: number = labs.value.length
+			if (n == 0) return out
+			// 热区上限 60 列/行：长数据按桶映射到代表下标
+			const cols: number = Math.min(n, 60)
+			const rg: number[] = rangeOf()
+			for (let c: number = 0; c < cols; c++) {
+				const idx: number = horizontal.value ? n - 1 - Math.floor((c + 0.5) * n / cols) : Math.floor((c + 0.5) * n / cols)
+				// tooltip 锚点跟随该列最高数据点（堆叠取合计），不钉在列中心
+				let topV: number = rg[0]
+				if (t == 'stackedBar' || t == 'hStacked') {
+					let sum: number = 0
+					for (let j: number = 0; j < vis.length; j++) sum += idx < vis[j].data.length ? vis[j].data[idx] : 0
+					topV = sum
+				} else {
+					for (let j: number = 0; j < vis.length; j++) {
+						if (t == 'mixed' && vis[j].kind == 'line') continue
+						if (idx < vis[j].data.length && vis[j].data[idx] > topV) topV = vis[j].data[idx]
+					}
+				}
+				if (horizontal.value) {
+					const band: number = g.ph / cols
+					const y: number = g.t + band * c
+					const ax: number = g.l + (topV - rg[0]) / (rg[1] - rg[0]) * g.pw
+					out.push({ key: key, idx: idx, style: hitStyle(g.l, y, g.pw, band), cx: ax / W * 100, cy: (y + band / 2) / svgH.value * 100 })
+				} else {
+					const band: number = g.pw / cols
+					const x: number = g.l + band * c
+					const ay: number = Math.max(g.t, Math.min(g.b, g.b - (topV - rg[0]) / (rg[1] - rg[0]) * g.ph))
+					out.push({ key: key, idx: idx, style: hitStyle(x, g.t, band, g.ph), cx: (x + band / 2) / W * 100, cy: ay / svgH.value * 100 })
+				}
+				key++
+			}
+			return out
+		}
+		if (t == 'candlestick') {
+			const bars: number[][] = candleBars()
+			if (bars.length == 0) return out
+			const g: Geom = geom()
+			const cols: number = Math.min(bars.length, 60)
+			const band: number = g.pw / cols
+			for (let c: number = 0; c < cols; c++) {
+				const bi: number = Math.floor((c + 0.5) * bars.length / cols)
+				const x: number = g.l + band * c
+				out.push({ key: key, idx: bars[bi][0], style: hitStyle(x, g.t, band, g.ph), cx: (x + band / 2) / W * 100, cy: (g.t + g.ph / 2) / svgH.value * 100 })
+				key++
+			}
+			return out
+		}
+		if (t == 'donut' || t == 'halfDonut' || t == 'pie') {
+			let total: number = 0
+			for (let j: number = 0; j < vis.length; j++) total += vis[j].data.length > 0 ? vis[j].data[0] : 0
+			if (total <= 0) total = 1
+			const half: boolean = t == 'halfDonut'
+			const cx: number = t == 'pie' ? W * 0.34 : W / 2
+			const cy: number = half ? 168 : svgH.value / 2
+			const r: number = t == 'pie' ? Math.min(92, svgH.value / 2 - 16) * 0.62 : (half ? 104 : 84)
+			let acc: number = 0
+			for (let j: number = 0; j < vis.length; j++) {
+				const v: number = vis[j].data.length > 0 ? vis[j].data[0] : 0
+				const frac: number = v / total
+				const mid: number = acc + frac / 2
+				let px: number = 0
+				let py: number = 0
+				if (half) {
+					const a: number = Math.PI - mid * Math.PI
+					px = cx + Math.cos(a) * r
+					py = cy - Math.sin(a) * r
+				} else {
+					const a: number = -Math.PI / 2 + mid * 2 * Math.PI
+					px = cx + Math.cos(a) * r
+					py = cy + Math.sin(a) * r
+				}
+				const bw: number = 92
+				const bh: number = 72
+				out.push({ key: key, idx: j, style: hitStyle(px - bw / 2, py - bh / 2, bw, bh), cx: px / W * 100, cy: py / svgH.value * 100 })
+				key++
+				if (t == 'pie') {
+					// 右侧图例行同样可点/悬停
+					const ly: number = cy - vis.length * 30 / 2 + 8 + j * 30
+					out.push({ key: key, idx: j, style: hitStyle(W * 0.58, ly - 14, W * 0.4, 28), cx: 72, cy: ly / svgH.value * 100 })
+					key++
+				}
+				acc += frac
+			}
+			return out
+		}
+		if (t == 'funnel') {
+			if (vis.length == 0) return out
+			const data: number[] = vis[0].data
+			let max: number = 0
+			for (let i: number = 0; i < data.length; i++) if (data[i] > max) max = data[i]
+			if (max <= 0) max = 1
+			const rowH: number = (svgH.value - 28) / Math.max(1, data.length)
+			for (let i: number = 0; i < data.length; i++) {
+				const wTop: number = 90 + data[i] / max * (W * 0.66)
+				const y: number = 14 + i * rowH
+				out.push({ key: key, idx: i, style: hitStyle(W / 2 - wTop / 2, y, wTop, rowH), cx: 50, cy: (y + rowH / 2) / svgH.value * 100 })
+				key++
+			}
+			return out
+		}
+		if (t == 'scatter') {
+			const g: Geom = geom()
+			const mx: number = scatterMax()
+			// 热区上限约 120 个（多系列均分步长），idx 编码为 系列*100000+点序
+			let totalPts: number = 0
+			for (let j: number = 0; j < vis.length; j++) totalPts += vis[j].points.length
+			const stride: number = Math.max(1, Math.ceil(totalPts / 120))
+			for (let j: number = 0; j < vis.length; j++) {
+				for (let i: number = 0; i < vis[j].points.length; i += stride) {
+					const x: number = g.l + vis[j].points[i][0] / mx * g.pw
+					const y: number = g.b - vis[j].points[i][1] / mx * g.ph
+					out.push({ key: key, idx: j * 100000 + i, style: hitStyle(x - 18, y - 18, 36, 36), cx: x / W * 100, cy: y / svgH.value * 100 })
+					key++
+				}
+			}
+			return out
+		}
+		if (t == 'radar') {
+			const cx: number = W / 2
+			const cy: number = svgH.value / 2 + 2
+			const R: number = Math.min(W, svgH.value) / 2 - 44
+			const n: number = Math.max(1, labs.value.length)
+			for (let i: number = 0; i < n; i++) {
+				const a: number = -Math.PI / 2 + i * 2 * Math.PI / n
+				const px: number = cx + Math.cos(a) * R * 0.78
+				const py: number = cy + Math.sin(a) * R * 0.78
+				out.push({ key: key, idx: i, style: hitStyle(px - 34, py - 30, 68, 60), cx: px / W * 100, cy: py / svgH.value * 100 })
+				key++
+			}
+			return out
+		}
+		if (t == 'gauge') {
+			out.push({ key: 0, idx: 0, style: hitStyle(W / 2 - 120, 70, 240, 150), cx: 50, cy: 52 })
+			return out
+		}
+		if (t == 'heatmap') {
+			if (colored.value.length == 0) return out
+			const data: number[][] = colored.value[0].points
+			const hg: number[] = heatGeom()
+			const stride: number = Math.max(1, Math.ceil(data.length / 240))
+			for (let i: number = 0; i < data.length; i += stride) {
+				const x: number = hg[0] + data[i][0] * hg[2]
+				const y: number = hg[1] + data[i][1] * hg[3]
+				out.push({ key: key, idx: i, style: hitStyle(x, y, hg[2], hg[3]), cx: (x + hg[2] / 2) / W * 100, cy: (y + hg[3] / 2) / svgH.value * 100 })
+				key++
+			}
+			return out
+		}
+		if (t == 'treemap') {
+			if (colored.value.length == 0) return out
+			const sr: Colored = colored.value[0]
+			for (let i: number = 0; i < sr.itemsName.length; i++) {
+				const b: number[] = TREE_BOXES[i % TREE_BOXES.length]
+				out.push({
+					key: key, idx: i,
+					style: hitStyle(b[0] * W, b[1] * svgH.value, b[2] * W, b[3] * svgH.value),
+					cx: (b[0] + b[2] / 2) * 100, cy: (b[1] + b[3] / 2) * 100
+				})
+				key++
+			}
+			return out
+		}
+		return out
+	})
+
+	// ---- 信息框内容（标签/系列/数值/单位/K线开高低收/占比/转化） ----
+	function pctText(v: number, total: number): string {
+		if (total <= 0) return '0%'
+		return (Math.round(v / total * 1000) / 10).toString() + '%'
+	}
+	const tipTitle = computed<string>(() => {
+		const idx: number = activeIdx.value
+		if (idx < 0) return ''
+		const t: string = props.type
+		const vis: Colored[] = visible.value
+		if (t == 'donut' || t == 'halfDonut' || t == 'pie') {
+			return idx < vis.length ? vis[idx].name : ''
+		}
+		if (t == 'scatter') {
+			const j: number = Math.floor(idx / 100000)
+			return j < vis.length ? vis[j].name : ''
+		}
+		if (t == 'gauge') return props.centerSub.length > 0 ? props.centerSub : '完成率'
+		if (t == 'heatmap') {
+			if (colored.value.length == 0 || idx >= colored.value[0].points.length) return ''
+			const p: number[] = colored.value[0].points[idx]
+			const yl: string[] = yLabs.value.length > 0 ? yLabs.value : labs.value
+			const xn: string = p[0] < labs.value.length ? labs.value[p[0]] : ''
+			const yn: string = p[1] < yl.length ? yl[p[1]] : ''
+			return yn.length > 0 && xn.length > 0 ? yn + ' · ' + xn : xn + yn
+		}
+		if (t == 'treemap') {
+			if (colored.value.length == 0 || idx >= colored.value[0].itemsName.length) return ''
+			return colored.value[0].itemsName[idx]
+		}
+		return idx < labs.value.length ? labs.value[idx] : ''
+	})
+	const tipRows = computed<TipRow[]>(() => {
+		const idx: number = activeIdx.value
+		const rows: TipRow[] = []
+		if (idx < 0) return rows
+		const t: string = props.type
+		const vis: Colored[] = visible.value
+		if (t == 'candlestick') {
+			if (colored.value.length == 0 || idx >= colored.value[0].points.length) return rows
+			const d: number[] = colored.value[0].points[idx]
+			const col: string = d[1] >= d[0] ? '#12C6A0' : '#FF6B6B'
+			rows.push({ name: '开盘', color: col, value: fmt(d[0]) + props.unit })
+			rows.push({ name: '最高', color: col, value: fmt(d[3]) + props.unit })
+			rows.push({ name: '最低', color: col, value: fmt(d[2]) + props.unit })
+			rows.push({ name: '收盘', color: col, value: fmt(d[1]) + props.unit })
+			if (d[0] != 0) {
+				const chg: number = Math.round((d[1] - d[0]) / d[0] * 10000) / 100
+				rows.push({ name: '涨跌幅', color: col, value: (chg > 0 ? '+' : '') + chg.toString() + '%' })
+			}
+			return rows
+		}
+		if (t == 'donut' || t == 'halfDonut' || t == 'pie') {
+			if (idx >= vis.length) return rows
+			let total: number = 0
+			for (let j: number = 0; j < vis.length; j++) total += vis[j].data.length > 0 ? vis[j].data[0] : 0
+			const v: number = vis[idx].data.length > 0 ? vis[idx].data[0] : 0
+			rows.push({ name: '数值', color: vis[idx].color, value: fmt(v) + props.unit })
+			rows.push({ name: '占比', color: vis[idx].color, value: pctText(v, total) })
+			return rows
+		}
+		if (t == 'funnel') {
+			if (vis.length == 0 || idx >= vis[0].data.length) return rows
+			const data: number[] = vis[0].data
+			rows.push({ name: vis[0].name, color: PALETTE[idx % PALETTE.length], value: fmt(data[idx]) + props.unit })
+			if (data.length > 0 && data[0] > 0) {
+				rows.push({ name: '整体转化', color: PALETTE[idx % PALETTE.length], value: pctText(data[idx], data[0]) })
+			}
+			if (idx > 0 && data[idx - 1] > 0) {
+				rows.push({ name: '上一步转化', color: PALETTE[idx % PALETTE.length], value: pctText(data[idx], data[idx - 1]) })
+			}
+			return rows
+		}
+		if (t == 'scatter') {
+			const j: number = Math.floor(idx / 100000)
+			const i: number = idx % 100000
+			if (j >= vis.length || i >= vis[j].points.length) return rows
+			rows.push({ name: 'X', color: vis[j].color, value: fmt(vis[j].points[i][0]) + props.unit })
+			rows.push({ name: 'Y', color: vis[j].color, value: fmt(vis[j].points[i][1]) + props.unit })
+			return rows
+		}
+		if (t == 'gauge') {
+			const v: number = colored.value.length > 0 && colored.value[0].data.length > 0 ? colored.value[0].data[0] : 0
+			rows.push({ name: colored.value.length > 0 ? colored.value[0].name : '完成率', color: '#377DFF', value: fmt(v) + '%' })
+			return rows
+		}
+		if (t == 'heatmap') {
+			if (colored.value.length == 0 || idx >= colored.value[0].points.length) return rows
+			rows.push({ name: colored.value[0].name, color: '#377DFF', value: fmt(colored.value[0].points[idx][2]) + props.unit })
+			return rows
+		}
+		if (t == 'treemap') {
+			if (colored.value.length == 0 || idx >= colored.value[0].itemsValue.length) return rows
+			let total: number = 0
+			for (let j: number = 0; j < colored.value[0].itemsValue.length; j++) total += colored.value[0].itemsValue[j]
+			rows.push({ name: '数值', color: PALETTE[idx % PALETTE.length], value: fmt(colored.value[0].itemsValue[idx]) + props.unit })
+			rows.push({ name: '占比', color: PALETTE[idx % PALETTE.length], value: pctText(colored.value[0].itemsValue[idx], total) })
+			return rows
+		}
+		// 直角坐标 / 雷达：各可见系列在该下标的值
+		let sum: number = 0
+		for (let j: number = 0; j < vis.length; j++) {
+			if (idx >= vis[j].data.length) continue
+			const suffix: string = t == 'mixed' && vis[j].kind == 'line' ? '%' : props.unit
+			rows.push({ name: vis[j].name, color: vis[j].color, value: fmt(vis[j].data[idx]) + suffix })
+			sum += vis[j].data[idx]
+		}
+		if ((t == 'stackedBar' || t == 'hStacked') && rows.length > 1) {
+			rows.push({ name: '合计', color: '#909399', value: fmt(sum) + props.unit })
+		}
+		return rows
+	})
+	const tipBelow = computed<boolean>(() => {
+		const idx: number = activeIdx.value
+		for (let i: number = 0; i < hits.value.length; i++) {
+			if (hits.value[i].idx == idx) return hits.value[i].cy < 40
+		}
+		return false
+	})
+	const tipStyle = computed<string>(() => {
+		const idx: number = activeIdx.value
+		let cx: number = 50
+		let cy: number = 50
+		for (let i: number = 0; i < hits.value.length; i++) {
+			if (hits.value[i].idx == idx) {
+				cx = hits.value[i].cx
+				cy = hits.value[i].cy
+				break
+			}
+		}
+		// 左右钳制防溢出（信息框宽约 36% 图区），上下按 below 翻转
+		const left: number = Math.max(19, Math.min(81, cx))
+		const top: number = tipBelow.value ? Math.min(96, cy + 3) : Math.max(4, cy - 3)
+		return 'left:' + pct1(left) + '%;top:' + pct1(top) + '%;'
+	})
+</script>
+
+<style>
+	/* .utc-card 高334 内距20 圆角 --r8=12；tpl 标题16/500 lh24 pb14；body256 */
+	.pbc-card { height: 668rpx; padding: 40rpx; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); flex-direction: column; }
+	.pbc-title { font-size: 32rpx; line-height: 48rpx; font-weight: 500; color: var(--lm-text, #303133); padding-bottom: 28rpx; }
+	.pbc-body { height: 512rpx; flex-direction: column; }
+	.pbc-plot { position: relative; width: 100%; }
+	.pbc-img { width: 100%; height: 100%; }
+	/* 入场动画（chartMotion entrance 时长曲线，同 lm-chart；只动 transform/clip/opacity） */
+	.pbc-in-growy { transform-origin: 50% 100%; animation: pbc-grow-y 0.62s cubic-bezier(0.34, 1.45, 0.64, 1); }
+	.pbc-in-growx { animation: pbc-grow-x 0.6s cubic-bezier(0.34, 1.45, 0.64, 1); }
+	.pbc-in-growx-l { transform-origin: 0% 50%; animation: pbc-grow-x 0.6s cubic-bezier(0.34, 1.45, 0.64, 1); }
+	.pbc-in-draw { animation: pbc-draw 0.92s cubic-bezier(0.4, 0, 0.2, 1) 0.14s backwards; }
+	.pbc-in-zoom { animation: pbc-zoom 0.76s cubic-bezier(0.4, 0, 0.2, 1); }
+	.pbc-in-zoom-sm { animation: pbc-zoom-sm 0.82s cubic-bezier(0.34, 1.45, 0.64, 1) 0.08s backwards; }
+	.pbc-in-zoom-sm2 { animation: pbc-zoom-sm 0.6s cubic-bezier(0.34, 1.45, 0.64, 1); }
+	.pbc-in-fade-zoom { animation: pbc-fade-zoom 0.95s cubic-bezier(0.4, 0, 0.2, 1); }
+	.pbc-in-heat { animation: pbc-zoom-sm 0.43s cubic-bezier(0.34, 1.45, 0.64, 1); }
+	@keyframes pbc-grow-y { from { transform: scaleY(0); opacity: 0.4; } to { transform: scaleY(1); opacity: 1; } }
+	@keyframes pbc-grow-x { from { transform: scaleX(0.15); opacity: 0; } to { transform: scaleX(1); opacity: 1; } }
+	@keyframes pbc-draw { from { clip-path: inset(0rpx 100% 0rpx 0rpx); opacity: 0; } to { clip-path: inset(0rpx 0% 0rpx 0rpx); opacity: 1; } }
+	@keyframes pbc-zoom { from { transform: scale(0.8); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+	@keyframes pbc-zoom-sm { from { transform: scale(0.3); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+	@keyframes pbc-fade-zoom { from { transform: scale(0.92); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+	/* 热区高亮（复刻版 cx-dim 只降图形 opacity 无灰罩；仅选中列浅色指示，过渡 .28s） */
+	.pbc-hits { position: absolute; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; }
+	.pbc-hit { position: absolute; border-radius: var(--lm-r4, 12rpx); transition: background-color 0.28s ease; }
+	.pbc-hit:hover { background-color: rgba(55, 125, 255, 0.08); }
+	.pbc-hit-hover { background-color: rgba(55, 125, 255, 0.08); }
+	.pbc-hit-on { background-color: rgba(55, 125, 255, 0.13); }
+	.pbc-hit-dim { background-color: rgba(0, 0, 0, 0); }
+	.pbc-hit-dim:hover { background-color: rgba(55, 125, 255, 0.08); }
+	/* 唯一信息框 .cx-pop：深底圆角15(--r10) 内距10/12 字12.5 lh1.65 阴影，cxPop .26s 弹性 */
+	.pbc-tip { position: absolute; z-index: 40; min-width: 304rpx; max-width: 528rpx; background-color: rgba(20, 24, 34, 0.93); border-radius: var(--lm-r10, 30rpx); padding-top: 20rpx; padding-bottom: 18rpx; padding-left: 24rpx; padding-right: 24rpx; box-shadow: 0rpx 24rpx 60rpx rgba(15, 23, 42, 0.3); transform: translate(-50%, -100%); animation: pbc-pop 0.26s cubic-bezier(0.34, 1.4, 0.64, 1); pointer-events: none; flex-direction: column; }
+	.pbc-tip-below { transform: translate(-50%, 0%); animation: pbc-pop-below 0.26s cubic-bezier(0.34, 1.4, 0.64, 1); }
+	@keyframes pbc-pop { from { opacity: 0; transform: translate(-50%, -100%) scale(0.88); } to { opacity: 1; transform: translate(-50%, -100%) scale(1); } }
+	@keyframes pbc-pop-below { from { opacity: 0; transform: translate(-50%, 0%) scale(0.88); } to { opacity: 1; transform: translate(-50%, 0%) scale(1); } }
+	.pbc-tip-t { font-size: 26rpx; line-height: 36rpx; font-weight: 600; color: #FFFFFF; margin-bottom: 4rpx; }
+	.pbc-tip-row { flex-direction: row; align-items: center; }
+	.pbc-tip-dot { width: 16rpx; height: 16rpx; border-radius: 8rpx; margin-right: 12rpx; flex-shrink: 0; }
+	.pbc-tip-n { font-size: 25rpx; line-height: 42rpx; color: rgba(255, 255, 255, 0.75); margin-right: 32rpx; }
+	.pbc-tip-v { font-size: 25rpx; line-height: 42rpx; font-weight: 600; color: #FFFFFF; margin-left: auto; }
+	/* 图例 .utc-legend：tpl min高20 居中 gap3/20 字12，mk12x12 线高3，off opacity.35，过渡.25 hover上移1 */
+	.pbc-legend { height: 40rpx; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: center; }
+	.pbc-leg { flex-direction: row; align-items: center; margin-left: 20rpx; margin-right: 20rpx; padding-top: 4rpx; padding-bottom: 4rpx; transition: opacity 0.25s ease, transform 0.25s ease; }
+	.pbc-leg:hover { transform: translateY(-2rpx); }
+	.pbc-leg-off { opacity: 0.35; }
+	.pbc-mk { width: 24rpx; height: 24rpx; border-radius: 9rpx; margin-right: 12rpx; }
+	.pbc-mk-line { height: 6rpx; }
+	.pbc-leg-t { font-size: 24rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	/* K线缩放 .utc-zoom：高26 内距2/44，轨高18 圆角--r3，选区 chart1 16%+边框，手柄12x20白底蓝边+中柱 */
+	.pbc-zoom { height: 52rpx; padding-top: 4rpx; padding-left: 88rpx; padding-right: 88rpx; flex-direction: column; justify-content: center; }
+	.pbc-zoom-track { position: relative; height: 36rpx; border-radius: 9rpx; background-color: var(--lm-gray200, #F2F4F5); }
+	.pbc-zoom-sel { position: absolute; top: 0rpx; bottom: 0rpx; border-radius: 9rpx; background-color: rgba(55, 125, 255, 0.16); border-width: 2rpx; border-style: solid; border-color: #377DFF; }
+	.pbc-zoom-h { position: absolute; top: 50%; width: 24rpx; height: 40rpx; margin-left: -12rpx; margin-top: -20rpx; border-radius: 9rpx; background-color: #FFFFFF; border-width: 2rpx; border-style: solid; border-color: #377DFF; flex-direction: row; align-items: center; justify-content: center; }
+	.pbc-zoom-hbar { width: 4rpx; height: 24rpx; border-radius: 2rpx; background-color: #377DFF; }
+</style>

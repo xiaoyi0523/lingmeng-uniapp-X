@@ -1,0 +1,176 @@
+<template>
+	<!-- 视频播放器（复刻版 .w-video max-width600 / 播放钮64 蓝 #00AEED / 进度条已播蓝）：
+	     原生 video + 自定义控制条（播放/进度拖动/时间/静音/音量/倍速/全屏）；
+	     截屏与画中画蒸汽无对应 API，emit shot/pip 由页面提示边界 -->
+	<view class="pvp-root">
+		<video id="lmVideo" class="pvp-video" :src="src" :poster="poster" :controls="false" :show-center-play-btn="false"
+			@play="playing = true" @pause="playing = false" @ended="playing = false"
+			@timeupdate="onTime" @loadedmetadata="onMeta" @waiting="waiting = true" @error="onError"></video>
+		<view v-if="maskOn" :class="'pvp-mask' + (maskLeaving ? ' lm-fade-out pvp-mask-out' : '')" @click="togglePlay">
+			<view class="pvp-big">
+				<lm-icon name="play" :size="28" color="#FFFFFF"></lm-icon>
+			</view>
+			<text v-if="src.length == 0" class="pvp-empty-t">尚未选择视频文件</text>
+		</view>
+		<view v-if="waiting && playing" class="pvp-waiting"><text class="pvp-waiting-t">缓冲中…</text></view>
+		<view class="pvp-ctl">
+			<view class="pvp-seek">
+				<slider class="pvp-slider" :min="0" :max="1000" :value="seekVal" active-color="#00AEED" background-color="rgba(255,255,255,0.3)" block-size="12" @change="onSeek"></slider>
+			</view>
+			<view class="pvp-row">
+				<view class="pvp-btn" @click="togglePlay">
+					<lm-icon :name="playing ? 'pause' : 'play'" :size="19" color="#FFFFFF"></lm-icon>
+				</view>
+				<text class="pvp-time">{{ fmtTime(cur) }} / {{ fmtTime(dur) }}</text>
+				<view class="pvp-flex"></view>
+				<view class="pvp-btn" @click="toggleMute">
+					<lm-icon :name="muted ? 'eyeOff' : 'music'" :size="18" color="#FFFFFF"></lm-icon>
+				</view>
+				<slider class="pvp-vol" :min="0" :max="100" :value="vol" active-color="#00AEED" background-color="rgba(255,255,255,0.3)" block-size="12" @change="onVol"></slider>
+				<view class="pvp-seg">
+					<view v-for="r in rates" :key="r" :class="'pvp-seg-item' + (rateText == r ? ' pvp-seg-on' : '')" @click="setRate(r)">
+						<text :class="'pvp-seg-t' + (rateText == r ? ' pvp-seg-t-on' : '')">{{ r }}</text>
+					</view>
+				</view>
+				<view class="pvp-btn" @click="emit('shot')"><lm-icon name="camera" :size="18" color="#FFFFFF"></lm-icon></view>
+				<view class="pvp-btn" @click="emit('pip')"><lm-icon name="columns" :size="18" color="#FFFFFF"></lm-icon></view>
+				<view class="pvp-btn" @click="fullScreen"><lm-icon name="maximize" :size="18" color="#FFFFFF"></lm-icon></view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onUnmounted } from 'vue'
+
+	const props = defineProps({
+		src: { type: String, default: '' },
+		poster: { type: String, default: '' }
+	})
+	const emit = defineEmits(['shot', 'pip', 'error'])
+
+	const playing = ref(false)
+	// 关闭动画：播放后遮罩先淡出 .18s 再卸载，暂停立即淡入恢复；离场中点击不穿透
+	const maskOn = ref<boolean>(true)
+	const maskLeaving = ref<boolean>(false)
+	let maskTimer: number = 0
+	watch((): boolean => playing.value, (v: boolean): void => {
+		if (v) {
+			if (!maskOn.value || maskLeaving.value) return
+			maskLeaving.value = true
+			maskTimer = setTimeout((): void => {
+				maskTimer = 0
+				maskLeaving.value = false
+				maskOn.value = false
+			}, 180)
+		} else {
+			if (maskTimer != 0) { clearTimeout(maskTimer); maskTimer = 0 }
+			maskLeaving.value = false
+			maskOn.value = true
+		}
+	})
+	onUnmounted((): void => { if (maskTimer != 0) clearTimeout(maskTimer) })
+	const waiting = ref(false)
+	const cur = ref(0)
+	const dur = ref(0)
+	const vol = ref(100)
+	const muted = ref(false)
+	const rate = ref(1)
+	const rates: string[] = ['0.5x', '1x', '1.5x', '2x']
+
+	const seekVal = computed<number>(() => dur.value > 0 ? Math.round(cur.value / dur.value * 1000) : 0)
+	const rateText = computed<string>(() => rate.value.toString() + 'x')
+
+	function ctx(): any {
+		return uni.createVideoContext('lmVideo')
+	}
+	function fmtTime(s: number): string {
+		if (s <= 0 || isNaN(s)) return '00:00'
+		const m: number = Math.floor(s / 60)
+		const sec: number = Math.floor(s % 60)
+		return (m < 10 ? '0' : '') + m.toString() + ':' + (sec < 10 ? '0' : '') + sec.toString()
+	}
+	function togglePlay(): void {
+		if (maskLeaving.value) return
+		if (props.src.length == 0) {
+			uni.showToast({ title: '请先选择视频文件', icon: 'none' })
+			return
+		}
+		if (playing.value) ctx().pause()
+		else ctx().play()
+	}
+	function onTime(e: any): void {
+		const ev = e as UTSJSONObject
+		const detail = ev['detail'] as UTSJSONObject | null
+		if (detail != null) {
+			if (detail['currentTime'] != null) cur.value = detail['currentTime'] as number
+			if (detail['duration'] != null) dur.value = detail['duration'] as number
+		}
+		waiting.value = false
+	}
+	function onMeta(e: any): void {
+		const ev = e as UTSJSONObject
+		const detail = ev['detail'] as UTSJSONObject | null
+		if (detail != null && detail['duration'] != null) dur.value = detail['duration'] as number
+	}
+	function onError(): void {
+		playing.value = false
+		emit('error')
+	}
+	function onSeek(e: any): void {
+		const ev = e as UTSJSONObject
+		const detail = ev['detail'] as UTSJSONObject | null
+		if (detail != null && detail['value'] != null && dur.value > 0) {
+			ctx().seek((detail['value'] as number) / 1000 * dur.value)
+		}
+	}
+	function toggleMute(): void {
+		muted.value = !muted.value
+		// 蒸汽 video context 无静音 API，以音量 0/恢复近似
+		ctx().volume(muted.value ? 0 : vol.value / 100)
+	}
+	function onVol(e: any): void {
+		const ev = e as UTSJSONObject
+		const detail = ev['detail'] as UTSJSONObject | null
+		if (detail != null && detail['value'] != null) {
+			vol.value = detail['value'] as number
+			muted.value = false
+			ctx().volume(vol.value / 100)
+		}
+	}
+	function setRate(r: string): void {
+		rate.value = parseFloat(r)
+		ctx().playbackRate(rate.value)
+	}
+	function fullScreen(): void {
+		ctx().requestFullScreen({ direction: 0 })
+	}
+</script>
+
+<style>
+	.pvp-root { position: relative; width: 1200rpx; max-width: 100%; height: 680rpx; border-radius: var(--lm-r5, 16rpx); overflow: hidden; background-color: #101014; }
+	.pvp-video { width: 1200rpx; max-width: 100%; height: 680rpx; }
+	.pvp-mask { position: absolute; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; align-items: center; justify-content: center; background-color: rgba(0,0,0,0.25); }
+	.pvp-big { width: 128rpx; height: 128rpx; border-radius: 64rpx; background-color: rgba(0,174,237,0.92); align-items: center; justify-content: center; }
+	.pvp-empty-t { margin-top: 28rpx; font-size: 26rpx; color: rgba(255,255,255,0.85); }
+	.pvp-waiting { position: absolute; top: 28rpx; left: 28rpx; background-color: rgba(0,0,0,0.55); border-radius: var(--lm-r4, 12rpx); padding: 10rpx 20rpx; }
+	.pvp-waiting-t { font-size: 24rpx; color: #FFFFFF; }
+	.pvp-ctl { position: absolute; left: 0rpx; right: 0rpx; bottom: 0rpx; padding: 12rpx 24rpx 20rpx; background-color: rgba(0,0,0,0.45); }
+	.pvp-seek { width: 100%; min-width: 0rpx; max-width: 100%; }
+	.pvp-slider { width: 100%; min-width: 0rpx; max-width: 100%; box-sizing: border-box; }
+	.pvp-row { flex-direction: row; align-items: center; flex-wrap: wrap; }
+	.pvp-btn { width: 68rpx; height: 68rpx; align-items: center; justify-content: center; flex-shrink: 0; }
+	.pvp-time { font-size: 26rpx; color: #FFFFFF; margin-left: 8rpx; }
+	.pvp-flex { flex: 1; min-width: 0rpx; }
+	.pvp-vol { width: 144rpx; flex-shrink: 1; min-width: 0rpx; max-width: 100%; box-sizing: border-box; }
+	.pvp-seg { flex-direction: row; background-color: rgba(255,255,255,0.16); border-radius: var(--lm-r5, 14rpx); padding: 4rpx; margin-left: 12rpx; margin-right: 12rpx; }
+	.pvp-seg-item { padding: 8rpx 18rpx; border-radius: var(--lm-r3, 10rpx); }
+	.pvp-seg-on { background-color: rgba(255,255,255,0.92); }
+	.pvp-seg-t { font-size: 24rpx; color: rgba(255,255,255,0.85); }
+	.pvp-seg-t-on { color: #101014; font-weight: 600; }
+	/* 遮罩入/离场（.18s 反向；全局 lm-fade-out 同步叠加，局部类保序） */
+	@keyframes pvpFadeIn { from { opacity: 0; } to { opacity: 1; } }
+	@keyframes pvpFadeOut { from { opacity: 1; } to { opacity: 0; } }
+	.pvp-mask { animation: pvpFadeIn 0.18s ease; }
+	.pvp-mask-out { animation: pvpFadeOut 0.18s ease forwards; }
+</style>

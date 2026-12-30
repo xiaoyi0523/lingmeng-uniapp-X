@@ -1,0 +1,158 @@
+<template>
+	<!-- 图像裁剪（复刻版 .wg-crop-stage 530x300 / 裁剪框默认 x85 y50 w360 h200 / 8 点 + 右下缩放柄）：
+	     拖框移动、拖柄缩放、旋转/翻转/缩放滑杆；emit change 回传框与变换供预览。
+	     边界：蒸汽无 canvas 导出，下载裁剪图由页面提示边界 -->
+	<view>
+		<view class="pic-stage">
+			<image v-if="src.length > 0 && !cleared" class="pic-img" :src="src" mode="aspectFill" :style="imgStyle"></image>
+			<view v-if="!cleared" class="pic-box" :style="boxStyle"
+				@touchstart="onBoxStart($event)" @touchmove="onBoxMove($event)" @touchend="onEnd"
+				@mousedown="onBoxStart($event)" @mousemove="onBoxMove($event)" @mouseup="onEnd">
+				<text class="pic-label">宽:{{ round(boxW) }} 高:{{ round(boxH) }} (x:{{ round(boxX) }},y:{{ round(boxY) }})</text>
+				<view v-for="n in dotIdx" :key="n" :class="'pic-dot pic-d' + n.toString()"></view>
+				<view class="pic-hd"
+					@touchstart.stop="onHdStart($event)" @touchmove.stop="onHdMove($event)" @touchend.stop="onEnd"
+					@mousedown.stop="onHdStart($event)" @mousemove.stop="onHdMove($event)" @mouseup.stop="onEnd"></view>
+			</view>
+		</view>
+		<view class="pic-tools">
+			<text class="pic-scale">Scale: {{ scaleText }}</text>
+			<view class="pic-tbtn" @click="rot = (rot - 90 + 360) % 360; emitChange()"><text class="pic-tbtn-t">↩</text></view>
+			<view class="pic-tbtn" @click="rot = (rot + 90) % 360; emitChange()"><text class="pic-tbtn-t">↪</text></view>
+			<view class="pic-tbtn" @click="resetAll"><text class="pic-tbtn-t">↻</text></view>
+			<slider class="pic-range" :min="50" :max="200" :value="zoomPct" active-color="#377DFF" background-color="#E6EAEB" block-size="16" @changing="onZoom" @change="onZoom"></slider>
+			<view class="pic-tbtn" @click="flip = !flip; emitChange()"><text class="pic-tbtn-t">⇆</text></view>
+			<view class="pic-tbtn" @click="rot = (rot + 180) % 360; flip = !flip; emitChange()"><text class="pic-tbtn-t">⇅</text></view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, onMounted, onUnmounted } from 'vue'
+
+	const props = defineProps({
+		src: { type: String, default: '' },
+		cleared: { type: Boolean, default: false },
+		natW: { type: Number, default: 960 }
+	})
+	const emit = defineEmits(['change'])
+
+	const boxX = ref(85)
+	const boxY = ref(50)
+	const boxW = ref(360)
+	const boxH = ref(200)
+	const zoom = ref(1)
+	const rot = ref(0)
+	const flip = ref(false)
+	const dotIdx: number[] = [1, 2, 3, 4, 5, 6, 7, 8]
+
+	let dragMode: string = ''
+	let startX: number = 0
+	let startY: number = 0
+	let origX: number = 0
+	let origY: number = 0
+	let origW: number = 0
+	let origH: number = 0
+
+	const zoomPct = computed<number>(() => Math.round(zoom.value * 100))
+	const scaleText = computed<string>(() => (zoom.value * 530 / props.natW).toFixed(2))
+	const imgStyle = computed<string>(() => 'transform:scale(' + zoom.value.toFixed(2) + ') rotate(' + rot.value.toString() + 'deg)' + (flip.value ? ' scaleX(-1)' : '') + ';')
+	// 框坐标按设计舞台 530x300 的百分比渲染：舞台手机收窄时框等比缩放不裁（此前固定 rpx，手机裁到465）；
+	// 桌面舞台正好 1060x600rpx，百分比与原 rpx 几何一致
+	const boxStyle = computed<string>(() => 'left:' + (boxX.value / 530 * 100).toFixed(2) + '%;top:' + (boxY.value / 300 * 100).toFixed(2) + '%;width:' + (boxW.value / 530 * 100).toFixed(2) + '%;height:' + (boxH.value / 300 * 100).toFixed(2) + '%;')
+	// 拖拽增量是屏幕 px、框坐标是设计 px：手机舞台实际宽约窗口 84%（壳内距+列内距后），
+	// 按 530/实际宽 换算增量，框才跟手；桌面/平板舞台达 530 时系数为 1
+	const winW = ref<number>(1200)
+	try {
+		winW.value = uni.getWindowInfo().windowWidth
+	} catch (_e: any) {
+		winW.value = 1200
+	}
+	const dragScale = computed<number>(() => {
+		const stagePx: number = winW.value < 768 ? winW.value * 0.84 : 530
+		return 530 / Math.min(530, Math.max(200, stagePx))
+	})
+	function onWinResize(_res: any): void {
+		try {
+			winW.value = uni.getWindowInfo().windowWidth
+		} catch (_e: any) {}
+	}
+	onMounted((): void => { onWinResize(null); uni.onWindowResize(onWinResize) })
+	onUnmounted((): void => { uni.offWindowResize(onWinResize) })
+
+	function round(v: number): number { return Math.round(v) }
+	function emitChange(): void {
+		emit('change', boxX.value, boxY.value, boxW.value, boxH.value, zoom.value, rot.value, flip.value)
+	}
+	emitChange()
+	function resetAll(): void {
+		rot.value = 0
+		flip.value = false
+		zoom.value = 1
+		boxX.value = 85; boxY.value = 50; boxW.value = 360; boxH.value = 200
+		emitChange()
+	}
+	function onZoom(e: any): void {
+		const ev = e as UTSJSONObject
+		const detail = ev['detail'] as UTSJSONObject | null
+		if (detail != null && detail['value'] != null) {
+			zoom.value = (detail['value'] as number) / 100
+			emitChange()
+		}
+	}
+	function eventPos(e: any): number[] {
+		const ev = e as UTSJSONObject
+		const touches = ev['touches'] as any[] | null
+		if (touches != null && touches.length > 0) {
+			const t = touches[0] as UTSJSONObject
+			return [t['clientX'] as number, t['clientY'] as number]
+		}
+		return [ev['clientX'] as number, ev['clientY'] as number]
+	}
+	function begin(mode: string, e: any): void {
+		dragMode = mode
+		const p: number[] = eventPos(e)
+		startX = p[0]; startY = p[1]
+		origX = boxX.value; origY = boxY.value; origW = boxW.value; origH = boxH.value
+	}
+	function onBoxStart(e: any): void { begin('move', e) }
+	function onHdStart(e: any): void { begin('resize', e) }
+	function onBoxMove(e: any): void {
+		if (dragMode != 'move') return
+		const p: number[] = eventPos(e)
+		boxX.value = Math.max(0, Math.min(530 - boxW.value, origX + (p[0] - startX) * dragScale.value))
+		boxY.value = Math.max(0, Math.min(300 - boxH.value, origY + (p[1] - startY) * dragScale.value))
+		emitChange()
+	}
+	function onHdMove(e: any): void {
+		if (dragMode != 'resize') return
+		const p: number[] = eventPos(e)
+		boxW.value = Math.max(60, Math.min(530 - boxX.value, origW + (p[0] - startX) * dragScale.value))
+		boxH.value = Math.max(40, Math.min(300 - boxY.value, origH + (p[1] - startY) * dragScale.value))
+		emitChange()
+	}
+	function onEnd(): void { dragMode = '' }
+</script>
+
+<style>
+	/* 舞台高桌面600/平板500/手机400（calc 按 --lm-pad 三档），宽 max-width:100% 收窄，框/图百分比跟随 */
+	.pic-stage { position: relative; width: 1060rpx; max-width: 100%; height: calc(600rpx - (40rpx - var(--lm-pad, 40rpx)) * 12.5); background-color: var(--lm-gray200, #F2F4F5); border-radius: var(--lm-r5, 16rpx); overflow: hidden; }
+	.pic-img { position: absolute; left: 0rpx; top: 0rpx; width: 100%; height: 100%; }
+	.pic-box { position: absolute; border-width: 2rpx; border-style: solid; border-color: #377DFF; background-color: rgba(55,125,255,0.08); }
+	.pic-label { position: absolute; left: 0rpx; top: -44rpx; font-size: 24rpx; color: var(--lm-text2, #606266); background-color: var(--lm-box, #FFFFFF); padding: 4rpx 12rpx; border-radius: 8rpx; }
+	.pic-dot { position: absolute; width: 16rpx; height: 16rpx; border-radius: 8rpx; background-color: #FFFFFF; border-width: 2rpx; border-style: solid; border-color: #377DFF; }
+	.pic-d1 { left: -8rpx; top: -8rpx; }
+	.pic-d2 { left: 50%; top: -8rpx; }
+	.pic-d3 { right: -8rpx; top: -8rpx; }
+	.pic-d4 { right: -8rpx; top: 50%; }
+	.pic-d5 { right: -8rpx; bottom: -8rpx; }
+	.pic-d6 { left: 50%; bottom: -8rpx; }
+	.pic-d7 { left: -8rpx; bottom: -8rpx; }
+	.pic-d8 { left: -8rpx; top: 50%; }
+	.pic-hd { position: absolute; right: -20rpx; bottom: -20rpx; width: 44rpx; height: 44rpx; border-radius: 22rpx; background-color: #377DFF; border-width: 4rpx; border-style: solid; border-color: #FFFFFF; }
+	.pic-tools { flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 28rpx; width: 1060rpx; max-width: 100%; }
+	.pic-scale { font-size: 26rpx; color: var(--lm-text2, #606266); margin-right: 20rpx; }
+	.pic-tbtn { width: 68rpx; height: 68rpx; align-items: center; justify-content: center; border-radius: var(--lm-r5, 16rpx); border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); background-color: var(--lm-box, #FFFFFF); margin-right: 16rpx; flex-shrink: 0; }
+	.pic-tbtn-t { font-size: 32rpx; color: var(--lm-text2, #383853); }
+	.pic-range { flex: 1; min-width: 200rpx; margin-right: 16rpx; }
+</style>

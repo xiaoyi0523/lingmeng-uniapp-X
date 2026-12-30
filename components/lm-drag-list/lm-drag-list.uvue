@@ -1,0 +1,121 @@
+<template>
+	<!-- 拖拽排序（复刻版 wg.dragLists 四例共用）：mode list 基础/过渡、table 表格、handle 指定元素。
+	     蒸汽无 HTML5 drag 事件，改触摸/鼠标拖动：按住行（或「移动」钮）上下拖，松手落位；
+	     拖动中行半透明并跟随位移，目标行高亮（对照 .dragging/.over） -->
+	<view>
+		<view v-if="mode == 'table' || mode == 'handle'" class="pdl-thead">
+			<text class="pdl-th pdl-c-name">姓名</text>
+			<text class="pdl-th pdl-c-role">角色</text>
+			<text v-if="mode == 'handle'" class="pdl-th pdl-c-act">操作</text>
+		</view>
+		<view v-for="(p, i) in rows" :key="p.name"
+			:class="rowCls(i)" :style="rowStyle(i)"
+			@touchstart="onStart(i, $event)" @touchmove="onMove($event)" @touchend="onEnd"
+			@mousedown="onStart(i, $event)" @mousemove="onMove($event)" @mouseup="onEnd">
+			<template v-if="mode == 'table' || mode == 'handle'">
+				<text class="pdl-td pdl-c-name">{{ p.name }}</text>
+				<text class="pdl-td pdl-c-role">{{ p.role }}</text>
+				<view v-if="mode == 'handle'" class="pdl-c-act">
+					<lm-btn text="移动"></lm-btn>
+				</view>
+			</template>
+			<text v-else class="pdl-item-t">{{ p.name }}</text>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+
+	import type { DragRow } from './types.uts'
+
+	const props = defineProps({
+		items: { type: Array, default: (): DragRow[] => [] as DragRow[] },
+		mode: { type: String, default: 'list' },
+		animated: { type: Boolean, default: false }
+	})
+	const emit = defineEmits(['change'])
+
+	const rows = ref<DragRow[]>([])
+	const fromIdx = ref(-1)
+	const overIdx = ref(-1)
+	const dragDy = ref(0)
+	let startY: number = 0
+	let rowH: number = 52
+
+	function syncFromProps(): void {
+		const src = props.items as DragRow[]
+		const out: DragRow[] = []
+		for (let i: number = 0; i < src.length; i++) out.push({ name: src[i].name, role: src[i].role })
+		rows.value = out
+	}
+	syncFromProps()
+
+	const isTable = computed<boolean>(() => props.mode == 'table' || props.mode == 'handle')
+
+	function rowCls(i: number): string {
+		let c: string = isTable.value ? 'pdl-trow' : 'pdl-item'
+		if (props.animated) c += ' pdl-anim'
+		if (fromIdx.value == i) c += ' pdl-dragging'
+		if (overIdx.value == i && fromIdx.value != i) c += ' pdl-over'
+		return c
+	}
+	function rowStyle(i: number): string {
+		if (fromIdx.value == i) return 'transform:translateY(' + ((dragDy.value) * 2).toString() + 'rpx);opacity:0.55;z-index:5;'
+		return ''
+	}
+	function eventY(e: any): number {
+		const ev = e as UTSJSONObject
+		const touches = ev['touches'] as any[] | null
+		if (touches != null && touches.length > 0) {
+			const t = touches[0] as UTSJSONObject
+			return t['clientY'] as number
+		}
+		if (ev['clientY'] != null) return ev['clientY'] as number
+		return 0
+	}
+	function onStart(i: number, e: any): void {
+		fromIdx.value = i
+		overIdx.value = i
+		dragDy.value = 0
+		startY = eventY(e)
+		rowH = isTable.value ? 49 : 52
+	}
+	function onMove(e: any): void {
+		if (fromIdx.value < 0) return
+		const dy: number = eventY(e) - startY
+		dragDy.value = dy
+		let target: number = fromIdx.value + Math.round(dy / rowH)
+		if (target < 0) target = 0
+		if (target > rows.value.length - 1) target = rows.value.length - 1
+		overIdx.value = target
+	}
+	function onEnd(): void {
+		if (fromIdx.value < 0) return
+		const from: number = fromIdx.value
+		const to: number = overIdx.value
+		fromIdx.value = -1
+		overIdx.value = -1
+		dragDy.value = 0
+		if (to >= 0 && to != from) {
+			const item: DragRow = rows.value.splice(from, 1)[0]
+			rows.value.splice(to, 0, item)
+			emit('change', rows.value)
+		}
+	}
+</script>
+
+<style>
+	.pdl-item { height: 92rpx; justify-content: center; padding-left: 32rpx; padding-right: 32rpx; margin-bottom: 12rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EEF0F3); border-radius: var(--lm-r5, 16rpx); background-color: var(--lm-box, #FFFFFF); }
+	.pdl-item-t { font-size: 28rpx; color: var(--lm-text, #303133); }
+	.pdl-anim { transition: all 0.5s; }
+	.pdl-thead { flex-direction: row; background-color: var(--lm-soft, #F9FAFB); border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #EEF0F3); }
+	.pdl-th { padding: 24rpx 32rpx; font-size: 28rpx; font-weight: 600; color: var(--lm-text2, #4D5875); }
+	.pdl-trow { flex-direction: row; align-items: center; min-height: 96rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #EEF0F3); background-color: var(--lm-box, #FFFFFF); }
+	.pdl-td { padding: 24rpx 32rpx; font-size: 28rpx; color: var(--lm-text2, #606266); }
+	.pdl-c-name { flex: 1; }
+	.pdl-c-role { flex: 1; }
+	.pdl-c-act { width: 200rpx; padding-left: 32rpx; }
+	.pdl-dragging { border-color: var(--lm-brand, #377DFF); }
+	.pdl-over { background-color: #EEF4FF; }
+</style>

@@ -3,7 +3,7 @@
 	     筛选 关键字/分类/区域/状态 + 表格 + 新增编辑弹窗 + 审核/封禁/顶置/删除，操作改本地数据。 -->
 	<lm-shell title="圈子管理" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/circle">
 		<view class="ct-page">
-			<lm-content-search :plain="true" @reset="onReset" @query="onQuery">
+			<lm-content-search v-if="searchBarOn" :plain="true" @reset="onReset" @query="onQuery">
 				<view class="ct-fields">
 					<view class="ct-fcol ct-w25">
 						<view class="ct-field">
@@ -32,19 +32,27 @@
 				</view>
 			</lm-content-search>
 
-			<lm-content-table variant="meta" :cols="cols" :rows="rows" empty-text="暂无数据" @action="onRowAction">
-				<template v-slot:toolbar>
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="圈子列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无数据" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn cls="primary" text="新增圈子" @click="openNew"></lm-btn>
-				</template>
-				<template v-slot:footer>
-					<lm-pagination variant="legacy" :total="filtered.length" :page="page" :size="pageSize"
-						@update:page="onPage" @update:size="onSize"></lm-pagination>
-				</template>
-			</lm-content-table>
+				</lm-table>
+			</lm-card>
 		</view>
 
 		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑圈子' : '新增圈子'" variant="legacy">
 			<view class="ct-form">
+				<view class="ci-logo-row">
+					<image v-if="mLogo.length > 0" class="ci-logo-img" :src="mLogo" mode="aspectFill"></image>
+					<image v-else class="ci-logo-img ci-logo-ph" src="../../static/logo.png" mode="aspectFit"></image>
+					<view class="ci-logo-body">
+						<text class="ci-logo-t">圈子 Logo</text>
+						<text class="ci-logo-hint">{{ mLogo.length > 0 ? '已设置专属 Logo，列表与圈子主页展示' : '未设置时用系统 Logo 占位' }}</text>
+					</view>
+					<lm-btn text="更换 Logo" @click="onPickLogo"></lm-btn>
+				</view>
 				<view class="ct-form-row">
 					<view class="ct-form-col">
 						<view class="ct-ffield">
@@ -137,8 +145,8 @@
 
 <script setup lang="uts">
 	import { ref, watch } from 'vue'
-	import type { CcCol, CcRow, CcAct } from '../../components/lm-content-table/types.uts'
-	import { ccCol, ccColC, ccAct, ccCell, ccPill, ccRow } from '../../components/lm-content-table/types.uts'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo } from '../../utils/types.uts'
 	import { regionFilterOptions, regionName, rowInScope } from '../../utils/scope.uts'
 
@@ -148,7 +156,7 @@
 	// only_official_post/preview_restricted/required_identities_post/post_school_name/
 	// member_count/note_count/popularity（热度）/announcement
 	type CircleItem = {
-		id: number, name: string, desc: string, announcement: string, owner: string,
+		id: number, name: string, logo: string, desc: string, announcement: string, owner: string,
 		regionId: number, category: string, perm: string, feeFen: number,
 		audit: string, banned: boolean, pinned: boolean, official: boolean,
 		onlyOfficialPost: boolean, previewRestricted: boolean,
@@ -190,20 +198,22 @@
 	]
 
 	const store = ref<CircleItem[]>([
-		{ id: 1, name: '武汉校园生活圈', desc: '武汉高校学生日常分享、活动组队与校园资讯', announcement: '发帖请遵守社区规范，广告帖直接封禁', owner: '江城小亦', regionId: 1, category: '校园生活', perm: 'open', feeFen: 0, audit: 'approved', banned: false, pinned: true, official: true, onlyOfficialPost: false, previewRestricted: false, postIdentity: 'student', postSchool: '', showView: 'inherit', members: 12840, notes: 5321, heat: 9820 },
-		{ id: 2, name: '武大二手闲置', desc: '教材、数码、生活用品闲置转让，校内面交优先', announcement: '交易请走平台担保，谨防私下转账诈骗', owner: '珞珈山下', regionId: 1, category: '二手闲置', perm: 'approval', feeFen: 0, audit: 'approved', banned: false, pinned: true, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: 'student', postSchool: '武汉大学', showView: 'show', members: 8652, notes: 4108, heat: 7645 },
-		{ id: 3, name: '长沙美食探店', desc: '湘菜馆子、夜市小吃、网红店真实测评', announcement: '', owner: '星城吃货', regionId: 2, category: '美食探店', perm: 'open', feeFen: 0, audit: 'approved', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: '', postSchool: '', showView: 'inherit', members: 6218, notes: 2874, heat: 5930 },
-		{ id: 4, name: '考研互助联盟', desc: '考研资料共享、打卡监督、院校信息交流', announcement: '禁止售卖盗版课程，违者移出圈子', owner: '上岸学姐', regionId: 0, category: '学习互助', perm: 'approval', feeFen: 990, audit: 'approved', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: true, postIdentity: 'student', postSchool: '', showView: 'hide', members: 15306, notes: 6982, heat: 11240 },
-		{ id: 5, name: '郑州夜跑团', desc: '每周三、周六夜跑约跑，新手友好配速组', announcement: '夜跑请穿反光衣，集合点见置顶帖', owner: '黄河风', regionId: 3, category: '运动健身', perm: 'open', feeFen: 0, audit: 'approved', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: '', postSchool: '', showView: 'inherit', members: 3427, notes: 1196, heat: 2860 },
-		{ id: 6, name: '萌宠日常', desc: '猫狗日常、领养救助、宠物用品测评', announcement: '', owner: '铲屎官阿橘', regionId: 0, category: '宠物萌宠', perm: 'open', feeFen: 0, audit: 'approved', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: '', postSchool: '', showView: 'inherit', members: 9874, notes: 7640, heat: 8315 },
-		{ id: 7, name: '武汉兼职招聘', desc: '本地兼职、实习岗位发布与避坑交流', announcement: '收取押金的岗位一律举报', owner: '光谷HR', regionId: 1, category: '兼职招聘', perm: 'approval', feeFen: 1990, audit: 'approved', banned: true, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: 'realname', postSchool: '', showView: 'inherit', members: 5210, notes: 1833, heat: 1975 },
-		{ id: 8, name: '长沙同城交友', desc: '同城活动、兴趣搭子、线下聚会组局', announcement: '', owner: '橘子洲头', regionId: 2, category: '同城交友', perm: 'approval', feeFen: 0, audit: 'pending', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: 'realname', postSchool: '', showView: 'inherit', members: 486, notes: 92, heat: 640 },
-		{ id: 9, name: '郑州校园墙', desc: '郑大、河大等高校表白墙与失物招领', announcement: '投稿请勿涉及他人隐私', owner: '嵩山路少年', regionId: 3, category: '校园生活', perm: 'open', feeFen: 0, audit: 'approved', banned: false, pinned: false, official: true, onlyOfficialPost: true, previewRestricted: false, postIdentity: 'student', postSchool: '', showView: 'show', members: 11028, notes: 5210, heat: 9048 },
-		{ id: 10, name: '闲置数码专场', desc: '手机、电脑、耳机等数码产品闲置交易', announcement: '', owner: '数码老白', regionId: 0, category: '二手闲置', perm: 'closed', feeFen: 0, audit: 'rejected', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: '', postSchool: '', showView: 'inherit', members: 128, notes: 17, heat: 85 },
-		{ id: 11, name: '武汉美食地图', desc: '热干面、烧烤、苍蝇馆子，本地人私藏清单', announcement: '每周更新一期探店合集', owner: '过早达人', regionId: 1, category: '美食探店', perm: 'open', feeFen: 0, audit: 'pending', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: '', postSchool: '', showView: 'inherit', members: 764, notes: 231, heat: 1120 },
-		{ id: 12, name: '瑜伽与冥想', desc: '线上跟练打卡、体式纠正、减压分享', announcement: '', owner: '清晨瑜伽', regionId: 2, category: '运动健身', perm: 'approval', feeFen: 4900, audit: 'approved', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: true, postIdentity: '', postSchool: '', showView: 'inherit', members: 2156, notes: 864, heat: 1540 }
+		{ id: 1, name: '武汉校园生活圈', logo: '../../static/mock/logo-circle-1.png', desc: '武汉高校学生日常分享、活动组队与校园资讯', announcement: '发帖请遵守社区规范，广告帖直接封禁', owner: '江城小亦', regionId: 1, category: '校园生活', perm: 'open', feeFen: 0, audit: 'approved', banned: false, pinned: true, official: true, onlyOfficialPost: false, previewRestricted: false, postIdentity: 'student', postSchool: '', showView: 'inherit', members: 12840, notes: 5321, heat: 9820 },
+		{ id: 2, name: '武大二手闲置', logo: '../../static/mock/logo-circle-2.png', desc: '教材、数码、生活用品闲置转让，校内面交优先', announcement: '交易请走平台担保，谨防私下转账诈骗', owner: '珞珈山下', regionId: 1, category: '二手闲置', perm: 'approval', feeFen: 0, audit: 'approved', banned: false, pinned: true, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: 'student', postSchool: '武汉大学', showView: 'show', members: 8652, notes: 4108, heat: 7645 },
+		{ id: 3, name: '长沙美食探店', logo: '../../static/mock/logo-circle-3.png', desc: '湘菜馆子、夜市小吃、网红店真实测评', announcement: '', owner: '星城吃货', regionId: 2, category: '美食探店', perm: 'open', feeFen: 0, audit: 'approved', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: '', postSchool: '', showView: 'inherit', members: 6218, notes: 2874, heat: 5930 },
+		{ id: 4, name: '考研互助联盟', logo: '../../static/mock/logo-circle-4.png', desc: '考研资料共享、打卡监督、院校信息交流', announcement: '禁止售卖盗版课程，违者移出圈子', owner: '上岸学姐', regionId: 0, category: '学习互助', perm: 'approval', feeFen: 990, audit: 'approved', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: true, postIdentity: 'student', postSchool: '', showView: 'hide', members: 15306, notes: 6982, heat: 11240 },
+		{ id: 5, name: '郑州夜跑团', logo: '../../static/mock/logo-circle-5.png', desc: '每周三、周六夜跑约跑，新手友好配速组', announcement: '夜跑请穿反光衣，集合点见置顶帖', owner: '黄河风', regionId: 3, category: '运动健身', perm: 'open', feeFen: 0, audit: 'approved', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: '', postSchool: '', showView: 'inherit', members: 3427, notes: 1196, heat: 2860 },
+		{ id: 6, name: '萌宠日常', logo: '../../static/mock/logo-circle-6.png', desc: '猫狗日常、领养救助、宠物用品测评', announcement: '', owner: '铲屎官阿橘', regionId: 0, category: '宠物萌宠', perm: 'open', feeFen: 0, audit: 'approved', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: '', postSchool: '', showView: 'inherit', members: 9874, notes: 7640, heat: 8315 },
+		{ id: 7, name: '武汉兼职招聘', logo: '../../static/mock/logo-circle-7.png', desc: '本地兼职、实习岗位发布与避坑交流', announcement: '收取押金的岗位一律举报', owner: '光谷HR', regionId: 1, category: '兼职招聘', perm: 'approval', feeFen: 1990, audit: 'approved', banned: true, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: 'realname', postSchool: '', showView: 'inherit', members: 5210, notes: 1833, heat: 1975 },
+		{ id: 8, name: '长沙同城交友', logo: '../../static/mock/logo-circle-8.png', desc: '同城活动、兴趣搭子、线下聚会组局', announcement: '', owner: '橘子洲头', regionId: 2, category: '同城交友', perm: 'approval', feeFen: 0, audit: 'pending', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: 'realname', postSchool: '', showView: 'inherit', members: 486, notes: 92, heat: 640 },
+		{ id: 9, name: '郑州校园墙', logo: '../../static/mock/logo-circle-9.png', desc: '郑大、河大等高校表白墙与失物招领', announcement: '投稿请勿涉及他人隐私', owner: '嵩山路少年', regionId: 3, category: '校园生活', perm: 'open', feeFen: 0, audit: 'approved', banned: false, pinned: false, official: true, onlyOfficialPost: true, previewRestricted: false, postIdentity: 'student', postSchool: '', showView: 'show', members: 11028, notes: 5210, heat: 9048 },
+		{ id: 10, name: '闲置数码专场', logo: '../../static/mock/logo-circle-10.png', desc: '手机、电脑、耳机等数码产品闲置交易', announcement: '', owner: '数码老白', regionId: 0, category: '二手闲置', perm: 'closed', feeFen: 0, audit: 'rejected', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: '', postSchool: '', showView: 'inherit', members: 128, notes: 17, heat: 85 },
+		{ id: 11, name: '武汉美食地图', logo: '../../static/mock/logo-circle-11.png', desc: '热干面、烧烤、苍蝇馆子，本地人私藏清单', announcement: '每周更新一期探店合集', owner: '过早达人', regionId: 1, category: '美食探店', perm: 'open', feeFen: 0, audit: 'pending', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: false, postIdentity: '', postSchool: '', showView: 'inherit', members: 764, notes: 231, heat: 1120 },
+		{ id: 12, name: '瑜伽与冥想', logo: '../../static/mock/logo-circle-12.png', desc: '线上跟练打卡、体式纠正、减压分享', announcement: '', owner: '清晨瑜伽', regionId: 2, category: '运动健身', perm: 'approval', feeFen: 4900, audit: 'approved', banned: false, pinned: false, official: false, onlyOfficialPost: false, previewRestricted: true, postIdentity: '', postSchool: '', showView: 'inherit', members: 2156, notes: 864, heat: 1540 }
 	])
 
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
 	const keyword = ref('')
 	const category = ref('')
 	const region = ref('')
@@ -265,10 +275,10 @@
 		return s
 	}
 	function statusKind(c: CircleItem): string {
-		if (c.banned) return 'danger'
-		if (c.audit == 'pending') return 'warning'
-		if (c.audit == 'approved') return 'success'
-		return 'info'
+		if (c.banned) return 'red'
+		if (c.audit == 'pending') return 'orange'
+		if (c.audit == 'approved') return 'green'
+		return 'gray'
 	}
 
 	const filtered = computed<CircleItem[]>(() => {
@@ -299,46 +309,48 @@
 		}
 		return out
 	})
-	const cols: CcCol[] = [
-		ccCol('序号', 50), ccCol('圈子名称', 140), ccCol('分类', 85), ccCol('圈主', 95),
-		ccColC('成员/笔记', 105), ccCol('所属区域', 85), ccColC('官方', 80),
-		ccCol('加入权限/费用', 115), ccCol('发帖限制', 110), ccCol('状态', 130),
-		ccColC('热度', 65), ccCol('操作', 210)
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '圈子名称', 280), ptCol('category', '分类', 100),
+		ptCol('owner', '圈主', 180), ptCol('members', '成员/笔记', 120), ptCol('region', '所属区域', 100),
+		ptCol('official', '官方', 85), ptCol('perm', '加入权限/费用', 150),
+		ptCol('postLimit', '发帖限制', 150), ptCol('status', '状态', 170),
+		ptCol('heat', '热度', 80), ptCol('ops', '操作', 300)
 	]
-	const rows = computed<CcRow[]>(() => {
-		const out: CcRow[] = []
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
 		const start: number = (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const c: CircleItem = filtered.value[i]
-			const r: CcRow = ccRow(c.id, i + 1)
-			r.cells = [
-				ccCell(c.name),
-				ccCell(c.category),
-				ccCell(c.owner),
-				ccCell(c.members.toString() + ' / ' + c.notes.toString()),
-				ccCell(regionName(c.regionId)),
-				ccPill(c.official ? '官方' : '普通', c.official ? 'warning' : 'info'),
-				ccCell(permLabel(c.perm) + ' · ' + feeLabel(c.feeFen)),
-				ccCell(postLimitLabel(c)),
-				ccPill(statusText(c), statusKind(c)),
-				ccCell(c.heat.toString())
-			]
-			const acts: CcAct[] = [ccAct('edit', '编辑', '#377DFF')]
+			const acts: PtAct[] = [ptLabelAct('edit', '编辑', '#377DFF')]
 			if (c.audit == 'pending') {
-				acts.push(ccAct('approve', '通过', '#0E9F6E'))
-				acts.push(ccAct('reject', '拒绝', '#E5484D'))
+				acts.push(ptLabelAct('approve', '通过', '#0E9F6E'))
+				acts.push(ptLabelAct('reject', '拒绝', '#E5484D'))
 			}
-			acts.push(ccAct(c.banned ? 'unban' : 'ban', c.banned ? '解封' : '封禁', '#D97706'))
+			acts.push(ptLabelAct(c.banned ? 'unban' : 'ban', c.banned ? '解封' : '封禁', '#D97706'))
 			if (c.audit != 'pending') {
-				acts.push(ccAct('pin', c.pinned ? '取消顶置' : '顶置', '#606266'))
+				acts.push(ptLabelAct('pin', c.pinned ? '取消顶置' : '顶置', '#606266'))
 			}
-			acts.push(ccAct('delete', '删除', '#E5484D'))
-			r.acts = acts
-			out.push(r)
+			acts.push(ptLabelAct('delete', '删除', '#E5484D'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(c.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 圈子 Logo + 名称 + 描述；未设置 Logo 时系统 Logo 占位
+				ptMedia('name', c.name, c.desc, c.logo),
+				ptPill('category', c.category, 'blue'),
+				ptPerson('owner', c.owner, '圈主', ''),
+				ptCell('members', 'text', c.members.toString() + ' / ' + c.notes.toString()),
+				ptCell('region', 'text', regionName(c.regionId)),
+				ptPill('official', c.official ? '官方' : '普通', c.official ? 'orange' : 'gray'),
+				ptCell('perm', 'text', permLabel(c.perm) + ' · ' + feeLabel(c.feeFen)),
+				ptCell('postLimit', 'text', postLimitLabel(c)),
+				ptPill('status', statusText(c), statusKind(c)),
+				ptCell('heat', 'text', c.heat.toString()),
+				ops
+			]))
 		}
 		return out
 	})
-
 	function findItem(id: number): CircleItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
@@ -354,7 +366,7 @@
 	}
 	function cloneItem(c: CircleItem): CircleItem {
 		return {
-			id: c.id, name: c.name, desc: c.desc, announcement: c.announcement, owner: c.owner,
+			id: c.id, name: c.name, logo: c.logo, desc: c.desc, announcement: c.announcement, owner: c.owner,
 			regionId: c.regionId, category: c.category, perm: c.perm, feeFen: c.feeFen,
 			audit: c.audit, banned: c.banned, pinned: c.pinned, official: c.official,
 			onlyOfficialPost: c.onlyOfficialPost, previewRestricted: c.previewRestricted,
@@ -366,6 +378,7 @@
 	const dialogOpen = ref(false)
 	const editId = ref(0)
 	const mName = ref('')
+	const mLogo = ref('')
 	const mOwner = ref('')
 	const mDesc = ref('')
 	const mAnnouncement = ref('')
@@ -383,6 +396,7 @@
 	function openNew(): void {
 		editId.value = 0
 		mName.value = ''
+		mLogo.value = ''
 		mOwner.value = ''
 		mDesc.value = ''
 		mAnnouncement.value = ''
@@ -404,6 +418,7 @@
 		if (c == null) return
 		editId.value = id
 		mName.value = c.name
+		mLogo.value = c.logo
 		mOwner.value = c.owner
 		mDesc.value = c.desc
 		mAnnouncement.value = c.announcement
@@ -419,6 +434,9 @@
 		mPreviewRestricted.value = c.previewRestricted
 		mPinned.value = c.pinned
 		dialogOpen.value = true
+	}
+	function onPickLogo(): void {
+		uni.showToast({ title: '演示层暂不支持上传，接接口后走文件中心选图', icon: 'none' })
 	}
 	function onSave(): void {
 		const name: string = mName.value.trim()
@@ -440,6 +458,7 @@
 			if (c == null) return
 			const next: CircleItem = cloneItem(c)
 			next.name = name
+			next.logo = mLogo.value
 			next.owner = mOwner.value.trim().length > 0 ? mOwner.value.trim() : c.owner
 			next.desc = mDesc.value.trim()
 			next.announcement = mAnnouncement.value.trim()
@@ -459,7 +478,7 @@
 		} else {
 			// 源新增走创建申请，初始状态待审核（pending）
 			const item: CircleItem = {
-				id: Date.now(), name: name, desc: mDesc.value.trim(),
+				id: Date.now(), name: name, logo: mLogo.value, desc: mDesc.value.trim(),
 				announcement: mAnnouncement.value.trim(),
 				owner: mOwner.value.trim().length > 0 ? mOwner.value.trim() : '平台管理员',
 				regionId: regionId, category: mCategory.value, perm: mPerm.value, feeFen: feeFen,
@@ -537,4 +556,10 @@
 
 <style>
 	@import '../content/content.css';
+	.ci-logo-row { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.ci-logo-img { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.ci-logo-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.ci-logo-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; margin-right: 24rpx; }
+	.ci-logo-t { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.ci-logo-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
 </style>

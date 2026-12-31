@@ -3,7 +3,7 @@
 	     UI 用 Pro X 组件重构，模拟数据不对接接口，操作只改本地数据 -->
 	<lm-shell title="举报管理" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/report">
 		<view class="ct-page">
-			<lm-content-search :plain="true" @reset="onReset" @query="onQuery">
+			<lm-content-search v-if="searchBarOn" :plain="true" @reset="onReset" @query="onQuery">
 				<view class="ct-fields">
 					<view class="ct-fcol ct-w33">
 						<view class="ct-field">
@@ -26,21 +26,31 @@
 				</view>
 			</lm-content-search>
 
-			<lm-content-table variant="recycle" :cols="cols" :rows="rows" empty-text="暂无举报记录" @action="onRowAction">
-				<template v-slot:toolbar>
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="举报列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无举报记录" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<view class="ct-tb-pill ct-tb-pill-warning"><text class="ct-tb-pill-t ct-tb-pill-t-warning">待处理 {{ pendingCount }}</text></view>
 					<view class="ct-tb-pill ct-tb-pill-danger"><text class="ct-tb-pill-t ct-tb-pill-t-danger">待处理申诉 {{ appealPendingCount }}</text></view>
-				</template>
-				<template v-slot:footer>
-					<lm-pagination variant="legacy" :total="filtered.length" :page="page" :size="pageSize"
-						@update:page="onPage" @update:size="onSize"></lm-pagination>
-				</template>
-			</lm-content-table>
+				</lm-table>
+			</lm-card>
 		</view>
 
 		<!-- 举报详情 -->
 		<lm-form-dialog v-model="detailOpen" title="举报详情" variant="legacy">
 			<view v-if="detail != null" class="ct-form">
+				<view class="rp-head">
+					<image class="rp-target-img" :src="targetImg(detail)" mode="aspectFill"></image>
+					<view class="rp-head-body">
+						<text class="rp-head-title">{{ detail.targetTitle }}</text>
+						<text class="rp-head-sub">{{ targetTypeLabel(detail.targetType) }} · {{ detail.targetSub.length > 0 ? detail.targetSub : '—' }}</text>
+						<view class="rp-reporter">
+							<view class="rp-avatar-wrap"><lm-avatar :name="detail.reporter" :size="32"></lm-avatar></view>
+							<text class="rp-head-sub">举报人 {{ detail.reporter }}（UID {{ detail.reporterId }}）</text>
+						</view>
+					</view>
+				</view>
 				<view class="ct-prev-kv">
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">举报ID</text><text class="ct-prev-v">#{{ detail.id }}</text></view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">目标类型</text><text class="ct-prev-v">{{ targetTypeLabel(detail.targetType) }}</text></view></view>
@@ -58,6 +68,18 @@
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">申诉凭证</text><text class="ct-prev-v">{{ detail.appealImages > 0 ? detail.appealImages.toString() + ' 张' : '—' }}</text></view></view>
 				</view>
 				<text class="ct-prev-desc">补充说明：{{ detail.detail.length > 0 ? detail.detail : '-' }}</text>
+				<view v-if="detail.images > 0">
+					<text class="rp-imgs-t">举证图片（{{ detail.images }} 张）</text>
+					<view class="rp-imgs">
+						<image v-for="(im, ii) in evidenceImgs(detail)" :key="ii" class="rp-img" :src="im" mode="aspectFill"></image>
+					</view>
+				</view>
+				<view v-if="detail.appealImages > 0">
+					<text class="rp-imgs-t">申诉凭证（{{ detail.appealImages }} 张）</text>
+					<view class="rp-imgs">
+						<image v-for="(im, ii) in appealImgs(detail)" :key="ii" class="rp-img" :src="im" mode="aspectFill"></image>
+					</view>
+				</view>
 				<text class="ct-prev-desc">处理备注：{{ detail.remark.length > 0 ? detail.remark : (canHandle(detail) ? '待处理，暂无' : '—') }}</text>
 				<text v-if="detail.appealReason.length > 0" class="ct-prev-desc">申诉理由：{{ detail.appealReason }}</text>
 			</view>
@@ -109,8 +131,8 @@
 
 <script setup lang="uts">
 	import { ref, watch } from 'vue'
-	import type { CcCol, CcRow } from '../../components/lm-content-table/types.uts'
-	import { ccCol, ccAct, ccCell, ccPill, ccRow } from '../../components/lm-content-table/types.uts'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo } from '../../utils/types.uts'
 	import { regionFilterOptions, regionName, rowInScope } from '../../utils/scope.uts'
 
@@ -146,6 +168,8 @@
 		{ label: '已忽略', value: 'ignore' }
 	]
 	const regionOpts: Opt[] = regionFilterOptions()
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
 	const keyword = ref('')
 	const status = ref('')
 	const region = ref('')
@@ -204,10 +228,10 @@
 		return s.length > 0 ? s : '-'
 	}
 	function statusKind(s: string): string {
-		if (s == 'pending') return 'warning'
-		if (s == 'handled' || s == 'resolved') return 'success'
-		if (s == 'reviewing') return 'info'
-		return 'info'
+		if (s == 'pending') return 'orange'
+		if (s == 'handled' || s == 'resolved') return 'green'
+		if (s == 'reviewing') return 'blue'
+		return 'gray'
 	}
 	function resultLabel(r: string): string {
 		if (r == 'hide_content') return '隐藏内容'
@@ -227,9 +251,32 @@
 		return '未申诉'
 	}
 	function appealKind(s: string): string {
-		if (s == 'pending') return 'danger'
-		if (s == 'approved') return 'success'
-		return 'info'
+		if (s == 'pending') return 'red'
+		if (s == 'approved') return 'green'
+		return 'gray'
+	}
+	// 举证图/申诉图：模拟素材按举报 id 轮换取图，接接口后换真实图片地址数组
+	function evidenceImgs(c: Report): string[] {
+		const out: string[] = []
+		for (let i: number = 0; i < c.images; i++) {
+			out.push('../../static/mock/evidence-' + ((c.id + i) % 8 + 1).toString() + '.png')
+		}
+		return out
+	}
+	function appealImgs(c: Report): string[] {
+		const out: string[] = []
+		for (let i: number = 0; i < c.appealImages; i++) {
+			out.push('../../static/mock/photo-' + ((c.id + i) % 8 + 1).toString() + '.png')
+		}
+		return out
+	}
+	// 被举报对象封面：笔记/闲置/圈子等用配图，纯文字对象用举证图或系统 Logo 占位由 media 格兜底
+	function targetImg(c: Report): string {
+		if (c.targetType == 'note' || c.targetType == 'idle_item' || c.targetType == 'circle' || c.targetType == 'topic' || c.targetType == 'gathering_activity' || c.targetType == 'lottery') {
+			return '../../static/mock/photo-' + (c.id % 8 + 1).toString() + '.png'
+		}
+		if (c.images > 0) return evidenceImgs(c)[0]
+		return ''
 	}
 	function canHandle(c: Report): boolean {
 		return c.status == 'pending' || c.status == 'reviewing'
@@ -292,42 +339,47 @@
 		return n
 	})
 
-	const cols: CcCol[] = [
-		ccCol('序号', 60), ccCol('举报ID', 100), ccCol('目标类型', 100), ccCol('被举报对象', 280),
-		ccCol('举报人', 170), ccCol('区域', 110), ccCol('举报原因', 110), ccCol('凭证图', 80),
-		ccCol('状态', 100), ccCol('处理结果', 110), ccCol('申诉状态', 120),
-		ccCol('创建时间', 170), ccCol('操作', 240)
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('rid', '举报ID', 100), ptCol('targetType', '目标类型', 100),
+		ptCol('target', '被举报对象', 300), ptCol('reporter', '举报人', 200), ptCol('region', '区域', 110),
+		ptCol('reason', '举报原因', 110), ptCol('evidence', '举证图', 170), ptCol('status', '状态', 100),
+		ptCol('result', '处理结果', 110), ptCol('appeal', '申诉状态', 130),
+		ptCol('created', '创建时间', 170), ptCol('ops', '操作', 260)
 	]
-	const rows = computed<CcRow[]>(() => {
-		const out: CcRow[] = []
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
 		const start: number = (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const c: Report = filtered.value[i]
-			const r: CcRow = ccRow(c.id, i + 1)
-			r.cells = [
-				ccCell('#' + c.id.toString()),
-				ccPill(targetTypeLabel(c.targetType), 'info'),
-				ccCell(c.targetTitle),
-				ccCell(c.reporter + '（UID ' + c.reporterId.toString() + '）'),
-				ccCell(regionName(c.regionId)),
-				ccPill(reasonLabel(c.reason), 'warning'),
-				ccCell(c.images > 0 ? c.images.toString() + ' 张' : '—'),
-				ccPill(statusLabel(c.status), statusKind(c.status)),
-				ccCell(resultLabel(c.result)),
-				ccPill(appealLabel(c.appealStatus), appealKind(c.appealStatus)),
-				ccCell(c.createdAt)
-			]
-			r.acts = [ccAct('detail', '详情', '#377DFF')]
+			const acts: PtAct[] = [ptLabelAct('detail', '详情', '#377DFF')]
 			if (canHandle(c)) {
-				r.acts.push(ccAct('resolve', '去处理', '#0E9F6E'))
-				r.acts.push(ccAct('ignore', '驳回', '#E5484D'))
+				acts.push(ptLabelAct('resolve', '去处理', '#0E9F6E'))
+				acts.push(ptLabelAct('ignore', '驳回', '#E5484D'))
 			}
-			if (c.appealStatus == 'pending') r.acts.push(ccAct('appeal', '处理申诉', '#D97706'))
-			out.push(r)
+			if (c.appealStatus == 'pending') acts.push(ptLabelAct('appeal', '处理申诉', '#D97706'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(c.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptCell('rid', 'mono', '#' + c.id.toString()),
+				ptPill('targetType', targetTypeLabel(c.targetType), 'blue'),
+				// 被举报对象封面图 + 标题 + 说明
+				ptMedia('target', c.targetTitle, c.targetSub, targetImg(c)),
+				// 举报人头像（系统 Logo 占位）+ 昵称 + UID
+				ptPerson('reporter', c.reporter, 'UID ' + c.reporterId.toString(), ''),
+				ptCell('region', 'text', regionName(c.regionId)),
+				ptPill('reason', reasonLabel(c.reason), 'orange'),
+				// 举证图片缩略图组
+				ptThumbs('evidence', evidenceImgs(c)),
+				ptPill('status', statusLabel(c.status), statusKind(c.status)),
+				ptCell('result', 'text', resultLabel(c.result)),
+				ptPill('appeal', appealLabel(c.appealStatus), appealKind(c.appealStatus)),
+				ptCell('created', 'text', c.createdAt),
+				ops
+			]))
 		}
 		return out
 	})
-
 	// 详情
 	const detailOpen = ref(false)
 	const detailId = ref(0)
@@ -448,4 +500,14 @@
 
 <style>
 	@import '../content/content.css';
+	.rp-head { flex-direction: row; align-items: center; margin-bottom: 24rpx; }
+	.rp-target-img { width: 144rpx; height: 144rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.rp-head-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; }
+	.rp-head-title { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.rp-head-sub { margin-top: 8rpx; font-size: 25rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.rp-reporter { flex-direction: row; align-items: center; margin-top: 12rpx; }
+	.rp-avatar-wrap { margin-right: 16rpx; flex-shrink: 0; }
+	.rp-imgs-t { margin-top: 24rpx; margin-bottom: 16rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.rp-imgs { flex-direction: row; flex-wrap: wrap; }
+	.rp-img { width: 220rpx; height: 220rpx; border-radius: var(--lm-r6, 18rpx); margin-right: 16rpx; margin-bottom: 16rpx; background-color: var(--lm-gray200, #F2F4F5); }
 </style>

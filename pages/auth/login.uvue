@@ -38,18 +38,6 @@
 					<text :class="isNarrow ? 'auth-form-title auth-form-title-m' : 'auth-form-title'">欢迎回来</text>
 					<text :class="isNarrow ? 'auth-form-sub auth-form-sub-m' : 'auth-form-sub'">输入您的账号和密码登录</text>
 
-					<!-- 双模式演示账号：平台管理员看全部/可切区域，区域管理员只看本区域 -->
-					<view class="auth-demo-row">
-						<view :class="demoKind == 'platform' ? 'auth-demo auth-demo-on' : 'auth-demo'" @click="pickDemo('platform')">
-							<text :class="demoKind == 'platform' ? 'auth-demo-t auth-demo-t-on' : 'auth-demo-t'">平台管理员</text>
-							<text class="auth-demo-s">Super · 全部数据</text>
-						</view>
-						<view :class="demoKind == 'region' ? 'auth-demo auth-demo-on' : 'auth-demo'" @click="pickDemo('region')">
-							<text :class="demoKind == 'region' ? 'auth-demo-t auth-demo-t-on' : 'auth-demo-t'">武汉区域管理员</text>
-							<text class="auth-demo-s">wuhan · 只看本区域</text>
-						</view>
-					</view>
-
 					<lm-field style="margin-bottom: 36rpx">
 						<lm-input class="auth-input-anim" v-model="account" :size="isNarrow ? 'xl' : 'lg'" prefix-icon="user" placeholder="请输入账号" @confirm="doLogin"></lm-input>
 					</lm-field>
@@ -110,6 +98,19 @@
 				</view>
 			</view>
 		</view>
+
+		<!-- 多区域控制权：登录查权限后弹窗选一个区域进入，只管一个区域不弹、直接进 -->
+		<lm-dialog v-model="pickOpen" title="选择进入区域" :small="true" :show-footer="false">
+			<text class="auth-pick-sub">你的账号可管理多个区域，选择本次进入的区域</text>
+			<view v-for="r in pickRegions" :key="r.id" class="auth-pick-item" @click="enterRegion(r.id)">
+				<lm-icon name="globe" :size="18" color="#377DFF"></lm-icon>
+				<view class="auth-pick-mid">
+					<text class="auth-pick-t">{{ r.name }}</text>
+					<text class="auth-pick-s">进入后只看该区域数据，可在顶栏切换</text>
+				</view>
+				<lm-icon name="chevR" :size="16" color="#C0C4CC"></lm-icon>
+			</view>
+		</lm-dialog>
 	</view>
 </template>
 
@@ -117,7 +118,8 @@
 	import { ref, computed, onMounted, onUnmounted } from 'vue'
 	import { isEmail } from '../../utils/validate.uts'
 	import { useWindow } from '../../utils/use-window.uts'
-	import { setDemoIdentity } from '../../utils/scope.uts'
+	import { checkLogin, applyLogin, regionName } from '../../utils/scope.uts'
+	import type { LoginAccount, RegionInfo } from '../../utils/scope.uts'
 
 	// hero 轮播文案（对照复刻版 authSlides 三条）
 	type AuthSlide = {
@@ -145,18 +147,17 @@
 	onShow(() : void => { windowState.check() })
 
 	// 表单状态（账号/密码/记住我预填对照复刻版 authForm 默认值）
-	const account = ref<string>('Super')
+	const account = ref<string>('admin')
 	const password = ref<string>('123456')
 	const captchaInput = ref<string>('')
 	const remember = ref<boolean>(true)
 	const forgot = ref<boolean>(false)
 	const forgotEmail = ref<string>('')
 	const logging = ref<boolean>(false)
-	const demoKind = ref<string>('platform')
-	function pickDemo(kind: string): void {
-		demoKind.value = kind
-		account.value = kind == 'region' ? 'wuhan' : 'Super'
-	}
+	// 多区域弹窗：查权限后暂存账号信息，选完区域才落身份进入
+	const pickOpen = ref<boolean>(false)
+	const pickRegions = ref<RegionInfo[]>([] as RegionInfo[])
+	let pendingInfo: LoginAccount | null = null
 
 	function setSlide(idx : number) : void {
 		authSlide.value = idx
@@ -186,7 +187,8 @@
 	}
 	makeCaptcha()
 
-	// 登录：校验对照复刻版 doLogin（空账号/密码报错，验证码不校验）
+	// 登录：先查权限（账号/密码/区域控制权），验证码不校验。
+	// 平台级与只管一个区域的直接进入；管多个区域的弹窗选一个再进。
 	function doLogin() : void {
 		if (logging.value) return
 		if (account.value.trim().length == 0 || password.value.length == 0) {
@@ -194,12 +196,42 @@
 			return
 		}
 		logging.value = true
-		setDemoIdentity(account.value.trim() == 'wuhan' ? 'region' : 'platform')
 		setTimeout(() : void => {
-			logging.value = false
-			uni.showToast({ title: '登录成功，欢迎回来，' + account.value.trim(), icon: 'success' })
-			uni.reLaunch({ url: '/pages/agent/index' })
+			const res = checkLogin(account.value.trim(), password.value)
+			if (!res.ok || res.info == null) {
+				logging.value = false
+				uni.showToast({ title: res.error, icon: 'none' })
+				return
+			}
+			if (res.needPickRegion) {
+				pendingInfo = res.info
+				const list: RegionInfo[] = [] as RegionInfo[]
+				for (let i = 0; i < res.info.regionIds.length; i++) {
+					const id = res.info.regionIds[i]
+					list.push({ id: id, name: regionName(id), code: '' } as RegionInfo)
+				}
+				pickRegions.value = list
+				logging.value = false
+				pickOpen.value = true
+				return
+			}
+			enterWith(res.info, 0)
 		}, 650)
+	}
+
+	function enterRegion(regionId: number): void {
+		if (pendingInfo == null) return
+		const info = pendingInfo
+		pendingInfo = null
+		pickOpen.value = false
+		enterWith(info, regionId)
+	}
+
+	function enterWith(info: LoginAccount, regionId: number): void {
+		applyLogin(info, regionId)
+		logging.value = false
+		uni.showToast({ title: '登录成功，欢迎回来，' + info.userName, icon: 'success' })
+		uni.reLaunch({ url: '/pages/agent/index' })
 	}
 
 	// 找回密码：邮箱格式校验对照复刻版 doForgot
@@ -219,10 +251,10 @@
 
 <style>
 	@import './auth.css';
-	.auth-demo-row { flex-direction: row; margin-bottom: 36rpx; }
-	.auth-demo { flex: 1; min-width: 0rpx; padding: 24rpx 28rpx; margin-right: 24rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r7, 20rpx); background-color: var(--lm-box, #FFFFFF); }
-	.auth-demo-on { border-color: #377DFF; background-color: #EEF4FF; }
-	.auth-demo-t { font-size: 28rpx; font-weight: 600; color: var(--lm-text, #303133); }
-	.auth-demo-t-on { color: #377DFF; }
-	.auth-demo-s { font-size: 24rpx; color: var(--lm-text3, #909399); margin-top: 6rpx; }
+	.auth-pick-sub { font-size: 26rpx; color: var(--lm-text3, #909399); margin-bottom: 24rpx; }
+	.auth-pick-item { flex-direction: row; align-items: center; padding: 28rpx; margin-bottom: 20rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r7, 20rpx); background-color: var(--lm-box, #FFFFFF); }
+	.auth-pick-item:hover { border-color: #377DFF; background-color: #EEF4FF; }
+	.auth-pick-mid { flex: 1; min-width: 0rpx; margin-left: 20rpx; }
+	.auth-pick-t { font-size: 30rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.auth-pick-s { font-size: 24rpx; color: var(--lm-text3, #909399); margin-top: 6rpx; }
 </style>

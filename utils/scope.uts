@@ -2,8 +2,10 @@ import { ref } from 'vue'
 import type { Ref } from 'vue'
 
 // 平台 + 多区域（多租户）演示层数据范围上下文。
-// 三个概念严格分开：身份范围（登录者是谁）/ 查看范围（平台当前看什么）/ 数据归属 regionId（0=平台，>0=区域）。
-// 演示层身份由登录页两个演示账号写入；接真接口时身份以 token 为准，viewScope 只作查看偏好传后端校验，
+// 三个概念严格分开：身份范围（登录者是谁）/ 查看范围（当前看什么）/ 数据归属 regionId（0=平台，>0=区域）。
+// 登录先查权限：admin 是平台级，可自由进入任意区域；区域负责人只能进入自己管的区域，
+// 管多个区域时登录后弹窗选一个进入，只管一个直接进入。登录页不展示身份/区域，权限由账号决定。
+// 接真接口时账号目录换成后端返回（身份以 token 为准），viewScope 只作查看偏好传后端校验，
 // 数据隔离必须后端兜底，前端隐藏菜单只是体验。
 
 export type RegionInfo = {
@@ -33,15 +35,38 @@ function readStorage(key: string): string {
 }
 
 // 单例响应式状态：壳子与各页 import 同一份 ref，切换后 computed 自动重算。
+// scopeRegionIds 是当前账号的区域控制权：平台级为全部区域，区域负责人为自己管的几个。
 export const scopeIdentity: Ref<string> = ref<string>(readStorage('lm_scope_identity') == 'region' ? 'region' : 'platform')
-export const scopeIdentityRegionId: Ref<number> = ref<number>(scopeIdentity.value == 'region' ? 1 : 0)
+export const scopeRegionIds: Ref<number[]> = ref<number[]>(initRegionIds())
+export const scopeIdentityRegionId: Ref<number> = ref<number>(initCurrentRegionId())
 export const scopeView: Ref<string> = ref<string>(initView())
-export const scopeUserName: Ref<string> = ref<string>(scopeIdentity.value == 'region' ? '武汉管理员' : 'Super')
-export const scopeRoleName: Ref<string> = ref<string>(scopeIdentity.value == 'region' ? '武汉区域管理员' : '超级管理员')
+export const scopeUserName: Ref<string> = ref<string>(readStorage('lm_scope_user') != '' ? readStorage('lm_scope_user') : (scopeIdentity.value == 'region' ? '武汉管理员' : 'admin'))
+export const scopeRoleName: Ref<string> = ref<string>(readStorage('lm_scope_role') != '' ? readStorage('lm_scope_role') : (scopeIdentity.value == 'region' ? '武汉区域管理员' : '超级管理员'))
 export const scopeVersion: Ref<number> = ref<number>(0)
 
+function initRegionIds(): number[] {
+	if (readStorage('lm_scope_identity') != 'region') return [1, 2, 3] as number[]
+	const raw = readStorage('lm_scope_regions')
+	const out: number[] = [] as number[]
+	if (raw != '') {
+		const parts = raw.split(',')
+		for (let i = 0; i < parts.length; i++) {
+			const id = parseInt(parts[i])
+			if (id > 0) out.push(id)
+		}
+	}
+	return out.length > 0 ? out : [1] as number[]
+}
+
+function initCurrentRegionId(): number {
+	if (readStorage('lm_scope_identity') != 'region') return 0
+	const saved = parseInt(readStorage('lm_scope_current_region'))
+	const ids = initRegionIds()
+	return ids.indexOf(saved) >= 0 ? saved : ids[0]
+}
+
 function initView(): string {
-	if (readStorage('lm_scope_identity') == 'region') return 'region:1'
+	if (readStorage('lm_scope_identity') == 'region') return 'region:' + initCurrentRegionId().toString()
 	const v = readStorage('lm_scope_view')
 	if (v == 'all' || v == 'platform' || v == 'region:1' || v == 'region:2' || v == 'region:3') return v
 	return 'all'
@@ -51,6 +76,10 @@ function persist(): void {
 	try {
 		uni.setStorageSync('lm_scope_identity', scopeIdentity.value)
 		uni.setStorageSync('lm_scope_view', scopeView.value)
+		uni.setStorageSync('lm_scope_regions', scopeRegionIds.value.join(','))
+		uni.setStorageSync('lm_scope_current_region', scopeIdentityRegionId.value.toString())
+		uni.setStorageSync('lm_scope_user', scopeUserName.value)
+		uni.setStorageSync('lm_scope_role', scopeRoleName.value)
 	} catch (_e: any) {}
 	scopeVersion.value++
 }
@@ -64,29 +93,74 @@ export function isPlatformIdentity(): boolean {
 	return scopeIdentity.value == 'platform'
 }
 
-// 登录演示账号：platform=平台管理员，region=武汉区域管理员。
-export function setDemoIdentity(kind: string): void {
+// 是否能切换查看范围：平台级恒可；区域负责人管多个区域时可在自己区域间切，只管一个不可切。
+export function canSwitchScope(): boolean {
+	return isPlatformIdentity() || scopeRegionIds.value.length > 1
+}
+
+// 演示账号目录：模拟后端登录查权限的返回。接真接口时换成接口数据，结构不变。
+// admin/Super 平台级（全部区域控制权）；wuhan 只管武汉；leader 管武汉+长沙（登录后弹窗选）。
+export type LoginAccount = {
+	account: string
+	password: string
+	identity: string
+	userName: string
+	roleName: string
+	regionIds: number[]
+}
+const LOGIN_ACCOUNTS: LoginAccount[] = [
+	{ account: 'admin', password: '123456', identity: 'platform', userName: 'admin', roleName: '超级管理员', regionIds: [1, 2, 3] as number[] },
+	{ account: 'Super', password: '123456', identity: 'platform', userName: 'Super', roleName: '超级管理员', regionIds: [1, 2, 3] as number[] },
+	{ account: 'wuhan', password: '123456', identity: 'region', userName: '武汉管理员', roleName: '武汉区域管理员', regionIds: [1] as number[] },
+	{ account: 'leader', password: '123456', identity: 'region', userName: '区域负责人', roleName: '区域负责人', regionIds: [1, 2] as number[] }
+] as LoginAccount[]
+
+export type LoginCheck = {
+	ok: boolean
+	error: string
+	needPickRegion: boolean
+	info: LoginAccount | null
+}
+
+// 登录查权限：账号不存在/密码错误直接拦；区域负责人管多个区域 needPickRegion=true，弹窗选完再 applyLogin。
+export function checkLogin(account: string, password: string): LoginCheck {
+	let found: LoginAccount | null = null
+	for (let i = 0; i < LOGIN_ACCOUNTS.length; i++) {
+		if (LOGIN_ACCOUNTS[i].account == account) found = LOGIN_ACCOUNTS[i]
+	}
+	if (found == null) return { ok: false, error: '账号不存在或无后台权限', needPickRegion: false, info: null } as LoginCheck
+	if (found.password != password) return { ok: false, error: '密码不正确', needPickRegion: false, info: null } as LoginCheck
+	return { ok: true, error: '', needPickRegion: found.identity == 'region' && found.regionIds.length > 1, info: found } as LoginCheck
+}
+
+// 登录落身份：平台级直接进全部数据（之后顶栏自由切区域）；区域负责人进选定/唯一区域。
+export function applyLogin(info: LoginAccount, regionId: number): void {
 	clearTabsStorage()
-	if (kind == 'region') {
-		scopeIdentity.value = 'region'
-		scopeIdentityRegionId.value = 1
-		scopeView.value = 'region:1'
-		scopeUserName.value = '武汉管理员'
-		scopeRoleName.value = '武汉区域管理员'
+	scopeIdentity.value = info.identity
+	scopeRegionIds.value = info.regionIds
+	scopeUserName.value = info.userName
+	scopeRoleName.value = info.roleName
+	if (info.identity == 'region') {
+		const enterId = info.regionIds.indexOf(regionId) >= 0 ? regionId : info.regionIds[0]
+		scopeIdentityRegionId.value = enterId
+		scopeView.value = 'region:' + enterId.toString()
 	} else {
-		scopeIdentity.value = 'platform'
 		scopeIdentityRegionId.value = 0
 		scopeView.value = 'all'
-		scopeUserName.value = 'Super'
-		scopeRoleName.value = '超级管理员'
 	}
 	persist()
 }
 
-// 平台切换查看范围：all=全部数据（平台+各区域混排）/ platform=仅平台 / region:<id>=指定区域（可直接改该区域数据）。
+// 切换查看范围：平台级 all=全部数据 / platform=仅平台 / region:<id>=任意区域（可直接改）；
+// 区域负责人只能切到自己管的区域，其余一律拒绝。
 export function setViewScope(view: string): void {
-	if (!isPlatformIdentity()) return
 	if (view == scopeView.value) return
+	if (!isPlatformIdentity()) {
+		if (view.indexOf('region:') != 0) return
+		const id = parseInt(view.substring(7))
+		if (scopeRegionIds.value.indexOf(id) < 0) return
+		scopeIdentityRegionId.value = id
+	}
 	clearTabsStorage()
 	scopeView.value = view
 	persist()

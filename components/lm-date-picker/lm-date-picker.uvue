@@ -1,0 +1,378 @@
+<template>
+	<!-- 日期选择：mode date 单日 / range 范围 / datetime 日期时间 / time 时间。
+	     值口径见 utils/date.uts（单日 yyyy-MM-dd、范围 '起 - 止'、日期时间 yyyy-MM-dd HH:mm、时间 HH:mm），
+	     与列表筛选 hitDate/inRange 及接口入参直接对齐。范围带快捷项（今天/近7天/近30天/本月/上月）。
+	     弹层同 lm-select：H5 传送宿主 fixed 按触发器实测定位防祖先 overflow 裁剪，点遮罩/再点触发器关闭。 -->
+	<view :id="rootId" :class="open ? 'pdp-root pdp-root-open' : 'pdp-root'" :style="rootStyle">
+		<view :class="triggerCls" @click="toggle">
+			<text :class="modelValue.length > 0 ? 'pdp-value' : 'pdp-placeholder'">{{ modelValue.length > 0 ? modelValue : placeholder }}</text>
+			<view v-if="clearable && modelValue.length > 0 && !disabled" class="pdp-clear" @click.stop="onClear">
+				<lm-icon name="x" :size="14" color="#A8ABB2"></lm-icon>
+			</view>
+			<lm-icon :name="mode == 'time' ? 'clock' : 'calendar'" :size="17" color="#909399"></lm-icon>
+		</view>
+		<!-- #ifdef H5 -->
+		<Teleport to="#lm-teleport-host">
+		<!-- #endif -->
+		<view v-if="open" class="pdp-mask" @click="startLeave"></view>
+		<view v-if="open" :class="popCls" :style="popStyle">
+			<view v-if="mode == 'range'" class="pdp-quick">
+				<view v-for="q in quickOpts" :key="q" class="pdp-quick-item" @click="onQuick(q)">
+					<text class="pdp-quick-t">{{ q }}</text>
+				</view>
+			</view>
+			<view v-if="mode != 'time'" class="pdp-head">
+				<view class="pdp-nav" @click="moveMonth(-12)"><lm-icon name="chevL" :size="15" color="#909399"></lm-icon><lm-icon name="chevL" :size="15" color="#909399"></lm-icon></view>
+				<view class="pdp-nav" @click="moveMonth(-1)"><lm-icon name="chevL" :size="16" color="#606266"></lm-icon></view>
+				<text class="pdp-title">{{ viewY }} 年 {{ viewM + 1 }} 月</text>
+				<view class="pdp-nav" @click="moveMonth(1)"><lm-icon name="chevR" :size="16" color="#606266"></lm-icon></view>
+				<view class="pdp-nav" @click="moveMonth(12)"><lm-icon name="chevR" :size="15" color="#909399"></lm-icon><lm-icon name="chevR" :size="15" color="#909399"></lm-icon></view>
+			</view>
+			<view v-if="mode != 'time'" class="pdp-week">
+				<view v-for="w in weekHeads" :key="w" class="pdp-week-cell"><text class="pdp-week-t">{{ w }}</text></view>
+			</view>
+			<view v-if="mode != 'time'" class="pdp-grid">
+				<view v-for="(c, i) in cells" :key="i" :class="cellWrapCls(c)" @click="onDay(c.day)">
+					<view :class="cellCls(c)"><text :class="cellTextCls(c)">{{ c.d }}</text></view>
+				</view>
+			</view>
+			<view v-if="mode == 'datetime' || mode == 'time'" class="pdp-time">
+				<text class="pdp-time-label">时间</text>
+				<scroll-view class="pdp-time-row" :scroll-x="true" :show-scrollbar="false">
+					<view class="pdp-time-inner">
+						<view v-for="h in hours" :key="h" :class="hour == h ? 'pdp-chip pdp-chip-on' : 'pdp-chip'" @click="hour = h">
+							<text :class="hour == h ? 'pdp-chip-t pdp-chip-t-on' : 'pdp-chip-t'">{{ pad2(h) }}</text>
+						</view>
+					</view>
+				</scroll-view>
+				<text class="pdp-time-sep">:</text>
+				<scroll-view class="pdp-time-row" :scroll-x="true" :show-scrollbar="false">
+					<view class="pdp-time-inner">
+						<view v-for="mi in minutes" :key="mi" :class="minute == mi ? 'pdp-chip pdp-chip-on' : 'pdp-chip'" @click="minute = mi">
+							<text :class="minute == mi ? 'pdp-chip-t pdp-chip-t-on' : 'pdp-chip-t'">{{ pad2(mi) }}</text>
+						</view>
+					</view>
+				</scroll-view>
+			</view>
+			<view v-if="mode != 'date'" class="pdp-foot">
+				<text class="pdp-foot-sel">{{ selText }}</text>
+				<view class="pdp-foot-btn" @click="onClear"><text class="pdp-foot-t">清空</text></view>
+				<view class="pdp-foot-btn" @click="startLeave"><text class="pdp-foot-t">取消</text></view>
+				<view class="pdp-foot-btn pdp-foot-ok" @click="onConfirm"><text class="pdp-foot-t pdp-foot-t-ok">确定</text></view>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, onUnmounted } from 'vue'
+	import { pad2 } from '../../utils/format.uts'
+	import { fmtDay, todayStr, addDays } from '../../utils/date.uts'
+
+	const props = defineProps({
+		modelValue: { type: String, default: '' },
+		// date 单日 / range 范围 / datetime 日期时间 / time 时间
+		mode: { type: String, default: 'date' },
+		placeholder: { type: String, default: '请选择日期' },
+		width: { type: String, default: '' },
+		disabled: { type: Boolean, default: false },
+		clearable: { type: Boolean, default: true }
+	})
+	const emit = defineEmits(['update:modelValue'])
+
+	const open = ref<boolean>(false)
+	const leaving = ref<boolean>(false)
+	const restored = ref<boolean>(false)
+	let leaveTimer: number = 0
+	function startLeave(): void {
+		if (!open.value || leaving.value) return
+		leaving.value = true
+		leaveTimer = setTimeout((): void => {
+			leaveTimer = 0
+			leaving.value = false
+			open.value = false
+		}, 160)
+	}
+	function cancelLeave(): void {
+		if (leaveTimer != 0) { clearTimeout(leaveTimer); leaveTimer = 0 }
+		restored.value = true
+		leaving.value = false
+	}
+	onUnmounted((): void => { if (leaveTimer != 0) clearTimeout(leaveTimer) })
+
+	const weekHeads: string[] = ['日', '一', '二', '三', '四', '五', '六']
+	const quickOpts: string[] = ['今天', '近7天', '近30天', '本月', '上月']
+	const hours: number[] = []
+	for (let h: number = 0; h < 24; h++) hours.push(h)
+	const minutes: number[] = []
+	for (let mi: number = 0; mi < 60; mi += 5) minutes.push(mi)
+
+	const viewY = ref<number>(2026)
+	const viewM = ref<number>(11)
+	const selStart = ref<string>('')
+	const selEnd = ref<string>('')
+	const hour = ref<number>(0)
+	const minute = ref<number>(0)
+
+	type Cell = { d: number, dim: number, day: string }
+	const cells = computed<Cell[]>(() => {
+		const y: number = viewY.value
+		const m: number = viewM.value
+		const first: number = new Date(y, m, 1).getDay()
+		const total: number = new Date(y, m + 1, 0).getDate()
+		const prevTotal: number = new Date(y, m, 0).getDate()
+		const out: Cell[] = []
+		for (let i: number = first - 1; i >= 0; i--) {
+			const d: number = prevTotal - i
+			out.push({ d: d, dim: -1, day: fmtDay(m == 0 ? y - 1 : y, m == 0 ? 11 : m - 1, d) })
+		}
+		for (let d: number = 1; d <= total; d++) out.push({ d: d, dim: 0, day: fmtDay(y, m, d) })
+		let nd: number = 1
+		while (out.length % 7 != 0) {
+			out.push({ d: nd, dim: 1, day: fmtDay(m == 11 ? y + 1 : y, m == 11 ? 0 : m + 1, nd) })
+			nd++
+		}
+		return out
+	})
+
+	const triggerCls = computed<string>(() => {
+		let c = (open.value && !leaving.value) ? 'pdp-trigger pdp-trigger-open' : 'pdp-trigger'
+		if (props.disabled) c += ' pdp-trigger-disabled'
+		return c
+	})
+	const popCls = computed<string>(() => {
+		let c = 'pdp-pop'
+		if (leaving.value) c += ' pdp-pop-out'
+		else if (restored.value) c += ' pdp-pop-no-anim'
+		return c
+	})
+	const rootStyle = computed<string>(() => (props.width.length > 0 ? 'width:' + props.width + ';' : 'width:100%;') + 'max-width:100%;')
+	const selText = computed<string>(() => {
+		if (props.mode == 'range') {
+			if (selStart.value.length == 0) return '请选择开始日期'
+			if (selEnd.value.length == 0) return selStart.value + ' - 请选择结束日期'
+			return selStart.value + ' - ' + selEnd.value
+		}
+		if (props.mode == 'time') return pad2(hour.value) + ':' + pad2(minute.value)
+		if (selStart.value.length == 0) return '请选择日期'
+		return selStart.value + ' ' + pad2(hour.value) + ':' + pad2(minute.value)
+	})
+
+	function cellWrapCls(c: Cell): string {
+		let cls = 'pdp-cell-wrap'
+		if (props.mode == 'range' && selStart.value.length > 0 && selEnd.value.length > 0 && c.day > selStart.value && c.day < selEnd.value) cls += ' pdp-cell-inrange'
+		if (props.mode == 'range' && selEnd.value.length > 0 && c.day == selStart.value) cls += ' pdp-cell-range-start'
+		if (props.mode == 'range' && selStart.value.length > 0 && c.day == selEnd.value) cls += ' pdp-cell-range-end'
+		return cls
+	}
+	function cellCls(c: Cell): string {
+		let cls = 'pdp-cell'
+		if (c.day == selStart.value || c.day == selEnd.value) cls += ' pdp-cell-on'
+		else if (c.day == todayStr()) cls += ' pdp-cell-today'
+		return cls
+	}
+	function cellTextCls(c: Cell): string {
+		let cls = 'pdp-cell-t'
+		if (c.dim != 0) cls += ' pdp-cell-t-dim'
+		if (c.day == selStart.value || c.day == selEnd.value) cls += ' pdp-cell-t-on'
+		else if (c.day == todayStr()) cls += ' pdp-cell-t-today'
+		return cls
+	}
+
+	function parseValue(): void {
+		const v: string = props.modelValue.trim()
+		const today: string = todayStr()
+		selStart.value = ''
+		selEnd.value = ''
+		hour.value = 0
+		minute.value = 0
+		let anchor: string = today
+		if (props.mode == 'range' && v.length > 0) {
+			const parts: string[] = v.split(' - ')
+			selStart.value = parts[0].trim().substring(0, 10)
+			if (parts.length == 2) selEnd.value = parts[1].trim().substring(0, 10)
+			anchor = selStart.value
+		} else if (props.mode == 'time' && v.length >= 5) {
+			hour.value = parseInt(v.substring(0, 2))
+			minute.value = parseInt(v.substring(3, 5))
+		} else if (v.length >= 10) {
+			selStart.value = v.substring(0, 10)
+			anchor = selStart.value
+			if (v.length >= 16) {
+				hour.value = parseInt(v.substring(11, 13))
+				minute.value = parseInt(v.substring(14, 16))
+			}
+		}
+		const ap: string[] = anchor.split('-')
+		if (ap.length == 3) {
+			viewY.value = parseInt(ap[0])
+			viewM.value = parseInt(ap[1]) - 1
+		}
+	}
+	function moveMonth(delta: number): void {
+		let m: number = viewM.value + delta
+		let y: number = viewY.value
+		while (m < 0) { m += 12; y-- }
+		while (m > 11) { m -= 12; y++ }
+		viewM.value = m
+		viewY.value = y
+	}
+	function onDay(day: string): void {
+		if (props.mode == 'date') {
+			emit('update:modelValue', day)
+			startLeave()
+			return
+		}
+		if (props.mode == 'range') {
+			if (selStart.value.length == 0 || selEnd.value.length > 0) {
+				selStart.value = day
+				selEnd.value = ''
+			} else if (day < selStart.value) {
+				selEnd.value = selStart.value
+				selStart.value = day
+			} else {
+				selEnd.value = day
+			}
+			return
+		}
+		selStart.value = day
+	}
+	function onQuick(q: string): void {
+		const today: string = todayStr()
+		const tp: string[] = today.split('-')
+		const y: number = parseInt(tp[0])
+		const m: number = parseInt(tp[1]) - 1
+		if (q == '今天') { selStart.value = today; selEnd.value = today }
+		else if (q == '近7天') { selStart.value = addDays(today, -6); selEnd.value = today }
+		else if (q == '近30天') { selStart.value = addDays(today, -29); selEnd.value = today }
+		else if (q == '本月') {
+			selStart.value = fmtDay(y, m, 1)
+			selEnd.value = fmtDay(y, m, new Date(y, m + 1, 0).getDate())
+		} else {
+			const pm: number = m == 0 ? 11 : m - 1
+			const py: number = m == 0 ? y - 1 : y
+			selStart.value = fmtDay(py, pm, 1)
+			selEnd.value = fmtDay(py, pm, new Date(py, pm + 1, 0).getDate())
+		}
+		emit('update:modelValue', selStart.value + ' - ' + selEnd.value)
+		startLeave()
+	}
+	function onConfirm(): void {
+		if (props.mode == 'range') {
+			if (selStart.value.length == 0) return
+			emit('update:modelValue', selStart.value + ' - ' + (selEnd.value.length > 0 ? selEnd.value : selStart.value))
+		} else if (props.mode == 'time') {
+			emit('update:modelValue', pad2(hour.value) + ':' + pad2(minute.value))
+		} else {
+			if (selStart.value.length == 0) return
+			emit('update:modelValue', selStart.value + ' ' + pad2(hour.value) + ':' + pad2(minute.value))
+		}
+		startLeave()
+	}
+	function onClear(): void {
+		selStart.value = ''
+		selEnd.value = ''
+		emit('update:modelValue', '')
+		if (!open.value) return
+		startLeave()
+	}
+
+	// H5 弹层 fixed 定位：宽取 min(340, 视口-16)，左缘钳进视口，下方不够放且上方更宽裕则向上展开
+	const rootId = 'lm-dp-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const popStyle = ref<string>('')
+	function measurePop(): void {
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(rootId)
+			if (el == null) return
+			const r: any = el.getBoundingClientRect()
+			const zoom = parseFloat(document.documentElement.style.zoom) || 1
+			const vw: number = window.innerWidth / zoom
+			const vh: number = window.innerHeight / zoom
+			const w: number = Math.min(340, vw - 16)
+			let left: number = r.left / zoom
+			if (left + w > vw - 8) left = vw - 8 - w
+			if (left < 8) left = 8
+			const gap = 8
+			const need = props.mode == 'time' ? 190 : 430
+			let s = 'position:fixed;left:' + left.toString() + 'px;width:' + w.toString() + 'px;right:auto;'
+			if (vh - r.bottom / zoom < need && r.top / zoom > vh - r.bottom / zoom) {
+				s += 'top:auto;bottom:' + (vh - r.top / zoom + gap).toString() + 'px;'
+			} else {
+				s += 'top:' + (r.bottom / zoom + gap).toString() + 'px;'
+			}
+			popStyle.value = s
+		} catch (e) {}
+		// #endif
+	}
+	function toggle(): void {
+		if (props.disabled) return
+		if (leaving.value) { cancelLeave(); return }
+		if (open.value) startLeave()
+		else { restored.value = false; parseValue(); measurePop(); open.value = true }
+	}
+</script>
+
+<style>
+	.pdp-root { position: relative; overflow: visible; }
+	.pdp-root-open { z-index: 400; }
+	.pdp-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 399; }
+	.pdp-trigger { height: 72rpx; flex-direction: row; align-items: center; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-box, #FFFFFF); padding-left: 24rpx; padding-right: 24rpx; transition: border-color 0.15s; }
+	.pdp-trigger:hover { border-color: #C0C4CC; }
+	.pdp-trigger-open { border-color: var(--lm-brand, #377DFF); }
+	.pdp-trigger-open:hover { border-color: var(--lm-brand, #377DFF); }
+	.pdp-trigger-disabled { opacity: 0.55; }
+	.pdp-value { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.pdp-placeholder { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-placeholder, #A8ABB2); lines: 1; text-overflow: ellipsis; }
+	.pdp-clear { flex-direction: row; align-items: center; padding-left: 8rpx; padding-right: 12rpx; flex-shrink: 0; }
+	.pdp-pop { position: absolute; left: 0rpx; top: 88rpx; width: 680rpx; z-index: 400; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); box-shadow: 0rpx 16rpx 48rpx rgba(0, 0, 0, 0.10); padding: 24rpx; animation: pdp-pop-in 0.16s ease; }
+	@keyframes pdp-pop-in { from { opacity: 0; transform: translateY(-8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
+	@keyframes pdp-pop-out { from { opacity: 1; transform: translateY(0rpx); } to { opacity: 0; transform: translateY(-8rpx); } }
+	.pdp-pop-no-anim { animation: none; }
+	.pdp-pop-out { animation: pdp-pop-out 0.16s ease forwards; }
+	.pdp-quick { flex-direction: row; flex-wrap: wrap; margin-bottom: 16rpx; }
+	.pdp-quick-item { height: 52rpx; padding-left: 20rpx; padding-right: 20rpx; margin-right: 12rpx; margin-bottom: 8rpx; border-radius: 26rpx; background-color: var(--lm-gray100, #F4F5F7); align-items: center; justify-content: center; transition: background-color 0.15s; }
+	.pdp-quick-item:hover { background-color: rgba(55, 125, 255, 0.12); }
+	.pdp-quick-t { font-size: 24rpx; color: var(--lm-text2, #606266); }
+	.pdp-head { flex-direction: row; align-items: center; margin-bottom: 12rpx; }
+	.pdp-nav { flex-direction: row; align-items: center; justify-content: center; width: 56rpx; height: 56rpx; border-radius: var(--lm-r4, 12rpx); transition: background-color 0.15s; }
+	.pdp-nav:hover { background-color: var(--lm-gray100, #F4F5F7); }
+	.pdp-title { flex: 1; text-align: center; font-size: 28rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.pdp-week { flex-direction: row; }
+	.pdp-week-cell { width: 14.28%; flex-grow: 1; height: 52rpx; align-items: center; justify-content: center; }
+	.pdp-week-t { font-size: 24rpx; color: var(--lm-placeholder, #A8ABB2); }
+	.pdp-grid { flex-direction: row; flex-wrap: wrap; }
+	.pdp-cell-wrap { width: 14.28%; flex-grow: 1; height: 72rpx; align-items: center; justify-content: center; }
+	.pdp-cell-inrange { background-color: rgba(55, 125, 255, 0.10); }
+	.pdp-cell-range-start { background-color: rgba(55, 125, 255, 0.10); border-top-left-radius: 36rpx; border-bottom-left-radius: 36rpx; }
+	.pdp-cell-range-end { background-color: rgba(55, 125, 255, 0.10); border-top-right-radius: 36rpx; border-bottom-right-radius: 36rpx; }
+	.pdp-cell { width: 64rpx; height: 64rpx; border-radius: 32rpx; align-items: center; justify-content: center; transition: background-color 0.15s; }
+	.pdp-cell:hover { background-color: var(--lm-gray100, #F4F5F7); }
+	.pdp-cell-on { background-color: var(--lm-brand, #377DFF); }
+	.pdp-cell-on:hover { background-color: var(--lm-brand, #377DFF); }
+	.pdp-cell-today { border-width: 2rpx; border-style: solid; border-color: var(--lm-brand, #377DFF); }
+	.pdp-cell-t { font-size: 26rpx; color: var(--lm-text, #303133); }
+	.pdp-cell-t-dim { color: var(--lm-placeholder, #A8ABB2); }
+	.pdp-cell-t-on { color: #FFFFFF; font-weight: 500; }
+	.pdp-cell-t-today { color: var(--lm-brand, #377DFF); font-weight: 500; }
+	.pdp-time { flex-direction: row; align-items: center; margin-top: 16rpx; padding-top: 20rpx; border-top-width: 2rpx; border-top-style: solid; border-top-color: var(--lm-border-soft, #EDEFF2); }
+	.pdp-time-label { font-size: 26rpx; color: var(--lm-text2, #606266); margin-right: 16rpx; flex-shrink: 0; }
+	.pdp-time-row { flex: 1; min-width: 0rpx; }
+	.pdp-time-inner { flex-direction: row; }
+	.pdp-time-sep { font-size: 28rpx; color: var(--lm-text2, #606266); margin-left: 8rpx; margin-right: 8rpx; }
+	.pdp-chip { height: 56rpx; min-width: 68rpx; padding-left: 12rpx; padding-right: 12rpx; margin-right: 8rpx; border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-gray100, #F4F5F7); align-items: center; justify-content: center; flex-shrink: 0; }
+	.pdp-chip-on { background-color: var(--lm-brand, #377DFF); }
+	.pdp-chip-t { font-size: 26rpx; color: var(--lm-text2, #606266); }
+	.pdp-chip-t-on { color: #FFFFFF; font-weight: 500; }
+	.pdp-foot { flex-direction: row; align-items: center; margin-top: 16rpx; padding-top: 20rpx; border-top-width: 2rpx; border-top-style: solid; border-top-color: var(--lm-border-soft, #EDEFF2); }
+	.pdp-foot-sel { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 24rpx; color: var(--lm-text2, #606266); lines: 1; text-overflow: ellipsis; }
+	.pdp-foot-btn { height: 60rpx; padding-left: 24rpx; padding-right: 24rpx; margin-left: 12rpx; border-radius: var(--lm-r4, 12rpx); align-items: center; justify-content: center; flex-shrink: 0; transition: background-color 0.15s; }
+	.pdp-foot-btn:hover { background-color: var(--lm-gray100, #F4F5F7); }
+	.pdp-foot-ok { background-color: var(--lm-brand, #377DFF); }
+	.pdp-foot-ok:hover { background-color: var(--lm-brand, #377DFF); }
+	.pdp-foot-t { font-size: 26rpx; color: var(--lm-text2, #606266); }
+	.pdp-foot-t-ok { color: #FFFFFF; font-weight: 500; }
+</style>

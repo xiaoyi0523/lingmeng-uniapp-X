@@ -2,6 +2,21 @@
 	<!-- 人力资源：左 4KPI/员工结构/部门分布，中 招聘概览/在职人员，右 考勤概览/今日出勤，下 应聘者列表 -->
 	<lm-shell title="人力资源" crumb="仪表盘" active-module="dashboard" active-page="/dashboard/hrm">
 		<view class="dash-page">
+			<view class="dash-scope-bar">
+				<lm-scope-tag :region-id="scopeTagId" :text="scopeTagText"></lm-scope-tag>
+				<text class="dash-scope-t">{{ scopeHint }}</text>
+			</view>
+			<view v-if="showRanking" class="dash-row">
+				<view class="dash-col dash-w100">
+					<lm-dashboard-card title="各区域员工占比">
+						<view v-for="r in ranking" :key="r.name" class="dash-rank-row">
+							<lm-scope-tag :region-id="r.id"></lm-scope-tag>
+							<view class="dash-rank-track"><view class="dash-rank-fill" :style="'width:' + r.pct.toString() + '%;background-color:' + r.color + ';'"></view></view>
+							<text class="dash-rank-v">{{ r.pct }}%</text>
+						</view>
+					</lm-dashboard-card>
+				</view>
+			</view>
 			<view class="dash-row">
 				<view class="dash-col dash-w33">
 					<lm-dashboard-card>
@@ -24,8 +39,8 @@
 				<view class="dash-col dash-w33">
 					<lm-dashboard-card title="招聘概览">
 						<view class="dash-recruit-top">
-							<view class="dash-recruit-cell"><text class="dash-recruit-l">累计录用人数</text><text class="dash-recruit-v">624</text></view>
-							<view class="dash-recruit-cell"><text class="dash-recruit-l">累计反馈数</text><text class="dash-recruit-v">2,036</text></view>
+							<view class="dash-recruit-cell"><text class="dash-recruit-l">累计录用人数</text><text class="dash-recruit-v">{{ recruitHired }}</text></view>
+							<view class="dash-recruit-cell"><text class="dash-recruit-l">累计反馈数</text><text class="dash-recruit-v">{{ recruitFeedback }}</text></view>
 						</view>
 						<lm-dashboard-bars variant="stackbar" :groups="recruitGroups" :axis="recruitAxis" :scale="3.4" :plot-h="238" color-a="#3B82F6" color-b="#D6E4FF" legend-a="录用人数" legend-b="收到反馈"></lm-dashboard-bars>
 					</lm-dashboard-card>
@@ -36,7 +51,7 @@
 				</view>
 				<view class="dash-col dash-w33">
 					<lm-dashboard-card title="考勤概览">
-						<lm-dashboard-donut variant="gauge" :segments="attendSegs" center="4218" center-sub="总计" :size="260"></lm-dashboard-donut>
+						<lm-dashboard-donut variant="gauge" :segments="attendSegs" :center="attendTotal" center-sub="总计" :size="260"></lm-dashboard-donut>
 						<lm-dashboard-list :rows="attendRows"></lm-dashboard-list>
 						<view class="dash-wide-btn"><lm-btn cls="lg block" text="查看完整统计" @click="toastLink"></lm-btn></view>
 					</lm-dashboard-card>
@@ -53,7 +68,7 @@
 						<lm-btn cls="primary" text="排序方式" @click="toggleSort"></lm-btn>
 					</view>
 				</template>
-				<lm-dashboard-table :columns="candCols" :rows="candRows" :widths="candWidths" :selectable="true" pager-text="显示 5 条记录" :pages="candPages" :active-page="page" @page="onPage" @toggle="onToggle" @toggle-all="onToggleAll" @op="onOp"></lm-dashboard-table>
+				<lm-dashboard-table :columns="candCols" :rows="candRows" :widths="candWidths" :selectable="true" :pager-text="'显示 ' + candRows.length.toString() + ' 条记录'" :pages="candPages" :active-page="page" @page="onPage" @toggle="onToggle" @toggle-all="onToggleAll" @op="onOp"></lm-dashboard-table>
 			</lm-dashboard-card>
 		</view>
 	</lm-shell>
@@ -61,6 +76,7 @@
 
 <script setup lang="uts">
 	// 人力资源：演示数据逐字照复刻版 DashboardPage「人力资源」；应聘者搜索按整行过滤（同原版），勾选/分页真能点。
+	// 双模式按员工占比重算（平台20/武汉42/长沙22/郑州16）。
 	import { ref, computed } from 'vue'
 	import { dCell, dPill, dPerson, dRow } from '../../components/lm-dashboard-table/types.uts'
 	import type { DashTableRow } from '../../components/lm-dashboard-table/types.uts'
@@ -68,14 +84,47 @@
 	import type { DashRow } from '../../components/lm-dashboard-list/types.uts'
 	import { dSeg, dGroup, dBarRow } from '../../components/lm-dashboard-bars/types.uts'
 	import type { DashSeg, DashBarGroup, DashBarRow } from '../../components/lm-dashboard-bars/types.uts'
+	import { scopeView, scopeIdentity, effectiveRegionId, canSeeRegionId, demoRegionId, viewLabel, regionName } from '../../utils/scope.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	const scopeFactor = computed<number>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return 1
+		if (eff == 0) return 0.20
+		if (eff == 1) return 0.42
+		if (eff == 2) return 0.22
+		return 0.16
+	})
+	function sc(n: number): number { return Math.round(n * scopeFactor.value) }
+	const scopeTagId = computed<number>(() => { const e = effectiveRegionId(); return e > 0 ? e : 0 })
+	const scopeTagText = computed<string>(() => { const _v = scopeView.value; return viewLabel() })
+	const scopeHint = computed<string>(() => {
+		const _v = scopeView.value
+		if (scopeIdentity.value == 'region') return '区域模式：只统计武汉区域员工数据'
+		if (effectiveRegionId() < 0) return '平台模式：平台与所有区域员工混排汇总'
+		if (effectiveRegionId() == 0) return '平台模式：只统计平台本身员工数据'
+		return '平台模式：以' + regionName(effectiveRegionId()) + '视角查看，可直接修改该区域数据'
+	})
+	const showRanking = computed<boolean>(() => { const _v = scopeView.value; return scopeIdentity.value == 'platform' && effectiveRegionId() < 0 })
+	type RankRow = { id: number, name: string, pct: number, color: string }
+	const ranking: RankRow[] = [
+		{ id: 1, name: '武汉区域', pct: 42, color: '#377DFF' },
+		{ id: 2, name: '长沙区域', pct: 22, color: '#0E9F6E' },
+		{ id: 0, name: '平台', pct: 20, color: '#909399' },
+		{ id: 3, name: '郑州区域', pct: 16, color: '#7C5CD6' }
+	] as RankRow[]
+	const recruitHired = computed<number>(() => sc(624))
+	const recruitFeedback = computed<string>(() => fmtInt(sc(2036)))
+	const attendTotal = computed<string>(() => sc(4218).toString())
 
 	type Kpi = { label: string, value: string, delta: string, bg: string, color: string, icon: string }
-	const kpis: Kpi[] = [
-		{ label: '员工总数', value: '12,860', delta: '2.84%', bg: '#E8F0FF', color: '#3B82F6', icon: 'users' },
-		{ label: '新增员工', value: '1,126', delta: '4.13%', bg: '#E0F7FA', color: '#0EA5E9', icon: 'user' },
-		{ label: '求职申请数', value: '2,418', delta: '3.56%', bg: '#E6FAF3', color: '#10C98D', icon: 'file' },
-		{ label: '离职员工', value: '206', delta: '1.05%', bg: '#FFF4E0', color: '#F59E0B', icon: 'logout' }
-	]
+	const kpis = computed<Kpi[]>(() => [
+		{ label: '员工总数', value: fmtInt(sc(12860)), delta: '2.84%', bg: '#E8F0FF', color: '#3B82F6', icon: 'users' },
+		{ label: '新增员工', value: fmtInt(sc(1126)), delta: '4.13%', bg: '#E0F7FA', color: '#0EA5E9', icon: 'user' },
+		{ label: '求职申请数', value: fmtInt(sc(2418)), delta: '3.56%', bg: '#E6FAF3', color: '#10C98D', icon: 'file' },
+		{ label: '离职员工', value: fmtInt(sc(206)), delta: '1.05%', bg: '#FFF4E0', color: '#F59E0B', icon: 'logout' }
+	] as Kpi[])
 	const structureSegs: DashSeg[] = [
 		dSeg('远程办公', 28, '#3B82F6', '28%'), dSeg('试用员工', 22, '#10C98D', '22%'),
 		dSeg('正式员工', 34, '#F59E0B', '34%'), dSeg('外包/合同', 16, '#EF4444', '16%')
@@ -86,25 +135,26 @@
 		r.rightKind = 'value'; r.right = val
 		return r
 	}
-	const structureRows: DashRow[] = [
-		legendRow('#3B82F6', '远程办公', '3,624'), legendRow('#10C98D', '试用员工', '2,885'),
-		legendRow('#F59E0B', '正式员工', '4,372'), legendRow('#EF4444', '外包/合同', '1,979')
-	]
+	const structureRows = computed<DashRow[]>(() => [
+		legendRow('#3B82F6', '远程办公', fmtInt(sc(3624))), legendRow('#10C98D', '试用员工', fmtInt(sc(2885))),
+		legendRow('#F59E0B', '正式员工', fmtInt(sc(4372))), legendRow('#EF4444', '外包/合同', fmtInt(sc(1979)))
+	])
 	function deptRow(name: string, val: number): DashBarRow {
-		const r: DashBarRow = dBarRow(name, Math.round(val / 6))
+		const r: DashBarRow = dBarRow(name, Math.round(sc(val) / 6))
 		return r
 	}
-	const deptRows: DashBarRow[] = [
+	const deptRows = computed<DashBarRow[]>(() => [
 		deptRow('人力资源部', 420), deptRow('客服部', 485), deptRow('销售部', 505), deptRow('财务部', 470),
 		deptRow('运营部', 355), deptRow('市场部', 420), deptRow('技术研发', 520)
-	]
+	])
 	const deptAxis: string[] = ['0', '100', '200', '300', '400', '500', '600']
 
-	const recruitGroups: DashBarGroup[] = [
+	const recruitBase: DashBarGroup[] = [
 		dGroup('1月', 14, 20), dGroup('2月', 23, 30), dGroup('3月', 20, 25), dGroup('4月', 25, 40),
 		dGroup('5月', 10, 25), dGroup('6月', 13, 30), dGroup('7月', 14, 20), dGroup('8月', 16, 35),
 		dGroup('9月', 13, 20), dGroup('10月', 23, 30), dGroup('11月', 20, 25), dGroup('12月', 25, 30)
 	]
+	const recruitGroups = computed<DashBarGroup[]>(() => recruitBase.map((g: DashBarGroup): DashBarGroup => dGroup(g.label, sc(g.a), sc(g.b))))
 	const recruitAxis: string[] = ['70', '60', '50', '40', '30', '20', '10', '0']
 
 	function staffRow(name: string, dept: string, role: string, date: string, color: string): DashRow {
@@ -113,7 +163,7 @@
 		r.rightKind = 'value'; r.right = date; r.rightSub = '入职日期'
 		return r
 	}
-	const staffRows: DashRow[] = [
+	const staffBase: DashRow[] = [
 		staffRow('林雨', '市场部', '市场经理', '2024-05-20', 'blue'),
 		staffRow('周远', '技术研发', '后端开发工程师', '2022-11-30', 'orange'),
 		staffRow('陈静', '运营部', '项目经理', '2021-07-08', 'blue'),
@@ -121,44 +171,54 @@
 		staffRow('赵欣', '财务部', '财务分析师', '2022-02-28', 'green'),
 		staffRow('刘洋', '销售部', '销售主管', '2022-08-05', 'green')
 	]
+	const staffRows = computed<DashRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashRow[] = []
+		for (let i: number = 0; i < staffBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(staffBase[i])
+		}
+		return out
+	})
 
-	const attendSegs: DashSeg[] = [
-		dSeg('正常出勤', 1754, '#3B82F6', ''), dSeg('迟到', 878, '#10C98D', ''),
-		dSeg('请假', 634, '#F59E0B', ''), dSeg('缺勤', 470, '#F58A6B', '')
-	]
-	const attendRows: DashRow[] = [
-		legendRow('#3B82F6', '正常出勤', '1,754'), legendRow('#10C98D', '迟到', '878'),
-		legendRow('#F59E0B', '请假', '634'), legendRow('#F58A6B', '缺勤', '470')
-	]
+	const attendSegs = computed<DashSeg[]>(() => [
+		dSeg('正常出勤', sc(1754), '#3B82F6', ''), dSeg('迟到', sc(878), '#10C98D', ''),
+		dSeg('请假', sc(634), '#F59E0B', ''), dSeg('缺勤', sc(470), '#F58A6B', '')
+	])
+	const attendRows = computed<DashRow[]>(() => [
+		legendRow('#3B82F6', '正常出勤', fmtInt(sc(1754))), legendRow('#10C98D', '迟到', fmtInt(sc(878))),
+		legendRow('#F59E0B', '请假', fmtInt(sc(634))), legendRow('#F58A6B', '缺勤', fmtInt(sc(470)))
+	])
 
-	type Today = { name: string, role: string, time: string, status: string, color: string }
+	type Today = { name: string, regionId: number, role: string, time: string, status: string, color: string }
 	const todayList = ref<Today[]>([
-		{ name: '张伟', role: '经理', time: '8:48', status: '全天出勤', color: 'green' },
-		{ name: '李娜', role: '开发工程师', time: '9:20', status: '迟到', color: 'orange' },
-		{ name: '王强', role: '人事专员', time: '8:10', status: '全天出勤', color: 'green' },
-		{ name: '陈晨', role: '分析师', time: '7:20', status: '早退', color: 'orange' },
-		{ name: '周敏', role: '设计师', time: '10:30', status: '全天出勤', color: 'green' },
-		{ name: '赵磊', role: '产品经理', time: '8:35', status: '全天出勤', color: 'green' },
-		{ name: '林晓', role: '测试工程师', time: '9:05', status: '迟到', color: 'orange' }
+		{ name: '张伟', regionId: 1, role: '经理', time: '8:48', status: '全天出勤', color: 'green' },
+		{ name: '李娜', regionId: 2, role: '开发工程师', time: '9:20', status: '迟到', color: 'orange' },
+		{ name: '王强', regionId: 1, role: '人事专员', time: '8:10', status: '全天出勤', color: 'green' },
+		{ name: '陈晨', regionId: 3, role: '分析师', time: '7:20', status: '早退', color: 'orange' },
+		{ name: '周敏', regionId: 0, role: '设计师', time: '10:30', status: '全天出勤', color: 'green' },
+		{ name: '赵磊', regionId: 1, role: '产品经理', time: '8:35', status: '全天出勤', color: 'green' },
+		{ name: '林晓', regionId: 2, role: '测试工程师', time: '9:05', status: '迟到', color: 'orange' }
 	])
 	const todayCols: string[] = ['姓名', '签到时间', '状态']
 	const todayWidths: number[] = [190, 100, 120]
 	const todayRows = computed<DashTableRow[]>(() => {
+		const _v = scopeView.value
 		const out: DashTableRow[] = []
 		for (let i: number = 0; i < todayList.value.length; i++) {
 			const t: Today = todayList.value[i]
+			if (!canSeeRegionId(t.regionId)) continue
 			out.push(dRow(i + 1, [dPerson(t.name, t.role), dCell('text', t.time), dPill(t.status, t.color)]))
 		}
 		return out
 	})
 
-	type Cand = { id: string, name: string, job: string, date: string, email: string, exp: string, status: string, color: string, checked: boolean }
+	type Cand = { id: string, regionId: number, name: string, job: string, date: string, email: string, exp: string, status: string, color: string, checked: boolean }
 	const cands = ref<Cand[]>([
-		{ id: '#SPT-011', name: '许悦', job: '系统管理员', date: '2023-11-24', email: 'xuyue@company.com', exp: '2年以上', status: '新申请', color: 'blue', checked: false },
-		{ id: '#SPT-012', name: '吴昊', job: '数据分析', date: '2023-12-13', email: 'wuhao@company.com', exp: '3年以上', status: '已面试', color: 'green', checked: false },
-		{ id: '#SPT-013', name: '宋婧', job: 'UX/UI 设计师', date: '2023-11-10', email: 'songjing@company.com', exp: '应届', status: '已录用', color: 'gray', checked: false },
-		{ id: '#SPT-014', name: '叶琳', job: '数据库管理', date: '2023-12-16', email: 'yelin@company.com', exp: '1年', status: '待复审', color: 'blue', checked: false },
-		{ id: '#SPT-015', name: '唐凯', job: 'AI 与机器学习', date: '2023-12-22', email: 'tangkai@company.com', exp: '5年以上', status: '已淘汰', color: 'red', checked: false }
+		{ id: '#SPT-011', regionId: 1, name: '许悦', job: '系统管理员', date: '2023-11-24', email: 'xuyue@company.com', exp: '2年以上', status: '新申请', color: 'blue', checked: false },
+		{ id: '#SPT-012', regionId: 2, name: '吴昊', job: '数据分析', date: '2023-12-13', email: 'wuhao@company.com', exp: '3年以上', status: '已面试', color: 'green', checked: false },
+		{ id: '#SPT-013', regionId: 1, name: '宋婧', job: 'UX/UI 设计师', date: '2023-11-10', email: 'songjing@company.com', exp: '应届', status: '已录用', color: 'gray', checked: false },
+		{ id: '#SPT-014', regionId: 3, name: '叶琳', job: '数据库管理', date: '2023-12-16', email: 'yelin@company.com', exp: '1年', status: '待复审', color: 'blue', checked: false },
+		{ id: '#SPT-015', regionId: 0, name: '唐凯', job: 'AI 与机器学习', date: '2023-12-22', email: 'tangkai@company.com', exp: '5年以上', status: '已淘汰', color: 'red', checked: false }
 	])
 	const q = ref('')
 	const page = ref(2)
@@ -166,9 +226,11 @@
 	const candCols: string[] = ['申请编号', '应聘者', '应聘岗位', '申请日期', '邮箱', '工作经验', '状态', '操作']
 	const candWidths: number[] = [110, 160, 150, 120, 210, 100, 110, 120]
 	const candShown = computed<Cand[]>(() => {
+		const _v = scopeView.value
 		const out: Cand[] = []
 		for (let i: number = 0; i < cands.value.length; i++) {
 			const c: Cand = cands.value[i]
+			if (!canSeeRegionId(c.regionId)) continue
 			const hay: string = c.id + ' ' + c.name + ' ' + c.job + ' ' + c.date + ' ' + c.email + ' ' + c.exp + ' ' + c.status
 			if (q.value.length == 0 || hay.indexOf(q.value) >= 0) out.push(c)
 		}

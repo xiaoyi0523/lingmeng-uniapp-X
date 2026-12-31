@@ -2,6 +2,21 @@
 	<!-- 社交媒体：左 4 KPI+主页流量/性别雷达+国家排行/内容洞察+表现总览表，右 最近动态/年龄指标/推荐关注/互动热力 -->
 	<lm-shell title="社交媒体" crumb="仪表盘" active-module="dashboard" active-page="/dashboard/social-media">
 		<view class="dash-page">
+			<view class="dash-scope-bar">
+				<lm-scope-tag :region-id="scopeTagId" :text="scopeTagText"></lm-scope-tag>
+				<text class="dash-scope-t">{{ scopeHint }}</text>
+			</view>
+			<view v-if="showRanking" class="dash-row">
+				<view class="dash-col dash-w100">
+					<lm-dashboard-card title="各区域互动占比">
+						<view v-for="r in ranking" :key="r.name" class="dash-rank-row">
+							<lm-scope-tag :region-id="r.id"></lm-scope-tag>
+							<view class="dash-rank-track"><view class="dash-rank-fill" :style="'width:' + r.pct.toString() + '%;background-color:' + r.color + ';'"></view></view>
+							<text class="dash-rank-v">{{ r.pct }}%</text>
+						</view>
+					</lm-dashboard-card>
+				</view>
+			</view>
 			<view class="dash-row">
 				<view class="dash-col dash-w66">
 					<view class="dash-row">
@@ -28,8 +43,8 @@
 								</view>
 								<lm-chart type="radar" :data="genderData" :labels="genderLabels" :height="270" :colors="radarColors"></lm-chart>
 								<view class="dash-gender-foot">
-									<view class="dash-gender-cell"><text class="dash-gender-l">男性</text><text class="dash-gender-v" style="color:#3B82F6">13.08K</text></view>
-									<view class="dash-gender-cell"><text class="dash-gender-l">女性</text><text class="dash-gender-v" style="color:#0EA5E9">11.02K</text></view>
+									<view class="dash-gender-cell"><text class="dash-gender-l">男性</text><text class="dash-gender-v" style="color:#3B82F6">{{ maleFans }}</text></view>
+									<view class="dash-gender-cell"><text class="dash-gender-l">女性</text><text class="dash-gender-v" style="color:#0EA5E9">{{ femaleFans }}</text></view>
 								</view>
 							</lm-dashboard-card>
 						</view>
@@ -53,7 +68,7 @@
 								<lm-btn cls="primary" text="排序方式" icon="arrowDown" @click="toggleSort"></lm-btn>
 							</view>
 						</template>
-						<lm-dashboard-table :columns="perfCols" :rows="perfRows" :widths="perfWidths" :selectable="true" pager-text="显示 6 条记录" :pages="perfPages" :active-page="page" @page="onPage" @toggle="onToggle" @toggle-all="onToggleAll" @op="onOp"></lm-dashboard-table>
+						<lm-dashboard-table :columns="perfCols" :rows="perfRows" :widths="perfWidths" :selectable="true" :pager-text="'显示 ' + perfRows.length.toString() + ' 条记录'" :pages="perfPages" :active-page="page" @page="onPage" @toggle="onToggle" @toggle-all="onToggleAll" @op="onOp"></lm-dashboard-table>
 					</lm-dashboard-card>
 				</view>
 				<view class="dash-col dash-w33">
@@ -66,14 +81,14 @@
 					</lm-dashboard-card>
 					<view class="dash-gap"></view>
 					<lm-dashboard-card title="推荐关注" link="查看全部" @link="toastLink">
-						<lm-dashboard-list :rows="followRows" @follow="onFollow"></lm-dashboard-list>
+						<lm-dashboard-list :rows="shownFollowRows" @follow="onFollow"></lm-dashboard-list>
 					</lm-dashboard-card>
 					<view class="dash-gap"></view>
 					<lm-dashboard-card title="互动热力图">
 						<template v-slot:extra>
 							<view class="dash-heat-total">
 								<text class="dash-up">↑ 2.45%</text>
-								<text class="dash-heat-total-v">231,232</text>
+								<text class="dash-heat-total-v">{{ heatTotal }}</text>
 							</view>
 						</template>
 						<lm-dashboard-heat :rows="heatRows" :row-labels="heatLabels" tone="blue"></lm-dashboard-heat>
@@ -86,6 +101,7 @@
 
 <script setup lang="uts">
 	// 社交媒体：演示数据逐字照复刻版 DashboardPage「社交媒体」；表现总览搜索按平台名过滤（同原版）。
+	// 双模式按互动占比重算（平台27/武汉35/长沙23/郑州15）；跳出率为比率，按范围取各自水平。
 	import { ref, computed } from 'vue'
 	import { dCell, dPill, dRow } from '../../components/lm-dashboard-table/types.uts'
 	import type { DashCell, DashTableRow } from '../../components/lm-dashboard-table/types.uts'
@@ -93,20 +109,65 @@
 	import type { DashRow } from '../../components/lm-dashboard-list/types.uts'
 	import { dBarRow } from '../../components/lm-dashboard-bars/types.uts'
 	import type { DashBarRow } from '../../components/lm-dashboard-bars/types.uts'
+	import { scopeView, scopeIdentity, effectiveRegionId, canSeeRegionId, demoRegionId, viewLabel, regionName } from '../../utils/scope.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	const scopeFactor = computed<number>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return 1
+		if (eff == 0) return 0.27
+		if (eff == 1) return 0.35
+		if (eff == 2) return 0.23
+		return 0.15
+	})
+	function sc(n: number): number { return Math.round(n * scopeFactor.value) }
+	const scopeTagId = computed<number>(() => { const e = effectiveRegionId(); return e > 0 ? e : 0 })
+	const scopeTagText = computed<string>(() => { const _v = scopeView.value; return viewLabel() })
+	const scopeHint = computed<string>(() => {
+		const _v = scopeView.value
+		if (scopeIdentity.value == 'region') return '区域模式：只统计武汉区域账号数据'
+		if (effectiveRegionId() < 0) return '平台模式：平台与所有区域账号混排汇总'
+		if (effectiveRegionId() == 0) return '平台模式：只统计平台本身账号数据'
+		return '平台模式：以' + regionName(effectiveRegionId()) + '视角查看，可直接修改该区域数据'
+	})
+	const showRanking = computed<boolean>(() => { const _v = scopeView.value; return scopeIdentity.value == 'platform' && effectiveRegionId() < 0 })
+	type RankRow = { id: number, name: string, pct: number, color: string }
+	const ranking: RankRow[] = [
+		{ id: 1, name: '武汉区域', pct: 35, color: '#377DFF' },
+		{ id: 0, name: '平台', pct: 27, color: '#909399' },
+		{ id: 2, name: '长沙区域', pct: 23, color: '#0E9F6E' },
+		{ id: 3, name: '郑州区域', pct: 15, color: '#7C5CD6' }
+	] as RankRow[]
+	const bounceRate = computed<string>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return '14.8%'
+		if (eff == 0) return '16.1%'
+		if (eff == 1) return '13.6%'
+		if (eff == 2) return '15.2%'
+		return '17.4%'
+	})
+	const maleFans = computed<string>(() => (Math.round(1308 * scopeFactor.value) / 100).toString() + 'K')
+	const femaleFans = computed<string>(() => (Math.round(1102 * scopeFactor.value) / 100).toString() + 'K')
+	const heatTotal = computed<string>(() => fmtInt(sc(231232)))
 
 	type Kpi = { label: string, value: string, delta: string, bg: string, color: string, icon: string, up: boolean }
-	const kpis: Kpi[] = [
-		{ label: '总访客', value: '128,560', delta: '2.74%', bg: '#E8F0FF', color: '#3B82F6', icon: 'eye', up: true },
-		{ label: '互动量', value: '31,028', delta: '1.46%', bg: '#E0F7FA', color: '#0EA5E9', icon: 'message', up: true },
-		{ label: '点赞数', value: '36,102', delta: '1.08%', bg: '#E6FAF3', color: '#10C98D', icon: 'heart', up: false },
-		{ label: '跳出率', value: '14.8%', delta: '5.12%', bg: '#FFF4E0', color: '#F59E0B', icon: 'logout', up: true }
-	]
+	const kpis = computed<Kpi[]>(() => [
+		{ label: '总访客', value: fmtInt(sc(128560)), delta: '2.74%', bg: '#E8F0FF', color: '#3B82F6', icon: 'eye', up: true },
+		{ label: '互动量', value: fmtInt(sc(31028)), delta: '1.46%', bg: '#E0F7FA', color: '#0EA5E9', icon: 'message', up: true },
+		{ label: '点赞数', value: fmtInt(sc(36102)), delta: '1.08%', bg: '#E6FAF3', color: '#10C98D', icon: 'heart', up: false },
+		{ label: '跳出率', value: bounceRate.value, delta: '5.12%', bg: '#FFF4E0', color: '#F59E0B', icon: 'logout', up: true }
+	] as Kpi[])
 	const lineColors: string[] = ['#3B82F6', '#10C98D', '#F59E0B']
-	const trafficA: number[] = [36, 18, 66, 56, 41, 63, 98, 45, 80, 78, 36, 24]
-	const trafficB: number[] = [60, 62, 44, 52, 67, 49, 59, 35, 19, 66, 55, 40]
+	const trafficBaseA: number[] = [36, 18, 66, 56, 41, 63, 98, 45, 80, 78, 36, 24]
+	const trafficBaseB: number[] = [60, 62, 44, 52, 67, 49, 59, 35, 19, 66, 55, 40]
+	const trafficA = computed<number[]>(() => trafficBaseA.map((n: number): number => sc(n)))
+	const trafficB = computed<number[]>(() => trafficBaseB.map((n: number): number => sc(n)))
 	const monthLabels: string[] = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
 	const radarColors: string[] = ['#3B82F6', '#0EA5E9']
-	const genderData: number[] = [70, 85, 60, 95, 55, 75]
+	const genderBase: number[] = [70, 85, 60, 95, 55, 75]
+	const genderData = computed<number[]>(() => genderBase.map((n: number): number => sc(n)))
 	const genderLabels: string[] = ['2019', '2024', '2023', '2022', '2021', '2020']
 
 	const countryCols: string[] = ['序号', '国家', '互动量', '粉丝数']
@@ -118,13 +179,14 @@
 		d.up = up
 		return dRow(id, [dCell('text', id.toString()), f, dCell('text', interact), d])
 	}
-	const countryRows: DashTableRow[] = [
-		countryRow(1, '🇺🇸', '美国', '15,480', '35,620', '↗ 12.8%', true),
-		countryRow(2, '🇮🇳', '印度', '12,260', '25,410', '↘ 6.5%', false),
-		countryRow(3, '🇨🇦', '加拿大', '8,720', '20,340', '↗ 7.8%', true),
-		countryRow(4, '🇩🇪', '德国', '4,950', '12,690', '↗ 10.9%', true),
-		countryRow(5, '🇫🇷', '法国', '4,120', '11,240', '↘ 4.7%', false)
-	]
+	// 国家排行是汇总口径：行保留、互动量与粉丝数按占比重算
+	const countryRows = computed<DashTableRow[]>(() => [
+		countryRow(1, '🇺🇸', '美国', fmtInt(sc(15480)), fmtInt(sc(35620)), '↗ 12.8%', true),
+		countryRow(2, '🇮🇳', '印度', fmtInt(sc(12260)), fmtInt(sc(25410)), '↘ 6.5%', false),
+		countryRow(3, '🇨🇦', '加拿大', fmtInt(sc(8720)), fmtInt(sc(20340)), '↗ 7.8%', true),
+		countryRow(4, '🇩🇪', '德国', fmtInt(sc(4950)), fmtInt(sc(12690)), '↗ 10.9%', true),
+		countryRow(5, '🇫🇷', '法国', fmtInt(sc(4120)), fmtInt(sc(11240)), '↘ 4.7%', false)
+	])
 
 	const contentCols: string[] = ['帖子名称', '发布时间', '平台', '浏览量']
 	const contentWidths: number[] = [190, 100, 120, 90]
@@ -133,23 +195,31 @@
 		c.icon = icon; c.bg = bg; c.color = color
 		return dRow(id, [c, dCell('text', date), dPill(platform, pill), dCell('text', views)])
 	}
-	const contentRows: DashTableRow[] = [
+	const contentBase: DashTableRow[] = [
 		contentRow(1, '幕后花絮', '2月2日', 'YouTube', 'red', '9.5K+', '#E8F0FF', '#3B82F6', 'play'),
 		contentRow(2, '周一激励', '2月14日', 'Instagram', 'blue', '1M+', '#E0F7FA', '#0EA5E9', 'image'),
 		contentRow(3, '旅行日记', '2月13日', 'Twitter', 'gray', '10K+', '#F1F5F9', '#64748B', 'globe'),
 		contentRow(4, '今日食谱', '2月12日', 'LinkedIn', 'blue', '3.5K', '#FFF4E0', '#F59E0B', 'file'),
 		contentRow(5, '时尚前线', '2月11日', 'Pinterest', 'orange', '1.6M+', '#FDECEC', '#F2604C', 'star')
 	]
+	const contentRows = computed<DashTableRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashTableRow[] = []
+		for (let i: number = 0; i < contentBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(contentBase[i])
+		}
+		return out
+	})
 
-	type Perf = { name: string, posts: number, likes: string, shares: string, comments: string, exposure: string, fans: string, ctr: string, pill: string, bg: string, color: string, checked: boolean }
+	type Perf = { name: string, regionId: number, posts: number, likes: string, shares: string, comments: string, exposure: string, fans: string, ctr: string, pill: string, bg: string, color: string, checked: boolean }
 	const perfs = ref<Perf[]>([
-		{ name: 'Facebook', posts: 126, likes: '8,860', shares: '1,260', comments: '980', exposure: '12.9%', fans: '36k', ctr: '4.4%', pill: 'blue', bg: '#E8F0FF', color: '#3B82F6', checked: false },
-		{ name: 'Instagram', posts: 99, likes: '12,480', shares: '2,180', comments: '1,860', exposure: '14.8%', fans: '43k', ctr: '5.2%', pill: 'blue', bg: '#E0F7FA', color: '#0EA5E9', checked: false },
-		{ name: 'Twitter', posts: 184, likes: '5,860', shares: '1,560', comments: '1,040', exposure: '10.2%', fans: '29k', ctr: '3.7%', pill: 'orange', bg: '#FFF4E0', color: '#F59E0B', checked: false },
-		{ name: 'LinkedIn', posts: 75, likes: '4,200', shares: '800', comments: '600', exposure: '11.2%', fans: '20k', ctr: '3.8%', pill: 'gray', bg: '#F1F5F9', color: '#64748B', checked: false },
-		{ name: 'YouTube', posts: 30, likes: '22,000', shares: '4,000', comments: '3,800', exposure: '18.5%', fans: '65k', ctr: '7.8%', pill: 'green', bg: '#E6FAF3', color: '#10C98D', checked: false },
-		{ name: 'Snapchat', posts: 60, likes: '6,500', shares: '1,200', comments: '900', exposure: '10.1%', fans: '22k', ctr: '3.9%', pill: 'red', bg: '#FDECEC', color: '#F2604C', checked: false },
-		{ name: 'TikTok', posts: 88, likes: '18,400', shares: '3,500', comments: '2,100', exposure: '16.9%', fans: '54k', ctr: '6.4%', pill: 'blue', bg: '#E0F7FA', color: '#0EA5E9', checked: false }
+		{ name: 'Facebook', regionId: 1, posts: 126, likes: '8,860', shares: '1,260', comments: '980', exposure: '12.9%', fans: '36k', ctr: '4.4%', pill: 'blue', bg: '#E8F0FF', color: '#3B82F6', checked: false },
+		{ name: 'Instagram', regionId: 2, posts: 99, likes: '12,480', shares: '2,180', comments: '1,860', exposure: '14.8%', fans: '43k', ctr: '5.2%', pill: 'blue', bg: '#E0F7FA', color: '#0EA5E9', checked: false },
+		{ name: 'Twitter', regionId: 1, posts: 184, likes: '5,860', shares: '1,560', comments: '1,040', exposure: '10.2%', fans: '29k', ctr: '3.7%', pill: 'orange', bg: '#FFF4E0', color: '#F59E0B', checked: false },
+		{ name: 'LinkedIn', regionId: 0, posts: 75, likes: '4,200', shares: '800', comments: '600', exposure: '11.2%', fans: '20k', ctr: '3.8%', pill: 'gray', bg: '#F1F5F9', color: '#64748B', checked: false },
+		{ name: 'YouTube', regionId: 3, posts: 30, likes: '22,000', shares: '4,000', comments: '3,800', exposure: '18.5%', fans: '65k', ctr: '7.8%', pill: 'green', bg: '#E6FAF3', color: '#10C98D', checked: false },
+		{ name: 'Snapchat', regionId: 2, posts: 60, likes: '6,500', shares: '1,200', comments: '900', exposure: '10.1%', fans: '22k', ctr: '3.9%', pill: 'red', bg: '#FDECEC', color: '#F2604C', checked: false },
+		{ name: 'TikTok', regionId: 1, posts: 88, likes: '18,400', shares: '3,500', comments: '2,100', exposure: '16.9%', fans: '54k', ctr: '6.4%', pill: 'blue', bg: '#E0F7FA', color: '#0EA5E9', checked: false }
 	])
 	const q = ref('')
 	const page = ref(2)
@@ -157,8 +227,10 @@
 	const perfCols: string[] = ['平台', '帖子数', '点赞', '分享', '评论', '曝光率', '粉丝数', '点击率', '操作']
 	const perfWidths: number[] = [180, 80, 90, 80, 80, 90, 90, 100, 70]
 	const perfShown = computed<Perf[]>(() => {
+		const _v = scopeView.value
 		const out: Perf[] = []
 		for (let i: number = 0; i < perfs.value.length; i++) {
+			if (!canSeeRegionId(perfs.value[i].regionId)) continue
 			if (q.value.length == 0 || perfs.value[i].name.toLowerCase().indexOf(q.value.toLowerCase()) >= 0) out.push(perfs.value[i])
 		}
 		return out
@@ -185,31 +257,52 @@
 		r.rightKind = 'pill'; r.right = time
 		return r
 	}
-	const dynamicRows: DashRow[] = [
+	const dynamicBase: DashRow[] = [
 		dynamicRow('Facebook', '发布了新的春季促销内容', '10:15', '#E8F0FF', '#3B82F6'),
 		dynamicRow('Instagram', '上传了 3 张海边主题照片', '15:45', '#E0F7FA', '#0EA5E9'),
 		dynamicRow('LinkedIn', '更新了市场岗位招聘动态', '11:30', '#FFF4E0', '#F59E0B'),
 		dynamicRow('Twitter', '发送了新品发布预热推文', '18:00', '#E6FAF3', '#10C98D'),
 		dynamicRow('Pinterest', '置顶了节日装饰灵感图板', '11:30', '#FDECEC', '#F2604C')
 	]
+	const dynamicRows = computed<DashRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashRow[] = []
+		for (let i: number = 0; i < dynamicBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(dynamicBase[i])
+		}
+		return out
+	})
 	function ageRow(label: string, val: number): DashBarRow {
-		const r: DashBarRow = dBarRow(label, Math.round(val / 5.6))
-		r.right = val.toString()
+		const r: DashBarRow = dBarRow(label, Math.round(sc(val) / 5.6))
+		r.right = sc(val).toString()
 		return r
 	}
-	const ageRows: DashBarRow[] = [
+	const ageRows = computed<DashBarRow[]>(() => [
 		ageRow('10-20', 470), ageRow('20-30', 455), ageRow('30-40', 345), ageRow('40-50', 535),
 		ageRow('50-60', 480), ageRow('60-70', 505), ageRow('70-80', 492)
-	]
+	])
 	function followRow(name: string, sub: string): DashRow {
 		const r: DashRow = dashAvatarRow(name, sub)
 		r.rightKind = 'follow'
 		return r
 	}
-	const followRows = ref<DashRow[]>([
-		followRow('陈雨', '3 位共同好友'), followRow('李响', '1 位共同好友'), followRow('王珂', '2 位共同好友'),
-		followRow('周琳', '12 位共同好友'), followRow('宋佳', '6 位共同好友')
+	type Follow = { regionId: number, row: DashRow }
+	const followList = ref<Follow[]>([
+		{ regionId: 1, row: followRow('陈雨', '3 位共同好友') },
+		{ regionId: 2, row: followRow('李响', '1 位共同好友') },
+		{ regionId: 1, row: followRow('王珂', '2 位共同好友') },
+		{ regionId: 3, row: followRow('周琳', '12 位共同好友') },
+		{ regionId: 0, row: followRow('宋佳', '6 位共同好友') }
 	])
+	const shownFollows = computed<Follow[]>(() => {
+		const _v = scopeView.value
+		const out: Follow[] = []
+		for (let i: number = 0; i < followList.value.length; i++) {
+			if (canSeeRegionId(followList.value[i].regionId)) out.push(followList.value[i])
+		}
+		return out
+	})
+	const shownFollowRows = computed<DashRow[]>(() => shownFollows.value.map((f: Follow): DashRow => f.row))
 	const heatRows: number[][] = [[3, 2, 2, 3, 2, 2, 3], [3, 2, 3, 3, 3, 2, 3], [3, 3, 2, 3, 2, 3, 2], [2, 1, 3, 3, 2, 3, 3], [3, 3, 3, 2, 2, 3, 2], [3, 3, 2, 3, 3, 2, 1]]
 	const heatLabels: string[] = ['12时', '19时', '15时', '12时', '8时', '4时']
 
@@ -232,9 +325,15 @@
 	}
 	function onOp(ri: number, op: string): void { uni.showToast({ title: '查看平台表现（演示）', icon: 'none' }) }
 	function onFollow(i: number): void {
-		uni.showToast({ title: '已关注' + followRows.value[i].title + '（演示）', icon: 'none' })
-		followRows.value.splice(i, 1)
-		followRows.value = followRows.value.slice()
+		const target: Follow = shownFollows.value[i]
+		uni.showToast({ title: '已关注' + target.row.title + '（演示）', icon: 'none' })
+		for (let j: number = 0; j < followList.value.length; j++) {
+			if (followList.value[j].row.title == target.row.title) {
+				followList.value.splice(j, 1)
+				break
+			}
+		}
+		followList.value = followList.value.slice()
 	}
 	function toastLink(): void { uni.showToast({ title: '查看全部（演示）', icon: 'none' }) }
 </script>

@@ -2,6 +2,21 @@
 	<!-- 加密货币：左 4 币种KPI+表现K线+交易历史/最近动态/币种价格统计+投资组合表，右 我的余额/买卖/资产概览 -->
 	<lm-shell title="加密货币" crumb="仪表盘" active-module="dashboard" active-page="/dashboard/crypto">
 		<view class="dash-page">
+			<view class="dash-scope-bar">
+				<lm-scope-tag :region-id="scopeTagId" :text="scopeTagText"></lm-scope-tag>
+				<text class="dash-scope-t">{{ scopeHint }}</text>
+			</view>
+			<view v-if="showRanking" class="dash-row">
+				<view class="dash-col dash-w100">
+					<lm-dashboard-card title="各区域资产占比">
+						<view v-for="r in ranking" :key="r.name" class="dash-rank-row">
+							<lm-scope-tag :region-id="r.id"></lm-scope-tag>
+							<view class="dash-rank-track"><view class="dash-rank-fill" :style="'width:' + r.pct.toString() + '%;background-color:' + r.color + ';'"></view></view>
+							<text class="dash-rank-v">{{ r.pct }}%</text>
+						</view>
+					</lm-dashboard-card>
+				</view>
+			</view>
 			<view class="dash-row">
 				<view class="dash-col dash-w66">
 					<view class="dash-row">
@@ -54,16 +69,16 @@
 								<view class="dash-search" style="margin-left:20rpx;margin-right:0rpx"><lm-input v-model="q" placeholder="搜索资产"></lm-input></view>
 							</view>
 						</template>
-						<lm-dashboard-table :columns="portfolioCols" :rows="portfolioRows" :widths="portfolioWidths" pager-text="显示 6 条记录" :pages="portfolioPages" :active-page="page" @page="onPage"></lm-dashboard-table>
+						<lm-dashboard-table :columns="portfolioCols" :rows="portfolioRows" :widths="portfolioWidths" :pager-text="'显示 ' + portfolioRows.length.toString() + ' 条记录'" :pages="portfolioPages" :active-page="page" @page="onPage"></lm-dashboard-table>
 					</lm-dashboard-card>
 				</view>
 				<view class="dash-col dash-w33">
 					<lm-dashboard-card title="我的余额" link="查看全部" @link="toastLink">
-						<text class="dash-balance-v">$24,380.00</text>
-						<text class="dash-balance-sub">总估值：13.84234 BTC</text>
+						<text class="dash-balance-v">{{ balanceText }}</text>
+						<text class="dash-balance-sub">总估值：{{ balanceBtc }} BTC</text>
 						<view class="dash-two-nums">
-							<view class="dash-two-num"><view class="dash-num-ic"></view><view><text class="dash-num-v">$23,180.00</text><text class="dash-num-l">已投资</text></view></view>
-							<view class="dash-two-num"><view class="dash-num-ic"></view><view><text class="dash-num-v">$21,960.00</text><text class="dash-num-l">总支出</text></view></view>
+							<view class="dash-two-num"><view class="dash-num-ic"></view><view><text class="dash-num-v">{{ investedText }}</text><text class="dash-num-l">已投资</text></view></view>
+							<view class="dash-two-num"><view class="dash-num-ic"></view><view><text class="dash-num-v">{{ spentText }}</text><text class="dash-num-l">总支出</text></view></view>
 						</view>
 					</lm-dashboard-card>
 					<view class="dash-gap"></view>
@@ -92,7 +107,7 @@
 					</lm-dashboard-card>
 					<view class="dash-gap"></view>
 					<lm-dashboard-card title="资产概览">
-						<lm-dashboard-donut :segments="assetSegs" center="254" :size="210" :stroke="15"></lm-dashboard-donut>
+						<lm-dashboard-donut :segments="assetSegs" :center="assetCenter" :size="210" :stroke="15"></lm-dashboard-donut>
 						<lm-dashboard-list :rows="accountRows"></lm-dashboard-list>
 					</lm-dashboard-card>
 				</view>
@@ -103,6 +118,7 @@
 
 <script setup lang="uts">
 	// 加密货币：演示数据逐字照复刻版 DashboardPage「加密货币」；买卖页签/支付方式/提交、组合搜索真能点。
+	// 双模式按资产占比重算（平台40/武汉28/长沙18/郑州14）；币价/K线/市场统计是行情口径不随范围变，持仓与余额缩放。
 	import { ref, computed } from 'vue'
 	import { dCell, dPill, dRow } from '../../components/lm-dashboard-table/types.uts'
 	import type { DashCell, DashTableRow } from '../../components/lm-dashboard-table/types.uts'
@@ -110,14 +126,49 @@
 	import type { DashRow } from '../../components/lm-dashboard-list/types.uts'
 	import { dSeg } from '../../components/lm-dashboard-bars/types.uts'
 	import type { DashSeg } from '../../components/lm-dashboard-bars/types.uts'
+	import { scopeView, scopeIdentity, effectiveRegionId, canSeeRegionId, demoRegionId, viewLabel, regionName } from '../../utils/scope.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	const scopeFactor = computed<number>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return 1
+		if (eff == 0) return 0.40
+		if (eff == 1) return 0.28
+		if (eff == 2) return 0.18
+		return 0.14
+	})
+	function sc(n: number): number { return Math.round(n * scopeFactor.value) }
+	function usd(n: number): string { return '$' + fmtInt(sc(n)) + '.00' }
+	const scopeTagId = computed<number>(() => { const e = effectiveRegionId(); return e > 0 ? e : 0 })
+	const scopeTagText = computed<string>(() => { const _v = scopeView.value; return viewLabel() })
+	const scopeHint = computed<string>(() => {
+		const _v = scopeView.value
+		if (scopeIdentity.value == 'region') return '区域模式：只统计武汉区域资产与交易'
+		if (effectiveRegionId() < 0) return '平台模式：平台与所有区域资产混排汇总'
+		if (effectiveRegionId() == 0) return '平台模式：只统计平台本身资产与交易'
+		return '平台模式：以' + regionName(effectiveRegionId()) + '视角查看，可直接修改该区域数据'
+	})
+	const showRanking = computed<boolean>(() => { const _v = scopeView.value; return scopeIdentity.value == 'platform' && effectiveRegionId() < 0 })
+	type RankRow = { id: number, name: string, pct: number, color: string }
+	const ranking: RankRow[] = [
+		{ id: 0, name: '平台', pct: 40, color: '#909399' },
+		{ id: 1, name: '武汉区域', pct: 28, color: '#377DFF' },
+		{ id: 2, name: '长沙区域', pct: 18, color: '#0E9F6E' },
+		{ id: 3, name: '郑州区域', pct: 14, color: '#7C5CD6' }
+	] as RankRow[]
+	const balanceText = computed<string>(() => usd(24380))
+	const balanceBtc = computed<string>(() => (Math.round(1384234 * scopeFactor.value) / 100000).toString())
+	const investedText = computed<string>(() => usd(23180))
+	const spentText = computed<string>(() => usd(21960))
 
 	type Kpi = { symbol: string, amount: string, label: string, delta: string, color: string, up: boolean }
-	const kpis: Kpi[] = [
-		{ symbol: '₿', amount: '21.235', label: 'BTC', delta: '4.21%', color: '#3B82F6', up: true },
-		{ symbol: 'Ξ', amount: '164.75', label: 'ETH', delta: '2.21%', color: '#0EA5E9', up: false },
-		{ symbol: '₮', amount: '31,421', label: 'USDT', delta: '12.43%', color: '#10C98D', up: true },
-		{ symbol: '◆', amount: '4,224', label: 'BNB', delta: '15.54%', color: '#F59E0B', up: false }
-	]
+	const kpis = computed<Kpi[]>(() => [
+		{ symbol: '₿', amount: (Math.round(21235 * scopeFactor.value) / 1000).toString(), label: 'BTC', delta: '4.21%', color: '#3B82F6', up: true },
+		{ symbol: 'Ξ', amount: (Math.round(16475 * scopeFactor.value) / 100).toString(), label: 'ETH', delta: '2.21%', color: '#0EA5E9', up: false },
+		{ symbol: '₮', amount: fmtInt(sc(31421)), label: 'USDT', delta: '12.43%', color: '#10C98D', up: true },
+		{ symbol: '◆', amount: fmtInt(sc(4224)), label: 'BNB', delta: '15.54%', color: '#F59E0B', up: false }
+	] as Kpi[])
 	const sparkData: number[] = [12, 18, 10, 24, 16, 28, 14, 20]
 	// 32 根蜡烛 [开,高,低,收] 展平，逐字照原版
 	const candles: number[] = [
@@ -139,7 +190,7 @@
 		r.rightKind = 'value'; r.right = amount; r.rightSub = status
 		return r
 	}
-	const historyRows: DashRow[] = [
+	const historyBase: DashRow[] = [
 		historyRow('₿', '充值', '2025-02-10 14:30', '0.25 BTC', '已完成', 'green', '#FFF4E0', '#F59E0B'),
 		historyRow('Ξ', '提现', '2025-02-11 10:00', '500 ETH', '处理中', 'orange', '#E0F7FA', '#0EA5E9'),
 		historyRow('⇄', '转账', '2025-02-12 16:45', '2,000 XRP', '已完成', 'green', '#E8F0FF', '#3B82F6'),
@@ -150,12 +201,20 @@
 		historyRow('A', '提现', '2025-02-15 12:18', '320 ADA', '处理中', 'orange', '#EDE9FE', '#8B7CF6'),
 		historyRow('Ξ', '充值', '2025-02-16 09:56', '12.8 ETH', '已完成', 'green', '#E0F7FA', '#0EA5E9')
 	]
+	const historyRows = computed<DashRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashRow[] = []
+		for (let i: number = 0; i < historyBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(historyBase[i])
+		}
+		return out
+	})
 	function dynamicRow(name: string, sub: string, date: string, state: string, kind: number): DashRow {
 		const r: DashRow = dashAvatarRow(name, sub)
 		r.rightKind = 'delta'; r.right = date; r.rightSub = state; r.up = kind == 1
 		return r
 	}
-	const dynamicRows: DashRow[] = [
+	const dynamicBase: DashRow[] = [
 		dynamicRow('林雨', '比特币 - (0.12)', '2025-02-10', '转出 - 04:24PM', 0),
 		dynamicRow('李娜', '以太坊 - (9.20)', '2025-02-11', '转入 - 11:57PM', 1),
 		dynamicRow('王凯', '达世币 - (830.9)', '2025-02-12', '转入 - 02:28AM', 1),
@@ -166,6 +225,14 @@
 		dynamicRow('何宇', '瑞波币 - (530.00)', '2025-02-15', '处理中 - 01:42PM', 2),
 		dynamicRow('唐雅', '比特币 - (1.08)', '2025-02-16', '转出 - 08:30PM', 0)
 	]
+	const dynamicRows = computed<DashRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashRow[] = []
+		for (let i: number = 0; i < dynamicBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 5))) out.push(dynamicBase[i])
+		}
+		return out
+	})
 	function statRow(name: string, val: string, tone: string): DashRow {
 		const r: DashRow = dashRow(name)
 		r.rightKind = 'value'; r.right = val
@@ -202,8 +269,10 @@
 	const portfolioCols: string[] = ['资产类型', '当前余额（币）', '当前价格（美元）', '总价值（美元）', '24小时涨跌', '总盈亏（美元）', '24小时成交额（美元）', '市场排名']
 	const portfolioWidths: number[] = [190, 130, 150, 140, 110, 140, 170, 90]
 	const portfolioRows = computed<DashTableRow[]>(() => {
+		const _v = scopeView.value
 		const out: DashTableRow[] = []
 		for (let i: number = 0; i < assets.length; i++) {
+			if (!canSeeRegionId(demoRegionId(i + 1))) continue
 			const a: Asset = assets[i]
 			const hay: string = a.name + ' ' + a.balance + ' ' + a.price + ' ' + a.total + ' ' + a.change + ' ' + a.profit + ' ' + a.volume + ' ' + a.rank
 			if (q.value.length > 0 && hay.indexOf(q.value) < 0) continue
@@ -224,17 +293,18 @@
 	const payMethod = ref('信用卡 / 借记卡')
 	const payOpts: string[] = ['信用卡 / 借记卡', 'PayPal', '钱包']
 	const msg = ref('')
-	const assetSegs: DashSeg[] = [dSeg('', 273, '#3B82F6', ''), dSeg('', 230, '#10C98D', '')]
+	const assetSegs = computed<DashSeg[]>(() => [dSeg('', sc(273), '#3B82F6', ''), dSeg('', sc(230), '#10C98D', '')])
+	const assetCenter = computed<string>(() => sc(254).toString())
 	function accountRow(name: string, val: string, delta: string): DashRow {
 		const r: DashRow = dashRow(val)
 		r.lead = 'dot'; r.color = '#3B82F6'; r.sub = name
 		r.rightKind = 'delta'; r.right = delta; r.rightSub = '本年度'; r.up = false
 		return r
 	}
-	const accountRows: DashRow[] = [
-		accountRow('资金账户', '$56,180 USD', '▼ 0.95%'),
-		accountRow('交易账户', '$24,260 USD', '▼ 0.88%')
-	]
+	const accountRows = computed<DashRow[]>(() => [
+		accountRow('资金账户', '$' + fmtInt(sc(56180)) + ' USD', '▼ 0.95%'),
+		accountRow('交易账户', '$' + fmtInt(sc(24260)) + ' USD', '▼ 0.88%')
+	])
 
 	function trade(): void {
 		const amt: number = parseFloat(amount.value)

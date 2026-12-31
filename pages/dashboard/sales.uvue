@@ -2,6 +2,21 @@
 	<!-- 销售看板：左 4 KPI + 销售总览混合图 + 日期/销售助手/访客设备雷达，中 热销商品/最近动态/重点客户/渠道表现，下 最近发票表/最近交易 -->
 	<lm-shell title="销售看板" crumb="仪表盘" active-module="dashboard" active-page="/dashboard/sales">
 		<view class="dash-page">
+			<view class="dash-scope-bar">
+				<lm-scope-tag :region-id="scopeTagId" :text="scopeTagText"></lm-scope-tag>
+				<text class="dash-scope-t">{{ scopeHint }}</text>
+			</view>
+			<view v-if="showRanking" class="dash-row">
+				<view class="dash-col dash-w100">
+					<lm-dashboard-card title="各区域营收占比">
+						<view v-for="r in ranking" :key="r.name" class="dash-rank-row">
+							<lm-scope-tag :region-id="r.id"></lm-scope-tag>
+							<view class="dash-rank-track"><view class="dash-rank-fill" :style="'width:' + r.pct.toString() + '%;background-color:' + r.color + ';'"></view></view>
+							<text class="dash-rank-v">{{ r.pct }}%</text>
+						</view>
+					</lm-dashboard-card>
+				</view>
+			</view>
 			<view class="dash-row">
 				<view class="dash-col dash-w25">
 					<view v-for="k in kpis" :key="k.label">
@@ -22,9 +37,9 @@
 						<lm-dashboard-bars variant="group" :groups="overviewGroups" :axis="overviewAxis" :scale="4.4" :plot-h="238" color-a="#3B82F6" color-b="#10C98D"></lm-dashboard-bars>
 						<lm-chart type="line" :data="revenueLine" :labels="monthLabels" :height="90" :colors="revenueColors"></lm-chart>
 						<view class="dash-sales-foot">
-							<view class="dash-sales-foot-cell"><text class="dash-sales-foot-l">订单总量</text><text class="dash-sales-foot-v">15,535</text></view>
-							<view class="dash-sales-foot-cell"><text class="dash-sales-foot-l">销售总额</text><text class="dash-sales-foot-v">21,754</text></view>
-							<view class="dash-sales-foot-cell"><text class="dash-sales-foot-l">累计营收</text><text class="dash-sales-foot-v">¥180万</text></view>
+							<view class="dash-sales-foot-cell"><text class="dash-sales-foot-l">订单总量</text><text class="dash-sales-foot-v">{{ footOrders }}</text></view>
+							<view class="dash-sales-foot-cell"><text class="dash-sales-foot-l">销售总额</text><text class="dash-sales-foot-v">{{ footSales }}</text></view>
+							<view class="dash-sales-foot-cell"><text class="dash-sales-foot-l">累计营收</text><text class="dash-sales-foot-v">{{ footRevenue }}</text></view>
 						</view>
 					</lm-dashboard-card>
 				</view>
@@ -81,7 +96,7 @@
 								<view class="dash-search" style="margin-left:20rpx;margin-right:0rpx"><lm-input v-model="q" placeholder="搜索客户或订单"></lm-input></view>
 							</view>
 						</template>
-						<lm-dashboard-table :columns="invoiceCols" :rows="invoiceRows" :widths="invoiceWidths" :selectable="true" pager-text="当前显示 5 条，共 5 条" :pages="pageOne" :active-page="page" @page="onPage" @toggle="onToggle" @toggle-all="onToggleAll" @op="onOp"></lm-dashboard-table>
+						<lm-dashboard-table :columns="invoiceCols" :rows="invoiceRows" :widths="invoiceWidths" :selectable="true" :pager-text="'当前显示 ' + invoiceRows.length.toString() + ' 条，共 ' + invoiceRows.length.toString() + ' 条'" :pages="pageOne" :active-page="page" @page="onPage" @toggle="onToggle" @toggle-all="onToggleAll" @op="onOp"></lm-dashboard-table>
 					</lm-dashboard-card>
 				</view>
 				<view class="dash-col dash-w33">
@@ -96,6 +111,7 @@
 
 <script setup lang="uts">
 	// 销售看板：演示数据逐字照复刻版 DashboardPage「销售看板」；总览日/周/月/年、发票搜索/状态筛选真能点。
+	// 双模式按营收占比重算（平台25/武汉37/长沙22/郑州16），与日/周/月/年档位系数叠乘。
 	import { ref, computed } from 'vue'
 	import { dCell, dPill, dPerson, dRow } from '../../components/lm-dashboard-table/types.uts'
 	import type { DashTableRow } from '../../components/lm-dashboard-table/types.uts'
@@ -103,14 +119,47 @@
 	import type { DashRow } from '../../components/lm-dashboard-list/types.uts'
 	import { dGroup } from '../../components/lm-dashboard-bars/types.uts'
 	import type { DashBarGroup } from '../../components/lm-dashboard-bars/types.uts'
+	import { scopeView, scopeIdentity, effectiveRegionId, canSeeRegionId, demoRegionId, viewLabel, regionName } from '../../utils/scope.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	const scopeFactor = computed<number>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return 1
+		if (eff == 0) return 0.25
+		if (eff == 1) return 0.37
+		if (eff == 2) return 0.22
+		return 0.16
+	})
+	function sc(n: number): number { return Math.round(n * scopeFactor.value) }
+	const scopeTagId = computed<number>(() => { const e = effectiveRegionId(); return e > 0 ? e : 0 })
+	const scopeTagText = computed<string>(() => { const _v = scopeView.value; return viewLabel() })
+	const scopeHint = computed<string>(() => {
+		const _v = scopeView.value
+		if (scopeIdentity.value == 'region') return '区域模式：只统计武汉区域销售数据'
+		if (effectiveRegionId() < 0) return '平台模式：平台与所有区域销售混排汇总'
+		if (effectiveRegionId() == 0) return '平台模式：只统计平台本身销售数据'
+		return '平台模式：以' + regionName(effectiveRegionId()) + '视角查看，可直接修改该区域数据'
+	})
+	const showRanking = computed<boolean>(() => { const _v = scopeView.value; return scopeIdentity.value == 'platform' && effectiveRegionId() < 0 })
+	type RankRow = { id: number, name: string, pct: number, color: string }
+	const ranking: RankRow[] = [
+		{ id: 1, name: '武汉区域', pct: 37, color: '#377DFF' },
+		{ id: 0, name: '平台', pct: 25, color: '#909399' },
+		{ id: 2, name: '长沙区域', pct: 22, color: '#0E9F6E' },
+		{ id: 3, name: '郑州区域', pct: 16, color: '#7C5CD6' }
+	] as RankRow[]
+	const footOrders = computed<string>(() => fmtInt(sc(15535)))
+	const footSales = computed<string>(() => fmtInt(sc(21754)))
+	const footRevenue = computed<string>(() => '¥' + sc(180).toString() + '万')
 
 	type Kpi = { label: string, value: string, delta: string, color: string, bg: string, icon: string, up: boolean }
-	const kpis: Kpi[] = [
-		{ label: '总营收', value: '¥46,658', delta: '0.45%', color: '#3B82F6', bg: '#E8F0FF', icon: 'wallet', up: true },
-		{ label: '退款申请', value: '4,654', delta: '4.43%', color: '#0EA5E9', bg: '#E0F7FA', icon: 'refresh', up: true },
-		{ label: '订单总数', value: '25,853', delta: '1.25%', color: '#F59E0B', bg: '#FFF4E0', icon: 'cart', up: true },
-		{ label: '总访客数', value: '63,744', delta: '2.97%', color: '#10C98D', bg: '#E6FAF3', icon: 'users', up: false }
-	]
+	const kpis = computed<Kpi[]>(() => [
+		{ label: '总营收', value: '¥' + fmtInt(sc(46658)), delta: '0.45%', color: '#3B82F6', bg: '#E8F0FF', icon: 'wallet', up: true },
+		{ label: '退款申请', value: fmtInt(sc(4654)), delta: '4.43%', color: '#0EA5E9', bg: '#E0F7FA', icon: 'refresh', up: true },
+		{ label: '订单总数', value: fmtInt(sc(25853)), delta: '1.25%', color: '#F59E0B', bg: '#FFF4E0', icon: 'cart', up: true },
+		{ label: '总访客数', value: fmtInt(sc(63744)), delta: '2.97%', color: '#10C98D', bg: '#E6FAF3', icon: 'users', up: false }
+	] as Kpi[])
 	const range = ref('月')
 	const rangeOpts: string[] = ['日', '周', '月', '年']
 	const baseGroups: DashBarGroup[] = [
@@ -119,8 +168,8 @@
 		dGroup('9月', 19, 25), dGroup('10月', 24, 16), dGroup('11月', 23, 38), dGroup('12月', 15, 21)
 	]
 	const overviewGroups = computed<DashBarGroup[]>(() => {
-		// 日/周/月/年切换真能点：按档位缩放柱高（原版仅选中态）
-		const f: number = range.value == '日' ? 0.45 : (range.value == '周' ? 0.7 : (range.value == '年' ? 1.15 : 1))
+		// 日/周/月/年切换真能点：档位系数与范围占比叠乘缩放柱高（原版仅选中态）
+		const f: number = (range.value == '日' ? 0.45 : (range.value == '周' ? 0.7 : (range.value == '年' ? 1.15 : 1))) * scopeFactor.value
 		const out: DashBarGroup[] = []
 		for (let i: number = 0; i < baseGroups.length; i++) {
 			out.push(dGroup(baseGroups[i].label, Math.round(baseGroups[i].a * f), Math.round(baseGroups[i].b * f)))
@@ -128,10 +177,12 @@
 		return out
 	})
 	const overviewAxis: string[] = ['60', '50', '40', '30', '20', '10', '0']
-	const revenueLine: number[] = [28, 32, 30, 40, 35, 48, 18, 33, 36, 45, 40, 12]
+	const revenueBase: number[] = [28, 32, 30, 40, 35, 48, 18, 33, 36, 45, 40, 12]
+	const revenueLine = computed<number[]>(() => revenueBase.map((n: number): number => sc(n)))
 	const monthLabels: string[] = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
 	const revenueColors: string[] = ['#F59E0B']
-	const radarData: number[] = [80, 70, 90, 40, 60, 75, 85]
+	const radarBase: number[] = [80, 70, 90, 40, 60, 75, 85]
+	const radarData = computed<number[]>(() => radarBase.map((n: number): number => sc(n)))
 	const radarLabels: string[] = ['周日', '周六', '周五', '周四', '周三', '周二', '周一']
 	const radarColors: string[] = ['#3B82F6', '#10C98D', '#F59E0B']
 
@@ -140,59 +191,84 @@
 		r.rightKind = 'value'; r.right = sales; r.rightSub = '销量'
 		return r
 	}
-	const hotRows: DashRow[] = [
+	const hotBase: DashRow[] = [
 		hotRow('北极星挂钟', '¥699', '库存充足', true, '1,020', '#FFF4E0', '#F59E0B', 'clock'),
 		hotRow('俱乐部抓绒卫衣', '¥55', '库存充足', true, '3100', '#E8F0FF', '#3B82F6', 'store'),
 		hotRow('灵犀 Pro 耳机', '¥199', '库存充足', true, '1,280', '#F1F5F9', '#64748B', 'zap'),
 		hotRow('暖心保温壶', '¥699', '暂时缺货', false, '980', '#FDECEC', '#F2604C', 'home'),
 		hotRow('轻行女士手袋', '¥89', '库存充足', true, '2,080', '#EDE9FE', '#8B7CF6', 'store')
 	]
+	const hotRows = computed<DashRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashRow[] = []
+		for (let i: number = 0; i < hotBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(hotBase[i])
+		}
+		return out
+	})
 	function feedRow(date: string, time: string, text: string, color: string): DashRow {
 		const r: DashRow = dashRow(text)
 		r.lead = 'date'; r.leadText = date; r.sub = time; r.color = color
 		return r
 	}
-	const feedRows: DashRow[] = [
+	const feedBase: DashRow[] = [
 		feedRow('24日', '08:45', '周子航下单了 5 台 iPhone 14', '#3B82F6'),
 		feedRow('24日', '09:15', '收到来自林雨的回款 ¥1,250.00', '#F59E0B'),
 		feedRow('24日', '10:00', '陈浩提交了 Galaxy S22 退款申请', '#64748B'),
 		feedRow('24日', '10:45', '商品 ID:5409 库存已低于阈值', '#10C98D'),
 		feedRow('24日', '11:30', '王悦提交了商品 ID:7312 的五星评价', '#EF4444')
 	]
+	const feedRows = computed<DashRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashRow[] = []
+		for (let i: number = 0; i < feedBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 5))) out.push(feedBase[i])
+		}
+		return out
+	})
 	function customerRow(logo: string, name: string, email: string, amount: string, color: string): DashRow {
 		const r: DashRow = dashRow(name)
 		r.lead = 'logo'; r.leadText = logo; r.sub = email
 		r.rightKind = 'value'; r.right = amount; r.rightSub = '累计消费'; r.rightColor = color
 		return r
 	}
-	const customerRows: DashRow[] = [
+	const customerBase: DashRow[] = [
 		customerRow('JS', '简·书曼', 'jian.shuman@company.com', '¥23,880', '#3B82F6'),
 		customerRow('JD', '杜文', 'duwen@company.com', '¥14,760', '#0EA5E9'),
 		customerRow('AK', '凯瑟琳', 'katherine@company.com', '¥12,240', '#F59E0B'),
 		customerRow('LP', '李昂', 'liang@company.com', '¥10,680', '#64748B'),
 		customerRow('BS', '辛悦', 'xinyue@company.com', '¥8,760', '#10C98D')
 	]
+	const customerRows = computed<DashRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashRow[] = []
+		for (let i: number = 0; i < customerBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(customerBase[i])
+		}
+		return out
+	})
 	function channelRow(name: string, sub: string, delta: string, val: string, bg: string, color: string, icon: string, up: boolean, pct: number): DashRow {
 		const r: DashRow = dashIconRow(icon, bg, color, name, sub)
 		r.rightKind = 'value'; r.right = val; r.rightSub = delta; r.pct = pct; r.up = up
 		return r
 	}
-	const channelRows: DashRow[] = [
-		channelRow('云端通联', '数字沟通', '↑ 3.08%', '3,860', '#E6FAF3', '#10C98D', 'cloud', true, 86),
-		channelRow('脉冲传媒', '社交媒体', '↓ 4.92%', '2,940', '#E0F7FA', '#0EA5E9', 'message', false, 66),
-		channelRow('星云网络', '网络合作', '↑ 2.14%', '2,468', '#FFF4E0', '#F59E0B', 'globe', true, 55),
-		channelRow('闪联触达', '直效营销', '↓ 4.33%', '1,812', '#F1F5F9', '#64748B', 'zap', false, 40),
-		channelRow('回声互联', '问卷反馈', '↑ 3.96%', '1,588', '#FDECEC', '#F2604C', 'file', true, 35),
-		channelRow('视界分发', '内容分发', '↑ 1.08%', '1,402', '#EDE9FE', '#8B7CF6', 'eye', true, 31)
-	]
+	// 渠道表现是汇总口径：行保留、量按占比重算，相对进度条不变
+	const channelRows = computed<DashRow[]>(() => [
+		channelRow('云端通联', '数字沟通', '↑ 3.08%', fmtInt(sc(3860)), '#E6FAF3', '#10C98D', 'cloud', true, 86),
+		channelRow('脉冲传媒', '社交媒体', '↓ 4.92%', fmtInt(sc(2940)), '#E0F7FA', '#0EA5E9', 'message', false, 66),
+		channelRow('星云网络', '网络合作', '↑ 2.14%', fmtInt(sc(2468)), '#FFF4E0', '#F59E0B', 'globe', true, 55),
+		channelRow('闪联触达', '直效营销', '↓ 4.33%', fmtInt(sc(1812)), '#F1F5F9', '#64748B', 'zap', false, 40),
+		channelRow('回声互联', '问卷反馈', '↑ 3.96%', fmtInt(sc(1588)), '#FDECEC', '#F2604C', 'file', true, 35),
+		channelRow('视界分发', '内容分发', '↑ 1.08%', fmtInt(sc(1402)), '#EDE9FE', '#8B7CF6', 'eye', true, 31)
+	])
 
-	type Invoice = { id: string, name: string, email: string, date: string, time: string, amount: string, status: string, color: string, checked: boolean }
+	type Invoice = { id: string, regionId: number, name: string, email: string, date: string, time: string, amount: string, status: string, color: string, checked: boolean }
 	const invoices = ref<Invoice[]>([
-		{ id: '#SPK231', name: '简·书曼', email: 'jian.shuman@company.com', date: '2024-08-27', time: '12:45', amount: '¥1,249', status: '已支付', color: 'green', checked: false },
-		{ id: '#SPK421', name: '杜文', email: 'duwen@company.com', date: '2024-09-16', time: '11:15', amount: '¥3,299', status: '待处理', color: 'orange', checked: false },
-		{ id: '#SPK175', name: '戴安娜', email: 'diana@company.com', date: '2024-09-15', time: '16:45', amount: '¥4,799', status: '已逾期', color: 'red', checked: false },
-		{ id: '#SPK145', name: '李昂', email: 'liang@company.com', date: '2024-09-21', time: '14:18', amount: '¥2,499', status: '已支付', color: 'green', checked: false },
-		{ id: '#SPK426', name: '萨拉·李', email: 'saralee765@gmail.com', date: '2024-10-19', time: '15:52', amount: '¥3,999', status: '已支付', color: 'green', checked: false }
+		{ id: '#SPK231', regionId: 1, name: '简·书曼', email: 'jian.shuman@company.com', date: '2024-08-27', time: '12:45', amount: '¥1,249', status: '已支付', color: 'green', checked: false },
+		{ id: '#SPK421', regionId: 2, name: '杜文', email: 'duwen@company.com', date: '2024-09-16', time: '11:15', amount: '¥3,299', status: '待处理', color: 'orange', checked: false },
+		{ id: '#SPK175', regionId: 3, name: '戴安娜', email: 'diana@company.com', date: '2024-09-15', time: '16:45', amount: '¥4,799', status: '已逾期', color: 'red', checked: false },
+		{ id: '#SPK145', regionId: 1, name: '李昂', email: 'liang@company.com', date: '2024-09-21', time: '14:18', amount: '¥2,499', status: '已支付', color: 'green', checked: false },
+		{ id: '#SPK426', regionId: 0, name: '萨拉·李', email: 'saralee765@gmail.com', date: '2024-10-19', time: '15:52', amount: '¥3,999', status: '已支付', color: 'green', checked: false }
 	])
 	const q = ref('')
 	const statusFilter = ref('全部状态')
@@ -201,9 +277,11 @@
 	const invoiceCols: string[] = ['编号', '客户', '下单日期', '商品', '金额', '状态', '操作']
 	const invoiceWidths: number[] = [100, 240, 130, 120, 100, 110, 70]
 	const invoiceShown = computed<Invoice[]>(() => {
+		const _v = scopeView.value
 		const out: Invoice[] = []
 		for (let i: number = 0; i < invoices.value.length; i++) {
 			const v: Invoice = invoices.value[i]
+			if (!canSeeRegionId(v.regionId)) continue
 			const hay: string = v.id + ' ' + v.name + ' ' + v.email + ' ' + v.date + ' ' + v.amount + ' ' + v.status
 			if (q.value.length > 0 && hay.indexOf(q.value) < 0) continue
 			if (statusFilter.value != '全部状态' && v.status != statusFilter.value) continue
@@ -234,7 +312,7 @@
 		r.rightKind = 'value'; r.right = amount; r.rightSub = date
 		return r
 	}
-	const tradeRows: DashRow[] = [
+	const tradeBase: DashRow[] = [
 		tradeRow('订单号 - #SPK1234', '4 件商品', '¥150.00', '2024-08-27', '已支付', 'green'),
 		tradeRow('订单号 - #SPK7432', '3 件商品', '¥75.00', '2024-08-26', '待处理', 'orange'),
 		tradeRow('订单号 - #SPK3422', '2 件商品', '¥200.00', '2024-08-25', '已支付', 'green'),
@@ -242,6 +320,14 @@
 		tradeRow('订单号 - #SPK2355', '5 件商品', '¥90.00', '2024-08-23', '失败', 'red'),
 		tradeRow('订单号 - #SPK1643', '1 件商品', '¥249.00', '2024-08-16', '已支付', 'green')
 	]
+	const tradeRows = computed<DashRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashRow[] = []
+		for (let i: number = 0; i < tradeBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(tradeBase[i])
+		}
+		return out
+	})
 
 	function cycleStatus(): void {
 		const opts: string[] = ['全部状态', '已支付', '待处理', '已逾期']

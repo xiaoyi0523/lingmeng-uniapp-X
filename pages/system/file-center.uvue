@@ -13,7 +13,15 @@
 					</view>
 				</view>
 
-			<!-- 筛选 5（无标签） -->
+			<!-- 双模式范围提示：全部档混排可按所属区域筛选；区域/指定区域看平台共享 + 本区域文件 -->
+			<lm-card cls="sys-block" style="margin-bottom: 32rpx">
+				<view style="flex-direction: row; align-items: center">
+					<lm-scope-tag :region-id="scopeTagId" :text="scopeTagText"></lm-scope-tag>
+					<text class="sys-mini-hint" style="flex: 1; min-width: 0rpx; margin-left: 24rpx">{{ scopeHint }}</text>
+				</view>
+			</lm-card>
+
+			<!-- 筛选（无标签，平台多一项所属区域） -->
 			<lm-card v-if="searchBarOn" cls="sys-filter">
 				<view class="sys-filter-row">
 					<view class="sys-filter-col" :style="filterColStyle">
@@ -30,6 +38,9 @@
 					</view>
 					<view class="sys-filter-col" :style="filterColStyle">
 						<lm-select :model-value="f4" @update:model-value="pickFilter4($event)" :options="selOptsAll(statusOptions, '全部状态')" placeholder="状态"></lm-select>
+					</view>
+					<view v-if="scopeIdentity == 'platform'" class="sys-filter-col" :style="filterColStyle">
+						<lm-select :model-value="fRegion" @update:model-value="pickFilterRegion($event)" :options="regionFilterOpts" placeholder="全部区域"></lm-select>
 					</view>
 				</view>
 				<view class="sys-filter-actions">
@@ -87,6 +98,10 @@
 						<view class="sys-form-col">
 							<lm-field label="存储厂商"><lm-select v-model="upVendor" :options="selOpts(vendorOptions)"></lm-select></lm-field>
 						</view>
+						<view class="sys-form-col">
+							<lm-field :label="formRegionLocked ? '所属区域（当前范围锁定）' : '所属区域'"><lm-select v-model="upRegion" :options="regionFormOpts" :disabled="formRegionLocked"></lm-select></lm-field>
+							<text class="sys-mini-hint" style="margin-top: 12rpx">平台文件各区域共享可见；区域文件只在本区域与平台全部档可见。</text>
+						</view>
 					</view>
 			<template v-slot:footer>
 					<view class="sys-dialog-act"><lm-btn text="取消" @click="closeDlg"></lm-btn></view>
@@ -122,7 +137,7 @@
 					<view style="flex-direction: row; flex-wrap: wrap; margin-top: 40rpx">
 						<lm-btn text="下载" @click="downloadDrawer"></lm-btn>
 						<view style="margin-left: 16rpx"><lm-btn text="公开链接" @click="copyDrawerLink"></lm-btn></view>
-						<view style="margin-left: 16rpx"><lm-btn cls="danger-plain" text="删除" @click="confirmDeleteDrawer"></lm-btn></view>
+						<view v-if="canManageFile(drawer)" style="margin-left: 16rpx"><lm-btn cls="danger-plain" text="删除" @click="confirmDeleteDrawer"></lm-btn></view>
 					</view>
 		</lm-drawer-form>
 
@@ -139,8 +154,8 @@
 	// 响应式宽度监听（ucss 无 @media，结构切换靠窗口宽；卸载注销）
 	const windowState = useWindow(1280)
 	const winW = windowState.winW
-	// 5 列筛选无对应壳子变量：桌面 20% 五列 / 平板 50% / 手机 100%
-	const filterColStyle = computed<string>(() => winW.value < 768 ? 'width: 100%' : (winW.value <= 1180 ? 'width: 50%' : 'width: 20%'))
+	// 筛选列无对应壳子变量：桌面平台 6 列（含所属区域）/ 区域 5 列，平板 50% / 手机 100%
+	const filterColStyle = computed<string>(() => winW.value < 768 ? 'width: 100%' : (winW.value <= 1180 ? 'width: 50%' : (scopeIdentity.value == 'platform' ? 'width: 16.666%' : 'width: 20%')))
 	import { ptCell, ptCol, ptRow, ptAct, ptPill } from '../../components/lm-table/types.uts'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	type KvPair = {
@@ -159,6 +174,7 @@
 	import { useWindow } from '../../utils/use-window.uts'
 	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
 	import { useConfirm } from '../../utils/use-confirm.uts'
+	import { scopeIdentity, scopeView, effectiveRegionId, rowInScope, regionName, regionFilterOptions, viewLabel, defaultRegionIdForNew } from '../../utils/scope.uts'
 
 	type FileDir = {
 		id: number
@@ -167,6 +183,7 @@
 	}
 	type FileItem = {
 		id: number
+		regionId: number
 		name: string
 		type: string
 		size: string
@@ -201,18 +218,18 @@
 	}
 	function createFiles(): FileItem[] {
 		return [
-			{ id: 1, name: '新品主图-耳机Pro.png', type: '图片', size: '2.4 MB', dir: '产品图片', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-18 17:32' },
-			{ id: 2, name: '年终大促海报.jpg', type: '图片', size: '4.8 MB', dir: '运营素材', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-18 16:18' },
-			{ id: 3, name: '供应商合同-云栖.pdf', type: '文档', size: '1.2 MB', dir: '合同文档', vis: '私有', vendor: '腾讯云 COS', status: '可用', time: '2026-12-18 15:04' },
-			{ id: 4, name: '产品演示视频.mp4', type: '视频', size: '86.5 MB', dir: '视频资料', vis: '公开', vendor: '七牛云', status: '上传中', time: '2026-12-18 11:47' },
-			{ id: 5, name: '12月销售报表.xlsx', type: '文档', size: '642 KB', dir: '运营素材', vis: '私有', vendor: '本地存储', status: '可用', time: '2026-12-17 18:22' },
-			{ id: 6, name: '智能手表详情图.webp', type: '图片', size: '1.8 MB', dir: '产品图片', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-17 14:09' },
-			{ id: 7, name: '员工手册v3.pdf', type: '文档', size: '3.6 MB', dir: '合同文档', vis: '私有', vendor: '本地存储', status: '可用', time: '2026-12-16 10:31' },
-			{ id: 8, name: '直播回放-双十二.mp4', type: '视频', size: '412 MB', dir: '视频资料', vis: '私有', vendor: '七牛云', status: '可用', time: '2026-12-15 23:58' },
-			{ id: 9, name: '素材包-圣诞活动.zip', type: '压缩包', size: '28.4 MB', dir: '运营素材', vis: '公开', vendor: '腾讯云 COS', status: '可用', time: '2026-12-15 16:44' },
-			{ id: 10, name: '数据库备份-1214.sql.gz', type: '压缩包', size: '156 MB', dir: '系统备份', vis: '私有', vendor: '本地存储', status: '可用', time: '2026-12-14 03:00' },
-			{ id: 11, name: '键盘K87白底图.png', type: '图片', size: '3.1 MB', dir: '产品图片', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-13 15:26' },
-			{ id: 12, name: '渠道合作协议.docx', type: '文档', size: '486 KB', dir: '合同文档', vis: '私有', vendor: '腾讯云 COS', status: '失败', time: '2026-12-12 11:13' },
+			{ id: 1, regionId: 1, name: '新品主图-耳机Pro.png', type: '图片', size: '2.4 MB', dir: '产品图片', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-18 17:32' },
+			{ id: 2, regionId: 1, name: '年终大促海报.jpg', type: '图片', size: '4.8 MB', dir: '运营素材', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-18 16:18' },
+			{ id: 3, regionId: 2, name: '供应商合同-云栖.pdf', type: '文档', size: '1.2 MB', dir: '合同文档', vis: '私有', vendor: '腾讯云 COS', status: '可用', time: '2026-12-18 15:04' },
+			{ id: 4, regionId: 0, name: '产品演示视频.mp4', type: '视频', size: '86.5 MB', dir: '视频资料', vis: '公开', vendor: '七牛云', status: '上传中', time: '2026-12-18 11:47' },
+			{ id: 5, regionId: 1, name: '12月销售报表.xlsx', type: '文档', size: '642 KB', dir: '运营素材', vis: '私有', vendor: '本地存储', status: '可用', time: '2026-12-17 18:22' },
+			{ id: 6, regionId: 2, name: '智能手表详情图.webp', type: '图片', size: '1.8 MB', dir: '产品图片', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-17 14:09' },
+			{ id: 7, regionId: 0, name: '员工手册v3.pdf', type: '文档', size: '3.6 MB', dir: '合同文档', vis: '私有', vendor: '本地存储', status: '可用', time: '2026-12-16 10:31' },
+			{ id: 8, regionId: 3, name: '直播回放-双十二.mp4', type: '视频', size: '412 MB', dir: '视频资料', vis: '私有', vendor: '七牛云', status: '可用', time: '2026-12-15 23:58' },
+			{ id: 9, regionId: 1, name: '素材包-圣诞活动.zip', type: '压缩包', size: '28.4 MB', dir: '运营素材', vis: '公开', vendor: '腾讯云 COS', status: '可用', time: '2026-12-15 16:44' },
+			{ id: 10, regionId: 0, name: '数据库备份-1214.sql.gz', type: '压缩包', size: '156 MB', dir: '系统备份', vis: '私有', vendor: '本地存储', status: '可用', time: '2026-12-14 03:00' },
+			{ id: 11, regionId: 3, name: '键盘K87白底图.png', type: '图片', size: '3.1 MB', dir: '产品图片', vis: '公开', vendor: '阿里云 OSS', status: '可用', time: '2026-12-13 15:26' },
+			{ id: 12, regionId: 2, name: '渠道合作协议.docx', type: '文档', size: '486 KB', dir: '合同文档', vis: '私有', vendor: '腾讯云 COS', status: '失败', time: '2026-12-12 11:13' },
 		]
 	}
 
@@ -227,6 +244,8 @@
 	const f2 = ref('')
 	const f3 = ref('')
 	const f4 = ref('')
+	const fRegion = ref('')
+	const upRegion = ref('0')
 	const pagination = usePagination(12, 1)
 	const pageNo = pagination.pageNo
 	const pageSize = pagination.pageSize
@@ -238,7 +257,7 @@
 	const upVendor = ref('本地存储')
 	const moveDir = ref('')
 	const drawerOpen = ref(false)
-	const drawer = ref<FileItem>({ id: 0, name: '', type: '', size: '', dir: '', vis: '', vendor: '', status: '', time: '' })
+	const drawer = ref<FileItem>({ id: 0, regionId: 0, name: '', type: '', size: '', dir: '', vis: '', vendor: '', status: '', time: '' })
 	const confirmState = useConfirm()
 	const confirmTitle = confirmState.title
 	const confirmDesc = confirmState.desc
@@ -275,6 +294,49 @@
 		return '#909399'
 	}
 
+	// 双模式：eff=-1 全部混排（可按所属区域筛选）/ 0 仅平台共享 / >0 指定区域或区域身份（平台共享 + 本区域文件）
+	const effId = computed<number>(() => { const _v = scopeView.value; return effectiveRegionId() })
+	const scopeTagId = computed<number>(() => effId.value > 0 ? effId.value : 0)
+	const scopeTagText = computed<string>(() => { const _v = scopeView.value; return viewLabel() })
+	const scopeHint = computed<string>(() => {
+		if (effId.value < 0) return '平台全部数据混排，文件带所属区域徽标，可按所属区域筛选；上传时可选择归属。'
+		if (effId.value == 0) return '当前仅看平台共享文件，上传归平台。'
+		if (scopeIdentity.value == 'region') return '只看' + regionName(effId.value) + '文件与平台共享文件；平台共享文件可预览下载，不能移动或删除。'
+		return '当前以' + regionName(effId.value) + '视角查看：该区域文件与平台共享文件，上传归该区域，可直接管理。'
+	})
+	const formRegionLocked = computed<boolean>(() => effId.value >= 0)
+	const regionFormOpts = computed((): SelOpt[] => [
+		{ label: '平台共享', value: '0' }, { label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	] as SelOpt[])
+	const regionFilterOpts = computed((): SelOpt[] => regionFilterOptions() as SelOpt[])
+	function sourceText(regionId: number): string {
+		if (regionId == 0) return '平台共享'
+		return regionName(regionId)
+	}
+	function sourceColor(regionId: number): string {
+		if (regionId == 1) return 'blue'
+		if (regionId == 2) return 'green'
+		if (regionId == 3) return 'purple'
+		return 'gray'
+	}
+	// 区域身份对平台共享文件只读（预览/下载/复制链接可用）；平台身份可直接管理
+	function canManageFile(f: FileItem): boolean {
+		return scopeIdentity.value == 'platform' || f.regionId == effId.value
+	}
+	const scopedFiles = computed((): FileItem[] => {
+		const out: FileItem[] = []
+		for (let i: number = 0; i < files.value.length; i++) {
+			const f: FileItem = files.value[i]
+			if (effId.value < 0) {
+				if (rowInScope(f.regionId, fRegion.value)) out.push(f)
+			} else if (effId.value == 0) {
+				if (f.regionId == 0) out.push(f)
+			} else if (f.regionId == 0 || f.regionId == effId.value) {
+				out.push(f)
+			}
+		}
+		return out
+	})
 	const dirName = computed((): string => {
 		for (let i: number = 0; i < fileDirs.value.length; i++) {
 			if (fileDirs.value[i].id == fileDir.value) return fileDirs.value[i].name
@@ -285,13 +347,13 @@
 	const stats = computed((): Stat[] => {
 		let priv: number = 0
 		let pub: number = 0
-		for (let i: number = 0; i < files.value.length; i++) {
-			if (files.value[i].vis == '私有') priv++
-			if (files.value[i].vis == '公开') pub++
+		for (let i: number = 0; i < scopedFiles.value.length; i++) {
+			if (scopedFiles.value[i].vis == '私有') priv++
+			if (scopedFiles.value[i].vis == '公开') pub++
 		}
 		const direct: boolean = fileMode.value == '直传云存储'
 		return [
-			{ label: '总文件数', value: '' + files.value.length, icon: 'folder', color: '#377DFF', soft: 'rgba(55,125,255,0.12)', desc: '当前筛选条件下的可访问资源数量' },
+			{ label: '总文件数', value: '' + scopedFiles.value.length, icon: 'folder', color: '#377DFF', soft: 'rgba(55,125,255,0.12)', desc: '当前范围内的可访问资源数量' },
 			{ label: '私有文件', value: '' + priv, icon: 'lock', color: '#8B7CF6', soft: 'rgba(139,124,246,0.12)', desc: '默认安全边界内可追踪的内部资源' },
 			{ label: '公开文件', value: '' + pub, icon: 'globe', color: '#12B76A', soft: 'rgba(18,183,106,0.12)', desc: '已生成公开链接的对外分发资源' },
 			{ label: '当前模式', value: direct ? '直传' : '中转', icon: 'refresh', color: '#F59E0B', soft: 'rgba(245,158,11,0.14)', desc: direct ? '浏览器直达云存储' : '文件先进入业务服务' },
@@ -299,8 +361,8 @@
 	})
 	const filtered = computed((): FileItem[] => {
 		const out: FileItem[] = []
-		for (let i: number = 0; i < files.value.length; i++) {
-			const f: FileItem = files.value[i]
+		for (let i: number = 0; i < scopedFiles.value.length; i++) {
+			const f: FileItem = scopedFiles.value[i]
 			const hitDir: boolean = dirName.value == '全部文件' || f.dir == dirName.value
 			const hitKw: boolean = kw.value.length == 0 || f.name.indexOf(kw.value) >= 0
 			const hitF1: boolean = f1.value.length == 0 || f.type == f1.value
@@ -336,7 +398,7 @@
 	})
 		const drawerPairs = computed((): KvPair[] => {
 		const d = drawer.value
-		return [kvPair('MIME', d.type), kvPair('对象 Key', d.dir + '/' + d.name), kvPair('上传时间', d.time), kvPair('更新时间', d.time)]
+		return [kvPair('MIME', d.type), kvPair('所属区域', sourceText(d.regionId)), kvPair('对象 Key', d.dir + '/' + d.name), kvPair('上传时间', d.time), kvPair('更新时间', d.time)]
 	})
 const drawerBlocks = computed((): Block[] => {
 		const f: FileItem = drawer.value
@@ -345,6 +407,7 @@ const drawerBlocks = computed((): Block[] => {
 			{ l: 'Size', v: f.size },
 			{ l: 'Kind', v: f.type },
 			{ l: 'Folder', v: f.dir },
+			{ l: 'Region', v: sourceText(f.regionId) },
 		]
 	})
 
@@ -356,7 +419,7 @@ const drawerBlocks = computed((): Block[] => {
 		return true
 	})
 	const tableCols = computed((): PtCol[] => [
-		ptCol('file', '文件', 280), ptCol('type', '类型', 110), ptCol('size', '大小', 120),
+		ptCol('file', '文件', 280), ptCol('region', '所属区域', 120), ptCol('type', '类型', 110), ptCol('size', '大小', 120),
 		ptCol('dir', '目录', 130), ptCol('vis', '可见性', 110), ptCol('time', '上传时间', 180),
 		ptCol('ops', '操作', 266)
 	])
@@ -369,14 +432,15 @@ const drawerBlocks = computed((): Block[] => {
 			fileCell.bg = fileIconBg(f.type)
 			fileCell.color = fileIconColor(f.type)
 			const ops: PtCell = ptCell('ops', 'actions', '')
+			// 区域身份看平台共享文件无删除（预览/下载/复制链接保留）
 			ops.acts = [
 				ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)'),
 				ptAct('download', 'download', '#606266', 'rgba(144,147,153,0.12)'),
-				ptAct('copy', 'copy', '#377DFF', 'rgba(55,125,255,0.12)'),
-				ptAct('delete', 'trash', '#FF4D4F', 'rgba(245,108,108,0.12)')
+				ptAct('copy', 'copy', '#377DFF', 'rgba(55,125,255,0.12)')
 			]
+			if (canManageFile(f)) ops.acts.push(ptAct('delete', 'trash', '#FF4D4F', 'rgba(245,108,108,0.12)'))
 			const r: PtRow = ptRow(f.id, [
-				fileCell, ptCell('type', 'text', f.type), ptCell('size', 'text', f.size),
+				fileCell, ptPill('region', sourceText(f.regionId), sourceColor(f.regionId)), ptCell('type', 'text', f.type), ptCell('size', 'text', f.size),
 				ptCell('dir', 'text', f.dir),
 				ptPill('vis', f.vis, f.vis == '公开' ? 'green' : 'orange'),
 				ptCell('time', 'text', f.time), ops
@@ -424,10 +488,10 @@ const drawerBlocks = computed((): Block[] => {
 	}
 
 	function dirCount(name: string): number {
-		if (name == '全部文件') return files.value.length
+		if (name == '全部文件') return scopedFiles.value.length
 		let n: number = 0
-		for (let i: number = 0; i < files.value.length; i++) {
-			if (files.value[i].dir == name) n++
+		for (let i: number = 0; i < scopedFiles.value.length; i++) {
+			if (scopedFiles.value[i].dir == name) n++
 		}
 		return n
 	}
@@ -465,12 +529,17 @@ const drawerBlocks = computed((): Block[] => {
 		f4.value = v
 		pageNo.value = 1
 	}
+	function pickFilterRegion(v: string): void {
+		fRegion.value = v
+		pageNo.value = 1
+	}
 	function resetFilter(): void {
 		kw.value = ''
 		f1.value = ''
 		f2.value = ''
 		f3.value = ''
 		f4.value = ''
+		fRegion.value = ''
 		pageNo.value = 1
 		uni.showToast({ title: '筛选已重置', icon: 'none' })
 	}
@@ -501,6 +570,8 @@ const drawerBlocks = computed((): Block[] => {
 	function openUpload(): void {
 		upVis.value = '私有'
 		upVendor.value = '本地存储'
+		// 上传归属按当前范围（区域身份/指定区域落该区域，仅平台落平台，全部档可改选）
+		upRegion.value = defaultRegionIdForNew().toString()
 		dlg.value = 'upload'
 	}
 	function demoUpload(): void {
@@ -508,11 +579,11 @@ const drawerBlocks = computed((): Block[] => {
 		uploadCount++
 		nextId++
 		const dir: string = dirName.value == '全部文件' ? '运营素材' : dirName.value
-		const nf: FileItem = { id: nextId, name: '演示上传文件' + uploadCount + '.png', type: '图片', size: '1.0 MB', dir: dir, vis: upVis.value, vendor: upVendor.value, status: '可用', time: '2026-12-19 12:40' }
+		const nf: FileItem = { id: nextId, regionId: parseInt(upRegion.value), name: '演示上传文件' + uploadCount + '.png', type: '图片', size: '1.0 MB', dir: dir, vis: upVis.value, vendor: upVendor.value, status: '可用', time: '2026-12-19 12:40' }
 		const next: FileItem[] = [nf]
 		for (let i: number = 0; i < files.value.length; i++) next.push(files.value[i])
 		files.value = next
-		uni.showToast({ title: '上传成功，1 个文件已上传到「' + dirName.value + '」', icon: 'none' })
+		uni.showToast({ title: '上传成功，1 个文件已上传到「' + dirName.value + '」（归属：' + sourceText(nf.regionId) + '）', icon: 'none' })
 		closeDlg()
 	}
 
@@ -525,19 +596,22 @@ const drawerBlocks = computed((): Block[] => {
 		dlg.value = 'moveFiles'
 	}
 	function saveMoveFiles(): void {
-		const picked: number = selCount.value
+		let moved: number = 0
+		let skipped: number = 0
 		const next: FileItem[] = []
 		for (let i: number = 0; i < files.value.length; i++) {
 			const f: FileItem = files.value[i]
-			if (isSel(f.id)) {
-				next.push({ id: f.id, name: f.name, type: f.type, size: f.size, dir: moveDir.value, vis: f.vis, vendor: f.vendor, status: f.status, time: f.time })
+			if (isSel(f.id) && canManageFile(f)) {
+				moved++
+				next.push({ id: f.id, regionId: f.regionId, name: f.name, type: f.type, size: f.size, dir: moveDir.value, vis: f.vis, vendor: f.vendor, status: f.status, time: f.time })
 			} else {
+				if (isSel(f.id)) skipped++
 				next.push(f)
 			}
 		}
 		files.value = next
 		selIds.value = []
-		uni.showToast({ title: '文件已移动，' + picked + ' 个文件已移动到「' + moveDir.value + '」', icon: 'none' })
+		uni.showToast({ title: '文件已移动，' + moved + ' 个文件已移动到「' + moveDir.value + '」' + (skipped > 0 ? '，' + skipped + ' 个平台共享文件已跳过' : ''), icon: 'none' })
 		closeDlg()
 	}
 
@@ -566,6 +640,10 @@ const drawerBlocks = computed((): Block[] => {
 	}
 
 	function confirmDelete(f: FileItem): void {
+		if (!canManageFile(f)) {
+			uni.showToast({ title: '平台共享文件只读，区域管理员不能删除', icon: 'none' })
+			return
+		}
 		confirmId.value = f.id
 		confirmFromDrawer.value = false
 		confirmTitle.value = '确认删除'
@@ -573,6 +651,10 @@ const drawerBlocks = computed((): Block[] => {
 	}
 	function confirmDeleteDrawer(): void {
 		const f: FileItem = drawer.value
+		if (!canManageFile(f)) {
+			uni.showToast({ title: '平台共享文件只读，区域管理员不能删除', icon: 'none' })
+			return
+		}
 		confirmId.value = f.id
 		confirmFromDrawer.value = true
 		confirmTitle.value = '确认删除'
@@ -586,7 +668,9 @@ const drawerBlocks = computed((): Block[] => {
 		confirmId.value = 0
 		confirmFromDrawer.value = false
 		confirmTitle.value = '批量删除'
-		confirmDesc.value = '确定删除已选的 ' + selCount.value + ' 项文件吗？'
+		confirmDesc.value = scopeIdentity.value == 'region'
+			? '确定删除已选的 ' + selCount.value + ' 项文件吗？平台共享文件将跳过。'
+			: '确定删除已选的 ' + selCount.value + ' 项文件吗？'
 	}
 	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '删除', primary: false }))
 	function doConfirm(): void {
@@ -608,13 +692,17 @@ const drawerBlocks = computed((): Block[] => {
 				uni.showToast({ title: '已删除文件 ' + name, icon: 'none' })
 			}
 		} else {
+			let skipped: number = 0
 			const next: FileItem[] = []
 			for (let i: number = 0; i < files.value.length; i++) {
-				if (!isSel(files.value[i].id)) next.push(files.value[i])
+				if (!isSel(files.value[i].id) || !canManageFile(files.value[i])) {
+					if (isSel(files.value[i].id)) skipped++
+					next.push(files.value[i])
+				}
 			}
 			files.value = next
 			selIds.value = []
-			uni.showToast({ title: '已删除所选文件', icon: 'none' })
+			uni.showToast({ title: skipped > 0 ? '已删除所选文件，' + skipped + ' 个平台共享文件已跳过' : '已删除所选文件', icon: 'none' })
 		}
 		closeConfirm()
 		if (pageNo.value > totalPages.value) pageNo.value = totalPages.value

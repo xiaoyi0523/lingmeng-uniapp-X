@@ -2,6 +2,21 @@
 	<!-- 仪表盘设计器：顶栏操作 + 左组件库(页签过滤) + 中画布(空态/已添加组件) + 右组件设置 + 底栏 -->
 	<lm-shell title="仪表盘设计器" crumb="仪表盘" active-module="dashboard" active-page="/dashboard/studio">
 		<view class="dash-page">
+			<view class="dash-scope-bar">
+				<lm-scope-tag :region-id="scopeTagId" :text="scopeTagText"></lm-scope-tag>
+				<text class="dash-scope-t">{{ scopeHint }}</text>
+			</view>
+			<view v-if="showRanking" class="dash-row">
+				<view class="dash-col dash-w100">
+					<lm-dashboard-card title="各区域看板使用占比">
+						<view v-for="r in ranking" :key="r.name" class="dash-rank-row">
+							<lm-scope-tag :region-id="r.id"></lm-scope-tag>
+							<view class="dash-rank-track"><view class="dash-rank-fill" :style="'width:' + r.pct.toString() + '%;background-color:' + r.color + ';'"></view></view>
+							<text class="dash-rank-v">{{ r.pct }}%</text>
+						</view>
+					</lm-dashboard-card>
+				</view>
+			</view>
 			<view class="dash-studio-bar">
 				<view class="dash-studio-title">
 					<view class="dash-studio-dot"></view>
@@ -69,7 +84,7 @@
 										<lm-btn cls="text" icon="x" @click="removeWidget(i)"></lm-btn>
 									</view>
 									<view class="dash-studio-widget-body">
-										<text class="dash-studio-widget-v">24,560</text>
+										<text class="dash-studio-widget-v">{{ widgetValue }}</text>
 										<text class="dash-up">+12.8%</text>
 									</view>
 								</lm-dashboard-card>
@@ -90,7 +105,7 @@
 				</view>
 			</view>
 			<view class="dash-studio-foot">
-				<text class="dash-studio-foot-t">● 本地设计　{{ widgets.length }} 个组件{{ msg.length > 0 ? '　' + msg : '' }}</text>
+				<text class="dash-studio-foot-t">● {{ scopeTagText }}设计　{{ widgets.length }} 个组件{{ msg.length > 0 ? '　' + msg : '' }}</text>
 				<text class="dash-studio-foot-t">Shift + 点击多选 · 拖动卡片顶部移动 · 双击内容定位设置</text>
 				<text class="dash-studio-foot-t">快捷键 ?</text>
 			</view>
@@ -100,7 +115,39 @@
 
 <script setup lang="uts">
 	// 仪表盘设计器：组件库/空态/底栏文案逐字照复刻版 CanvasPage「仪表盘设计器」；页签过滤、添加/移除组件、保存/创建真能点。
+	// 双模式按看板使用占比重算画布指标（平台24/武汉38/长沙22/郑州16）；平台运维组件仅全部/仅平台档可见。
 	import { ref, computed } from 'vue'
+	import { scopeView, scopeIdentity, effectiveRegionId, viewLabel, regionName } from '../../utils/scope.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	const scopeFactor = computed<number>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return 1
+		if (eff == 0) return 0.24
+		if (eff == 1) return 0.38
+		if (eff == 2) return 0.22
+		return 0.16
+	})
+	const widgetValue = computed<string>(() => fmtInt(Math.round(24560 * scopeFactor.value)))
+	const scopeTagId = computed<number>(() => { const e = effectiveRegionId(); return e > 0 ? e : 0 })
+	const scopeTagText = computed<string>(() => { const _v = scopeView.value; return viewLabel() })
+	const scopeHint = computed<string>(() => {
+		const _v = scopeView.value
+		if (scopeIdentity.value == 'region') return '区域模式：只用武汉区域数据搭建，平台运维组件已隐藏'
+		if (effectiveRegionId() < 0) return '平台模式：用平台与所有区域汇总数据搭建'
+		if (effectiveRegionId() == 0) return '平台模式：只用平台本身数据搭建'
+		return '平台模式：以' + regionName(effectiveRegionId()) + '视角搭建，平台运维组件已隐藏'
+	})
+	const showRanking = computed<boolean>(() => { const _v = scopeView.value; return scopeIdentity.value == 'platform' && effectiveRegionId() < 0 })
+	type RankRow = { id: number, name: string, pct: number, color: string }
+	const ranking: RankRow[] = [
+		{ id: 1, name: '武汉区域', pct: 38, color: '#377DFF' },
+		{ id: 0, name: '平台', pct: 24, color: '#909399' },
+		{ id: 2, name: '长沙区域', pct: 22, color: '#0E9F6E' },
+		{ id: 3, name: '郑州区域', pct: 16, color: '#7C5CD6' }
+	] as RankRow[]
+	const platformOnlyItems: string[] = ['服务健康卡', '服务状态卡', '风险与提醒']
 
 	type Section = { name: string, count: number, cat: string, icon: string, items: string[] }
 	const sections: Section[] = [
@@ -119,9 +166,17 @@
 	const msg = ref('')
 
 	const shownSections = computed<Section[]>(() => {
+		const _v = scopeView.value
+		const hidePlatformOnly: boolean = effectiveRegionId() > 0
 		const out: Section[] = []
 		for (let i: number = 0; i < sections.length; i++) {
-			if (tab.value == '全部' || tab.value == sections[i].cat) out.push(sections[i])
+			if (tab.value != '全部' && tab.value != sections[i].cat) continue
+			const items: string[] = []
+			for (let j: number = 0; j < sections[i].items.length; j++) {
+				if (hidePlatformOnly && platformOnlyItems.indexOf(sections[i].items[j]) >= 0) continue
+				items.push(sections[i].items[j])
+			}
+			out.push({ name: sections[i].name, count: items.length, cat: sections[i].cat, icon: sections[i].icon, items: items } as Section)
 		}
 		return out
 	})

@@ -2,6 +2,21 @@
 	<!-- 客户关系：左 4 KPI+营收分析，中 任务列表/潜客总数，右 潜客来源饼图；下 热门成交/成交统计/潜客概览 + 成交明细表 -->
 	<lm-shell title="客户关系" crumb="仪表盘" active-module="dashboard" active-page="/dashboard/crm">
 		<view class="dash-page">
+			<view class="dash-scope-bar">
+				<lm-scope-tag :region-id="scopeTagId" :text="scopeTagText"></lm-scope-tag>
+				<text class="dash-scope-t">{{ scopeHint }}</text>
+			</view>
+			<view v-if="showRanking" class="dash-row">
+				<view class="dash-col dash-w100">
+					<lm-dashboard-card title="各区域客户占比">
+						<view v-for="r in ranking" :key="r.name" class="dash-rank-row">
+							<lm-scope-tag :region-id="r.id"></lm-scope-tag>
+							<view class="dash-rank-track"><view class="dash-rank-fill" :style="'width:' + r.pct.toString() + '%;background-color:' + r.color + ';'"></view></view>
+							<text class="dash-rank-v">{{ r.pct }}%</text>
+						</view>
+					</lm-dashboard-card>
+				</view>
+			</view>
 			<view class="dash-row">
 				<view class="dash-col dash-w38">
 					<view class="dash-row">
@@ -61,7 +76,7 @@
 				</view>
 			</view>
 			<lm-dashboard-card title="成交明细">
-				<lm-dashboard-table :columns="dealCols" :rows="dealTableRows" :widths="dealWidths" pager-text="共 30 条数据" :pages="dealPages" :active-page="page" @page="onPage" @op="onOp"></lm-dashboard-table>
+				<lm-dashboard-table :columns="dealCols" :rows="dealTableRows" :widths="dealWidths" :pager-text="'共 ' + dealTableRows.length.toString() + ' 条数据'" :pages="dealPages" :active-page="page" @page="onPage" @op="onOp"></lm-dashboard-table>
 			</lm-dashboard-card>
 		</view>
 	</lm-shell>
@@ -69,6 +84,7 @@
 
 <script setup lang="uts">
 	// 客户关系：演示数据逐字照复刻版 DashboardPage「客户关系」；任务勾选/今日·待办页签真能点。
+	// 双模式按客户占比重算（平台24/武汉38/长沙22/郑州16）；转化率为比率，按范围取各自水平。
 	import { ref, computed } from 'vue'
 	import { dCell, dPill, dPerson, dRow } from '../../components/lm-dashboard-table/types.uts'
 	import type { DashTableRow } from '../../components/lm-dashboard-table/types.uts'
@@ -76,34 +92,78 @@
 	import type { DashRow } from '../../components/lm-dashboard-list/types.uts'
 	import { dSeg, dBarRow } from '../../components/lm-dashboard-bars/types.uts'
 	import type { DashSeg, DashBarRow } from '../../components/lm-dashboard-bars/types.uts'
+	import { scopeView, scopeIdentity, effectiveRegionId, canSeeRegionId, demoRegionId, viewLabel, regionName } from '../../utils/scope.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	const scopeFactor = computed<number>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return 1
+		if (eff == 0) return 0.24
+		if (eff == 1) return 0.38
+		if (eff == 2) return 0.22
+		return 0.16
+	})
+	function sc(n: number): number { return Math.round(n * scopeFactor.value) }
+	const scopeTagId = computed<number>(() => { const e = effectiveRegionId(); return e > 0 ? e : 0 })
+	const scopeTagText = computed<string>(() => { const _v = scopeView.value; return viewLabel() })
+	const scopeHint = computed<string>(() => {
+		const _v = scopeView.value
+		if (scopeIdentity.value == 'region') return '区域模式：只统计武汉区域客户数据'
+		if (effectiveRegionId() < 0) return '平台模式：平台与所有区域客户混排汇总'
+		if (effectiveRegionId() == 0) return '平台模式：只统计平台本身客户数据'
+		return '平台模式：以' + regionName(effectiveRegionId()) + '视角查看，可直接修改该区域数据'
+	})
+	const showRanking = computed<boolean>(() => { const _v = scopeView.value; return scopeIdentity.value == 'platform' && effectiveRegionId() < 0 })
+	type RankRow = { id: number, name: string, pct: number, color: string }
+	const ranking: RankRow[] = [
+		{ id: 1, name: '武汉区域', pct: 38, color: '#377DFF' },
+		{ id: 0, name: '平台', pct: 24, color: '#909399' },
+		{ id: 2, name: '长沙区域', pct: 22, color: '#0E9F6E' },
+		{ id: 3, name: '郑州区域', pct: 16, color: '#7C5CD6' }
+	] as RankRow[]
+	const convRate = computed<string>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return '14.08%'
+		if (eff == 0) return '12.64%'
+		if (eff == 1) return '15.37%'
+		if (eff == 2) return '13.82%'
+		return '11.95%'
+	})
 
 	type Kpi = { label: string, value: string, delta: string, color: string, icon: string, up: boolean }
-	const kpis: Kpi[] = [
-		{ label: '总客户数', value: '34,280', delta: '3.18%', color: '#3B82F6', icon: 'users', up: true },
-		{ label: '总成交数', value: '5,924', delta: '2.84%', color: '#0EA5E9', icon: 'checkSquare', up: true },
-		{ label: '转化率', value: '14.08%', delta: '3.22%', color: '#10C98D', icon: 'chart', up: false },
-		{ label: '总收入', value: '￥58,430', delta: '1.16%', color: '#F59E0B', icon: 'wallet', up: true }
-	]
+	const kpis = computed<Kpi[]>(() => [
+		{ label: '总客户数', value: fmtInt(sc(34280)), delta: '3.18%', color: '#3B82F6', icon: 'users', up: true },
+		{ label: '总成交数', value: fmtInt(sc(5924)), delta: '2.84%', color: '#0EA5E9', icon: 'checkSquare', up: true },
+		{ label: '转化率', value: convRate.value, delta: '3.22%', color: '#10C98D', icon: 'chart', up: false },
+		{ label: '总收入', value: '￥' + fmtInt(sc(58430)), delta: '1.16%', color: '#F59E0B', icon: 'wallet', up: true }
+	] as Kpi[])
 	const barColors: string[] = ['#3B82F6']
-	const revenueData: number[] = [160, 260, 340, 580, 360, 210, 430, 240, 630, 420, 320, 450]
+	const revenueBase: number[] = [160, 260, 340, 580, 360, 210, 430, 240, 630, 420, 320, 450]
+	const revenueData = computed<number[]>(() => revenueBase.map((n: number): number => sc(n)))
 	const monthLabels: string[] = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
 
-	type Task = { title: string, no: string, who: string, level: string, color: string, date: string, done: boolean }
+	type Task = { title: string, regionId: number, no: string, who: string, level: string, color: string, date: string, done: boolean }
 	const tasks = ref<Task[]>([
-		{ title: '准备新客户提案', no: '#CRM-107', who: '张伟', level: '高', color: 'red', date: '2025-02-16', done: true },
-		{ title: '第一季度策略团队会议', no: '#CRM-108', who: '李娜', level: '中', color: 'orange', date: '2025-02-18', done: false },
-		{ title: '更新客户管理数据', no: '#CRM-109', who: '王强', level: '低', color: 'green', date: '2025-02-20', done: true },
-		{ title: '开展市场调研', no: '#CRM-110', who: '陈晨', level: '中', color: 'orange', date: '2025-02-22', done: false },
-		{ title: '审核合同条款...', no: '#CRM-111', who: '刘洋', level: '高', color: 'red', date: '2025-02-25', done: false },
-		{ title: '跟进投资人', no: '#CRM-112', who: '周敏', level: '高', color: 'red', date: '2025-02-28', done: true }
+		{ title: '准备新客户提案', regionId: 1, no: '#CRM-107', who: '张伟', level: '高', color: 'red', date: '2025-02-16', done: true },
+		{ title: '第一季度策略团队会议', regionId: 2, no: '#CRM-108', who: '李娜', level: '中', color: 'orange', date: '2025-02-18', done: false },
+		{ title: '更新客户管理数据', regionId: 1, no: '#CRM-109', who: '王强', level: '低', color: 'green', date: '2025-02-20', done: true },
+		{ title: '开展市场调研', regionId: 3, no: '#CRM-110', who: '陈晨', level: '中', color: 'orange', date: '2025-02-22', done: false },
+		{ title: '审核合同条款...', regionId: 1, no: '#CRM-111', who: '刘洋', level: '高', color: 'red', date: '2025-02-25', done: false },
+		{ title: '跟进投资人', regionId: 0, no: '#CRM-112', who: '周敏', level: '高', color: 'red', date: '2025-02-28', done: true }
 	])
 	const taskTab = ref('待办')
 	const taskTabs: string[] = ['今日', '待办']
 	const taskShown = computed<Task[]>(() => {
-		// 今日=全部，待办=未完成（原版页签仅选中态，此处真过滤）
-		if (taskTab.value == '今日') return tasks.value
+		// 今日=本范围全部，待办=本范围未完成（原版页签仅选中态，此处真过滤）
+		const _v = scopeView.value
 		const out: Task[] = []
-		for (let i: number = 0; i < tasks.value.length; i++) if (!tasks.value[i].done) out.push(tasks.value[i])
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			if (!canSeeRegionId(tasks.value[i].regionId)) continue
+			if (taskTab.value == '待办' && tasks.value[i].done) continue
+			out.push(tasks.value[i])
+		}
 		return out
 	})
 	const taskRows = computed<DashRow[]>(() => {
@@ -119,7 +179,7 @@
 		}
 		return out
 	})
-	const leadSegs: DashSeg[] = [dSeg('潜在客户总数', 68, '#3B82F6', ''), dSeg('潜客目标', 32, '#10C98D', '')]
+	const leadSegs = computed<DashSeg[]>(() => [dSeg('潜在客户总数', sc(6800), '#3B82F6', ''), dSeg('潜客目标', sc(3200), '#10C98D', '')])
 
 	const sourceSegs: DashSeg[] = [
 		dSeg('直接访问', 34, '#10C98D', ''), dSeg('社交媒体', 26, '#F5A623', ''), dSeg('自然搜索', 22, '#3B82F6', ''),
@@ -131,25 +191,26 @@
 		r.rightKind = 'delta'; r.right = delta; r.rightSub = val; r.up = up
 		return r
 	}
-	const sourceRows: DashRow[] = [
-		sourceRow('#3B82F6', '自然搜索', '↑ 0.72%', '1,860', true),
-		sourceRow('#0EA5E9', '付费搜索', '↓ 2.12%', '1,298', false),
-		sourceRow('#10C98D', '直接访问', '↑ 1.88%', '912', true),
-		sourceRow('#F59E0B', '社交媒体', '↑ 1.46%', '326', true),
-		sourceRow('#64748B', '引荐来源', '↑ 1.46%', '912', true),
-		sourceRow('#F59E0B', '其他', '↑ 1.46%', '326', true),
-		sourceRow('#0EA5E9', '视频平台', '↑ 0.92%', '438', true),
-		sourceRow('#8B7CF6', '电子邮件', '↑ 0.56%', '382', true),
-		sourceRow('#F2604C', '展会活动', '↓ 0.18%', '314', false),
-		sourceRow('#10C98D', '线下推荐', '↑ 1.28%', '548', true)
-	]
+	// 来源构成是汇总口径：行保留、数量按占比重算（饼图占比不变）
+	const sourceRows = computed<DashRow[]>(() => [
+		sourceRow('#3B82F6', '自然搜索', '↑ 0.72%', fmtInt(sc(1860)), true),
+		sourceRow('#0EA5E9', '付费搜索', '↓ 2.12%', fmtInt(sc(1298)), false),
+		sourceRow('#10C98D', '直接访问', '↑ 1.88%', fmtInt(sc(912)), true),
+		sourceRow('#F59E0B', '社交媒体', '↑ 1.46%', fmtInt(sc(326)), true),
+		sourceRow('#64748B', '引荐来源', '↑ 1.46%', fmtInt(sc(912)), true),
+		sourceRow('#F59E0B', '其他', '↑ 1.46%', fmtInt(sc(326)), true),
+		sourceRow('#0EA5E9', '视频平台', '↑ 0.92%', fmtInt(sc(438)), true),
+		sourceRow('#8B7CF6', '电子邮件', '↑ 0.56%', fmtInt(sc(382)), true),
+		sourceRow('#F2604C', '展会活动', '↓ 0.18%', fmtInt(sc(314)), false),
+		sourceRow('#10C98D', '线下推荐', '↑ 1.28%', fmtInt(sc(548)), true)
+	])
 
 	function hotRow(name: string, email: string, amount: string): DashRow {
 		const r: DashRow = dashAvatarRow(name, email)
 		r.rightKind = 'value'; r.right = amount
 		return r
 	}
-	const hotRows: DashRow[] = [
+	const hotBase: DashRow[] = [
 		hotRow('张伟', 'zhangwei@company.com', '￥2,980'),
 		hotRow('李娜', 'lina@company.com', '￥4,360'),
 		hotRow('王强', 'wangqiang@company.com', '￥6,520'),
@@ -157,10 +218,19 @@
 		hotRow('刘洋', 'liuyang@company.com', '￥2,780'),
 		hotRow('周敏', 'zhoumin@company.com', '￥2,780')
 	]
-	const dealRows: DashBarRow[] = [
-		dBarRow('谈判中', 96), dBarRow('已输单', 84), dBarRow('已赢单', 74), dBarRow('引荐成交', 36),
-		dBarRow('续约成交', 32), dBarRow('合格成交', 30), dBarRow('新成交', 26)
-	]
+	const hotRows = computed<DashRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashRow[] = []
+		for (let i: number = 0; i < hotBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(hotBase[i])
+		}
+		return out
+	})
+	// 成交统计是阶段汇总：行保留、数量按占比重算
+	const dealRows = computed<DashBarRow[]>(() => [
+		dBarRow('谈判中', sc(96)), dBarRow('已输单', sc(84)), dBarRow('已赢单', sc(74)), dBarRow('引荐成交', sc(36)),
+		dBarRow('续约成交', sc(32)), dBarRow('合格成交', sc(30)), dBarRow('新成交', sc(26))
+	])
 	const dealAxis: string[] = ['0', '20', '40', '60', '80', '100']
 
 	const leadCols: string[] = ['潜客姓名', '公司', '状态', '来源']
@@ -168,7 +238,7 @@
 	function leadRow(id: number, name: string, company: string, status: string, color: string, source: string): DashTableRow {
 		return dRow(id, [dPerson(name, ''), dCell('text', company), dPill(status, color), dCell('text', source)])
 	}
-	const leadRows: DashTableRow[] = [
+	const leadBase: DashTableRow[] = [
 		leadRow(1, '张晨', '启明科技', '新建', 'blue', '网站表单'),
 		leadRow(2, '李静', '贝塔有限公司', '已联系', 'gray', '推荐'),
 		leadRow(3, '王磊', '伽马科技', '已发提案', 'orange', '领英'),
@@ -176,6 +246,14 @@
 		leadRow(5, '刘涛', '伊普西龙公司', '已赢单', 'green', '邮件营销'),
 		leadRow(6, '赵颖', '星河互动', '跟进中', 'blue', '活动转化')
 	]
+	const leadRows = computed<DashTableRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashTableRow[] = []
+		for (let i: number = 0; i < leadBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(leadBase[i])
+		}
+		return out
+	})
 
 	const page = ref(4)
 	const dealPages: number[] = [1, 2, 3, 4, 5]
@@ -187,7 +265,7 @@
 			dPill(status, color), dCell('text', date), dCell('text', who), dCell('text', level), dCell('ops', 'eye,trash')
 		])
 	}
-	const dealTableRows: DashTableRow[] = [
+	const dealBase: DashTableRow[] = [
 		dealRow(1, '#SPK-1001', '企业套餐', '启明科技', '￥50,000', '进行中', 'blue', '2025-02-25', '张伟', '高'),
 		dealRow(2, '#SPK-1002', '年度合同', '贝塔有限公司', '￥75,000', '已赢单', 'green', '2025-02-15', '李娜', '高'),
 		dealRow(3, '#SPK-1003', '软件升级', '伽马科技', '￥30,000', '已输单', 'red', '2025-01-30', '王强', '中'),
@@ -195,6 +273,14 @@
 		dealRow(5, '#SPK-1005', '订阅方案', '伊普西龙公司', '￥40,000', '已赢单', 'green', '2025-02-10', '刘洋', '中'),
 		dealRow(6, '#SPK-1006', '定制集成', '泽塔解决方案', '￥55,000', '已发提案', 'orange', '2025-02-20', '周敏', '高')
 	]
+	const dealTableRows = computed<DashTableRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashTableRow[] = []
+		for (let i: number = 0; i < dealBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(dealBase[i])
+		}
+		return out
+	})
 
 	function toggleTask(i: number): void {
 		const t: Task = taskShown.value[i]

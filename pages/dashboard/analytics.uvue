@@ -2,6 +2,21 @@
 	<!-- 分析看板：4 KPI + 终端会话占比/受众趋势 + 访客国家/热门活动 + 互动指标表 | 右栏 浏览器洞察/活跃热力/高引荐/平均会话 -->
 	<lm-shell title="分析看板" crumb="仪表盘" active-module="dashboard" active-page="/dashboard/analytics">
 		<view class="dash-page">
+			<view class="dash-scope-bar">
+				<lm-scope-tag :region-id="scopeTagId" :text="scopeTagText"></lm-scope-tag>
+				<text class="dash-scope-t">{{ scopeHint }}</text>
+			</view>
+			<view v-if="showRanking" class="dash-row">
+				<view class="dash-col dash-w100">
+					<lm-dashboard-card title="各区域访客占比">
+						<view v-for="r in ranking" :key="r.name" class="dash-rank-row">
+							<lm-scope-tag :region-id="r.id"></lm-scope-tag>
+							<view class="dash-rank-track"><view class="dash-rank-fill" :style="'width:' + r.pct.toString() + '%;background-color:' + r.color + ';'"></view></view>
+							<text class="dash-rank-v">{{ r.pct }}%</text>
+						</view>
+					</lm-dashboard-card>
+				</view>
+			</view>
 			<view class="dash-row">
 				<view class="dash-col dash-w66">
 					<view class="dash-row">
@@ -12,11 +27,11 @@
 					<view class="dash-row">
 						<view class="dash-col dash-w38">
 							<lm-dashboard-card title="终端会话占比" link="查看详情" @link="toastLink">
-								<lm-dashboard-donut :segments="deviceSegs" center="4232" :size="210" :stroke="17"></lm-dashboard-donut>
+								<lm-dashboard-donut :segments="deviceSegs" :center="deviceTotal" :size="210" :stroke="17"></lm-dashboard-donut>
 								<view class="dash-cells3">
-									<view class="dash-cell3"><text class="dash-cell3-v">1842</text><text class="dash-cell3-l">手机</text></view>
-									<view class="dash-cell3"><text class="dash-cell3-v">1026</text><text class="dash-cell3-l">平板</text></view>
-									<view class="dash-cell3"><text class="dash-cell3-v">1364</text><text class="dash-cell3-l">桌面端</text></view>
+									<view class="dash-cell3"><text class="dash-cell3-v">{{ devicePhone }}</text><text class="dash-cell3-l">手机</text></view>
+									<view class="dash-cell3"><text class="dash-cell3-v">{{ devicePad }}</text><text class="dash-cell3-l">平板</text></view>
+									<view class="dash-cell3"><text class="dash-cell3-v">{{ deviceDesk }}</text><text class="dash-cell3-l">桌面端</text></view>
 								</view>
 							</lm-dashboard-card>
 						</view>
@@ -43,7 +58,7 @@
 								<lm-btn cls="primary" text="排序" icon="arrowDown" @click="toggleSort"></lm-btn>
 							</view>
 						</template>
-						<lm-dashboard-table :columns="metricCols" :rows="metricRows" :widths="metricWidths" pager-text="共 5 条数据" :pages="pageOne" :active-page="page" @page="onPage"></lm-dashboard-table>
+						<lm-dashboard-table :columns="metricCols" :rows="metricRows" :widths="metricWidths" :pager-text="'共 ' + metricRows.length.toString() + ' 条数据'" :pages="pageOne" :active-page="page" @page="onPage"></lm-dashboard-table>
 					</lm-dashboard-card>
 				</view>
 				<view class="dash-col dash-w33">
@@ -57,7 +72,7 @@
 					<view class="dash-gap"></view>
 					<lm-dashboard-card title="高引荐页面">
 						<view class="dash-refer-top">
-							<text class="dash-refer-v">4,968</text>
+							<text class="dash-refer-v">{{ referTotal }}</text>
 							<text class="dash-up">1.38</text>
 						</view>
 						<text class="dash-muted-t">较上周对比</text>
@@ -69,7 +84,7 @@
 					<lm-dashboard-card title="平均会话时长">
 						<view class="dash-session-top">
 							<view class="dash-session-ic"><lm-icon name="clock" :size="22" color="#377DFF"></lm-icon></view>
-							<text class="dash-session-v">4分08秒</text>
+							<text class="dash-session-v">{{ sessionAvg }}</text>
 							<view class="dash-session-r">
 								<text class="dash-muted-t">较上周</text>
 								<text class="dash-up">1.25%</text>
@@ -85,6 +100,7 @@
 
 <script setup lang="uts">
 	// 分析看板：演示数据逐字照复刻版 DashboardPage「分析看板」；互动指标搜索按用户过滤（同原版），排序按钮切换会话数升降。
+	// 双模式按访客占比重算（平台30/武汉32/长沙21/郑州17）；跳出率/会话时长为比率，按范围取各自水平。
 	import { ref, computed } from 'vue'
 	import { dCell, dPill, dPerson, dRow } from '../../components/lm-dashboard-table/types.uts'
 	import type { DashCell, DashTableRow } from '../../components/lm-dashboard-table/types.uts'
@@ -92,19 +108,76 @@
 	import type { DashRow } from '../../components/lm-dashboard-list/types.uts'
 	import { dSeg } from '../../components/lm-dashboard-bars/types.uts'
 	import type { DashSeg } from '../../components/lm-dashboard-bars/types.uts'
+	import { scopeView, scopeIdentity, effectiveRegionId, canSeeRegionId, demoRegionId, viewLabel, regionName } from '../../utils/scope.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	const scopeFactor = computed<number>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return 1
+		if (eff == 0) return 0.30
+		if (eff == 1) return 0.32
+		if (eff == 2) return 0.21
+		return 0.17
+	})
+	function sc(n: number): number { return Math.round(n * scopeFactor.value) }
+	const scopeTagId = computed<number>(() => { const e = effectiveRegionId(); return e > 0 ? e : 0 })
+	const scopeTagText = computed<string>(() => { const _v = scopeView.value; return viewLabel() })
+	const scopeHint = computed<string>(() => {
+		const _v = scopeView.value
+		if (scopeIdentity.value == 'region') return '区域模式：只统计武汉区域访客数据'
+		if (effectiveRegionId() < 0) return '平台模式：平台与所有区域访客混排汇总'
+		if (effectiveRegionId() == 0) return '平台模式：只统计平台本身访客数据'
+		return '平台模式：以' + regionName(effectiveRegionId()) + '视角查看，可直接修改该区域数据'
+	})
+	const showRanking = computed<boolean>(() => { const _v = scopeView.value; return scopeIdentity.value == 'platform' && effectiveRegionId() < 0 })
+	type RankRow = { id: number, name: string, pct: number, color: string }
+	const ranking: RankRow[] = [
+		{ id: 1, name: '武汉区域', pct: 32, color: '#377DFF' },
+		{ id: 0, name: '平台', pct: 30, color: '#909399' },
+		{ id: 2, name: '长沙区域', pct: 21, color: '#0E9F6E' },
+		{ id: 3, name: '郑州区域', pct: 17, color: '#7C5CD6' }
+	] as RankRow[]
+	// 比率类按档取值：跳出率 全部38.2/平台39.6/武汉36.8/长沙38.9/郑州40.1；平均会话秒数 252/238/271/246/229
+	const bounceRate = computed<string>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return '38.2%'
+		if (eff == 0) return '39.6%'
+		if (eff == 1) return '36.8%'
+		if (eff == 2) return '38.9%'
+		return '40.1%'
+	})
+	function durText(sec: number): string { return Math.floor(sec / 60).toString() + '分' + (sec % 60 < 10 ? '0' : '') + (sec % 60).toString() + '秒' }
+	const sessionSec = computed<number>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return 252
+		if (eff == 0) return 238
+		if (eff == 1) return 271
+		if (eff == 2) return 246
+		return 229
+	})
+	const sessionAvg = computed<string>(() => durText(sessionSec.value - 4))
 
 	type Kpi = { label: string, value: string, delta: string, foot: string, icon: string, color: string, up: boolean }
-	const kpis: Kpi[] = [
-		{ label: '总访客数', value: '48,260', delta: '1.18%', foot: '本年', icon: 'users', color: '#3B82F6', up: true },
-		{ label: '总会话数', value: '156K', delta: '3.04%', foot: '本年', icon: 'message', color: '#0EA5E9', up: true },
-		{ label: '跳出率', value: '38.2%', delta: '1.12%', foot: '本年', icon: 'logout', color: '#10C98D', up: false },
-		{ label: '平均会话时长', value: '4分12秒', delta: '0.84%', foot: '本年', icon: 'clock', color: '#F59E0B', up: true }
-	]
-	const deviceSegs: DashSeg[] = [dSeg('手机', 1842, '#4A7DFF', ''), dSeg('平板', 1026, '#14C8A8', ''), dSeg('桌面端', 1364, '#F5A623', '')]
-	const audienceData: number[] = [24, 12, 23, 29, 14, 23, 40, 22, 47, 23, 49, 38]
+	const kpis = computed<Kpi[]>(() => [
+		{ label: '总访客数', value: fmtInt(sc(48260)), delta: '1.18%', foot: '本年', icon: 'users', color: '#3B82F6', up: true },
+		{ label: '总会话数', value: (Math.round(1560 * scopeFactor.value) / 10).toString() + 'K', delta: '3.04%', foot: '本年', icon: 'message', color: '#0EA5E9', up: true },
+		{ label: '跳出率', value: bounceRate.value, delta: '1.12%', foot: '本年', icon: 'logout', color: '#10C98D', up: false },
+		{ label: '平均会话时长', value: durText(sessionSec.value), delta: '0.84%', foot: '本年', icon: 'clock', color: '#F59E0B', up: true }
+	] as Kpi[])
+	const deviceSegs = computed<DashSeg[]>(() => [dSeg('手机', sc(1842), '#4A7DFF', ''), dSeg('平板', sc(1026), '#14C8A8', ''), dSeg('桌面端', sc(1364), '#F5A623', '')])
+	const devicePhone = computed<number>(() => sc(1842))
+	const devicePad = computed<number>(() => sc(1026))
+	const deviceDesk = computed<number>(() => sc(1364))
+	const deviceTotal = computed<string>(() => (devicePhone.value + devicePad.value + deviceDesk.value).toString())
+	const audienceBase: number[] = [24, 12, 23, 29, 14, 23, 40, 22, 47, 23, 49, 38]
+	const audienceData = computed<number[]>(() => audienceBase.map((n: number): number => sc(n)))
 	const monthLabels: string[] = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
 	const barColors: string[] = ['#3B82F6']
-	const sessionData: number[] = [58, 32, 49, 17, 58, 88, 46]
+	const sessionBase: number[] = [58, 32, 49, 17, 58, 88, 46]
+	const sessionData = computed<number[]>(() => sessionBase.map((n: number): number => sc(n)))
 	const weekLabels: string[] = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 	const pageOne: number[] = [1]
 	const page = ref(1)
@@ -120,14 +193,15 @@
 		d.up = up
 		return dRow(id, [dCell('text', id.toString()), f, d])
 	}
-	const countryRows: DashTableRow[] = [
-		countryRow(1, '🇺🇸', '美国', '(↑ 2.15%)', '45,860', true),
-		countryRow(2, '🇦🇷', '阿根廷', '(↑ 1.62%)', '12,680', true),
-		countryRow(3, '🇮🇹', '意大利', '(↓ 0.85%)', '7,812', false),
-		countryRow(4, '🇷🇺', '俄罗斯', '(↑ 3.51%)', '3,954', true),
-		countryRow(5, '🇪🇸', '西班牙', '(↓ 0.56%)', '2,702', false),
-		countryRow(6, '🇦🇪', '阿联酋', '(↑ 1.92%)', '2,018', true)
-	]
+	// 国家分布是汇总口径：行保留、访客数按占比重算
+	const countryRows = computed<DashTableRow[]>(() => [
+		countryRow(1, '🇺🇸', '美国', '(↑ 2.15%)', fmtInt(sc(45860)), true),
+		countryRow(2, '🇦🇷', '阿根廷', '(↑ 1.62%)', fmtInt(sc(12680)), true),
+		countryRow(3, '🇮🇹', '意大利', '(↓ 0.85%)', fmtInt(sc(7812)), false),
+		countryRow(4, '🇷🇺', '俄罗斯', '(↑ 3.51%)', fmtInt(sc(3954)), true),
+		countryRow(5, '🇪🇸', '西班牙', '(↓ 0.56%)', fmtInt(sc(2702)), false),
+		countryRow(6, '🇦🇪', '阿联酋', '(↑ 1.92%)', fmtInt(sc(2018)), true)
+	])
 
 	const activityCols: string[] = ['负责人', '销售额', '目标', '状态', '操作']
 	const activityWidths: number[] = [190, 110, 90, 110, 90]
@@ -137,27 +211,38 @@
 		t.up = true
 		return dRow(id, [dPerson(name, sub), dCell('text', sales), t, dPill(status, pill), dCell('ops', 'eye,edit')])
 	}
-	const activityRows: DashTableRow[] = [
+	// 活动是实体行：按归属过滤，单条销售额保留
+	const activityBase: DashTableRow[] = [
 		activityRow(1, '陈晨', '品牌合作', '￥12,465', '23.3%', '#3B82F6', '进行中', 'blue'),
 		activityRow(2, '李娜', '内容合作', '￥3,576', '19.4%', '#0EA5E9', '已完成', 'green'),
 		activityRow(3, '王凯', '视频推广', '￥12,764', '12.76%', '#10C98D', '进行中', 'blue'),
 		activityRow(4, '周敏', '内容创作者', '￥13,864', '16.78%', '#F59E0B', '已完成', 'green'),
 		activityRow(5, '刘洋', '视频推广', '￥9,756', '6.13%', '#94A3B8', '已完成', 'green')
 	]
+	const activityRows = computed<DashTableRow[]>(() => {
+		const _v = scopeView.value
+		const out: DashTableRow[] = []
+		for (let i: number = 0; i < activityBase.length; i++) {
+			if (canSeeRegionId(demoRegionId(i + 1))) out.push(activityBase[i])
+		}
+		return out
+	})
 
-	type Metric = { name: string, sessions: number, flag: string, country: string, views: number, bounce: string, conv: string }
+	type Metric = { name: string, regionId: number, sessions: number, flag: string, country: string, views: number, bounce: string, conv: string }
 	const metrics: Metric[] = [
-		{ name: '张晨', sessions: 120, flag: '🇺🇸', country: '美国', views: 350, bounce: '42%', conv: '5.6%' },
-		{ name: '李娜', sessions: 95, flag: '🇩🇪', country: '德国', views: 240, bounce: '35%', conv: '6.9%' },
-		{ name: '陈浩', sessions: 110, flag: '🇨🇦', country: '加拿大', views: 290, bounce: '39%', conv: '4.8%' },
-		{ name: '王悦', sessions: 75, flag: '🇦🇷', country: '阿根廷', views: 200, bounce: '48%', conv: '4.1%' },
-		{ name: '赵明', sessions: 135, flag: '🇮🇳', country: '印度', views: 400, bounce: '28%', conv: '7.4%' }
+		{ name: '张晨', regionId: 1, sessions: 120, flag: '🇺🇸', country: '美国', views: 350, bounce: '42%', conv: '5.6%' },
+		{ name: '李娜', regionId: 2, sessions: 95, flag: '🇩🇪', country: '德国', views: 240, bounce: '35%', conv: '6.9%' },
+		{ name: '陈浩', regionId: 3, sessions: 110, flag: '🇨🇦', country: '加拿大', views: 290, bounce: '39%', conv: '4.8%' },
+		{ name: '王悦', regionId: 0, sessions: 75, flag: '🇦🇷', country: '阿根廷', views: 200, bounce: '48%', conv: '4.1%' },
+		{ name: '赵明', regionId: 1, sessions: 135, flag: '🇮🇳', country: '印度', views: 400, bounce: '28%', conv: '7.4%' }
 	]
 	const metricCols: string[] = ['序号', '用户', '会话数', '国家', '页面浏览量', '跳出率', '转化率']
 	const metricWidths: number[] = [60, 170, 90, 150, 110, 90, 90]
 	const metricRows = computed<DashTableRow[]>(() => {
+		const _v = scopeView.value
 		const list: Metric[] = []
 		for (let i: number = 0; i < metrics.length; i++) {
+			if (!canSeeRegionId(metrics[i].regionId)) continue
 			if (q.value.length == 0 || metrics[i].name.indexOf(q.value) >= 0) list.push(metrics[i])
 		}
 		// 排序按钮：会话数降/升切换（原版按钮无逻辑，此处真能点）
@@ -183,29 +268,31 @@
 		r.rightKind = 'value'; r.right = val; r.pct = pct; r.color = color
 		return r
 	}
-	const browserRows: DashRow[] = [
-		browserRow('🌐', 'Chrome', '谷歌浏览器', '1,428', '#3B82F6', 100),
-		browserRow('🌀', 'Edge', '微软浏览器', '1,102', '#0EA5E9', 77),
-		browserRow('🦊', 'Safari', '苹果浏览器', '864', '#F59E0B', 61),
-		browserRow('⭕', 'Firefox', '火狐浏览器', '934', '#64748B', 65),
-		browserRow('🧭', 'Opera', '欧朋浏览器', '712', '#10C98D', 50),
-		browserRow('🦁', '夸克', 'UC 浏览器', '798', '#EF4444', 56)
-	]
+	// 浏览器洞察是汇总口径：行保留、使用量按占比重算，相对进度条不变
+	const browserRows = computed<DashRow[]>(() => [
+		browserRow('🌐', 'Chrome', '谷歌浏览器', fmtInt(sc(1428)), '#3B82F6', 100),
+		browserRow('🌀', 'Edge', '微软浏览器', fmtInt(sc(1102)), '#0EA5E9', 77),
+		browserRow('🦊', 'Safari', '苹果浏览器', fmtInt(sc(864)), '#F59E0B', 61),
+		browserRow('⭕', 'Firefox', '火狐浏览器', fmtInt(sc(934)), '#64748B', 65),
+		browserRow('🧭', 'Opera', '欧朋浏览器', fmtInt(sc(712)), '#10C98D', 50),
+		browserRow('🦁', '夸克', 'UC 浏览器', fmtInt(sc(798)), '#EF4444', 56)
+	])
 	const heatRows: number[][] = [[3, 2, 1, 2, 3, 2, 1], [1, 3, 2, 1, 3, 2, 3], [2, 1, 3, 2, 1, 3, 2], [1, 3, 1, 2, 3, 1, 2], [2, 2, 3, 1, 2, 3, 1], [1, 2, 1, 3, 2, 3, 3], [2, 3, 2, 1, 3, 2, 1]]
 	const heatLabels: string[] = ['12时', '19时', '15时', '0时', '8时', '4时', '1时']
-	const referSegs: DashSeg[] = [dSeg('首页/活动页', 1420, '#3B82F6', ''), dSeg('产品/新品上架', 1180, '#0EA5E9', ''), dSeg('服务/增长方案', 1030, '#F59E0B', ''), dSeg('定价页', 940, '#10C98D', '')]
+	const referSegs = computed<DashSeg[]>(() => [dSeg('首页/活动页', sc(1420), '#3B82F6', ''), dSeg('产品/新品上架', sc(1180), '#0EA5E9', ''), dSeg('服务/增长方案', sc(1030), '#F59E0B', ''), dSeg('定价页', sc(940), '#10C98D', '')])
+	const referTotal = computed<string>(() => fmtInt(sc(4968)))
 	function referRow(color: string, name: string, val: string): DashRow {
 		const r: DashRow = dashRow(name)
 		r.lead = 'dot'; r.color = color
 		r.rightKind = 'value'; r.right = val
 		return r
 	}
-	const referRows: DashRow[] = [
-		referRow('#3B82F6', '首页/活动页', '1,420'),
-		referRow('#0EA5E9', '产品/新品上架', '1,180'),
-		referRow('#F59E0B', '服务/增长方案', '1,030'),
-		referRow('#10C98D', '定价页', '940')
-	]
+	const referRows = computed<DashRow[]>(() => [
+		referRow('#3B82F6', '首页/活动页', fmtInt(sc(1420))),
+		referRow('#0EA5E9', '产品/新品上架', fmtInt(sc(1180))),
+		referRow('#F59E0B', '服务/增长方案', fmtInt(sc(1030))),
+		referRow('#10C98D', '定价页', fmtInt(sc(940)))
+	])
 
 	function toggleSort(): void {
 		sortDesc.value = !sortDesc.value

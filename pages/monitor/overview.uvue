@@ -12,6 +12,12 @@
 				</template>
 			</lm-page-header>
 
+			<!-- 双模式范围标识：KPI/走势/会话/事件按当前查看范围重算（同工作台口径） -->
+			<view class="mon-scope-bar">
+				<lm-scope-tag :region-id="scopeTagId" :text="scopeTagText"></lm-scope-tag>
+				<text class="mon-scope-t">{{ scopeHint }}</text>
+			</view>
+
 			<!-- KPI 指标卡（lm-stat-card monitor，底部双统计） -->
 			<view class="mon-row">
 				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
@@ -81,7 +87,8 @@
 								<lm-progress :value="p.pct" :color="cPrimary"></lm-progress>
 							</view>
 						</lm-card>
-						<view style="margin-top: 32rpx"><lm-btn cls="lg block" text="进入服务器监控" @click="goPage('server')"></lm-btn></view>
+						<!-- 服务器监控为平台专属页，区域身份不给入口（直达亦跳 403） -->
+						<view v-if="!isRegionIdentity" style="margin-top: 32rpx"><lm-btn cls="lg block" text="进入服务器监控" @click="goPage('server')"></lm-btn></view>
 					</lm-section-card>
 				</view>
 			</view>
@@ -115,7 +122,8 @@
 						</view>
 						<view class="mon-sec-foot">
 							<text class="mon-sec-foot-t">更新 {{ now }}</text>
-							<lm-btn cls="text" text="缓存监控" @click="goPage('cache')"></lm-btn>
+							<!-- 缓存监控为平台专属页，区域身份不给入口 -->
+							<lm-btn v-if="!isRegionIdentity" cls="text" text="缓存监控" @click="goPage('cache')"></lm-btn>
 						</view>
 					</lm-section-card>
 				</view>
@@ -163,11 +171,12 @@
 	// 监控总览：演示数据来自 data.uts；tick 每 2 秒推进，CPU/内存/堆/健康分随之波动（同复刻版）。
 	import { ref, computed, onMounted, onUnmounted } from 'vue'
 	import { fmtInt } from '../../utils/format.uts'
+	import { scopeView, scopeIdentity, effectiveRegionId, viewLabel, regionName, scopeRowVisible } from '../../utils/scope.uts'
 	import {
-		MonMetric, MonBlock, MonBar, MonSession, DiskPart,
+		MonMetric, MonBlock, MonBar, MonSession, DiskPart, TrendDay, LoginEvent,
 		C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER, C_INFO,
 		SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_INFO,
-		DISK_PCT, HIT_RATE, TREND_DAYS, TREND_OK, TREND_FAIL, TREND_RATE,
+		DISK_PCT, HIT_RATE, TREND_DAYS, TREND_RATE,
 		TODAY_OK, TODAY_FAIL, LOGIN_EVENTS, DISK_PARTS, NETS,
 		createSessions, createNamespaces, nowText,
 		cpuAt, memAt, heapAt, healthAt, healthShortOf, healthPillOf,
@@ -178,13 +187,74 @@
 	const namespaces = ref(createNamespaces())
 	const cPrimary: string = C_PRIMARY
 	const cDanger: string = C_DANGER
-	const trendDays = TREND_DAYS
-	const trendOk: number = TREND_OK
-	const trendFail: number = TREND_FAIL
-	const trendRate: string = TREND_RATE
-	const loginEvents = LOGIN_EVENTS
 	const netCount: number = NETS.length
 	const hitRate: number = HIT_RATE
+
+	// 双模式聚合：全部=平台+各区域，占比 平台28/武汉34/长沙22/郑州16（同工作台）；
+	// 会话/事件按行归属收敛（与在线用户、安全审计页同种子），登录走势/今日登录/配置/Key 数按占比重算，
+	// 主机资源/磁盘/命中率属基础设施指标不随范围变。
+	const scopeFactor = computed<number>(() => {
+		const _v = scopeView.value
+		const eff = effectiveRegionId()
+		if (eff < 0) return 1
+		if (eff == 0) return 0.28
+		if (eff == 1) return 0.34
+		if (eff == 2) return 0.22
+		return 0.16
+	})
+	const isRegionIdentity = computed<boolean>(() => scopeIdentity.value == 'region')
+	const scopeTagId = computed<number>(() => { const e = effectiveRegionId(); return e > 0 ? e : 0 })
+	const scopeTagText = computed<string>(() => { const _v = scopeView.value; return viewLabel() })
+	const scopeHint = computed<string>(() => {
+		const _v = scopeView.value
+		if (scopeIdentity.value == 'region') return '区域模式：只统计武汉区域数据'
+		if (effectiveRegionId() < 0) return '平台模式：平台与所有区域数据混排汇总'
+		if (effectiveRegionId() == 0) return '平台模式：只统计平台本身数据'
+		return '平台模式：以' + regionName(effectiveRegionId()) + '视角查看，可直接修改该区域数据'
+	})
+	const scopedSessions = computed<MonSession[]>(() => {
+		const out: MonSession[] = []
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			if (scopeRowVisible(sessions.value[i].id, '')) out.push(sessions.value[i])
+		}
+		return out
+	})
+	const todayOk = computed<number>(() => Math.round(TODAY_OK * scopeFactor.value))
+	const todayFail = computed<number>(() => Math.round(TODAY_FAIL * scopeFactor.value))
+	const trendDays = computed<TrendDay[]>(() => {
+		const f: number = scopeFactor.value
+		const out: TrendDay[] = []
+		for (let i: number = 0; i < TREND_DAYS.length; i++) {
+			const d: TrendDay = TREND_DAYS[i]
+			out.push({
+				date: d.date, ok: Math.round(d.ok * f), fail: Math.round(d.fail * f),
+				okPct: d.okPct, failPct: d.failPct, stable: d.stable
+			})
+		}
+		return out
+	})
+	const trendOk = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < trendDays.value.length; i++) n += trendDays.value[i].ok
+		return n
+	})
+	const trendFail = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < trendDays.value.length; i++) n += trendDays.value[i].fail
+		return n
+	})
+	const trendRate = computed<string>(() => {
+		const total: number = trendOk.value + trendFail.value
+		if (total <= 0) return TREND_RATE
+		return Math.round(trendOk.value / total * 100) + '%'
+	})
+	const loginEvents = computed<LoginEvent[]>(() => {
+		const out: LoginEvent[] = []
+		for (let i: number = 0; i < LOGIN_EVENTS.length; i++) {
+			if (scopeRowVisible(i + 1, '')) out.push(LOGIN_EVENTS[i])
+		}
+		return out
+	})
 
 	// lm-stat-card monitor 底部统计对象
 	type Foot = { label: string, value: string }
@@ -198,41 +268,47 @@
 	const health = computed((): number => healthAt(tick.value))
 	const healthShort = computed((): string => healthShortOf(health.value))
 	const healthPill = computed((): string => healthPillOf(health.value))
-	const securityLabel = computed((): string => TODAY_FAIL >= 20 ? '高' : TODAY_FAIL >= 10 ? '中' : '低')
-	const securityColor = computed((): string => TODAY_FAIL >= 20 ? 'red' : TODAY_FAIL >= 10 ? 'orange' : 'green')
+	const securityLabel = computed((): string => todayFail.value >= 20 ? '高' : todayFail.value >= 10 ? '中' : '低')
+	const securityColor = computed((): string => todayFail.value >= 20 ? 'red' : todayFail.value >= 10 ? 'orange' : 'green')
 	const idleCount = computed((): number => {
 		let n: number = 0
-		for (let i: number = 0; i < sessions.value.length; i++) {
-			if (sessions.value[i].status == '空闲') n++
+		for (let i: number = 0; i < scopedSessions.value.length; i++) {
+			if (scopedSessions.value[i].status == '空闲') n++
 		}
 		return n
 	})
 	const userCount = computed((): number => {
 		const seen: string[] = []
-		for (let i: number = 0; i < sessions.value.length; i++) {
-			if (seen.indexOf(sessions.value[i].account) < 0) seen.push(sessions.value[i].account)
+		for (let i: number = 0; i < scopedSessions.value.length; i++) {
+			if (seen.indexOf(scopedSessions.value[i].account) < 0) seen.push(scopedSessions.value[i].account)
 		}
 		return seen.length
 	})
 	const totalKeys = computed((): number => {
 		let n: number = 0
 		for (let i: number = 0; i < namespaces.value.length; i++) n += namespaces.value[i].keys
-		return n
+		return Math.round(n * scopeFactor.value)
 	})
 	const totalKeysText = computed((): string => fmtInt(totalKeys.value))
 
 	const heroBlocks = computed((): HeadBlock[] => [
-		{ label: '安全等级', value: '今日失败 ' + TODAY_FAIL + ' 次', badge: securityLabel.value },
+		{ label: '安全等级', value: '今日失败 ' + todayFail.value + ' 次', badge: securityLabel.value },
 		{ label: '系统健康', value: '暂无资源告警', badge: healthShort.value },
 		{ label: '缓存状态', value: 'Redis 已连接，命中率 ' + HIT_RATE + '%', badge: '已连接' },
 	])
 
-	const metrics = computed((): MonMetric[] => [
-		{ label: '在线会话', value: '' + sessions.value.length, unit: '个', icon: 'activity', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '空闲', footLv: idleCount.value + ' 个', footR: '总会话', footRv: sessions.value.length + ' 个', overview: true, big: false },
-		{ label: '在线用户', value: '' + userCount.value, unit: '人', icon: 'users', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '用户总量', footLv: '128 人', footR: '在线占比', footRv: Math.round(userCount.value / 128 * 100) + '%', overview: true, big: false },
-		{ label: '今日登录', value: '' + (TODAY_OK + TODAY_FAIL), unit: '次', icon: 'shield', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '成功', footLv: TODAY_OK + ' 次', footR: '失败', footRv: TODAY_FAIL + ' 次', overview: true, big: false },
-		{ label: '运行配置', value: '46', unit: '项', icon: 'settings', color: C_INFO, soft: SOFT_INFO, pct: 100, footL: '调度任务', footLv: '18 项', footR: '系统参数', footRv: '28 项', overview: true, big: false },
-	])
+	const metrics = computed((): MonMetric[] => {
+		const f: number = scopeFactor.value
+		const userTotal: number = Math.round(128 * f)
+		const schedCount: number = Math.round(18 * f)
+		const paramCount: number = Math.round(28 * f)
+		return [
+			{ label: '在线会话', value: '' + scopedSessions.value.length, unit: '个', icon: 'activity', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '空闲', footLv: idleCount.value + ' 个', footR: '总会话', footRv: scopedSessions.value.length + ' 个', overview: true, big: false },
+			{ label: '在线用户', value: '' + userCount.value, unit: '人', icon: 'users', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '用户总量', footLv: userTotal + ' 人', footR: '在线占比', footRv: (userTotal > 0 ? Math.round(userCount.value / userTotal * 100) : 0) + '%', overview: true, big: false },
+			{ label: '今日登录', value: '' + (todayOk.value + todayFail.value), unit: '次', icon: 'shield', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '成功', footLv: todayOk.value + ' 次', footR: '失败', footRv: todayFail.value + ' 次', overview: true, big: false },
+			{ label: '运行配置', value: '' + (schedCount + paramCount), unit: '项', icon: 'settings', color: C_INFO, soft: SOFT_INFO, pct: 100, footL: '调度任务', footLv: schedCount + ' 项', footR: '系统参数', footRv: paramCount + ' 项', overview: true, big: false },
+		]
+	})
 
 	const resBars = computed((): MonBar[] => {
 		const cpu: number = cpuAt(tick.value)
@@ -250,8 +326,8 @@
 	const recentSessions = computed((): MonSession[] => {
 		const out: MonSession[] = []
 		let i: number = 0
-		while (i < sessions.value.length && i < 5) {
-			out.push(sessions.value[i])
+		while (i < scopedSessions.value.length && i < 5) {
+			out.push(scopedSessions.value[i])
 			i++
 		}
 		return out
@@ -283,4 +359,7 @@
 
 <style>
 	@import './monitor.css';
+	/* 双模式范围标识条（同工作台 dash-scope-bar） */
+	.mon-scope-bar { flex-direction: row; align-items: center; margin-bottom: 32rpx; }
+	.mon-scope-t { font-size: 26rpx; color: var(--lm-text3, #909399); margin-left: 20rpx; flex: 1; min-width: 0rpx; }
 </style>

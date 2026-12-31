@@ -12,7 +12,7 @@
 
 ![uni-app x](https://img.shields.io/badge/uni--app%20x-蒸汽模式-377DFF)
 ![UTS](https://img.shields.io/badge/UTS-类型安全-13DEB9)
-![HBuilderX](https://img.shields.io/badge/HBuilderX-5.41-FFAE1F)
+![HBuilderX](https://img.shields.io/badge/HBuilderX-5.42-FFAE1F)
 
 ![Pages](https://img.shields.io/badge/页面-99-377DFF)
 ![Components](https://img.shields.io/badge/组件-141-13DEB9)
@@ -102,7 +102,7 @@ AI Agent ── 仪表盘(12) ── 商城(22) ── 系统管理(13) ── �
 | 组件 | 自研 `lm-*` 组件库（141 件，easycom 自动注册） |
 | 图表 | 自研 SVG / Canvas 图表组件（21 类） |
 | 图标 | 自研 `lm-icon`（125 个 SVG 路径，data-URI 渲染） |
-| 构建 | HBuilderX 5.41 uni 编译器 |
+| 构建 | HBuilderX 5.42 uni 编译器 |
 | 部署 | GitHub Actions → GitHub Pages |
 
 工程配置要点：
@@ -147,13 +147,13 @@ git clone https://github.com/xiaoyi0523/lingmeng-uniapp-X.git
 推送到 `main` 分支即触发 `.github/workflows/deploy-pages.yml`：
 
 ```
-push main ──▶ 下载 HBuilderX 5.41 编译器（SHA256 校验，缓存复用）
+push main ──▶ 下载 HBuilderX 5.42 编译器（SHA256 校验，缓存复用）
           ──▶ CI 内改 h5 base 为 /lingmeng-uniapp-X/（仓库内保持 /）
           ──▶ uni 编译器 production 编译 Web 版 + 404.html 子路由回退
           ──▶ 部署 GitHub Pages
 ```
 
-1. 下载官方 HBuilderX 5.41 编译器（仅 node + uniapp-cli-vite + uniapp-uts-v1 三个插件，SHA256 校验，Actions 缓存复用）
+1. 下载官方 HBuilderX 5.42 编译器（仅 node + uniapp-cli-vite + uniapp-uts-v1 三个插件，SHA256 校验，Actions 缓存复用）
 2. CI 内临时把 `manifest.json` 的 h5 router base 改为 `/lingmeng-uniapp-X/`（项目站子路径），仓库内保持 `/`，本地开发不受影响
 3. uni 编译器 production 编译 Web 版，产物复制 `404.html` 做 history 子路由刷新回退
 4. 部署到 GitHub Pages：https://xiaoyi0523.github.io/lingmeng-uniapp-X/

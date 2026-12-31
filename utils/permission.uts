@@ -1,0 +1,375 @@
+import { ref } from 'vue'
+import type { Ref } from 'vue'
+import { scopeTier } from './scope.uts'
+
+// 权限框架（演示层，模拟数据）：超级管理员 super / 管理员 admin / 区域负责人 region 三档。
+// 口径对齐 lingmeng：super 全放行；admin 全权限但无系统设置（网站配置）与系统更新；
+// region 只能进自己管的区域，平台专属页（菜单/角色/服务器/缓存/定时任务/支付通道等）不可见，
+// 系统类页面可增改本区域数据但无删除/导出/导入/授权，业务类页面在本区域内可完整操作。
+// 本文件是唯一权限注册表：壳子菜单、路由守卫、按钮/表格行操作、菜单管理页、角色权限树
+// 全部从这里派生。接真接口时把注册表与当前用户权限换成后端返回
+// （如 GET /api/admin/me/permissions 的 permissions + menu_ids），hasPerm 等接口不变；
+// 数据隔离必须后端按 token 兜底，前端隐藏只是体验。
+
+export type PermAction = {
+	key: string
+	label: string
+	code: string
+}
+export type PermPage = {
+	module: string
+	path: string
+	name: string
+	icon: string
+	route: string
+	prefix: string
+	level: string // open 演示/共享 | biz 区域业务 | sys 系统类 | log 日志 | monitor 监控 | trade 流水 | platform 平台专属 | superonly 仅超级管理员
+	enforce: boolean
+	actions: PermAction[]
+}
+
+const ACTION_LABELS: Map<string, string> = new Map<string, string>([
+	['view', '查看'], ['add', '新增'], ['edit', '编辑'], ['delete', '删除'],
+	['export', '导出'], ['import', '导入'], ['status', '启停'], ['publish', '发布'],
+	['approve', '审批'], ['reject', '驳回'], ['cancel', '取消'], ['refund', '退款'],
+	['ship', '发货'], ['reply', '回复'], ['restore', '恢复'], ['clear', '清空'],
+	['execute', '执行'], ['retry', '重试'], ['kick', '踢下线'], ['upload', '上传'],
+	['download', '下载'], ['preview', '预览'], ['move', '移动'], ['resetPwd', '重置密码'],
+	['grant', '授权'], ['dataPerm', '数据权限'], ['transfer', '转交'], ['update', '执行更新']
+])
+
+function makeActions(prefix: string, spec: string): PermAction[] {
+	const out: PermAction[] = [] as PermAction[]
+	const keys = spec.split(',')
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i].trim()
+		if (k.length == 0) continue
+		const label = ACTION_LABELS.get(k)
+		out.push({ key: k, label: label != null ? label : k, code: prefix + ':' + k } as PermAction)
+	}
+	return out
+}
+
+function P(module: string, path: string, name: string, icon: string, route: string, prefix: string, level: string, spec: string): PermPage {
+	return {
+		module: module, path: path, name: name, icon: icon, route: route, prefix: prefix,
+		level: level, enforce: level != 'open', actions: makeActions(prefix, spec)
+	} as PermPage
+}
+
+const CRUD = 'view,add,edit,delete'
+const CRUDX = 'view,add,edit,delete,export,import'
+
+// 全量页面权限注册表：与壳子菜单一一对应（93 个菜单页），每页按钮操作在此登记。
+export const PERM_PAGES: PermPage[] = [
+	P('AI', '/agent/chat', 'AI Agent', 'bot', '/pages/agent/index', 'agent:chat', 'open', CRUD),
+	P('仪表盘', '/dashboard/analytics', '分析看板', 'chart', '/pages/dashboard/analytics', 'dashboard:analytics', 'open', 'view,export'),
+	P('仪表盘', '/dashboard/hrm', '人力资源', 'users', '/pages/dashboard/hrm', 'dashboard:hrm', 'open', 'view,export'),
+	P('仪表盘', '/dashboard/console', '工作台', 'briefcase', '/pages/dashboard/console', 'dashboard:console', 'open', 'view,export'),
+	P('仪表盘', '/dashboard/analysis', '分析页', 'pie', '/pages/dashboard/analysis', 'dashboard:analysis', 'open', 'view,export'),
+	P('仪表盘', '/dashboard/ecommerce', '电子商务', 'cart', '/pages/dashboard/ecommerce', 'dashboard:ecommerce', 'open', 'view,export'),
+	P('仪表盘', '/dashboard/jobs', '职位仪表盘', 'briefcase', '/pages/dashboard/jobs', 'dashboard:jobs', 'open', 'view,export'),
+	P('仪表盘', '/dashboard/sales', '销售看板', 'trend', '/pages/dashboard/sales', 'dashboard:sales', 'open', 'view,export'),
+	P('仪表盘', '/dashboard/crm', '客户关系', 'users', '/pages/dashboard/crm', 'dashboard:crm', 'open', 'view,export'),
+	P('仪表盘', '/dashboard/social-media', '社交媒体', 'heart', '/pages/dashboard/social-media', 'dashboard:social', 'open', 'view,export'),
+	P('仪表盘', '/dashboard/crypto', '加密货币', 'zap', '/pages/dashboard/crypto', 'dashboard:crypto', 'open', 'view,export'),
+	P('仪表盘', '/dashboard/studio', '仪表盘设计器', 'layout', '/pages/dashboard/studio', 'dashboard:studio', 'open', 'view,add,edit,delete,publish'),
+	P('仪表盘', '/dashboard/pricing', '定价', 'tag', '/pages/dashboard/pricing', 'dashboard:pricing', 'open', 'view,edit'),
+	P('模板', '/template/cards', '卡片模板', 'grid', '/pages/template/cards', 'template:cards', 'open', 'view'),
+	P('模板', '/template/banners', '横幅模板', 'flag', '/pages/template/banners', 'template:banners', 'open', 'view'),
+	P('模板', '/template/charts', '图表模板', 'chart', '/pages/template/charts', 'template:charts', 'open', 'view'),
+	P('模板', '/template/chat', '聊天模板', 'message', '/pages/template/chat', 'template:chat', 'open', 'view'),
+	P('模板', '/template/calendar', '日历模板', 'calendar', '/pages/template/calendar', 'template:calendar', 'open', 'view'),
+	P('组件', '/widgets/button', '按钮与图标按钮', 'toggle', '/pages/widgets/button', 'widgets:button', 'open', 'view'),
+	P('组件', '/widgets/form', '输入与表单控件', 'form', '/pages/widgets/form', 'widgets:form', 'open', 'view'),
+	P('组件', '/widgets/data-display', '数据展示', 'table', '/pages/widgets/data-display', 'widgets:dataDisplay', 'open', 'view'),
+	P('组件', '/widgets/feedback', '反馈与浮层', 'bell', '/pages/widgets/feedback', 'widgets:feedback', 'open', 'view'),
+	P('组件', '/widgets/navigation', '导航组件', 'list', '/pages/widgets/navigation', 'widgets:navigation', 'open', 'view'),
+	P('组件', '/widgets/icon', '图标库', 'smile', '/pages/widgets/icon', 'widgets:icon', 'open', 'view'),
+	P('组件', '/widgets/image-crop', '图像裁剪', 'scissors', '/pages/widgets/image-crop', 'widgets:imageCrop', 'open', 'view'),
+	P('组件', '/widgets/excel', 'Excel 导入导出', 'table', '/pages/widgets/excel', 'widgets:excel', 'open', 'view,export,import'),
+	P('组件', '/widgets/video', '视频播放器', 'video', '/pages/widgets/video', 'widgets:video', 'open', 'view'),
+	P('组件', '/widgets/count-to', '数字滚动', 'trend', '/pages/widgets/count-to', 'widgets:countTo', 'open', 'view'),
+	P('组件', '/widgets/wang-editor', '富文本编辑器', 'type', '/pages/widgets/wang-editor', 'widgets:editor', 'open', 'view,edit'),
+	P('组件', '/widgets/watermark', '水印', 'shield', '/pages/widgets/watermark', 'widgets:watermark', 'open', 'view'),
+	P('组件', '/widgets/context-menu', '右键菜单', 'menu', '/pages/widgets/context-menu', 'widgets:contextMenu', 'open', 'view'),
+	P('组件', '/widgets/data-select', '数据选择器', 'database', '/pages/widgets/data-select', 'widgets:dataSelect', 'open', 'view'),
+	P('组件', '/widgets/resource-select', '资源选择器', 'image', '/pages/widgets/resource-select', 'widgets:resourceSelect', 'open', 'view'),
+	P('组件', '/widgets/qrcode', '二维码生成', 'qr', '/pages/widgets/qrcode', 'widgets:qrcode', 'open', 'view'),
+	P('组件', '/widgets/drag', '拖拽排序', 'drag', '/pages/widgets/drag', 'widgets:drag', 'open', 'view,edit'),
+	P('组件', '/widgets/text-scroll', '文字滚动', 'type', '/pages/widgets/text-scroll', 'widgets:textScroll', 'open', 'view'),
+	P('组件', '/widgets/fireworks', '礼花特效', 'sparkles', '/pages/widgets/fireworks', 'widgets:fireworks', 'open', 'view'),
+	P('组件', '/outside/iframe/elementui', '组件总览', 'grid', '/pages/widgets/overview', 'widgets:overview', 'open', 'view'),
+	P('系统', '/system/user', '用户管理', 'user', '/pages/system/user', 'system:user', 'sys', 'view,add,edit,delete,export,import,resetPwd,grant,status'),
+	P('系统', '/system/role', '角色管理', 'shield', '/pages/system/role', 'system:role', 'platform', 'view,add,edit,delete,grant,dataPerm'),
+	P('系统', '/system/department', '部门管理', 'users', '/pages/system/department', 'system:department', 'sys', CRUDX),
+	P('系统', '/system/post', '岗位管理', 'briefcase', '/pages/system/post', 'system:post', 'sys', CRUDX),
+	P('系统', '/system/dict', '字典管理', 'book', '/pages/system/dict', 'system:dict', 'sys', CRUDX),
+	P('系统', '/system/system-param', '参数设置', 'sliders', '/pages/system/param', 'system:param', 'sys', 'view,add,edit,delete,export'),
+	P('系统', '/system/file-center', '文件中心', 'folder', '/pages/system/file-center', 'system:file', 'sys', 'view,upload,download,preview,move,delete'),
+	P('系统', '/system/menu', '菜单管理', 'menu', '/pages/system/menu', 'system:menu', 'platform', CRUD),
+	P('系统', '/system/operation-log', '操作日志', 'history', '/pages/system/operation-log', 'system:operationLog', 'log', 'view,export,delete'),
+	P('系统', '/system/login-log', '登录日志', 'key', '/pages/system/login-log', 'system:loginLog', 'log', 'view,export,delete'),
+	P('系统', '/system/feedback', '意见反馈', 'message', '/pages/system/feedback', 'system:feedback', 'sys', 'view,edit,delete,export,reply'),
+	P('系统', '/system/site-setting', '网站配置', 'globe', '/pages/system/site-setting', 'system:siteSetting', 'superonly', 'view,edit'),
+	P('系统', '/system/update', '系统更新', 'refresh', '/pages/system/update', 'system:update', 'superonly', 'view,edit,update'),
+	P('监控', '/monitor/overview', '监控总览', 'activity', '/pages/monitor/overview', 'monitor:overview', 'monitor', 'view,export'),
+	P('监控', '/monitor/online-user', '在线用户', 'users', '/pages/monitor/online', 'monitor:online', 'monitor', 'view,kick'),
+	P('监控', '/monitor/server', '服务器监控', 'server', '/pages/monitor/server', 'monitor:server', 'platform', 'view,edit'),
+	P('监控', '/monitor/cache', '缓存监控', 'database', '/pages/monitor/cache', 'monitor:cache', 'platform', 'view,clear'),
+	P('监控', '/monitor/security-audit', '安全审计', 'shield', '/pages/monitor/security', 'monitor:security', 'monitor', 'view,export'),
+	P('商城', '/mall/product-mgmt/product', '商品列表', 'package', '/pages/mall/product', 'mall:product', 'biz', 'view,add,edit,delete,export,import,status'),
+	P('商城', '/mall/product-mgmt/category', '商品分类', 'grid', '/pages/mall/category', 'mall:category', 'biz', CRUD),
+	P('商城', '/mall/product-mgmt/brand', '品牌管理', 'award', '/pages/mall/brand', 'mall:brand', 'biz', CRUD),
+	P('商城', '/mall/product-mgmt/attribute-template', '属性模板', 'sliders', '/pages/mall/attribute-template', 'mall:attribute', 'biz', CRUD),
+	P('商城', '/mall/product-mgmt/product-service', '商品服务', 'shield', '/pages/mall/product-service', 'mall:service', 'biz', CRUD),
+	P('商城', '/mall/product-mgmt/review', '商品评价', 'star', '/pages/mall/review', 'mall:review', 'biz', 'view,edit,delete,reply,status'),
+	P('商城', '/mall/product-mgmt/aftersale-notice', '售后说明', 'file', '/pages/mall/aftersale-notice', 'mall:aftersaleNotice', 'biz', 'view,edit'),
+	P('商城', '/mall/order-mgmt/order', '订单列表', 'file', '/pages/mall/order', 'mall:order', 'biz', 'view,add,edit,delete,export,ship,refund,cancel'),
+	P('商城', '/mall/order-mgmt/place-on-behalf', '代客下单', 'cart', '/pages/mall/place-on-behalf', 'mall:placeOrder', 'biz', 'view,add'),
+	P('商城', '/mall/order-mgmt/aftersale', '售后单', 'refresh', '/pages/mall/aftersale', 'mall:aftersale', 'biz', 'view,edit,approve,refund,export'),
+	P('商城', '/mall/order-mgmt/express-company', '物流公司', 'truck', '/pages/mall/express-company', 'mall:express', 'biz', CRUD),
+	P('商城', '/mall/inventory-mgmt/inbound', '入库管理', 'download', '/pages/mall/inbound', 'mall:inbound', 'biz', 'view,add,edit,delete,approve,export'),
+	P('商城', '/mall/inventory-mgmt/outbound', '出库管理', 'upload', '/pages/mall/outbound', 'mall:outbound', 'biz', 'view,add,edit,delete,approve,export'),
+	P('商城', '/mall/inventory-mgmt/transfer', '库存调拨', 'share', '/pages/mall/transfer', 'mall:transfer', 'biz', 'view,add,edit,delete,approve'),
+	P('商城', '/mall/inventory-mgmt/stocktake', '库存盘点', 'checkSquare', '/pages/mall/stocktake', 'mall:stocktake', 'biz', 'view,add,edit,delete,approve,export'),
+	P('商城', '/mall/inventory-mgmt/inventory-query', '库存查询', 'search', '/pages/mall/inventory-query', 'mall:inventory', 'biz', 'view,export'),
+	P('商城', '/mall/inventory-mgmt/inventory-log', '库存日志', 'history', '/pages/mall/inventory-log', 'mall:inventoryLog', 'biz', 'view,export'),
+	P('商城', '/mall/inventory-mgmt/warehouse', '仓库管理', 'home', '/pages/mall/warehouse', 'mall:warehouse', 'biz', CRUD),
+	P('商城', '/mall/shop-ops/shipping-template', '运费模板', 'truck', '/pages/mall/shipping-template', 'mall:shipping', 'biz', CRUD),
+	P('商城', '/mall/shop-ops/payment-channel', '支付通道', 'wallet', '/pages/mall/payment-channel', 'mall:paymentChannel', 'platform', 'view,add,edit,delete,status'),
+	P('商城', '/mall/shop-ops/payment-transaction', '支付流水', 'list', '/pages/mall/payment-transaction', 'mall:paymentTransaction', 'trade', 'view,export,refund'),
+	P('商城', '/mall/shop-ops/payment-webhook', 'Webhook 事件', 'link', '/pages/mall/payment-webhook', 'mall:paymentWebhook', 'platform', 'view,edit,retry'),
+	P('审批', '/workflow/category', '流程分类', 'grid', '/pages/workflow/category', 'workflow:category', 'biz', CRUD),
+	P('审批', '/workflow/definition', '流程设计', 'git', '/pages/workflow/definition', 'workflow:definition', 'biz', 'view,add,edit,delete,publish'),
+	P('审批', '/workflow/instance', '申请管理', 'file', '/pages/workflow/instance', 'workflow:instance', 'biz', 'view,add,edit,delete,cancel,export'),
+	P('审批', '/workflow/task', '审批待办', 'clock', '/pages/workflow/task', 'workflow:task', 'biz', 'view,approve,reject,transfer'),
+	P('通知', '/notification/manage', '通知管理', 'bell', '/pages/notice/manage', 'notice:manage', 'biz', 'view,add,edit,delete,publish'),
+	P('通知', '/notification/inbox', '收件箱', 'inbox', '/pages/notice/inbox', 'notice:inbox', 'open', 'view,edit,delete'),
+	P('任务', '/scheduler/task', '定时任务', 'clock', '/pages/task/task', 'scheduler:task', 'platform', 'view,add,edit,delete,execute,status'),
+	P('任务', '/scheduler/log', '任务日志', 'history', '/pages/task/log', 'scheduler:log', 'platform', 'view,export,delete'),
+	P('内容', '/content/content-list', '内容中心', 'file', '/pages/content/content-list', 'content:list', 'biz', 'view,add,edit,delete,publish,status,export'),
+	P('内容', '/content/category', '内容分类', 'grid', '/pages/content/category', 'content:category', 'biz', CRUD),
+	P('内容', '/content/tag', '标签管理', 'tag', '/pages/content/tag', 'content:tag', 'biz', CRUD),
+	P('内容', '/content/recycle', '回收站', 'trash', '/pages/content/recycle', 'content:recycle', 'biz', 'view,restore,delete'),
+	P('结果', '/result/success', '成功页', 'check', '/pages/result/success', 'result:success', 'open', 'view'),
+	P('结果', '/result/fail', '失败页', 'x', '/pages/result/fail', 'result:fail', 'open', 'view'),
+	P('日志', '/change/log', '更新日志', 'history', '/pages/changelog/index', 'docs:changelog', 'open', 'view')
+] as PermPage[]
+
+export function currentTier(): string {
+	return scopeTier.value
+}
+export function tierName(tier: string): string {
+	if (tier == 'super') return '超级管理员'
+	if (tier == 'admin') return '管理员'
+	return '区域负责人'
+}
+export function isSuper(): boolean { return scopeTier.value == 'super' }
+export function isAdminTier(): boolean { return scopeTier.value == 'admin' }
+export function isRegionLeader(): boolean { return scopeTier.value == 'region' }
+
+export function findPermPage(path: string): PermPage | null {
+	for (let i = 0; i < PERM_PAGES.length; i++) {
+		if (PERM_PAGES[i].path == path) return PERM_PAGES[i]
+	}
+	return null
+}
+function findAction(code: string): PermPage | null {
+	for (let i = 0; i < PERM_PAGES.length; i++) {
+		const page = PERM_PAGES[i]
+		for (let j = 0; j < page.actions.length; j++) {
+			if (page.actions[j].code == code) return page
+		}
+	}
+	return null
+}
+function actionKeyOf(code: string): string {
+	const idx = code.lastIndexOf(':')
+	return idx >= 0 ? code.substring(idx + 1) : code
+}
+
+// 单档对某页某操作的放行规则（注册表 level 决定，见文件头口径）。
+export function tierAllowed(tier: string, page: PermPage, key: string): boolean {
+	if (tier == 'super') return true
+	if (tier == 'admin') return page.level != 'superonly'
+	// 区域负责人
+	if (page.level == 'open' || page.level == 'biz') return true
+	if (page.level == 'sys') return key != 'delete' && key != 'export' && key != 'import' && key != 'grant'
+	if (page.level == 'log') return key == 'view' || key == 'export'
+	if (page.level == 'monitor') return key == 'view'
+	if (page.level == 'trade') return key == 'view' || key == 'export'
+	return false // platform / superonly
+}
+
+export function hasPerm(code: string): boolean {
+	if (code.length == 0) return true
+	if (isSuper()) return true
+	const page = findAction(code)
+	if (page == null) return true // 未登记的权限码不拦截，避免误伤演示页；新按钮请先登记
+	return tierAllowed(scopeTier.value, page, actionKeyOf(code))
+}
+// 表达式：'a|b' 任一、'a&b' 全部、'a,b' 任一
+export function hasPermExpr(expr: string): boolean {
+	if (expr.length == 0) return true
+	if (expr.indexOf('&') >= 0) {
+		const parts = expr.split('&')
+		for (let i = 0; i < parts.length; i++) {
+			if (!hasPerm(parts[i].trim())) return false
+		}
+		return true
+	}
+	const parts = expr.split('|').join(',').split(',')
+	for (let i = 0; i < parts.length; i++) {
+		if (hasPerm(parts[i].trim())) return true
+	}
+	return false
+}
+export function canAccessPage(path: string): boolean {
+	const page = findPermPage(path)
+	if (page == null) return true
+	return hasPerm(page.prefix + ':view')
+}
+// 操作入口守卫：按钮隐藏之外，处理函数里再拦一道（直达/旧页签/程序调用）。
+export function requirePerm(code: string): boolean {
+	if (hasPerm(code)) return true
+	uni.showToast({ title: '无权限执行该操作', icon: 'none' })
+	return false
+}
+
+// 当前页上下文：壳子 setup 时写入，lm-btn / lm-table-cell 据此自动识别权限。
+export const currentPagePath: Ref<string> = ref<string>('')
+export function setCurrentPage(path: string): void {
+	currentPagePath.value = path
+}
+
+// 按钮文字 -> 操作键推断（组件自动识别；识别不了的按钮不拦截，如取消/确定/查询/展开）。
+export function inferActionKey(text: string): string {
+	if (text.length == 0) return ''
+	if (text.indexOf('重置密码') >= 0) return 'resetPwd'
+	if (text.indexOf('数据权限') >= 0) return 'dataPerm'
+	if (text.indexOf('新增') >= 0 || text.indexOf('添加') >= 0 || text.indexOf('新建') >= 0 || text.indexOf('创建') >= 0) return 'add'
+	if (text.indexOf('删除') >= 0 || text.indexOf('移除') >= 0) return 'delete'
+	if (text.indexOf('导出') >= 0) return 'export'
+	if (text.indexOf('导入') >= 0) return 'import'
+	if (text.indexOf('授权') >= 0 || text.indexOf('分配权限') >= 0 || text.indexOf('菜单权限') >= 0) return 'grant'
+	if (text.indexOf('驳回') >= 0 || text.indexOf('拒绝') >= 0) return 'reject'
+	if (text.indexOf('审核') >= 0 || text.indexOf('审批') >= 0 || text.indexOf('通过') >= 0) return 'approve'
+	if (text.indexOf('发布') >= 0) return 'publish'
+	if (text.indexOf('上架') >= 0 || text.indexOf('下架') >= 0 || text.indexOf('启用') >= 0 || text.indexOf('禁用') >= 0) return 'status'
+	if (text.indexOf('恢复') >= 0) return 'restore'
+	if (text.indexOf('清空') >= 0 || text.indexOf('清除') >= 0) return 'clear'
+	if (text.indexOf('执行') >= 0 || text.indexOf('立即运行') >= 0) return 'execute'
+	if (text.indexOf('重试') >= 0) return 'retry'
+	if (text.indexOf('踢下线') >= 0 || text.indexOf('强制下线') >= 0) return 'kick'
+	if (text.indexOf('上传') >= 0) return 'upload'
+	if (text.indexOf('下载') >= 0) return 'download'
+	if (text.indexOf('发货') >= 0) return 'ship'
+	if (text.indexOf('退款') >= 0) return 'refund'
+	if (text.indexOf('回复') >= 0) return 'reply'
+	if (text.indexOf('转交') >= 0 || text.indexOf('转移') >= 0) return 'transfer'
+	if (text.indexOf('编辑') >= 0 || text.indexOf('修改') >= 0 || text.indexOf('保存') >= 0) return 'edit'
+	return ''
+}
+
+// lm-btn 可见判断：显式 perm 优先；否则按当前页 + 按钮文字自动识别。
+export function buttonVisible(text: string, explicitPerm: string): boolean {
+	if (explicitPerm.length > 0) return hasPermExpr(explicitPerm)
+	const page = findPermPage(currentPagePath.value)
+	if (page == null || !page.enforce) return true
+	const key = inferActionKey(text)
+	if (key.length == 0) return true
+	for (let i = 0; i < page.actions.length; i++) {
+		if (page.actions[i].key == key) return hasPerm(page.actions[i].code)
+	}
+	return true
+}
+
+// 表格行操作可见判断：显式 perm 优先；否则按当前页 + act key/label 自动识别。
+export function actVisible(actKey: string, label: string, explicitPerm: string): boolean {
+	if (explicitPerm.length > 0) return hasPermExpr(explicitPerm)
+	const page = findPermPage(currentPagePath.value)
+	if (page == null || !page.enforce) return true
+	let key = actKey
+	if (key == 'detail' || key == 'more' || key == 'view') key = 'view'
+	const known: string[] = ['view', 'add', 'edit', 'delete', 'export', 'import', 'status', 'publish', 'approve', 'reject', 'cancel', 'refund', 'ship', 'reply', 'restore', 'clear', 'execute', 'retry', 'kick', 'upload', 'download', 'preview', 'move', 'resetPwd', 'grant', 'dataPerm', 'transfer', 'update'] as string[]
+	if (known.indexOf(key) < 0) key = inferActionKey(label)
+	if (key.length == 0) return true
+	for (let i = 0; i < page.actions.length; i++) {
+		if (page.actions[i].key == key) return hasPerm(page.actions[i].code)
+	}
+	return true
+}
+
+// 全部权限码 / 某档权限码（角色页、菜单页数据派生用）
+export function allPermCodes(): string[] {
+	const out: string[] = [] as string[]
+	for (let i = 0; i < PERM_PAGES.length; i++) {
+		for (let j = 0; j < PERM_PAGES[i].actions.length; j++) out.push(PERM_PAGES[i].actions[j].code)
+	}
+	return out
+}
+export function tierPermCodes(tier: string): string[] {
+	const out: string[] = [] as string[]
+	for (let i = 0; i < PERM_PAGES.length; i++) {
+		const page = PERM_PAGES[i]
+		for (let j = 0; j < page.actions.length; j++) {
+			if (tierAllowed(tier, page, page.actions[j].key)) out.push(page.actions[j].code)
+		}
+	}
+	return out
+}
+export function permStats(): string {
+	let actions = 0
+	for (let i = 0; i < PERM_PAGES.length; i++) actions += PERM_PAGES[i].actions.length
+	return PERM_PAGES.length.toString() + ' 页 · ' + actions.toString() + ' 个操作权限'
+}
+
+// 演示角色默认权限码（角色管理页）：三档主角色与三档口径一致，其余角色按模块子集。
+export function rolePermCodes(roleCode: string): string[] {
+	if (roleCode == 'super_admin') return allPermCodes()
+	if (roleCode == 'admin' || roleCode == 'sys_admin') return tierPermCodes('admin')
+	if (roleCode == 'region_leader') return tierPermCodes('region')
+	const out: string[] = [] as string[]
+	for (let i = 0; i < PERM_PAGES.length; i++) {
+		const page = PERM_PAGES[i]
+		for (let j = 0; j < page.actions.length; j++) {
+			const code = page.actions[j].code
+			const key = page.actions[j].key
+			let hit = false
+			if (roleCode == 'operator') hit = (code.indexOf('mall:') == 0 || code.indexOf('content:') == 0 || code.indexOf('notice:') == 0 || code.indexOf('dashboard:') == 0) && key != 'delete' && key != 'import'
+			else if (roleCode == 'finance') hit = (code.indexOf('mall:order') == 0 || code.indexOf('mall:aftersale') == 0 || code.indexOf('mall:paymentTransaction') == 0 || code.indexOf('workflow:task') == 0) && (key == 'view' || key == 'export' || key == 'approve')
+			else if (roleCode == 'support_lead') hit = (code.indexOf('mall:order') == 0 || code.indexOf('mall:review') == 0 || code.indexOf('notice:') == 0 || code.indexOf('content:') == 0) && key != 'delete'
+			else if (roleCode == 'warehouse') hit = (code.indexOf('mall:inbound') == 0 || code.indexOf('mall:outbound') == 0 || code.indexOf('mall:transfer') == 0 || code.indexOf('mall:stocktake') == 0 || code.indexOf('mall:inventory') == 0 || code.indexOf('mall:warehouse') == 0 || code.indexOf('mall:product') == 0) && key != 'delete'
+			else if (roleCode == 'editor') hit = code.indexOf('content:') == 0 || code.indexOf('system:file') == 0 || code.indexOf('dashboard:console') == 0
+			else if (roleCode == 'analyst') hit = (code.indexOf('dashboard:') == 0 || code.indexOf('mall:order') == 0) && (key == 'view' || key == 'export')
+			else if (roleCode == 'guest') hit = code == 'dashboard:console:view'
+			else if (roleCode == 'approver') hit = code.indexOf('workflow:') == 0 || code == 'dashboard:console:view'
+			if (hit) out.push(code)
+		}
+	}
+	return out
+}
+
+// 接口权限派生：操作键 -> HTTP 方法，权限前缀 -> 接口路径（演示，接真接口换 swagger 清单）。
+export function apiLabelFor(page: PermPage, action: PermAction): string {
+	let method = 'GET'
+	if (action.key == 'add' || action.key == 'upload' || action.key == 'execute' || action.key == 'approve' || action.key == 'reject' || action.key == 'publish' || action.key == 'export' || action.key == 'import' || action.key == 'retry' || action.key == 'restore' || action.key == 'kick' || action.key == 'ship' || action.key == 'refund' || action.key == 'cancel' || action.key == 'transfer' || action.key == 'update') method = 'POST'
+	else if (action.key == 'edit' || action.key == 'status' || action.key == 'move' || action.key == 'grant' || action.key == 'dataPerm' || action.key == 'resetPwd' || action.key == 'reply') method = 'PUT'
+	else if (action.key == 'delete' || action.key == 'clear') method = 'DELETE'
+	const base = '/api/' + page.prefix.split(':').join('/')
+	if (action.key == 'view') return method + ' ' + base
+	return method + ' ' + base + '/' + action.key
+}
+export function roleApiLabels(roleCode: string): string[] {
+	const codes = rolePermCodes(roleCode)
+	const out: string[] = [] as string[]
+	for (let i = 0; i < PERM_PAGES.length; i++) {
+		const page = PERM_PAGES[i]
+		if (!page.enforce) continue
+		for (let j = 0; j < page.actions.length; j++) {
+			if (codes.indexOf(page.actions[j].code) >= 0) out.push(apiLabelFor(page, page.actions[j]))
+		}
+	}
+	return out
+}

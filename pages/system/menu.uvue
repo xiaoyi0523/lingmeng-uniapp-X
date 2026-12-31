@@ -7,11 +7,11 @@
 
 			<!-- 菜单树表 -->
 			<lm-card cls="sys-table-card">
-				<lm-card-head title="菜单列表" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #EDEFF2);"></lm-card-head>
+				<lm-card-head :title="'菜单列表 · ' + permStatsText" head-style="padding-bottom: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #EDEFF2);"></lm-card-head>
 				<lm-table title="菜单列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true" :search-default="false"
 					empty-text="暂无符合条件的菜单" :total="-1"
 					@action="onTableAction" @search-toggle="onSearchToggle" @tree="onTableTree">
-					<lm-btn cls="plain" text="新增菜单" @click="openMenu(null, null)"></lm-btn>
+					<lm-btn cls="plain" text="新增菜单" perm="system:menu:add" @click="openMenu(null, null)"></lm-btn>
 					<view style="margin-left: 16rpx"><lm-btn :text="treeOpen ? '收起' : '展开'" @click="toggleTreeAll"></lm-btn></view>
 				</lm-table>
 			</lm-card>
@@ -58,14 +58,16 @@
 </template>
 
 <script setup lang="uts">
-	// 菜单管理：演示数据照复刻版 sysData.js 逐字搬运（菜单 19 节点）+ 注入帮助中心/官方网站 2 节点；
-	// 树默认收起，筛选时剪枝并展开命中路径，保存/删除改本地并 toast。拖拽排序 uni-app x 无对应手势，仅保留拖拽图标。
+	// 菜单管理：数据由权限注册表 utils/permission.uts 全量派生（模块目录 -> 页面菜单 -> 按钮权限），
+	// 与壳子菜单、角色权限树共用同一份；树默认收起，筛选时剪枝并展开命中路径，保存/删除改本地并 toast。
+	// 接真接口时换成后端菜单树接口，节点结构不变。
 	import { ref, computed } from 'vue'
 	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/lm-table/types.uts'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption, SelOpt } from '../../utils/types.uts'
 	import { filterOpts, selOpts } from '../../utils/options.uts'
 	import { useConfirm } from '../../utils/use-confirm.uts'
+	import { PERM_PAGES, permStats, requirePerm } from '../../utils/permission.uts'
 
 	type MenuNode = {
 		id: number
@@ -88,39 +90,46 @@
 	function node(id: number, name: string, icon: string, type: string, route: string, perm: string, sort: number, kids: MenuNode[]): MenuNode {
 		return { id: id, name: name, icon: icon, type: type, route: route, perm: perm, sort: sort, on: true, open: false, updated: '', kids: kids }
 	}
+	function moduleIcon(name: string): string {
+		if (name == 'AI') return 'bot'
+		if (name == '仪表盘') return 'grid'
+		if (name == '模板') return 'layout'
+		if (name == '组件') return 'component'
+		if (name == '系统') return 'settings'
+		if (name == '监控') return 'activity'
+		if (name == '商城') return 'store'
+		if (name == '审批') return 'checkSquare'
+		if (name == '通知') return 'bell'
+		if (name == '任务') return 'clock'
+		if (name == '内容') return 'file'
+		if (name == '结果') return 'check'
+		return 'history'
+	}
+	// 注册表派生：模块目录 -> 页面菜单（perm 为 view 码）-> 按钮权限（每操作一节点）
 	function createMenus(): MenuNode[] {
-		const list: MenuNode[] = [
-			node(1, '仪表盘', 'grid', '目录', '/dashboard', '', 1, [
-				node(11, '工作台', 'home', '菜单', '/dashboard/workplace', 'dash:workplace:view', 1, []),
-				node(12, '控制台', 'monitor', '菜单', '/dashboard/console', 'dash:console:view', 2, []),
-				node(13, '数据分析', 'chart', '菜单', '/dashboard/analysis', 'dash:analysis:view', 3, []),
-			]),
-			node(2, '商城管理', 'store', '目录', '/mall', '', 2, [
-				node(21, '商品列表', 'package', '菜单', '/mall/product-mgmt/product', 'mall:product:list', 1, [
-					node(211, '新增商品', 'plus', '按钮', '', 'mall:product:add', 1, []),
-					node(212, '删除商品', 'trash', '按钮', '', 'mall:product:delete', 2, []),
-				]),
-				node(22, '订单列表', 'cart', '菜单', '/mall/order-mgmt/order', 'mall:order:list', 2, []),
-			]),
-			node(3, '系统管理', 'settings', '目录', '/system', '', 3, [
-				node(31, '用户管理', 'user', '菜单', '/system/user', 'system:user:list', 1, [
-					node(311, '新增用户', 'plus', '按钮', '', 'system:user:add', 1, []),
-					node(312, '重置密码', 'key', '按钮', '', 'system:user:resetPwd', 2, []),
-				]),
-				node(32, '角色管理', 'shield', '菜单', '/system/role', 'system:role:list', 2, []),
-				node(33, '菜单管理', 'menu', '菜单', '/system/menu', 'system:menu:list', 3, []),
-				node(34, '操作日志', 'history', '菜单', '/system/operation-log', 'system:log:list', 4, []),
-			]),
-			node(4, '审批中心', 'checkSquare', '目录', '/workflow', '', 4, [
-				node(41, '审批待办', 'inbox', '菜单', '/workflow/task', 'flow:task:list', 1, []),
-				node(42, '流程设计', 'git', '菜单', '/workflow/design', 'flow:design:edit', 2, []),
-			]),
-		]
-		// 复刻版 createState 注入的两个节点
-		list.push({ id: 901, name: '帮助中心', icon: 'book', type: '内嵌', route: '/outside/iframe/docs', perm: '', sort: 5, on: true, open: false, updated: '2026-12-18 10:00', kids: [] })
-		list.push({ id: 902, name: '官方网站', icon: 'globe', type: '外链', route: 'https://example.com', perm: '', sort: 6, on: true, open: false, updated: '2026-12-18 10:05', kids: [] })
+		const list: MenuNode[] = []
+		let nextNodeId: number = 1
+		for (let i: number = 0; i < PERM_PAGES.length; i++) {
+			const page = PERM_PAGES[i]
+			let dir: MenuNode | null = null
+			for (let j: number = 0; j < list.length; j++) {
+				if (list[j].name == page.module) dir = list[j]
+			}
+			if (dir == null) {
+				dir = node(nextNodeId++, page.module, moduleIcon(page.module), '目录', '', '', list.length + 1, [])
+				list.push(dir)
+			}
+			const btnKids: MenuNode[] = []
+			for (let k: number = 0; k < page.actions.length; k++) {
+				const act = page.actions[k]
+				if (act.key == 'view') continue
+				btnKids.push(node(nextNodeId++, act.label, 'plus', '按钮', '', act.code, k + 1, []))
+			}
+			dir.kids.push(node(nextNodeId++, page.name, page.icon, '菜单', page.path, page.prefix + ':view', dir.kids.length + 1, btnKids))
+		}
 		return list
 	}
+	const permStatsText: string = permStats()
 
 	const menus = ref(createMenus())
 	const kw = ref('')
@@ -210,7 +219,7 @@
 			const r: PtRow = ptRow(n.id, [
 				nameCell, ptPill('type', n.type, typePill(n.type)),
 				ptCell('route', n.route.length > 0 ? 'mono' : 'text', n.route.length > 0 ? n.route : '—'),
-				ptCell('perm', n.perm.length > 0 ? 'mono' : 'text', n.perm.length > 0 ? n.perm : (n.kids.length > 0 ? n.kids.length + ' 个权限标识' : '—')),
+				ptCell('perm', n.perm.length > 0 ? 'mono' : 'text', n.perm.length > 0 ? n.perm : (n.kids.length > 0 ? n.kids.length + (n.type == '目录' ? ' 个页面' : ' 个按钮权限') : '—')),
 				ptCell('sort', 'text', '' + n.sort), ptCell('updated', 'text', updatedText(n)),
 				ptPill('status', n.on ? '启用' : '禁用', n.on ? 'green' : 'gray'), ops
 			])
@@ -340,6 +349,7 @@
 	}
 
 	function openMenu(n: MenuNode | null, parent: MenuNode | null): void {
+		if (!requirePerm(n != null ? 'system:menu:edit' : 'system:menu:add')) return
 		editId.value = n != null ? n.id : 0
 		if (n != null) {
 			// 编辑时上级菜单同复刻版不回填（form 无 parent），保存也不改层级
@@ -398,6 +408,7 @@
 	}
 
 	function confirmDelete(n: MenuNode): void {
+		if (!requirePerm('system:menu:delete')) return
 		confirmId.value = n.id
 		confirmTitle.value = '确认删除'
 		confirmDesc.value = '确定要删除「' + n.name + '」吗？删除后不可恢复。'

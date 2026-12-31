@@ -3,7 +3,8 @@ import type { Ref } from 'vue'
 
 // 平台 + 多区域（多租户）演示层数据范围上下文。
 // 三个概念严格分开：身份范围（登录者是谁）/ 查看范围（当前看什么）/ 数据归属 regionId（0=平台，>0=区域）。
-// 登录先查权限：admin 是平台级，可自由进入任意区域；区域负责人只能进入自己管的区域，
+// 登录先查权限：超级管理员 super / 管理员 admin 都是平台级，可自由进入任意区域
+// （admin 无系统设置与系统更新，见 utils/permission.uts）；区域负责人只能进入自己管的区域，
 // 管多个区域时登录后弹窗选一个进入，只管一个直接进入。登录页不展示身份/区域，权限由账号决定。
 // 接真接口时账号目录换成后端返回（身份以 token 为准），viewScope 只作查看偏好传后端校验，
 // 数据隔离必须后端兜底，前端隐藏菜单只是体验。
@@ -37,6 +38,8 @@ function readStorage(key: string): string {
 // 单例响应式状态：壳子与各页 import 同一份 ref，切换后 computed 自动重算。
 // scopeRegionIds 是当前账号的区域控制权：平台级为全部区域，区域负责人为自己管的几个。
 export const scopeIdentity: Ref<string> = ref<string>(readStorage('lm_scope_identity') == 'region' ? 'region' : 'platform')
+// 权限档位：super 超级管理员 / admin 管理员 / region 区域负责人（旧存储无档位时平台默认 super，不锁人）
+export const scopeTier: Ref<string> = ref<string>(initTier())
 export const scopeRegionIds: Ref<number[]> = ref<number[]>(initRegionIds())
 export const scopeIdentityRegionId: Ref<number> = ref<number>(initCurrentRegionId())
 export const scopeView: Ref<string> = ref<string>(initView())
@@ -44,6 +47,11 @@ export const scopeUserName: Ref<string> = ref<string>(readStorage('lm_scope_user
 export const scopeRoleName: Ref<string> = ref<string>(readStorage('lm_scope_role') != '' ? readStorage('lm_scope_role') : (scopeIdentity.value == 'region' ? '武汉区域管理员' : '超级管理员'))
 export const scopeVersion: Ref<number> = ref<number>(0)
 
+function initTier(): string {
+	if (readStorage('lm_scope_identity') == 'region') return 'region'
+	const t = readStorage('lm_scope_tier')
+	return t == 'admin' ? 'admin' : 'super'
+}
 function initRegionIds(): number[] {
 	if (readStorage('lm_scope_identity') != 'region') return [1, 2, 3] as number[]
 	const raw = readStorage('lm_scope_regions')
@@ -75,6 +83,7 @@ function initView(): string {
 function persist(): void {
 	try {
 		uni.setStorageSync('lm_scope_identity', scopeIdentity.value)
+		uni.setStorageSync('lm_scope_tier', scopeTier.value)
 		uni.setStorageSync('lm_scope_view', scopeView.value)
 		uni.setStorageSync('lm_scope_regions', scopeRegionIds.value.join(','))
 		uni.setStorageSync('lm_scope_current_region', scopeIdentityRegionId.value.toString())
@@ -99,20 +108,23 @@ export function canSwitchScope(): boolean {
 }
 
 // 演示账号目录：模拟后端登录查权限的返回。接真接口时换成接口数据，结构不变。
-// admin/Super 平台级（全部区域控制权）；wuhan 只管武汉；leader 管武汉+长沙（登录后弹窗选）。
+// super/Super 超级管理员、admin 管理员（无系统设置/系统更新），均为平台级全部区域控制权；
+// leader 区域负责人管武汉+长沙（登录后弹窗选）；wuhan 只管武汉直接进。
 export type LoginAccount = {
 	account: string
 	password: string
 	identity: string
+	tier: string
 	userName: string
 	roleName: string
 	regionIds: number[]
 }
 const LOGIN_ACCOUNTS: LoginAccount[] = [
-	{ account: 'admin', password: '123456', identity: 'platform', userName: 'admin', roleName: '超级管理员', regionIds: [1, 2, 3] as number[] },
-	{ account: 'Super', password: '123456', identity: 'platform', userName: 'Super', roleName: '超级管理员', regionIds: [1, 2, 3] as number[] },
-	{ account: 'wuhan', password: '123456', identity: 'region', userName: '武汉管理员', roleName: '武汉区域管理员', regionIds: [1] as number[] },
-	{ account: 'leader', password: '123456', identity: 'region', userName: '区域负责人', roleName: '区域负责人', regionIds: [1, 2] as number[] }
+	{ account: 'super', password: '123456', identity: 'platform', tier: 'super', userName: 'super', roleName: '超级管理员', regionIds: [1, 2, 3] as number[] },
+	{ account: 'Super', password: '123456', identity: 'platform', tier: 'super', userName: 'Super', roleName: '超级管理员', regionIds: [1, 2, 3] as number[] },
+	{ account: 'admin', password: '123456', identity: 'platform', tier: 'admin', userName: 'admin', roleName: '管理员', regionIds: [1, 2, 3] as number[] },
+	{ account: 'wuhan', password: '123456', identity: 'region', tier: 'region', userName: '武汉管理员', roleName: '武汉区域负责人', regionIds: [1] as number[] },
+	{ account: 'leader', password: '123456', identity: 'region', tier: 'region', userName: '区域负责人', roleName: '区域负责人', regionIds: [1, 2] as number[] }
 ] as LoginAccount[]
 
 export type LoginCheck = {
@@ -137,6 +149,7 @@ export function checkLogin(account: string, password: string): LoginCheck {
 export function applyLogin(info: LoginAccount, regionId: number): void {
 	clearTabsStorage()
 	scopeIdentity.value = info.identity
+	scopeTier.value = info.tier
 	scopeRegionIds.value = info.regionIds
 	scopeUserName.value = info.userName
 	scopeRoleName.value = info.roleName

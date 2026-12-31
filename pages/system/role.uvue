@@ -11,7 +11,7 @@
 				<lm-table title="角色列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true" :search-default="false"
 					empty-text="暂无符合条件的角色" :total="filtered.length" :page="pageNo" :size="pageSize"
 					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
-					<lm-btn cls="plain" text="新增角色" @click="openRole(null)"></lm-btn>
+					<lm-btn cls="plain" text="新增角色" perm="system:role:add" @click="openRole(null)"></lm-btn>
 					<view style="margin-left: 24rpx"><lm-status-pill color="gray" :text="'当前页 ' + (pagedList.length) + ' 条'"></lm-status-pill></view>
 				</lm-table>
 			</lm-card>
@@ -24,19 +24,19 @@
 		<view v-if="menuRole != null">
 			<view :class="'sys-mask' + (menuLeaving ? ' lm-fade-out sys-mask-out' : '')" @click="closeRoleMenu"></view>
 			<view :class="'sys-popmenu' + (menuLeaving ? ' lm-pop-out sys-popmenu-out' : '')" style="position: fixed; z-index: 125; right: 80rpx; top: 480rpx">
-				<view class="sys-popitem" @click="openDataPermFromMenu">
+				<view v-if="hasPerm('system:role:dataPerm')" class="sys-popitem" @click="openDataPermFromMenu">
 					<lm-icon name="database" :size="15" color="#606266"></lm-icon>
 					<text class="sys-popitem-t">数据权限</text>
 				</view>
-				<view class="sys-popitem" @click="openPermFromMenu">
+				<view v-if="hasPerm('system:role:grant')" class="sys-popitem" @click="openPermFromMenu">
 					<lm-icon name="shield" :size="15" color="#606266"></lm-icon>
 					<text class="sys-popitem-t">菜单权限</text>
 				</view>
-				<view class="sys-popitem" @click="openRoleFromMenu">
+				<view v-if="hasPerm('system:role:edit')" class="sys-popitem" @click="openRoleFromMenu">
 					<lm-icon name="edit" :size="15" color="#606266"></lm-icon>
 					<text class="sys-popitem-t">编辑角色</text>
 				</view>
-				<view class="sys-popitem" @click="deleteRoleFromMenu">
+				<view v-if="hasPerm('system:role:delete')" class="sys-popitem" @click="deleteRoleFromMenu">
 					<lm-icon name="trash" :size="15" color="#FF4D4F"></lm-icon>
 					<text class="sys-popitem-red">删除角色</text>
 				</view>
@@ -76,7 +76,7 @@
 						<view v-for="g in permTree" :key="g.mod" class="sys-check-group">
 							<view class="sys-check-head"><lm-check :model-value="permGroupState(g) == 2" :half="permGroupState(g) == 1" :label="g.mod" @update:model-value="togglePermGroup(g)"></lm-check></view>
 							<view class="sys-check-items">
-								<view v-for="k in g.kids" :key="k" class="sys-check-item"><lm-check :model-value="isPerm(k)" :label="k" @update:model-value="togglePermKid(k)"></lm-check></view>
+								<view v-for="k in g.kids" :key="k.value" class="sys-check-item"><lm-check :model-value="isPerm(k.value)" :label="k.label" @update:model-value="togglePermKid(k.value)"></lm-check></view>
 							</view>
 						</view>
 					</scroll-view>
@@ -84,7 +84,7 @@
 						<view v-for="g in apiTree" :key="g.mod" class="sys-check-group">
 							<view class="sys-check-head"><lm-check :model-value="apiGroupState(g) == 2" :half="apiGroupState(g) == 1" :label="g.mod" @update:model-value="toggleApiGroup(g)"></lm-check></view>
 							<view class="sys-check-items">
-								<view v-for="k in g.kids" :key="k" class="sys-check-item"><lm-check :model-value="isApi(k)" :label="k" @update:model-value="toggleApiKid(k)"></lm-check></view>
+								<view v-for="k in g.kids" :key="k.value" class="sys-check-item"><lm-check :model-value="isApi(k.value)" :label="k.label" @update:model-value="toggleApiKid(k.value)"></lm-check></view>
 							</view>
 						</view>
 					</scroll-view>
@@ -128,6 +128,8 @@
 <script setup lang="uts">
 	// 角色管理：筛选卡工具栏搜索图标切换，实时过滤回第一页；
 	// 行更多浮层菜单打开数据权限/菜单权限/编辑/删除（super_admin 不可删），保存只改本地数据。
+	// 权限树与各角色默认权限由权限注册表 utils/permission.uts 全量派生：
+	// 超级管理员全量、管理员无系统设置/系统更新、区域负责人按区域口径，其余角色按模块子集。
 	import { ref, computed, onUnmounted } from 'vue'
 	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/lm-table/types.uts'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
@@ -135,6 +137,7 @@
 	import { filterOpts, selOpts } from '../../utils/options.uts'
 	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
 	import { useConfirm } from '../../utils/use-confirm.uts'
+	import { PERM_PAGES, apiLabelFor, hasPerm, requirePerm, roleApiLabels, rolePermCodes } from '../../utils/permission.uts'
 
 	type SysRole = {
 		id: number
@@ -149,9 +152,13 @@
 		apis: string[]
 		perms: string[]
 	}
+	type PermKid = {
+		label: string
+		value: string
+	}
 	type PermGroup = {
 		mod: string
-		kids: string[]
+		kids: PermKid[]
 	}
 	type DeptNode = {
 		id: number
@@ -164,38 +171,69 @@
 		depth: number
 	}
 
-	// 演示数据逐字复制自复刻版 src/utils/sysData.js（permTree/apiTree/roles 10 条/depts 13 节点树）
-	const permTree: PermGroup[] = [
-		{ mod: '仪表盘', kids: ['工作台', '控制台', '数据分析', '销售分析'] },
-		{ mod: '商城管理', kids: ['商品列表', '订单列表', '库存查询', '优惠券', '秒杀活动'] },
-		{ mod: '系统管理', kids: ['用户管理', '角色管理', '部门管理', '菜单管理', '字典管理', '操作日志'] },
-		{ mod: '审批中心', kids: ['审批待办', '我发起的', '审批模板', '流程设计'] },
-		{ mod: '通知中心', kids: ['通知管理', '消息模板'] },
-		{ mod: '内容管理', kids: ['文章管理', '素材中心', '评论管理'] },
-	]
-	const apiTree: PermGroup[] = [
-		{ mod: '系统接口', kids: ['GET /api/system/user', 'POST /api/system/user', 'PUT /api/system/role', 'DELETE /api/system/dict/item', 'GET /api/system/menu'] },
-		{ mod: '商城接口', kids: ['GET /api/mall/product', 'PUT /api/mall/product', 'GET /api/mall/order', 'POST /api/mall/order/export'] },
-		{ mod: '内容接口', kids: ['POST /api/content/article/publish', 'PUT /api/content/material', 'GET /api/content/comment'] },
-		{ mod: '文件接口', kids: ['POST /api/file/upload', 'DELETE /api/file', 'GET /api/file/list'] },
-	]
+	// 权限树由注册表派生：模块分组，子项为「页面 · 操作」+ 权限码；接口树同源派生（仅业务页）。
+	function buildPermTree(): PermGroup[] {
+		const out: PermGroup[] = []
+		for (let i: number = 0; i < PERM_PAGES.length; i++) {
+			const page = PERM_PAGES[i]
+			let group: PermGroup | null = null
+			for (let j: number = 0; j < out.length; j++) {
+				if (out[j].mod == page.module) group = out[j]
+			}
+			if (group == null) {
+				group = { mod: page.module, kids: [] as PermKid[] }
+				out.push(group)
+			}
+			for (let k: number = 0; k < page.actions.length; k++) {
+				const act = page.actions[k]
+				group.kids.push({ label: page.name + ' · ' + act.label, value: act.code })
+			}
+		}
+		return out
+	}
+	function buildApiTree(): PermGroup[] {
+		const out: PermGroup[] = []
+		for (let i: number = 0; i < PERM_PAGES.length; i++) {
+			const page = PERM_PAGES[i]
+			if (!page.enforce) continue
+			let group: PermGroup | null = null
+			for (let j: number = 0; j < out.length; j++) {
+				if (out[j].mod == page.module + '接口') group = out[j]
+			}
+			if (group == null) {
+				group = { mod: page.module + '接口', kids: [] as PermKid[] }
+				out.push(group)
+			}
+			for (let k: number = 0; k < page.actions.length; k++) {
+				const label = apiLabelFor(page, page.actions[k])
+				group.kids.push({ label: label, value: label })
+			}
+		}
+		return out
+	}
+	const permTree: PermGroup[] = buildPermTree()
+	const apiTree: PermGroup[] = buildApiTree()
 	const statusOpts: string[] = ['启用', '禁用']
 	const permTabs: string[] = ['菜单与按钮', '接口权限']
 	const scopeNames: string[] = ['查看范围', '新增范围', '编辑范围', '删除范围', '导出范围', '审批范围', '分配范围']
 	const scopeOpts: string[] = ['全部数据', '本部门及以下', '本部门', '仅本人', '自定义部门']
 
+	function mkRole(id: number, name: string, code: string, scope: string, on: boolean, created: string, remark: string, deptIds: number[]): SysRole {
+		return { id: id, name: name, code: code, scope: scope, on: on, created: created, updated: '', remark: remark, deptIds: deptIds, apis: roleApiLabels(code), perms: rolePermCodes(code) }
+	}
 	function createRoles(): SysRole[] {
 		return [
-			{ id: 1, name: '超级管理员', code: 'super_admin', scope: '全部数据', on: true, created: '2025-10-18 09:00', updated: '', remark: '拥有全部权限，不可删除', deptIds: [], apis: ['GET /api/system/user', 'POST /api/system/user', 'PUT /api/system/role', 'DELETE /api/system/dict/item', 'GET /api/system/menu', 'GET /api/mall/product', 'PUT /api/mall/product', 'GET /api/mall/order', 'POST /api/mall/order/export', 'POST /api/content/article/publish', 'PUT /api/content/material', 'GET /api/content/comment', 'POST /api/file/upload', 'DELETE /api/file', 'GET /api/file/list'], perms: ['工作台', '控制台', '数据分析', '销售分析', '商品列表', '订单列表', '库存查询', '优惠券', '秒杀活动', '用户管理', '角色管理', '部门管理', '菜单管理', '字典管理', '操作日志', '审批待办', '我发起的', '审批模板', '流程设计', '通知管理', '消息模板', '文章管理', '素材中心', '评论管理'] },
-			{ id: 2, name: '系统管理员', code: 'sys_admin', scope: '全部数据', on: true, created: '2025-10-20 10:12', updated: '', remark: '系统配置与账号维护', deptIds: [], apis: ['GET /api/system/user', 'POST /api/system/user', 'PUT /api/system/role', 'GET /api/system/menu'], perms: ['工作台', '控制台', '用户管理', '角色管理', '部门管理', '菜单管理', '字典管理', '操作日志'] },
-			{ id: 3, name: '运营专员', code: 'operator', scope: '本部门及以下', on: true, created: '2025-11-02 14:30', updated: '', remark: '商城与内容日常运营', deptIds: [8], apis: ['GET /api/mall/product', 'PUT /api/mall/product', 'GET /api/mall/order', 'POST /api/content/article/publish'], perms: ['工作台', '数据分析', '商品列表', '订单列表', '优惠券', '秒杀活动', '文章管理', '素材中心'] },
-			{ id: 4, name: '财务审核', code: 'finance', scope: '本部门', on: true, created: '2025-11-05 09:26', updated: '', remark: '退款与对账审核', deptIds: [11], apis: ['GET /api/mall/order'], perms: ['工作台', '销售分析', '订单列表', '审批待办'] },
-			{ id: 5, name: '客服主管', code: 'support_lead', scope: '本部门及以下', on: true, created: '2025-11-08 16:44', updated: '', remark: '客服排班与工单分配', deptIds: [10], apis: ['GET /api/mall/order', 'GET /api/content/comment'], perms: ['工作台', '订单列表', '评论管理', '通知管理'] },
-			{ id: 6, name: '仓库管理员', code: 'warehouse', scope: '本部门', on: true, created: '2025-11-12 11:08', updated: '', remark: '出入库与盘点', deptIds: [13], apis: ['GET /api/mall/product'], perms: ['工作台', '商品列表', '库存查询'] },
-			{ id: 7, name: '内容编辑', code: 'editor', scope: '仅本人', on: true, created: '2025-11-15 15:37', updated: '', remark: '图文与素材维护', deptIds: [], apis: ['POST /api/content/article/publish', 'PUT /api/content/material', 'POST /api/file/upload'], perms: ['工作台', '文章管理', '素材中心', '评论管理'] },
-			{ id: 8, name: '数据分析师', code: 'analyst', scope: '全部数据', on: true, created: '2025-11-20 10:51', updated: '', remark: '只读报表与导出', deptIds: [], apis: ['GET /api/mall/order', 'POST /api/mall/order/export'], perms: ['工作台', '数据分析', '销售分析'] },
-			{ id: 9, name: '只读访客', code: 'guest', scope: '仅本人', on: false, created: '2025-12-01 09:14', updated: '', remark: '演示账号，默认停用', deptIds: [], apis: [], perms: ['工作台'] },
-			{ id: 10, name: '审批人', code: 'approver', scope: '本部门及以下', on: true, created: '2025-12-04 13:29', updated: '', remark: '流程节点审批', deptIds: [6], apis: [], perms: ['工作台', '审批待办', '我发起的'] },
+			mkRole(1, '超级管理员', 'super_admin', '全部数据', true, '2025-10-18 09:00', '拥有全部权限，不可删除', [] as number[]),
+			mkRole(2, '管理员', 'admin', '全部数据', true, '2025-10-20 10:12', '全权限，无系统设置与系统更新', [] as number[]),
+			mkRole(3, '区域负责人', 'region_leader', '本区域', true, '2025-10-22 09:30', '只管自己区域，无平台专属页', [] as number[]),
+			mkRole(4, '运营专员', 'operator', '本部门及以下', true, '2025-11-02 14:30', '商城与内容日常运营', [8] as number[]),
+			mkRole(5, '财务审核', 'finance', '本部门', true, '2025-11-05 09:26', '退款与对账审核', [11] as number[]),
+			mkRole(6, '客服主管', 'support_lead', '本部门及以下', true, '2025-11-08 16:44', '客服排班与工单分配', [10] as number[]),
+			mkRole(7, '仓库管理员', 'warehouse', '本部门', true, '2025-11-12 11:08', '出入库与盘点', [13] as number[]),
+			mkRole(8, '内容编辑', 'editor', '仅本人', true, '2025-11-15 15:37', '图文与素材维护', [] as number[]),
+			mkRole(9, '数据分析师', 'analyst', '全部数据', true, '2025-11-20 10:51', '只读报表与导出', [] as number[]),
+			mkRole(10, '只读访客', 'guest', '仅本人', false, '2025-12-01 09:14', '演示账号，默认停用', [] as number[]),
+			mkRole(11, '审批人', 'approver', '本部门及以下', true, '2025-12-04 13:29', '流程节点审批', [6] as number[])
 		]
 	}
 	function createDepts(): DeptNode[] {
@@ -323,7 +361,7 @@
 
 	const tableCols = computed((): PtCol[] => [
 		ptCol('id', '角色ID', 100), ptCol('name', '角色名称', 160), ptCol('code', '角色编码', 180),
-		ptCol('remark', '角色描述', 280), ptCol('status', '角色状态', 100), ptCol('created', '创建日期', 120),
+		ptCol('remark', '角色描述', 280), ptCol('perms', '权限数', 100), ptCol('status', '角色状态', 100), ptCol('created', '创建日期', 120),
 		ptCol('updated', '更新日期', 120), ptCol('ops', '操作', 90)
 	])
 	const tableRows = computed((): PtRow[] => {
@@ -335,6 +373,7 @@
 			out.push(ptRow(r.id, [
 				ptCell('id', 'text', '' + r.id), ptCell('name', 'bold', r.name), ptCell('code', 'mono', r.code),
 				ptCell('remark', 'text', r.remark.length > 0 ? r.remark : '—'),
+				ptCell('perms', 'text', r.perms.length.toString()),
 				ptPill('status', r.on ? '启用' : '禁用', r.on ? 'green' : 'orange'),
 				ptCell('created', 'text', r.created.substring(0, 10)),
 				ptCell('updated', 'text', (r.updated.length > 0 ? r.updated : r.created).substring(0, 10)), ops
@@ -432,6 +471,7 @@
 	}
 	onUnmounted((): void => { if (menuTimer != 0) clearTimeout(menuTimer) })
 	function openRole(r: SysRole | null): void {
+		if (!requirePerm(r != null ? 'system:role:edit' : 'system:role:add')) return
 		cancelRoleMenuLeave()
 		if (r != null) {
 			editId.value = r.id
@@ -478,6 +518,7 @@
 		dlg.value = ''
 	}
 	function openPerm(r: SysRole): void {
+		if (!requirePerm('system:role:grant')) return
 		editId.value = r.id
 		cancelRoleMenuLeave()
 		permTab.value = '菜单与按钮'
@@ -499,7 +540,7 @@
 	function groupState(g: PermGroup, list: string[]): number {
 		let n: number = 0
 		for (let i: number = 0; i < g.kids.length; i++) {
-			if (list.indexOf(g.kids[i]) >= 0) n++
+			if (list.indexOf(g.kids[i].value) >= 0) n++
 		}
 		if (n == 0) return 0
 		return n == g.kids.length ? 2 : 1
@@ -514,9 +555,9 @@
 		const all: boolean = groupState(g, list) == 2
 		let next: string[] = copyStrs(list)
 		for (let i: number = 0; i < g.kids.length; i++) {
-			const has: boolean = next.indexOf(g.kids[i]) >= 0
-			if (all && has) next = toggleStr(next, g.kids[i])
-			if (!all && !has) next = toggleStr(next, g.kids[i])
+			const has: boolean = next.indexOf(g.kids[i].value) >= 0
+			if (all && has) next = toggleStr(next, g.kids[i].value)
+			if (!all && !has) next = toggleStr(next, g.kids[i].value)
 		}
 		return next
 	}
@@ -549,6 +590,7 @@
 		dlg.value = ''
 	}
 	function openDataPerm(r: SysRole): void {
+		if (!requirePerm('system:role:dataPerm')) return
 		editId.value = r.id
 		cancelRoleMenuLeave()
 		formScope.value = r.scope
@@ -588,6 +630,7 @@
 		dlg.value = ''
 	}
 	function deleteRoleFromMenu(): void {
+		if (!requirePerm('system:role:delete')) return
 		const r: SysRole | null = menuRole.value
 		cancelRoleMenuLeave()
 		if (r == null) return

@@ -1,0 +1,367 @@
+<template>
+	<!-- 评论管理：复刻 lingmeng 后台统一评论管理（pages_admin/comment/list.uvue）的字段与操作语义，
+	     UI 用 Pro X 组件重构，本地模拟数据不对接接口。
+	     状态口径同源站：0 正常 / 1 已删除 / 2 违规隐藏 / 3 审核中；
+	     置顶仅正常顶级评论、隐藏仅正常、恢复仅违规隐藏、通过/拒绝仅审核中、删除为非已删除。 -->
+	<lm-shell title="评论管理" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/comment">
+		<view class="ct-page">
+			<lm-content-search :plain="true" @reset="onReset" @query="onQuery">
+				<view class="ct-fields">
+					<view class="ct-fcol ct-w33">
+						<view class="ct-field">
+							<text class="ct-field-label">关键字</text>
+							<view class="ct-field-ctl"><lm-input v-model="keyword" placeholder="搜索内容 / 作者 / UID"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-fcol ct-w33">
+						<view class="ct-field">
+							<text class="ct-field-label">审核状态</text>
+							<view class="ct-field-ctl"><lm-select v-model="reviewStatus" :options="reviewOpts" placeholder="全部"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-fcol ct-w33">
+						<view class="ct-field">
+							<text class="ct-field-label">可见状态</text>
+							<view class="ct-field-ctl"><lm-select v-model="visibleStatus" :options="visibleOpts" placeholder="全部"></lm-select></view>
+						</view>
+					</view>
+				</view>
+			</lm-content-search>
+
+			<!-- recycle 变体为文字操作列（meta 只有图标，装不下通过/拒绝/隐藏等操作） -->
+			<lm-content-table variant="recycle" :cols="cols" :rows="rows" empty-text="暂无符合条件的评论" @action="onRowAction">
+				<template v-slot:toolbar>
+					<view class="ct-tb-pill ct-tb-pill-primary"><text class="ct-tb-pill-t ct-tb-pill-t-primary">评论合计 {{ store.length }}</text></view>
+					<view class="ct-tb-pill ct-tb-pill-warning"><text class="ct-tb-pill-t ct-tb-pill-t-warning">审核中 {{ countStatus(3) }}</text></view>
+					<view class="ct-tb-pill ct-tb-pill-danger"><text class="ct-tb-pill-t ct-tb-pill-t-danger">违规隐藏 {{ countStatus(2) }}</text></view>
+					<view class="ct-tb-pill ct-tb-pill-primary"><text class="ct-tb-pill-t ct-tb-pill-t-primary">已删除 {{ countStatus(1) }}</text></view>
+				</template>
+				<template v-slot:footer>
+					<lm-pagination variant="legacy" :total="filtered.length" :page="page" :size="pageSize"
+						@update:page="onPage" @update:size="onSize"></lm-pagination>
+				</template>
+			</lm-content-table>
+		</view>
+
+		<!-- 查看详情：主评论信息 + 子回复列表（同源站详情弹窗），底部按状态给处置操作 -->
+		<lm-form-dialog v-model="detailOpen" :title="detail != null ? '评论详情 #' + detail.id.toString() : '评论详情'" :wide="true" variant="legacy">
+			<view v-if="detail != null" class="ct-form">
+				<view class="ct-prev-title-row">
+					<text class="ct-prev-title">{{ detail.author }}</text>
+					<view v-if="detail.anonymous" class="ct-prev-flag ct-prev-flag-warning"><text class="ct-prev-flag-t ct-prev-flag-t-warning">匿名</text></view>
+					<view v-if="detail.pinned" class="ct-prev-flag ct-prev-flag-warning"><text class="ct-prev-flag-t ct-prev-flag-t-warning">置顶</text></view>
+					<view v-if="detail.first" class="ct-prev-flag ct-prev-flag-success"><text class="ct-prev-flag-t ct-prev-flag-t-success">首评</text></view>
+					<view v-if="detail.authorReply" class="ct-prev-flag ct-prev-flag-success"><text class="ct-prev-flag-t ct-prev-flag-t-success">作者</text></view>
+					<view :class="'ct-prev-status ct-prev-status-' + statusKind(detail.status)"><text :class="'ct-prev-status-t ct-prev-status-t-' + statusKind(detail.status)">{{ statusLabel(detail.status) }}</text></view>
+				</view>
+				<text class="ct-prev-body">{{ detail.content }}</text>
+				<text v-if="detail.replyTo.length > 0" class="ct-prev-desc">{{ detail.replyTo }}</text>
+				<text v-if="detail.hideReason.length > 0" class="ct-prev-desc">隐藏理由：{{ detail.hideReason }}</text>
+				<view class="ct-prev-kv">
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">评论者</text><text class="ct-prev-v">{{ detail.author }}（UID {{ detail.uid }}）</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">关联</text><text class="ct-prev-v">{{ detail.entityType }} #{{ detail.entityId }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">层级</text><text class="ct-prev-v">{{ detail.top ? '顶级' : '子回复' }}{{ detail.floor > 0 ? ' · ' + detail.floor.toString() + '楼' : '' }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">来源</text><text class="ct-prev-v">{{ detail.source }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">审核状态</text><text class="ct-prev-v">{{ reviewLabel(detail.review) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">回复数</text><text class="ct-prev-v">{{ detail.top ? detail.replies.toString() + ' 条' : '—' }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">发布时间</text><text class="ct-prev-v">{{ detail.time }}</text></view></view>
+				</view>
+				<view v-if="detail.top">
+					<text class="ct-tb-title">子回复（{{ detailReplies.length }}）</text>
+					<view v-if="detailReplies.length == 0" class="ct-prev-kv"><text class="ct-prev-desc">该评论下暂无子回复</text></view>
+					<view v-for="r in detailReplies" :key="r.id" class="ct-prev-kv">
+						<view class="ct-prev-kv-col">
+							<text class="ct-prev-v">{{ r.author }}{{ r.anonymous ? '（匿名）' : '' }} · {{ statusLabel(r.status) }} · {{ r.time }}</text>
+							<text class="ct-prev-desc">{{ r.replyTo.length > 0 ? r.replyTo + '：' : '' }}{{ r.content }}</text>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+				<view v-if="detail != null && detail.status == 3" class="ct-foot-act"><lm-btn cls="primary" text="通过" @click="askConfirm(detail.id, 'approve')"></lm-btn></view>
+				<view v-if="detail != null && detail.status == 3" class="ct-foot-act"><lm-btn text="拒绝" @click="askConfirm(detail.id, 'reject')"></lm-btn></view>
+				<view v-if="detail != null && detail.top && detail.status == 0" class="ct-foot-act"><lm-btn text="置顶/取消" @click="onPin(detail.id)"></lm-btn></view>
+				<view v-if="detail != null && detail.status == 0" class="ct-foot-act"><lm-btn text="隐藏" @click="openHide(detail.id)"></lm-btn></view>
+				<view v-if="detail != null && detail.status == 2" class="ct-foot-act"><lm-btn cls="primary" text="恢复" @click="onRestore(detail.id)"></lm-btn></view>
+				<view v-if="detail != null && detail.status != 1" class="ct-foot-act"><lm-btn text="删除" @click="askConfirm(detail.id, 'delete')"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 隐藏理由（源站必填） -->
+		<lm-form-dialog v-model="hideOpen" title="隐藏评论" variant="legacy">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>隐藏理由</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="hideReason" placeholder="请填写隐藏理由（必填）" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="hideOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="确认隐藏" @click="onHide"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { CcCol, CcRow } from '../../components/lm-content-table/types.uts'
+	import { ccCol, ccAct, ccCell, ccPill, ccRow } from '../../components/lm-content-table/types.uts'
+	import type { ConfirmInfo } from '../../utils/types.uts'
+
+	// 模拟评论：字段对照源站 CommentItem（作者/匿名/内容/关联实体/层级/来源/楼层/
+	// 回复数/状态/置顶/首评/作者回复/时间）；review 为审核结论，与可见状态 status 分开筛选
+	type CommentItem = {
+		id: number, parentId: number, author: string, uid: string, anonymous: boolean,
+		content: string, entityType: string, entityId: string, top: boolean, replyTo: string,
+		source: string, floor: number, replies: number, status: number, review: string,
+		pinned: boolean, first: boolean, authorReply: boolean, hideReason: string, time: string
+	}
+	const store = ref<CommentItem[]>([
+		{ id: 101, parentId: 0, author: '江边散步', uid: '100238', anonymous: false, content: '这家店的热干面芝麻酱给得真足，周末去试了，排队也值', entityType: '笔记', entityId: '88213', top: true, replyTo: '', source: '用户', floor: 1, replies: 3, status: 0, review: 'approved', pinned: true, first: true, authorReply: false, hideReason: '', time: '2026-12-31 21:14' },
+		{ id: 102, parentId: 101, author: '小满', uid: '100512', anonymous: false, content: '同感，他家萝卜干也好吃，记得加一份', entityType: '笔记', entityId: '88213', top: false, replyTo: '回复 江边散步', source: '用户', floor: 0, replies: 0, status: 0, review: 'approved', pinned: false, first: false, authorReply: false, hideReason: '', time: '2026-12-31 21:32' },
+		{ id: 103, parentId: 101, author: '热干面本面', uid: '100077', anonymous: false, content: '谢谢喜欢，周末人多可以提前在小程序下单', entityType: '笔记', entityId: '88213', top: false, replyTo: '回复 小满', source: '用户', floor: 0, replies: 0, status: 0, review: 'approved', pinned: false, first: false, authorReply: true, hideReason: '', time: '2026-12-31 22:05' },
+		{ id: 104, parentId: 101, author: '匿名用户', uid: '100901', anonymous: true, content: '价格比上个月涨了两块，有点不划算了', entityType: '笔记', entityId: '88213', top: false, replyTo: '回复 江边散步', source: '用户', floor: 0, replies: 0, status: 3, review: 'pending', pinned: false, first: false, authorReply: false, hideReason: '', time: '2027-01-01 00:18' },
+		{ id: 105, parentId: 0, author: '阿哲', uid: '100346', anonymous: false, content: '出九成新折叠自行车，武昌自提，车况如图', entityType: '闲置', entityId: '5177', top: true, replyTo: '', source: '用户', floor: 2, replies: 1, status: 0, review: 'approved', pinned: false, first: false, authorReply: false, hideReason: '', time: '2026-12-31 18:40' },
+		{ id: 106, parentId: 105, author: '骑行爱好者', uid: '100688', anonymous: false, content: '车架多大码？身高一米七能骑吗', entityType: '闲置', entityId: '5177', top: false, replyTo: '回复 阿哲', source: '用户', floor: 0, replies: 0, status: 0, review: 'approved', pinned: false, first: false, authorReply: false, hideReason: '', time: '2026-12-31 19:02' },
+		{ id: 107, parentId: 0, author: '夜猫子', uid: '101204', anonymous: false, content: '加微信详聊，低价出各种券，懂的来', entityType: '笔记', entityId: '87990', top: true, replyTo: '', source: '用户', floor: 5, replies: 0, status: 3, review: 'pending', pinned: false, first: false, authorReply: false, hideReason: '', time: '2027-01-01 01:27' },
+		{ id: 108, parentId: 0, author: '橙子汽水', uid: '100429', anonymous: false, content: '外卖送到的时候汤都洒了，包装能不能改进一下', entityType: '外卖评价', entityId: '663120', top: true, replyTo: '', source: '用户', floor: 1, replies: 2, status: 0, review: 'approved', pinned: false, first: true, authorReply: false, hideReason: '', time: '2026-12-31 20:11' },
+		{ id: 109, parentId: 108, author: '商家客服', uid: '200031', anonymous: false, content: '非常抱歉，已反馈门店更换密封餐盒，补偿券已发到账户', entityType: '外卖评价', entityId: '663120', top: false, replyTo: '回复 橙子汽水', source: '用户', floor: 0, replies: 0, status: 0, review: 'approved', pinned: false, first: false, authorReply: true, hideReason: '', time: '2026-12-31 20:45' },
+		{ id: 110, parentId: 0, author: '匿名用户', uid: '101077', anonymous: true, content: '这家评分虚高，实际体验很一般', entityType: '评分', entityId: '3092', top: true, replyTo: '', source: 'AI辅助', floor: 8, replies: 0, status: 2, review: 'rejected', pinned: false, first: false, authorReply: false, hideReason: '审核不通过', time: '2026-12-30 23:58' },
+		{ id: 111, parentId: 0, author: '武汉伢', uid: '100155', anonymous: false, content: '江滩夜景绝了，跨年灯光秀几点开始有人知道吗', entityType: '笔记', entityId: '88401', top: true, replyTo: '', source: '用户', floor: 3, replies: 6, status: 0, review: 'approved', pinned: false, first: false, authorReply: false, hideReason: '', time: '2026-12-31 23:20' },
+		{ id: 112, parentId: 0, author: '推广小王', uid: '101330', anonymous: false, content: '刷单兼职日结三百，名额有限速来', entityType: '笔记', entityId: '88401', top: true, replyTo: '', source: '用户', floor: 4, replies: 0, status: 2, review: 'approved', pinned: false, first: false, authorReply: false, hideReason: '广告引流', time: '2026-12-31 23:41' },
+		{ id: 113, parentId: 0, author: '青禾', uid: '100764', anonymous: false, content: '已删除的测试评论', entityType: '笔记', entityId: '87012', top: true, replyTo: '', source: '用户', floor: 2, replies: 0, status: 1, review: 'approved', pinned: false, first: false, authorReply: false, hideReason: '', time: '2026-12-29 16:08' },
+		{ id: 114, parentId: 0, author: 'AI小助手', uid: '900001', anonymous: false, content: '根据大家的反馈，这家店周末排队约二十分钟，建议错峰前往', entityType: '笔记', entityId: '88213', top: true, replyTo: '', source: 'AI自动', floor: 6, replies: 0, status: 3, review: 'pending', pinned: false, first: false, authorReply: false, hideReason: '', time: '2027-01-01 02:03' }
+	] as CommentItem[])
+
+	type Opt = { label: string, value: string }
+	const reviewOpts: Opt[] = [
+		{ label: '全部', value: '' }, { label: '审核中', value: 'pending' },
+		{ label: '已通过', value: 'approved' }, { label: '已拒绝', value: 'rejected' }
+	]
+	const visibleOpts: Opt[] = [
+		{ label: '全部', value: '' }, { label: '正常可见', value: '0' },
+		{ label: '违规隐藏', value: '2' }, { label: '已删除', value: '1' }, { label: '审核中', value: '3' }
+	]
+	const keyword = ref('')
+	const reviewStatus = ref('')
+	const visibleStatus = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, reviewStatus, visibleStatus], () => { page.value = 1 })
+	function onReset(): void {
+		keyword.value = ''
+		reviewStatus.value = ''
+		visibleStatus.value = ''
+		page.value = 1
+	}
+	function onQuery(): void { page.value = 1 }
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	function statusLabel(s: number): string {
+		if (s == 0) return '正常'
+		if (s == 1) return '已删除'
+		if (s == 2) return '违规隐藏'
+		if (s == 3) return '审核中'
+		return '未知'
+	}
+	function statusKind(s: number): string {
+		if (s == 0) return 'success'
+		if (s == 2) return 'warning'
+		if (s == 3) return 'danger'
+		return 'info'
+	}
+	function reviewLabel(r: string): string {
+		if (r == 'pending') return '审核中'
+		if (r == 'approved') return '已通过'
+		if (r == 'rejected') return '已拒绝'
+		return '—'
+	}
+	function countStatus(s: number): number {
+		let n: number = 0
+		for (let i: number = 0; i < store.value.length; i++) if (store.value[i].status == s) n++
+		return n
+	}
+	function findItem(id: number): CommentItem | null {
+		for (let i: number = 0; i < store.value.length; i++) if (store.value[i].id == id) return store.value[i]
+		return null
+	}
+
+	const filtered = computed<CommentItem[]>(() => {
+		const out: CommentItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const c: CommentItem = store.value[i]
+			if (kw.length > 0 && c.content.indexOf(kw) < 0 && c.author.indexOf(kw) < 0 && c.uid.indexOf(kw) < 0) continue
+			if (reviewStatus.value.length > 0 && c.review != reviewStatus.value) continue
+			if (visibleStatus.value.length > 0 && c.status.toString() != visibleStatus.value) continue
+			out.push(c)
+		}
+		return out
+	})
+	const cols: CcCol[] = [
+		ccCol('序号', 60), ccCol('评论者', 170), ccCol('内容', 320), ccCol('关联', 130),
+		ccCol('层级', 80), ccCol('来源', 80), ccCol('楼层', 70), ccCol('回复数', 80),
+		ccCol('状态', 150), ccCol('时间', 160), ccCol('操作', 300)
+	]
+	const rows = computed<CcRow[]>(() => {
+		const out: CcRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const c: CommentItem = filtered.value[i]
+			const r: CcRow = ccRow(c.id, i + 1)
+			let flags: string = statusLabel(c.status)
+			if (c.pinned) flags += ' · 置顶'
+			if (c.first) flags += ' · 首评'
+			if (c.authorReply) flags += ' · 作者'
+			r.cells = [
+				ccCell(c.author + (c.anonymous ? '（匿名）' : '') + ' UID ' + c.uid),
+				ccCell(c.content + (c.replyTo.length > 0 ? '（' + c.replyTo + '）' : '')),
+				ccCell(c.entityType + ' #' + c.entityId),
+				ccCell(c.top ? '顶级' : '子回复'),
+				ccCell(c.source),
+				ccCell(c.floor > 0 ? c.floor.toString() + '楼' : '—'),
+				ccCell(c.top ? c.replies.toString() : '—'),
+				ccPill(flags, statusKind(c.status)),
+				ccCell(c.time)
+			]
+			// 操作可见性同源站 can* 规则
+			const acts = [ccAct('view', '查看', '#377DFF')]
+			if (c.status == 3) {
+				acts.push(ccAct('approve', '通过', '#0E9F6E'))
+				acts.push(ccAct('reject', '拒绝', '#E5484D'))
+			}
+			if (c.top && c.status == 0) acts.push(ccAct('pin', c.pinned ? '取消置顶' : '置顶', '#606266'))
+			if (c.status == 0) acts.push(ccAct('hide', '隐藏', '#D97706'))
+			if (c.status == 2) acts.push(ccAct('restore', '恢复', '#0E9F6E'))
+			if (c.status != 1) acts.push(ccAct('delete', '删除', '#E5484D'))
+			r.acts = acts
+			out.push(r)
+		}
+		return out
+	})
+
+	// 本地处置：重建列表触发响应式，详情弹窗按 id 实时取最新一条
+	function patch(id: number, status: number, review: string, pinned: boolean, reason: string): void {
+		const list: CommentItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const c: CommentItem = store.value[i]
+			if (c.id == id) {
+				list.push({
+					id: c.id, parentId: c.parentId, author: c.author, uid: c.uid, anonymous: c.anonymous,
+					content: c.content, entityType: c.entityType, entityId: c.entityId, top: c.top,
+					replyTo: c.replyTo, source: c.source, floor: c.floor, replies: c.replies,
+					status: status, review: review, pinned: pinned, first: c.first,
+					authorReply: c.authorReply, hideReason: reason, time: c.time
+				})
+			} else list.push(c)
+		}
+		store.value = list
+	}
+	function toast(t: string): void { uni.showToast({ title: t, icon: 'none' }) }
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detail = computed<CommentItem>(() => {
+		const c: CommentItem | null = findItem(detailId.value)
+		return c != null ? c : store.value[0]
+	})
+	const detailReplies = computed<CommentItem[]>(() => {
+		const out: CommentItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].parentId == detailId.value) out.push(store.value[i])
+		}
+		return out
+	})
+
+	const hideOpen = ref(false)
+	const hideId = ref(0)
+	const hideReason = ref('')
+	function openHide(id: number): void {
+		hideId.value = id
+		hideReason.value = ''
+		hideOpen.value = true
+	}
+	function onHide(): void {
+		const c: CommentItem | null = findItem(hideId.value)
+		if (c == null) return
+		const reason: string = hideReason.value.trim()
+		if (reason.length == 0) {
+			toast('请填写隐藏理由')
+			return
+		}
+		patch(c.id, 2, c.review, false, reason)
+		hideOpen.value = false
+		toast('已隐藏')
+	}
+	function onPin(id: number): void {
+		const c: CommentItem | null = findItem(id)
+		if (c == null) return
+		if (!c.top || c.status != 0) {
+			toast('仅正常状态的顶级评论可置顶')
+			return
+		}
+		patch(c.id, c.status, c.review, !c.pinned, c.hideReason)
+		toast(c.pinned ? '已取消置顶' : '已置顶')
+	}
+	function onRestore(id: number): void {
+		const c: CommentItem | null = findItem(id)
+		if (c == null) return
+		patch(c.id, 0, c.review == 'rejected' ? 'approved' : c.review, c.pinned, '')
+		toast('已恢复')
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKey = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const c: CommentItem | null = findItem(confirmId.value)
+		const preview: string = c != null ? '「' + (c.content.length > 48 ? c.content.substring(0, 48) + '…' : c.content) + '」' : ''
+		if (confirmKey.value == 'approve') return { title: '通过评论', desc: '确定通过该评论的审核？' + preview, okText: '确定', primary: true }
+		if (confirmKey.value == 'reject') return { title: '拒绝评论', desc: '确定拒绝该评论？拒绝后将标记为违规隐藏。' + preview, okText: '确定', primary: false }
+		return { title: '确认删除', desc: '确定要删除此评论吗？删除后不可恢复。' + preview, okText: '确定', primary: false }
+	})
+	function askConfirm(id: number, key: string): void {
+		confirmId.value = id
+		confirmKey.value = key
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const c: CommentItem | null = findItem(confirmId.value)
+		if (c == null) return
+		if (confirmKey.value == 'approve') {
+			patch(c.id, 0, 'approved', c.pinned, '')
+			toast('已通过')
+		} else if (confirmKey.value == 'reject') {
+			patch(c.id, 2, 'rejected', false, '审核不通过')
+			toast('已拒绝')
+		} else {
+			// 源站删除为软删（status=1），行保留在「已删除」筛选下
+			patch(c.id, 1, c.review, false, c.hideReason)
+			toast('已删除')
+		}
+	}
+
+	function onRowAction(id: number, key: string): void {
+		if (key == 'view') {
+			detailId.value = id
+			detailOpen.value = true
+		} else if (key == 'pin') onPin(id)
+		else if (key == 'hide') openHide(id)
+		else if (key == 'restore') onRestore(id)
+		else askConfirm(id, key)
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+</style>

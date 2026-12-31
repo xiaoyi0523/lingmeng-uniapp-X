@@ -1,0 +1,493 @@
+<template>
+	<!-- 班级课表：复刻 lingmeng pages_admin/timetable/plan/list.uvue + plan/edit.uvue 业务（模拟数据，不对接接口）。
+	     第 3 步班级课表：筛选 年级/状态 + 表格（班级/学期/课程数/状态）+ 创建班级课表 + 课程编辑弹窗（添加课程/发布/归档/调课/批量导入）+ 从模板复制，操作改本地数据。 -->
+	<lm-shell title="班级课表" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/user/timetable-plan">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<view class="ttp-step">
+					<text class="ttp-step-t">第 3 步：班级课表</text>
+					<text class="ttp-hint">当前学期：2026-2027 学年第一学期。创建后是草稿，加好课程后再发布；「草稿」需发布后学生才能跟随。点一行「进入」编辑课程。</text>
+				</view>
+			</lm-card>
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="班级课表列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无班级课表，请先到「学期与节次」创建当前学期，再新建班级课表" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="从全站模板复制" @click="copyOpen = true"></lm-btn>
+					<view class="ttp-tb-gap"><lm-btn cls="primary" text="新建班级课表" @click="openNew"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 班级课表信息（年级/学院/专业/班号仅用于后台筛选）（字段整行，手机端单列） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑班级课表' : '创建班级课表'" variant="legacy">
+			<view class="ct-form">
+
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>班级名称</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mName" placeholder="如 软件工程 2024 级 1 班"></lm-input>
+								<text class="ttp-hint">显示给学生看的班级课表标题</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">年级</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mGrade" placeholder="如 2024 级"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">学院</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mCollege" placeholder="如 计算机学院"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">专业</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mMajor" placeholder="如 软件工程"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">班号</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mClassNo" placeholder="如 1 班"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">学期</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mTerm" placeholder="如 2026-2027 学年第一学期"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存信息" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<!-- 课程编辑（已添加课程 / 添加课程 / 调课 / 批量导入） -->
+		<lm-form-dialog v-model="courseOpen" :title="'编辑班级课表 · ' + coursePlanName" variant="legacy">
+			<view class="ct-form">
+				<text class="ttp-hint">已添加的课程：{{ courseListText }}</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>课程名称</text>
+						<view class="ct-ffield-ctl"><lm-input v-model="cName" placeholder="如 高等数学"></lm-input></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">教师</text>
+						<view class="ct-ffield-ctl"><lm-input v-model="cTeacher" placeholder="教师（选填）"></lm-input></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">上课地点</text>
+						<view class="ct-ffield-ctl"><lm-input v-model="cPlace" placeholder="如 教学楼 A101"></lm-input></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">星期几上课</text>
+						<view class="ct-ffield-ctl"><lm-select v-model="cWeekday" :options="weekdayOpts" placeholder="请选择星期"></lm-select></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">第几节</text>
+						<view class="ct-ffield-ctl">
+							<lm-input v-model="cPeriods" placeholder="开始节-结束节，如 1-2"></lm-input>
+							<text class="ttp-hint">连堂填同一节，如 3-3 表示只占第 3 节；与节次时间对应</text>
+						</view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">第几周</text>
+						<view class="ct-ffield-ctl"><lm-input v-model="cWeeks" placeholder="开始周-结束周，如 1-16"></lm-input></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">单双周</text>
+						<view class="ct-ffield-ctl"><lm-select v-model="cOddEven" :options="oddEvenOpts" placeholder="每周"></lm-select></view>
+					</view></view>
+				</view>
+				<text class="ttp-hint">官方调课记录：暂无 · 用表格批量导入课程与学生端格式相同，先预览再写入，冲突行将跳过。</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="批量导入" @click="courseAction('import')"></lm-btn>
+				<view class="ttp-tb-gap"><lm-btn text="调课" @click="courseAction('adjust')"></lm-btn></view>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存课程" @click="onSaveCourse"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 从全站模板复制班级课表 -->
+		<lm-form-dialog v-model="copyOpen" title="从全站模板复制班级课表（可选）" variant="legacy">
+			<view class="ct-form">
+				<text class="ttp-hint">复制后仍是草稿，请核对课程再发布。</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">模板课表</text>
+						<view class="ct-ffield-ctl"><lm-select v-model="cpSource" :options="cpSourceOpts" placeholder="请选择要复制的课表"></lm-select></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">复制后名称</text>
+						<view class="ct-ffield-ctl"><lm-input v-model="cpName" placeholder="不填则自动加「复制」后缀"></lm-input></view>
+					</view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="copyOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="复制方案" @click="onCopyPlan"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function optLabel(opts: Opt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) {
+			if (opts[i].value == v) return opts[i].label
+		}
+		return v.length > 0 ? v : '—'
+	}
+	function numOf(s: string, dflt: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+	function intOf(s: string, dflt: number): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+
+	const gradeOpts: Opt[] = [
+		{ label: '全部年级', value: '' }, { label: '2023 级', value: '2023 级' },
+		{ label: '2024 级', value: '2024 级' }, { label: '2025 级', value: '2025 级' }
+	]
+	const statusOpts: Opt[] = [
+		{ label: '全部状态', value: '' }, { label: '草稿', value: 'draft' },
+		{ label: '已发布', value: 'published' }, { label: '已归档', value: 'archived' }
+	]
+	const weekdayOpts: Opt[] = [
+		{ label: '周一', value: '1' }, { label: '周二', value: '2' }, { label: '周三', value: '3' },
+		{ label: '周四', value: '4' }, { label: '周五', value: '5' }, { label: '周六', value: '6' }, { label: '周日', value: '7' }
+	]
+	const oddEvenOpts: Opt[] = [
+		{ label: '每周', value: 'every' }, { label: '单周', value: 'odd' }, { label: '双周', value: 'even' }
+	]
+	function statusKind(s: string): string {
+		if (s == 'published') return 'green'
+		if (s == 'draft') return 'orange'
+		return 'gray'
+	}
+
+	// 字段对照源 TimetablePlan：name/grade/college/major/class_no/term_name/status(draft/published/archived)/course_count/region_id；Course：name/teacher/place/weekday/period_start/period_end/week_start/week_end/odd_even/type/color
+	type PlanItem = {
+		id: number, name: string, grade: string, college: string, major: string,
+		classNo: string, termName: string, status: string, courseCount: number,
+		regionId: number, logo: string, courses: string
+	}
+	const store = ref<PlanItem[]>([
+		{ id: 1, name: '软件工程 2024 级 1 班', grade: '2024 级', college: '计算机学院', major: '软件工程', classNo: '1 班', termName: '2026-2027 学年第一学期', status: 'published', courseCount: 14, regionId: 1, logo: '../../../static/mock/logo-region-1.png', courses: '高等数学（周一 1-2 节）· 数据结构（周二 3-4 节）· 大学英语（周三 1-2 节）' },
+		{ id: 2, name: '软件工程 2024 级 2 班', grade: '2024 级', college: '计算机学院', major: '软件工程', classNo: '2 班', termName: '2026-2027 学年第一学期', status: 'draft', courseCount: 9, regionId: 1, logo: '../../../static/mock/logo-region-1.png', courses: '高等数学（周一 3-4 节）· 操作系统（周四 1-2 节）' },
+		{ id: 3, name: '临床医学 2023 级 3 班', grade: '2023 级', college: '医学院', major: '临床医学', classNo: '3 班', termName: '2026-2027 学年第一学期', status: 'published', courseCount: 16, regionId: 1, logo: '../../../static/mock/logo-region-2.png', courses: '生理学（周一 1-3 节）· 病理学（周三 3-5 节）' },
+		{ id: 4, name: '土木工程 2025 级 1 班', grade: '2025 级', college: '土木工程学院', major: '土木工程', classNo: '1 班', termName: '2026-2027 学年第一学期', status: 'published', courseCount: 12, regionId: 2, logo: '../../../static/mock/logo-region-3.png', courses: '工程力学（周二 1-2 节）· 画法几何（周五 3-4 节）' },
+		{ id: 5, name: '法学 2024 级 2 班', grade: '2024 级', college: '法学院', major: '法学', classNo: '2 班', termName: '2026-2027 学年第一学期', status: 'draft', courseCount: 6, regionId: 3, logo: '../../../static/mock/logo-region-5.png', courses: '民法总论（周一 3-4 节）· 刑法学（周四 3-4 节）' },
+		{ id: 6, name: '软件工程 2023 级 1 班', grade: '2023 级', college: '计算机学院', major: '软件工程', classNo: '1 班', termName: '2025-2026 学年第二学期', status: 'archived', courseCount: 15, regionId: 1, logo: '../../../static/mock/logo-region-1.png', courses: '编译原理（周二 1-2 节）· 计算机网络（周五 1-2 节）' },
+		{ id: 7, name: '工商管理 2025 级 4 班', grade: '2025 级', college: '商学院', major: '工商管理', classNo: '4 班', termName: '2026-2027 学年第一学期', status: 'published', courseCount: 11, regionId: 2, logo: '../../../static/mock/logo-region-4.png', courses: '管理学原理（周一 1-2 节）· 微观经济学（周三 3-4 节）' },
+		{ id: 8, name: '汉语言文学 2024 级 1 班', grade: '2024 级', college: '文学院', major: '汉语言文学', classNo: '1 班', termName: '2026-2027 学年第一学期', status: 'published', courseCount: 13, regionId: 3, logo: '../../../static/mock/logo-region-6.png', courses: '现代汉语（周二 3-4 节）· 中国古代文学（周四 1-2 节）' }
+	])
+	function findItem(id: number): PlanItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: PlanItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function removeItem(id: number): void {
+		const list: PlanItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != id) list.push(store.value[i])
+		}
+		store.value = list
+	}
+	function prependItem(item: PlanItem): void {
+		const list: PlanItem[] = [item]
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const f_kw = ref('')
+	const f_grade = ref('')
+	const f_status = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([f_kw, f_grade, f_status, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索班级名称、学院、专业', value: f_kw.value, options: [] as FilterOption[] },
+		{ label: '年级', key: 'grade', type: 'select', placeholder: '全部年级', value: f_grade.value, options: gradeOpts as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: f_status.value, options: statusOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kw') f_kw.value = value
+		else if (key == 'grade') f_grade.value = value
+		else if (key == 'status') f_status.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		f_kw.value = ''
+		f_grade.value = ''
+		f_status.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个班级课表', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<PlanItem[]>(() => {
+		const out: PlanItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const it: PlanItem = store.value[i]
+			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0 && it.name.indexOf(kw) < 0 && it.college.indexOf(kw) < 0 && it.major.indexOf(kw) < 0) continue
+			if (f_grade.value.length > 0 && it.grade != f_grade.value) continue
+			if (f_status.value.length > 0 && it.status != f_status.value) continue
+			out.push(it)
+		}
+
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '班级课表', 340), ptCol('term', '学期', 260),
+		ptCol('meta', '年级 / 学院 / 专业', 300), ptCol('courses', '课程数', 110),
+		ptCol('region', '区域', 110), ptCol('status', '状态', 110), ptCol('ops', '操作', 340)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const it: PlanItem = filtered.value[i]
+			const acts: PtAct[] = []
+			acts.push(ptLabelAct('enter', '进入', '#377DFF'))
+			acts.push(ptLabelAct('edit', '编辑信息', '#606266'))
+			if (it.status == 'draft') acts.push(ptLabelAct('publish', '发布', '#0E9F6E'))
+			if (it.status == 'published') acts.push(ptLabelAct('archive', '归档', '#D97706'))
+			if (it.status == 'archived') acts.push(ptLabelAct('restore', '恢复为草稿', '#0E9F6E'))
+			acts.push(ptLabelAct('delete', '删除', '#E5484D'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(it.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptMedia('name', it.name, it.courses, it.logo),
+				ptCell('term', 'text', it.termName),
+				ptCell('meta', 'text', it.grade + ' / ' + it.college + ' / ' + it.major + ' / ' + it.classNo),
+				ptCell('courses', 'text', it.courseCount.toString() + ' 门'),
+				ptCell('region', 'text', regionLabel(it.regionId)),
+				ptPill('status', optLabel(statusOpts, it.status), statusKind(it.status)),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mName = ref('')
+	const mGrade = ref('')
+	const mCollege = ref('')
+	const mMajor = ref('')
+	const mClassNo = ref('')
+	const mTerm = ref('2026-2027 学年第一学期')
+	const mRegion = ref('0')
+	function openNew(): void {
+		editId.value = 0
+		mName.value = ''
+		mGrade.value = ''
+		mCollege.value = ''
+		mMajor.value = ''
+		mClassNo.value = ''
+		mTerm.value = '2026-2027 学年第一学期'
+		mRegion.value = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const it: PlanItem | null = findItem(id)
+		if (it == null) return
+		editId.value = id
+		mName.value = it.name
+		mGrade.value = it.grade
+		mCollege.value = it.college
+		mMajor.value = it.major
+		mClassNo.value = it.classNo
+		mTerm.value = it.termName
+		mRegion.value = it.regionId.toString()
+		dialogOpen.value = true
+	}
+	function onSave(): void {
+		if (mName.value.trim().length == 0) {
+			uni.showToast({ title: '请填写班级名称', icon: 'none' })
+			return
+		}
+		if (editId.value > 0) {
+			const it: PlanItem | null = findItem(editId.value)
+			if (it == null) return
+			it.name = mName.value.trim()
+			it.grade = mGrade.value.trim()
+			it.college = mCollege.value.trim()
+			it.major = mMajor.value.trim()
+			it.classNo = mClassNo.value.trim()
+			it.termName = mTerm.value.trim()
+			it.regionId = intOf(mRegion.value, 0)
+			refresh()
+			uni.showToast({ title: ''已保存信息 · ' + mName.value.trim() + '，加完课后请点「发布」'', icon: 'none' })
+		} else {
+			prependItem({ id: Date.now(), name: mName.value.trim(), grade: mGrade.value.trim(), college: mCollege.value.trim(), major: mMajor.value.trim(), classNo: mClassNo.value.trim(), termName: mTerm.value.trim(), status: 'draft', courseCount: 0, regionId: intOf(mRegion.value, 0), logo: '', courses: '还没有课程，点击「进入」添加课程' })
+			uni.showToast({ title: '已创建草稿课表 · ' + mName.value.trim(), icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const it: PlanItem | null = findItem(confirmId.value)
+		const name: string = it != null ? (it.name) : ''
+
+		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
+	})
+	function askConfirm(id: number, kind: string): void {
+		confirmId.value = id
+		confirmKind.value = kind
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const it: PlanItem | null = findItem(id)
+		if (it == null) return
+		if (key == 'enter') { openCourses(id); return }
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'publish' || key == 'archive' || key == 'restore') {
+			it.status = key == 'publish' ? 'published' : (key == 'archive' ? 'archived' : 'draft')
+			refresh()
+			uni.showToast({ title: (key == 'publish' ? '已发布方案 · ' : (key == 'archive' ? '已归档 · ' : '已恢复为草稿 · ')) + it.name, icon: 'none' })
+			return
+		}
+		if (key == 'delete') { askConfirm(id, 'delete'); return }
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const it: PlanItem | null = findItem(confirmId.value)
+		if (it == null) return
+		removeItem(confirmId.value)
+		uni.showToast({ title: '已删除班级课表 · ' + it.name, icon: 'none' })
+	}
+
+	const courseOpen = ref(false)
+	const coursePlanId = ref(0)
+	const coursePlanName = ref('')
+	const courseListText = ref('')
+	const cName = ref('')
+	const cTeacher = ref('')
+	const cPlace = ref('')
+	const cWeekday = ref('1')
+	const cPeriods = ref('1-2')
+	const cWeeks = ref('1-16')
+	const cOddEven = ref('every')
+	function openCourses(id: number): void {
+		const it: PlanItem | null = findItem(id)
+		if (it == null) return
+		coursePlanId.value = id
+		coursePlanName.value = it.name
+		courseListText.value = it.courseCount > 0 ? it.courses : '还没有课程，点击下方填写添加'
+		cName.value = ''
+		cTeacher.value = ''
+		cPlace.value = ''
+		courseOpen.value = true
+	}
+	function onSaveCourse(): void {
+		if (cName.value.trim().length == 0) {
+			uni.showToast({ title: '请填写课程名称', icon: 'none' })
+			return
+		}
+		const it: PlanItem | null = findItem(coursePlanId.value)
+		if (it != null) {
+			it.courseCount = it.courseCount + 1
+			it.courses = it.courses + ' · ' + cName.value.trim() + '（' + optLabel(weekdayOpts, cWeekday.value) + ' ' + cPeriods.value.trim() + ' 节）'
+			courseListText.value = it.courses
+			refresh()
+		}
+		uni.showToast({ title: '已保存课程 · ' + cName.value.trim(), icon: 'none' })
+		cName.value = ''
+	}
+	function courseAction(kind: string): void {
+		uni.showToast({ title: kind == 'import' ? '选择表格并预览后确认导入（演示层不读文件）' : '调课：填原上课日期、类型与调到日期后保存（演示）', icon: 'none' })
+	}
+	const copyOpen = ref(false)
+	const cpSource = ref('1')
+	const cpName = ref('')
+	const cpSourceOpts: Opt[] = [
+		{ label: '软件工程 2024 级 1 班（模板）', value: '1' },
+		{ label: '临床医学 2023 级 3 班（模板）', value: '3' }
+	]
+	function onCopyPlan(): void {
+		const src: PlanItem | null = findItem(intOf(cpSource.value, 1))
+		if (src == null) return
+		const name: string = cpName.value.trim().length > 0 ? cpName.value.trim() : src.name + '（复制）'
+		prependItem({ id: Date.now(), name: name, grade: src.grade, college: src.college, major: src.major, classNo: src.classNo, termName: src.termName, status: 'draft', courseCount: src.courseCount, regionId: src.regionId, logo: src.logo, courses: src.courses })
+		copyOpen.value = false
+		uni.showToast({ title: '已复制为草稿 · ' + name + '，请核对课程再发布', icon: 'none' })
+	}
+
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 班级课表页内补充：工具栏间距/弹窗头图/提示（其余复用 ct- 类），样式一律 rpx */
+	.ttp-tb-gap { margin-left: 24rpx; }
+	.ttp-hero { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.ttp-hero-img { width: 112rpx; height: 112rpx; border-radius: 56rpx; background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.ttp-hero-sq { border-radius: var(--lm-r8, 24rpx); }
+	.ttp-hero-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.ttp-hero-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; flex-direction: column; }
+	.ttp-hero-name { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.ttp-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.ttp-thumbs { flex-direction: row; flex-wrap: wrap; margin-bottom: 8rpx; }
+	.ttp-thumb { width: 160rpx; height: 160rpx; border-radius: var(--lm-r8, 24rpx); margin-right: 20rpx; margin-bottom: 20rpx; background-color: var(--lm-gray200, #F2F4F5); }
+	.ttp-step { flex-direction: column; padding: 28rpx; }
+	.ttp-step-t { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); margin-bottom: 12rpx; }
+</style>

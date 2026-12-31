@@ -1,0 +1,228 @@
+<template>
+	<!-- 用户关系：复刻 lingmeng pages_admin/follow/list.uvue 业务（模拟数据，不对接接口）。
+	     筛选 用户/互关状态 + 表格（关注者→被关注者双头像、互相关注）+ 移除关系/批量删除，操作改本地数据。 -->
+	<lm-shell title="用户关系" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/user/follow">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="关注关系列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="没有找到匹配的关注关系，可调整筛选条件或稍后再试" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="批量删除" @click="batchRemove"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function optLabel(opts: Opt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) {
+			if (opts[i].value == v) return opts[i].label
+		}
+		return v.length > 0 ? v : '—'
+	}
+	function numOf(s: string, dflt: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+	function intOf(s: string, dflt: number): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+
+	const mutualOpts: Opt[] = [
+		{ label: '全部关系', value: '' }, { label: '互相关注', value: '1' }, { label: '单向关注', value: '0' }
+	]
+
+	// 字段对照源 FollowListItem：follower/following(nickname/avatar)/mutual/region_id/created_at
+	type FollowItem = {
+		id: number, follower: string, followerAvatar: string, following: string,
+		followingAvatar: string, mutual: boolean, regionId: number, createdAt: string
+	}
+	const store = ref<FollowItem[]>([
+		{ id: 1, follower: '江城小亦', followerAvatar: '../../../static/mock/photo-1.png', following: '上岸学姐', followingAvatar: '../../../static/mock/photo-5.png', mutual: true, regionId: 1, createdAt: '2025-11-02 14:20' },
+		{ id: 2, follower: '珞珈山下', followerAvatar: '../../../static/mock/photo-2.png', following: '江城小亦', followingAvatar: '../../../static/mock/photo-1.png', mutual: true, regionId: 1, createdAt: '2025-11-05 09:41' },
+		{ id: 3, follower: '星城吃货', followerAvatar: '../../../static/mock/photo-3.png', following: '过早达人', followingAvatar: '../../../static/mock/photo-1.png', mutual: false, regionId: 2, createdAt: '2025-11-12 18:07' },
+		{ id: 4, follower: '黄河风', followerAvatar: '../../../static/mock/photo-6.png', following: '嵩山路少年', followingAvatar: '../../../static/mock/photo-8.png', mutual: true, regionId: 3, createdAt: '2025-11-20 07:15' },
+		{ id: 5, follower: '铲屎官阿橘', followerAvatar: '../../../static/mock/photo-7.png', following: '江城小亦', followingAvatar: '../../../static/mock/photo-1.png', mutual: false, regionId: 0, createdAt: '2025-12-01 21:33' },
+		{ id: 6, follower: '清晨瑜伽', followerAvatar: '../../../static/mock/photo-2.png', following: '星城吃货', followingAvatar: '../../../static/mock/photo-3.png', mutual: false, regionId: 2, createdAt: '2025-12-08 06:52' },
+		{ id: 7, follower: '橘子洲头', followerAvatar: '../../../static/mock/photo-8.png', following: '星城吃货', followingAvatar: '../../../static/mock/photo-3.png', mutual: true, regionId: 2, createdAt: '2025-12-15 19:26' },
+		{ id: 8, follower: '嵩山路少年', followerAvatar: '../../../static/mock/photo-8.png', following: '上岸学姐', followingAvatar: '../../../static/mock/photo-5.png', mutual: false, regionId: 3, createdAt: '2025-12-21 13:48' },
+		{ id: 9, follower: '过早达人', followerAvatar: '../../../static/mock/photo-1.png', following: '珞珈山下', followingAvatar: '../../../static/mock/photo-2.png', mutual: false, regionId: 1, createdAt: '2025-12-26 08:30' },
+		{ id: 10, follower: '上岸学姐', followerAvatar: '../../../static/mock/photo-5.png', following: '铲屎官阿橘', followingAvatar: '../../../static/mock/photo-7.png', mutual: true, regionId: 0, createdAt: '2025-12-30 22:11' }
+	])
+	function findItem(id: number): FollowItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: FollowItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function removeItem(id: number): void {
+		const list: FollowItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != id) list.push(store.value[i])
+		}
+		store.value = list
+	}
+	function prependItem(item: FollowItem): void {
+		const list: FollowItem[] = [item]
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const f_kw = ref('')
+	const f_mutual = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([f_kw, f_mutual, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '用户', key: 'kw', type: '', placeholder: '搜索关注者或被关注者昵称', value: f_kw.value, options: [] as FilterOption[] },
+		{ label: '关系', key: 'mutual', type: 'select', placeholder: '全部关系', value: f_mutual.value, options: mutualOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kw') f_kw.value = value
+		else if (key == 'mutual') f_mutual.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		f_kw.value = ''
+		f_mutual.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条条关系', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<FollowItem[]>(() => {
+		const out: FollowItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const it: FollowItem = store.value[i]
+			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0 && it.follower.indexOf(kw) < 0 && it.following.indexOf(kw) < 0) continue
+			if (f_mutual.value == '1' && !it.mutual) continue
+			if (f_mutual.value == '0' && it.mutual) continue
+			out.push(it)
+		}
+
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('follower', '关注者', 240), ptCol('following', '被关注者', 240),
+		ptCol('mutual', '关系', 120), ptCol('region', '区域', 110), ptCol('created', '关注时间', 180), ptCol('ops', '操作', 110)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const it: FollowItem = filtered.value[i]
+			const acts: PtAct[] = []
+			acts.push(ptLabelAct('remove', '移除', '#E5484D'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(it.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptPerson('follower', it.follower, '关注者', it.followerAvatar),
+				ptPerson('following', it.following, '被关注者', it.followingAvatar),
+				ptPill('mutual', it.mutual ? '互相关注' : '单向关注', it.mutual ? 'green' : 'gray'),
+				ptCell('region', 'text', regionLabel(it.regionId)),
+				ptCell('created', 'text', it.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const it: FollowItem | null = findItem(confirmId.value)
+		const name: string = it != null ? (it.follower + ' → ' + it.following) : ''
+
+		return { title: '移除确认', desc: '确认移除关注关系「' + name + '」吗？双方关注状态将解除。', okText: '确定移除', primary: false }
+	})
+	function askConfirm(id: number, kind: string): void {
+		confirmId.value = id
+		confirmKind.value = kind
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const it: FollowItem | null = findItem(id)
+		if (it == null) return
+		if (key == 'remove') { askConfirm(id, 'delete'); return }
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const it: FollowItem | null = findItem(confirmId.value)
+		if (it == null) return
+		removeItem(confirmId.value)
+		uni.showToast({ title: '已移除关注关系', icon: 'none' })
+	}
+
+	function batchRemove(): void {
+		const n: number = filtered.value.length
+		if (n == 0) {
+			uni.showToast({ title: '当前筛选下没有可删除的关系', icon: 'none' })
+			return
+		}
+		const ids: number[] = []
+		for (let i: number = 0; i < filtered.value.length; i++) ids.push(filtered.value[i].id)
+		for (let i: number = 0; i < ids.length; i++) removeItem(ids[i])
+		uni.showToast({ title: '已批量删除 ' + n.toString() + ' 条关注关系（演示按当前筛选）', icon: 'none' })
+	}
+
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 用户关系页内补充：工具栏间距/弹窗头图/提示（其余复用 ct- 类），样式一律 rpx */
+	.fl-tb-gap { margin-left: 24rpx; }
+	.fl-hero { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.fl-hero-img { width: 112rpx; height: 112rpx; border-radius: 56rpx; background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.fl-hero-sq { border-radius: var(--lm-r8, 24rpx); }
+	.fl-hero-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.fl-hero-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; flex-direction: column; }
+	.fl-hero-name { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.fl-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.fl-thumbs { flex-direction: row; flex-wrap: wrap; margin-bottom: 8rpx; }
+	.fl-thumb { width: 160rpx; height: 160rpx; border-radius: var(--lm-r8, 24rpx); margin-right: 20rpx; margin-bottom: 20rpx; background-color: var(--lm-gray200, #F2F4F5); }
+
+</style>

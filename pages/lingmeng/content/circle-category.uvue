@@ -1,0 +1,331 @@
+<template>
+	<!-- 圈子分类：复刻 lingmeng pages_admin/circle/category-list.uvue 业务（模拟数据，
+	     不对接接口）。筛选 关键字/状态 + 归属区域（scope-filter，平台分类 regionId=0）+
+	     表格（名称/归属/排序/状态/描述/圈子数）+ 新建编辑弹窗
+	     （名称/描述/归属 平台或区域/图标/排序/状态）+ 停用启用，操作改本地数据。 -->
+	<lm-shell title="圈子分类" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/content/circle-category">
+		<view class="ct-page">
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="分类列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无圈子分类" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @switch="onSwitch" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="新建分类" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑圈子分类' : '新建圈子分类'" variant="legacy">
+			<view class="ct-form">
+				<view class="cc-icon-row">
+					<image v-if="mIcon.length > 0" class="cc-icon-img" :src="mIcon" mode="aspectFill"></image>
+					<image v-else class="cc-icon-img cc-icon-ph" src="../../../static/logo.png" mode="aspectFit"></image>
+					<view class="cc-icon-body">
+						<text class="cc-icon-t">分类图标</text>
+						<text class="cc-hint">{{ mIcon.length > 0 ? '已设置图标，圈子分类页展示' : '未设置时用系统 Logo 占位' }}</text>
+					</view>
+					<lm-btn text="上传" @click="onPickIcon"></lm-btn>
+					<view v-if="mIcon.length > 0" class="ct-foot-act"><lm-btn text="清除" @click="mIcon = ''"></lm-btn></view>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>名称</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mName" placeholder="分类名称"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">描述</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="mDesc" placeholder="可选" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>归属</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="平台分类 / 选择区域"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">排序</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mSort" placeholder="0，数字越小越靠前"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="ct-ffield-ctl"><lm-switch v-model="mEnabled" label="启用"></lm-switch></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	// 字段对照源 circle/category-list：name/description/region_id（0=平台分类）/icon/
+	// sort_order/status（启用停用）
+	type CategoryItem = {
+		id: number, name: string, desc: string, regionId: number, icon: string,
+		sort: number, enabled: boolean, circles: number
+	}
+
+	const statusOpts: Opt[] = [
+		{ label: '全部状态', value: '' }, { label: '启用', value: 'on' },
+		{ label: '停用', value: 'off' }
+	]
+	const regionFormOpts: Opt[] = [
+		{ label: '平台分类', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+
+	const store = ref<CategoryItem[]>([
+		{ id: 1, name: '校园生活', desc: '高校学生日常、活动组队与校园资讯', regionId: 0, icon: '../../../static/mock/logo-circle-1.png', sort: 1, enabled: true, circles: 486 },
+		{ id: 2, name: '二手闲置', desc: '教材、数码、生活用品闲置转让', regionId: 0, icon: '../../../static/mock/logo-circle-2.png', sort: 2, enabled: true, circles: 392 },
+		{ id: 3, name: '美食探店', desc: '本地餐馆、夜市小吃真实测评', regionId: 0, icon: '../../../static/mock/logo-circle-3.png', sort: 3, enabled: true, circles: 358 },
+		{ id: 4, name: '学习互助', desc: '考研、考公、技能学习资料共享', regionId: 0, icon: '../../../static/mock/logo-circle-4.png', sort: 4, enabled: true, circles: 274 },
+		{ id: 5, name: '运动健身', desc: '跑步、球类、瑜伽等运动约练', regionId: 0, icon: '../../../static/mock/logo-circle-5.png', sort: 5, enabled: true, circles: 196 },
+		{ id: 6, name: '宠物萌宠', desc: '猫狗日常、领养救助、用品测评', regionId: 0, icon: '../../../static/mock/logo-circle-6.png', sort: 6, enabled: true, circles: 168 },
+		{ id: 7, name: '兼职招聘', desc: '本地兼职与实习岗位发布', regionId: 0, icon: '../../../static/mock/logo-circle-7.png', sort: 7, enabled: true, circles: 143 },
+		{ id: 8, name: '同城交友', desc: '同城活动、兴趣搭子、线下聚会', regionId: 0, icon: '../../../static/mock/logo-circle-8.png', sort: 8, enabled: true, circles: 221 },
+		{ id: 9, name: '武汉高校专区', desc: '武汉各高校专属圈子集合', regionId: 1, icon: '../../../static/mock/logo-region-1.png', sort: 1, enabled: true, circles: 96 },
+		{ id: 10, name: '长沙夜生活', desc: '长沙夜市、酒吧、夜宵探店', regionId: 2, icon: '../../../static/mock/logo-region-2.png', sort: 1, enabled: true, circles: 58 },
+		{ id: 11, name: '郑州校园墙', desc: '郑州高校表白墙与失物招领', regionId: 3, icon: '../../../static/mock/logo-region-3.png', sort: 1, enabled: true, circles: 74 },
+		{ id: 12, name: '游戏开黑', desc: '手游端游组队开黑（已停用，合并到同城交友）', regionId: 0, icon: '', sort: 99, enabled: false, circles: 12 }
+	])
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const region = ref('')
+	const status = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, region, status], () => { page.value = 1 })
+
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索分类名称 / 描述', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: status.value, options: statusOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') region.value = value
+		else if (key == 'status') status.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		region.value = ''
+		status.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<CategoryItem[]>(() => {
+		const out: CategoryItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const c: CategoryItem = store.value[i]
+			if (kw.length > 0 && c.name.indexOf(kw) < 0 && c.desc.indexOf(kw) < 0) continue
+			if (!rowInScope(c.regionId, region.value)) continue
+			if (status.value == 'on' && !c.enabled) continue
+			if (status.value == 'off' && c.enabled) continue
+			out.push(c)
+		}
+		for (let i: number = 0; i < out.length; i++) {
+			for (let j: number = 0; j + 1 < out.length - i; j++) {
+				if (out[j].sort > out[j + 1].sort) {
+					const tmp: CategoryItem = out[j]
+					out[j] = out[j + 1]
+					out[j + 1] = tmp
+				}
+			}
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '名称', 300), ptCol('region', '归属', 130),
+		ptCol('sort', '排序', 80), ptCol('circles', '圈子数', 90),
+		ptCol('status', '状态', 100), ptCol('desc', '描述', 320), ptCol('ops', '操作', 200)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const c: CategoryItem = filtered.value[i]
+			const acts: PtAct[] = [
+				ptLabelAct('edit', '编辑', '#377DFF'),
+				ptLabelAct(c.enabled ? 'disable' : 'enable', c.enabled ? '停用' : '启用', c.enabled ? '#D97706' : '#0E9F6E')
+			]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			const sw: PtCell = ptCell('status', 'switch', c.enabled ? '启用' : '停用')
+			sw.on = c.enabled
+			out.push(ptRow(c.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptMedia('name', c.name, 'ID ' + c.id.toString(), c.icon),
+				ptPill('region', c.regionId == 0 ? '平台分类' : regionName(c.regionId), c.regionId == 0 ? 'blue' : 'purple'),
+				ptCell('sort', 'text', c.sort.toString()),
+				ptCell('circles', 'text', c.circles.toString()),
+				sw,
+				ptCell('desc', 'text', c.desc),
+				ops
+			]))
+		}
+		return out
+	})
+	function findItem(id: number): CategoryItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function replaceItem(next: CategoryItem): void {
+		const list: CategoryItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			list.push(store.value[i].id == next.id ? next : store.value[i])
+		}
+		store.value = list
+	}
+	function cloneItem(c: CategoryItem): CategoryItem {
+		return { id: c.id, name: c.name, desc: c.desc, regionId: c.regionId, icon: c.icon, sort: c.sort, enabled: c.enabled, circles: c.circles }
+	}
+	function onSwitch(id: number, colKey: string): void {
+		if (colKey != 'status') return
+		const c: CategoryItem | null = findItem(id)
+		if (c == null) return
+		confirmId.value = id
+		confirmKind.value = c.enabled ? 'disable' : 'enable'
+		confirmOpen.value = true
+	}
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mName = ref('')
+	const mDesc = ref('')
+	const mRegion = ref('0')
+	const mIcon = ref('')
+	const mSort = ref('0')
+	const mEnabled = ref(true)
+	function openNew(): void {
+		editId.value = 0
+		mName.value = ''
+		mDesc.value = ''
+		mRegion.value = '0'
+		mIcon.value = ''
+		mSort.value = '0'
+		mEnabled.value = true
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const c: CategoryItem | null = findItem(id)
+		if (c == null) return
+		editId.value = id
+		mName.value = c.name
+		mDesc.value = c.desc
+		mRegion.value = c.regionId.toString()
+		mIcon.value = c.icon
+		mSort.value = c.sort.toString()
+		mEnabled.value = c.enabled
+		dialogOpen.value = true
+	}
+	function onPickIcon(): void {
+		mIcon.value = '../../../static/mock/logo-circle-9.png'
+		uni.showToast({ title: '已选用演示图标，接接口后走文件中心选图', icon: 'none' })
+	}
+	function onSave(): void {
+		const name: string = mName.value.trim()
+		if (name.length == 0) {
+			uni.showToast({ title: '请输入分类名称', icon: 'none' })
+			return
+		}
+		let sort: number = parseInt(mSort.value)
+		if (isNaN(sort)) sort = 0
+		let regionId: number = parseInt(mRegion.value)
+		if (isNaN(regionId)) regionId = 0
+		if (editId.value > 0) {
+			const c: CategoryItem | null = findItem(editId.value)
+			if (c == null) return
+			const next: CategoryItem = cloneItem(c)
+			next.name = name
+			next.desc = mDesc.value.trim()
+			next.regionId = regionId
+			next.icon = mIcon.value
+			next.sort = sort
+			next.enabled = mEnabled.value
+			replaceItem(next)
+			uni.showToast({ title: '保存成功 · ' + name, icon: 'none' })
+		} else {
+			const item: CategoryItem = {
+				id: Date.now() % 100000, name: name, desc: mDesc.value.trim(),
+				regionId: regionId, icon: mIcon.value, sort: sort,
+				enabled: mEnabled.value, circles: 0
+			}
+			const list: CategoryItem[] = [item]
+			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+			store.value = list
+			uni.showToast({ title: '新建成功 · ' + name, icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const c: CategoryItem | null = findItem(confirmId.value)
+		const name: string = c != null ? c.name : ''
+		if (confirmKind.value == 'disable') {
+			return { title: '停用分类', desc: '确认停用分类“' + name + '”吗？停用后新建圈子不可再选该分类，已有圈子不受影响。', okText: '确定停用', primary: false }
+		}
+		return { title: '启用分类', desc: '确认启用分类“' + name + '”吗？', okText: '确定启用', primary: true }
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') { openEdit(id); return }
+		confirmId.value = id
+		confirmKind.value = key
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const c: CategoryItem | null = findItem(confirmId.value)
+		if (c == null) return
+		const next: CategoryItem = cloneItem(c)
+		next.enabled = confirmKind.value == 'enable'
+		replaceItem(next)
+		uni.showToast({ title: (next.enabled ? '已启用 · ' : '已停用 · ') + c.name, icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	.cc-icon-row { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.cc-icon-img { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.cc-icon-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.cc-icon-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; margin-right: 24rpx; }
+	.cc-icon-t { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.cc-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+</style>

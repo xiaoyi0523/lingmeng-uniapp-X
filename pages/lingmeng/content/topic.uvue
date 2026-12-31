@@ -1,0 +1,443 @@
+<template>
+	<!-- 话题管理：复刻 lingmeng pages_admin/topic/list.uvue 业务（模拟数据，不对接接口）。
+	     筛选 关键字/状态/来源/排序 + 区域（scope-filter）+ 表格（话题/描述/状态/来源/
+	     笔记数/热度/创建时间）+ 新建编辑弹窗（名称/描述/封面/官方配置/所属圈子/状态）+
+	     批量封禁解封删除，操作改本地数据。 -->
+	<lm-shell title="话题管理" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/content/topic">
+		<view class="ct-page">
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="话题列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无话题" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" text="批量封禁" @click="onBatch('ban')"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" text="批量解封" @click="onBatch('unban')"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" text="批量删除" @click="askBatchDelete"></lm-btn>
+					<lm-btn cls="primary" text="新建话题" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑话题 - ' + mName : '新建话题'" variant="legacy">
+			<view class="ct-form">
+				<view class="tp-cover-row">
+					<image v-if="mCover.length > 0" class="tp-cover-img" :src="mCover" mode="aspectFill"></image>
+					<image v-else class="tp-cover-img tp-cover-ph" src="../../../static/logo.png" mode="aspectFit"></image>
+					<view class="tp-cover-body">
+						<text class="tp-cover-t">封面图</text>
+						<text class="tp-hint">{{ mCover.length > 0 ? '已设置封面，话题页头部展示' : '无封面，未设置时用系统 Logo 占位' }}</text>
+					</view>
+					<lm-btn text="选择文件" @click="onPickCover"></lm-btn>
+					<view v-if="mCover.length > 0" class="ct-foot-act"><lm-btn text="清除" @click="mCover = ''"></lm-btn></view>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>话题名称</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mName" placeholder="输入话题名称（必填）"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">话题描述</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="mDesc" placeholder="输入话题简介" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属圈子</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mCircle" :options="circleOpts" placeholder="不选择则为全平台公共话题"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">官方配置</text>
+							<view class="ct-ffield-ctl tp-gov">
+								<view class="tp-gov-item"><lm-switch v-model="mOfficial" label="官方话题"></lm-switch></view>
+								<view class="tp-gov-item"><lm-switch v-model="mOnlyOfficialPost" label="仅官方可发笔记"></lm-switch></view>
+								<view class="tp-gov-item"><lm-switch v-model="mPreviewRestricted" label="非官方限制预览"></lm-switch></view>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mStatus" :options="statusFormOpts" placeholder="请选择状态"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	// 字段对照源 topic/list：name/description/cover、status 0正常/1封禁、来源
+	// global 全平台公共 / circle 圈子专属、note_count/heat、官方配置三开关、创建者
+	type TopicItem = {
+		id: number, name: string, desc: string, cover: string, status: string,
+		circle: string, regionId: number, official: boolean,
+		onlyOfficialPost: boolean, previewRestricted: boolean,
+		notes: number, heat: number, creator: string, time: string
+	}
+
+	const statusOpts: Opt[] = [
+		{ label: '全部状态', value: '' }, { label: '正常', value: '0' },
+		{ label: '已封禁', value: '1' }
+	]
+	const statusFormOpts: Opt[] = [
+		{ label: '正常', value: '0' }, { label: '封禁', value: '1' }
+	]
+	const sourceOpts: Opt[] = [
+		{ label: '全部来源', value: '' }, { label: '全平台公共', value: 'global' },
+		{ label: '圈子专属', value: 'circle' }
+	]
+	const sortOpts: Opt[] = [
+		{ label: '笔记最多', value: 'default' }, { label: '最新创建', value: 'created_at' }
+	]
+	const circleOpts: Opt[] = [
+		{ label: '全平台公共话题', value: '' }, { label: '武汉校园生活圈', value: '武汉校园生活圈' },
+		{ label: '武大二手闲置', value: '武大二手闲置' }, { label: '长沙美食探店', value: '长沙美食探店' },
+		{ label: '考研互助联盟', value: '考研互助联盟' }, { label: '郑州夜跑团', value: '郑州夜跑团' },
+		{ label: '萌宠日常', value: '萌宠日常' }
+	]
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+
+	const store = ref<TopicItem[]>([
+		{ id: 1, name: '校园日常', desc: '高校学生日常分享、活动记录', cover: '../../../static/mock/photo-1.png', status: '0', circle: '', regionId: 0, official: true, onlyOfficialPost: false, previewRestricted: false, notes: 18420, heat: 96400, creator: '平台管理员', time: '2026-11-02 10:00' },
+		{ id: 2, name: '美食打卡', desc: '本地探店、夜市小吃真实测评', cover: '../../../static/mock/photo-4.png', status: '0', circle: '', regionId: 0, official: true, onlyOfficialPost: false, previewRestricted: false, notes: 15230, heat: 84200, creator: '平台管理员', time: '2026-11-02 10:05' },
+		{ id: 3, name: '考研上岸', desc: '考研资料、打卡监督、经验分享', cover: '../../../static/mock/photo-2.png', status: '0', circle: '考研互助联盟', regionId: 0, official: false, onlyOfficialPost: false, previewRestricted: true, notes: 9860, heat: 62300, creator: '上岸学姐', time: '2026-11-15 14:20' },
+		{ id: 4, name: '萌宠日记', desc: '猫狗日常、领养救助', cover: '../../../static/mock/photo-6.png', status: '0', circle: '萌宠日常', regionId: 0, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 12480, heat: 71800, creator: '铲屎官阿橘', time: '2026-11-18 09:30' },
+		{ id: 5, name: '夜跑打卡', desc: '夜跑约跑、配速记录', cover: '../../../static/mock/photo-8.png', status: '0', circle: '郑州夜跑团', regionId: 3, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 3240, heat: 18600, creator: '黄河风', time: '2026-12-01 20:00' },
+		{ id: 6, name: '二手闲置', desc: '闲置转让、毕业清仓', cover: '../../../static/mock/photo-3.png', status: '0', circle: '武大二手闲置', regionId: 1, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 8640, heat: 42900, creator: '珞珈山下', time: '2026-11-20 11:11' },
+		{ id: 7, name: '长沙夜宵', desc: '长沙夜市、烧烤、小龙虾', cover: '../../../static/mock/photo-5.png', status: '0', circle: '长沙美食探店', regionId: 2, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 5120, heat: 31700, creator: '星城吃货', time: '2026-12-05 22:15' },
+		{ id: 8, name: '官方公告', desc: '平台官方通知与活动公告', cover: '', status: '0', circle: '', regionId: 0, official: true, onlyOfficialPost: true, previewRestricted: false, notes: 186, heat: 52400, creator: '平台管理员', time: '2026-11-01 09:00' },
+		{ id: 9, name: '武汉过早', desc: '热干面、豆皮、面窝，过早文化', cover: '../../../static/mock/photo-1.png', status: '0', circle: '武汉校园生活圈', regionId: 1, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 4210, heat: 26800, creator: '过早达人', time: '2026-12-10 07:30' },
+		{ id: 10, name: '刷单兼职', desc: '违规引流话题，已封禁', cover: '', status: '1', circle: '', regionId: 0, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 342, heat: 1200, creator: '夜猫子', time: '2026-12-28 03:12' },
+		{ id: 11, name: '跨年打卡', desc: '跨年夜打卡、灯光秀、烟花', cover: '../../../static/mock/photo-7.png', status: '0', circle: '', regionId: 0, official: true, onlyOfficialPost: false, previewRestricted: false, notes: 6890, heat: 58300, creator: '平台管理员', time: '2026-12-25 12:00' },
+		{ id: 12, name: '郑州校园墙投稿', desc: '表白墙、失物招领投稿', cover: '../../../static/mock/photo-2.png', status: '0', circle: '', regionId: 3, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 5230, heat: 29400, creator: '嵩山路少年', time: '2026-12-12 16:40' }
+	])
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const region = ref('')
+	const status = ref('')
+	const source = ref('')
+	const sortBy = ref('default')
+	const page = ref(1)
+	const pageSize = ref(20)
+	const checkedIds = ref<number[]>([])
+	watch([keyword, region, status, source, sortBy], () => { page.value = 1 })
+
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索话题名称 / 描述 / 创建者', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: status.value, options: statusOpts as FilterOption[] },
+		{ label: '来源', key: 'source', type: 'select', placeholder: '全部来源', value: source.value, options: sourceOpts as FilterOption[] },
+		{ label: '排序', key: 'sort', type: 'select', placeholder: '笔记最多', value: sortBy.value, options: sortOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') region.value = value
+		else if (key == 'status') status.value = value
+		else if (key == 'source') source.value = value
+		else if (key == 'sort') sortBy.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		region.value = ''
+		status.value = ''
+		source.value = ''
+		sortBy.value = 'default'
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+	function onToggleRow(id: number): void {
+		const out: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+
+	function sourceLabel(t: TopicItem): string {
+		return t.circle.length > 0 ? '圈子专属 · ' + t.circle : '全平台公共'
+	}
+
+	const filtered = computed<TopicItem[]>(() => {
+		const out: TopicItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const t: TopicItem = store.value[i]
+			if (kw.length > 0 && t.name.indexOf(kw) < 0 && t.desc.indexOf(kw) < 0 && t.creator.indexOf(kw) < 0) continue
+			if (!rowInScope(t.regionId, region.value)) continue
+			if (status.value.length > 0 && t.status != status.value) continue
+			if (source.value == 'global' && t.circle.length > 0) continue
+			if (source.value == 'circle' && t.circle.length == 0) continue
+			out.push(t)
+		}
+		for (let i: number = 0; i < out.length; i++) {
+			for (let j: number = 0; j + 1 < out.length - i; j++) {
+				const swap: boolean = sortBy.value == 'created_at' ? out[j].id < out[j + 1].id : out[j].notes < out[j + 1].notes
+				if (swap) {
+					const tmp: TopicItem = out[j]
+					out[j] = out[j + 1]
+					out[j + 1] = tmp
+				}
+			}
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('topic', '话题', 300), ptCol('desc', '描述', 280), ptCol('status', '状态', 100),
+		ptCol('source', '来源', 220), ptCol('region', '区域', 100),
+		ptCol('notes', '笔记数', 90), ptCol('heat', '热度', 90),
+		ptCol('time', '创建时间', 170), ptCol('ops', '操作', 240)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const t: TopicItem = filtered.value[i]
+			const acts: PtAct[] = [
+				ptLabelAct('edit', '编辑', '#377DFF'),
+				ptLabelAct(t.status == '1' ? 'unban' : 'ban', t.status == '1' ? '解封' : '封禁', '#D97706'),
+				ptLabelAct('delete', '删除', '#E5484D')
+			]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			const r: PtRow = ptRow(t.id, [
+				ptMedia('topic', '#' + t.name + (t.official ? ' · 官方' : ''), '创建者 ' + t.creator, t.cover),
+				ptCell('desc', 'text', t.desc),
+				ptPill('status', t.status == '1' ? '已封禁' : '正常', t.status == '1' ? 'red' : 'green'),
+				ptCell('source', 'text', sourceLabel(t)),
+				ptCell('region', 'text', regionName(t.regionId)),
+				ptCell('notes', 'text', t.notes.toString()),
+				ptCell('heat', 'text', t.heat.toString()),
+				ptCell('time', 'text', t.time),
+				ops
+			])
+			r.checked = checkedIds.value.indexOf(t.id) >= 0
+			out.push(r)
+		}
+		return out
+	})
+	function findItem(id: number): TopicItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function replaceItem(next: TopicItem): void {
+		const list: TopicItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			list.push(store.value[i].id == next.id ? next : store.value[i])
+		}
+		store.value = list
+	}
+	function cloneItem(t: TopicItem): TopicItem {
+		return {
+			id: t.id, name: t.name, desc: t.desc, cover: t.cover, status: t.status,
+			circle: t.circle, regionId: t.regionId, official: t.official,
+			onlyOfficialPost: t.onlyOfficialPost, previewRestricted: t.previewRestricted,
+			notes: t.notes, heat: t.heat, creator: t.creator, time: t.time
+		}
+	}
+	function onBatch(kind: string): void {
+		const list: TopicItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const t: TopicItem = store.value[i]
+			if (checkedIds.value.indexOf(t.id) >= 0) {
+				const next: TopicItem = cloneItem(t)
+				next.status = kind == 'ban' ? '1' : '0'
+				list.push(next)
+			} else {
+				list.push(t)
+			}
+		}
+		store.value = list
+		uni.showToast({ title: '已批量' + (kind == 'ban' ? '封禁 ' : '解封 ') + checkedIds.value.length.toString() + ' 个话题', icon: 'none' })
+		checkedIds.value = []
+	}
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mName = ref('')
+	const mDesc = ref('')
+	const mCover = ref('')
+	const mCircle = ref('')
+	const mOfficial = ref(false)
+	const mOnlyOfficialPost = ref(false)
+	const mPreviewRestricted = ref(false)
+	const mStatus = ref('0')
+	const mRegion = ref('0')
+	function openNew(): void {
+		editId.value = 0
+		mName.value = ''
+		mDesc.value = ''
+		mCover.value = ''
+		mCircle.value = ''
+		mOfficial.value = false
+		mOnlyOfficialPost.value = false
+		mPreviewRestricted.value = false
+		mStatus.value = '0'
+		mRegion.value = '0'
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const t: TopicItem | null = findItem(id)
+		if (t == null) return
+		editId.value = id
+		mName.value = t.name
+		mDesc.value = t.desc
+		mCover.value = t.cover
+		mCircle.value = t.circle
+		mOfficial.value = t.official
+		mOnlyOfficialPost.value = t.onlyOfficialPost
+		mPreviewRestricted.value = t.previewRestricted
+		mStatus.value = t.status
+		mRegion.value = t.regionId.toString()
+		dialogOpen.value = true
+	}
+	function onPickCover(): void {
+		mCover.value = '../../../static/mock/photo-7.png'
+		uni.showToast({ title: '已选用演示封面，接接口后走文件中心选图', icon: 'none' })
+	}
+	function onSave(): void {
+		const name: string = mName.value.trim()
+		if (name.length == 0) {
+			uni.showToast({ title: '请输入话题名称', icon: 'none' })
+			return
+		}
+		let regionId: number = parseInt(mRegion.value)
+		if (isNaN(regionId)) regionId = 0
+		if (editId.value > 0) {
+			const t: TopicItem | null = findItem(editId.value)
+			if (t == null) return
+			const next: TopicItem = cloneItem(t)
+			next.name = name
+			next.desc = mDesc.value.trim()
+			next.cover = mCover.value
+			next.circle = mCircle.value
+			next.regionId = regionId
+			next.official = mOfficial.value
+			next.onlyOfficialPost = mOnlyOfficialPost.value
+			next.previewRestricted = mPreviewRestricted.value
+			next.status = mStatus.value
+			replaceItem(next)
+			uni.showToast({ title: '保存成功 · #' + name, icon: 'none' })
+		} else {
+			const item: TopicItem = {
+				id: Date.now() % 100000, name: name, desc: mDesc.value.trim(), cover: mCover.value,
+				status: mStatus.value, circle: mCircle.value, regionId: regionId,
+				official: mOfficial.value, onlyOfficialPost: mOnlyOfficialPost.value,
+				previewRestricted: mPreviewRestricted.value,
+				notes: 0, heat: 0, creator: '平台管理员', time: '刚刚'
+			}
+			const list: TopicItem[] = [item]
+			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+			store.value = list
+			uni.showToast({ title: '新建成功 · #' + name, icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'batch') {
+			return { title: '批量删除确认', desc: '确认批量删除已选的 ' + checkedIds.value.length.toString() + ' 个话题吗？话题下笔记将解除关联。', okText: '确定删除', primary: false }
+		}
+		const t: TopicItem | null = findItem(confirmId.value)
+		const name: string = t != null ? t.name : ''
+		return { title: '确认删除', desc: '确认删除话题“#' + name + '”吗？话题下笔记将解除关联。', okText: '确定删除', primary: false }
+	})
+	function askBatchDelete(): void {
+		confirmKind.value = 'batch'
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const t: TopicItem | null = findItem(id)
+		if (t == null) return
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'ban' || key == 'unban') {
+			const next: TopicItem = cloneItem(t)
+			next.status = key == 'ban' ? '1' : '0'
+			replaceItem(next)
+			uni.showToast({ title: (key == 'ban' ? '已封禁 · #' : '已解封 · #') + t.name, icon: 'none' })
+			return
+		}
+		confirmId.value = id
+		confirmKind.value = key
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		if (confirmKind.value == 'batch') {
+			const list: TopicItem[] = []
+			for (let i: number = 0; i < store.value.length; i++) {
+				if (checkedIds.value.indexOf(store.value[i].id) < 0) list.push(store.value[i])
+			}
+			const n: number = checkedIds.value.length
+			store.value = list
+			checkedIds.value = []
+			uni.showToast({ title: '已批量删除 ' + n.toString() + ' 个话题', icon: 'none' })
+			return
+		}
+		const t: TopicItem | null = findItem(confirmId.value)
+		if (t == null) return
+		const list: TopicItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != confirmId.value) list.push(store.value[i])
+		}
+		store.value = list
+		uni.showToast({ title: '删除成功 · #' + t.name, icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	.tp-cover-row { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.tp-cover-img { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.tp-cover-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.tp-cover-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; margin-right: 24rpx; }
+	.tp-cover-t { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.tp-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.tp-gov { flex-direction: column; align-items: flex-start; min-height: 72rpx; }
+	.tp-gov-item { width: 100%; box-sizing: border-box; margin-bottom: 8rpx; }
+</style>

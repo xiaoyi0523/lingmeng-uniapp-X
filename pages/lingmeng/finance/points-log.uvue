@@ -1,0 +1,469 @@
+<template>
+	<!-- 积分流水：复刻 lingmeng admin points-log/list.uvue 业务（统计卡/类型页签/
+	     区域与时间筛选/流水详情/手动调整积分含选用户），UI 用 Pro X 组件重构，
+	     模拟数据不对接接口，筛选、详情、调整均真实作用于本地数据 -->
+	<lm-shell title="积分流水" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/finance/points-log">
+		<view class="ct-page">
+			<!-- 统计卡（对照源 pointsStatCards：区域流水合计/获得积分/消耗积分，随区域筛选重算） -->
+			<view class="ct-row fn-stats">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33">
+					<lm-card>
+						<view class="fn-kpi">
+							<view class="fn-kpi-ic" :style="'background-color:' + k.bg">
+								<lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon>
+							</view>
+							<text class="fn-kpi-val">{{ k.value }}</text>
+							<text class="fn-kpi-label">{{ k.label }}</text>
+							<text class="fn-kpi-sub">{{ k.sub }}</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="积分流水列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无积分流水记录，可调整筛选条件或稍后再试" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="ct-foot-act"><lm-btn cls="primary" text="手动调整" @click="openAdjust"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 流水详情（对照源详情弹窗全字段；弹窗字段手机整行） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="fn-person">
+					<view class="fn-avatar-wrap"><lm-avatar :name="detailItem.nickname" :src="detailItem.avatar" :size="40"></lm-avatar></view>
+					<view class="fn-person-body">
+						<text class="fn-person-name">{{ detailItem.nickname.length > 0 ? detailItem.nickname : detailItem.userId }}</text>
+						<text class="fn-person-meta">UID {{ detailItem.userId }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+					<view :class="detailItem.amount >= 0 ? 'fn-tag fn-tag-green' : 'fn-tag fn-tag-red'"><text :class="detailItem.amount >= 0 ? 'fn-tag-t fn-tag-t-green' : 'fn-tag-t fn-tag-t-red'">{{ typeLabel(detailItem.type) }}</text></view>
+				</view>
+				<view class="ct-form-row">
+					<view v-if="detailItem.title.length > 0" class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">标题</text><text class="fn-kv-v">{{ detailItem.title }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">类型</text><text class="fn-kv-v">{{ typeLabel(detailItem.type) }}（{{ detailItem.type }}）</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">金额</text><text class="fn-kv-v">{{ signedPoints(detailItem.amount) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">变动前积分</text><text class="fn-kv-v">{{ detailItem.before.toString() }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">变动后积分</text><text class="fn-kv-v">{{ detailItem.after.toString() }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="fn-kv"><text class="fn-kv-k">描述</text><text class="fn-kv-v">{{ detailItem.description.length > 0 ? detailItem.description : '-' }}</text></view></view>
+					<view v-if="detailItem.relatedType.length > 0" class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">关联类型</text><text class="fn-kv-v">{{ relatedLabel(detailItem.relatedType) }} #{{ detailItem.relatedId }}</text></view></view>
+					<view v-if="detailItem.operatorId.length > 0 && detailItem.operatorId != '0'" class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">操作人 ID</text><text class="fn-kv-v">{{ detailItem.operatorId }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">时间</text><text class="fn-kv-v">{{ detailItem.createdAt }}</text></view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 手动调整积分（对照源弹窗：选择用户/标题必填/调整积分/调整说明必填） -->
+		<lm-form-dialog v-model="adjustOpen" title="手动调整积分" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>选择用户</text>
+							<view class="ct-ffield-ctl">
+								<view class="fn-picker" @click="pickerOpen = true">
+									<view v-if="selectedUser != null" class="fn-picker-user">
+										<view class="fn-avatar-wrap"><lm-avatar :name="selectedUser.nickname" :src="selectedUser.avatar" :size="32"></lm-avatar></view>
+										<view class="fn-person-body">
+											<text class="fn-person-name">{{ selectedUser.nickname }}</text>
+											<text class="fn-person-meta">ID: {{ selectedUser.userId }} · 当前积分 {{ selectedUser.balance.toString() }} · {{ regionLabel(selectedUser.regionId) }}</text>
+										</view>
+									</view>
+									<text v-else class="fn-picker-tip">点击选择用户</text>
+									<text class="fn-picker-arrow">›</text>
+								</view>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>标题</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mTitle" placeholder="必填，如：奖励"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>调整积分</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mAmount" placeholder="正数增加，负数扣减"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>调整说明</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="mDescription" placeholder="请输入调整原因（必填）" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+				</view>
+				<text class="fn-hint">确认后将生成一条「管理员调整」流水并更新该用户积分，变动前后积分自动记录。</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="adjustOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="确认调整" @click="submitAdjust"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 选择用户（对照源 admin-entity-picker user；演示用户可搜索点选） -->
+		<lm-form-dialog v-model="pickerOpen" title="选择用户" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">搜索</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="pickerKeyword" placeholder="昵称 / 用户 ID"></lm-input></view>
+						</view>
+					</view>
+				</view>
+				<view v-for="u in pickerUsers" :key="u.userId" class="fn-picker-row" @click="onUserSelected(u.userId)">
+					<view class="fn-avatar-wrap"><lm-avatar :name="u.nickname" :src="u.avatar" :size="36"></lm-avatar></view>
+					<view class="fn-person-body">
+						<text class="fn-person-name">{{ u.nickname }}</text>
+						<text class="fn-person-meta">ID: {{ u.userId }} · {{ regionLabel(u.regionId) }}</text>
+					</view>
+					<text class="fn-picker-bal">积分 {{ u.balance.toString() }}</text>
+				</view>
+				<text v-if="pickerUsers.length == 0" class="fn-hint">没有匹配的用户</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="pickerOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptPerson, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 points-log/list.uvue：id/user_id/nickname/avatar/region_id/type/
+	// points/points_before/points_after/title/description/related_type/related_id/
+	// operator_id/created_at；类型页签对照源 typeTabs，统计对照 content-stats
+	// points_logs 三卡（区域流水合计/获得积分/消耗积分）
+	type LogItem = {
+		id: number, userId: string, nickname: string, avatar: string, regionId: number,
+		type: string, amount: number, before: number, after: number,
+		title: string, description: string, relatedType: string, relatedId: string,
+		operatorId: string, createdAt: string
+	}
+	type DemoUser = { userId: string, nickname: string, avatar: string, regionId: number, balance: number }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	const users = ref<DemoUser[]>([
+		{ userId: '100238', nickname: '江边散步', avatar: '../../../static/mock/photo-1.png', regionId: 1, balance: 1286 },
+		{ userId: '100512', nickname: '过早达人', avatar: '../../../static/mock/photo-2.png', regionId: 1, balance: 342 },
+		{ userId: '100429', nickname: '橙子汽水', avatar: '../../../static/mock/photo-4.png', regionId: 2, balance: 860 },
+		{ userId: '100601', nickname: '星城吃货', avatar: '../../../static/mock/photo-5.png', regionId: 2, balance: 5230 },
+		{ userId: '100720', nickname: '黄河风', avatar: '../../../static/mock/photo-6.png', regionId: 3, balance: 196 },
+		{ userId: '100902', nickname: '铲屎官阿橘', avatar: '../../../static/mock/photo-3.png', regionId: 2, balance: 1745 },
+		{ userId: '100118', nickname: '武昌鱼', avatar: '../../../static/mock/photo-7.png', regionId: 1, balance: 9860 },
+		{ userId: '100855', nickname: '嵩山夜跑', avatar: '../../../static/mock/photo-8.png', regionId: 3, balance: 623 }
+	])
+	const logs = ref<LogItem[]>([
+		{ id: 70218, userId: '100238', nickname: '江边散步', avatar: '../../../static/mock/photo-1.png', regionId: 1, type: 'sign_in', amount: 10, before: 1276, after: 1286, title: '每日签到', description: '连续签到第 6 天奖励', relatedType: 'sign_in', relatedId: '20261231', operatorId: '', createdAt: '2026-12-31 08:12' },
+		{ id: 70217, userId: '100512', nickname: '过早达人', avatar: '../../../static/mock/photo-2.png', regionId: 1, type: 'exchange', amount: -200, before: 542, after: 342, title: '积分兑换优惠券', description: '兑换 5 元外卖券', relatedType: 'coupon', relatedId: '3318', operatorId: '', createdAt: '2026-12-31 12:40' },
+		{ id: 70216, userId: '100601', nickname: '星城吃货', avatar: '../../../static/mock/photo-5.png', regionId: 2, type: 'task', amount: 150, before: 5080, after: 5230, title: '任务奖励', description: '完成探店笔记任务', relatedType: 'task', relatedId: '118', operatorId: '', createdAt: '2026-12-31 15:05' },
+		{ id: 70215, userId: '100429', nickname: '橙子汽水', avatar: '../../../static/mock/photo-4.png', regionId: 2, type: 'consumption', amount: -60, before: 920, after: 860, title: '积分抵扣', description: '商城订单积分抵扣 0.60 元', relatedType: 'store_order', relatedId: '77120', operatorId: '', createdAt: '2026-12-31 16:31' },
+		{ id: 70214, userId: '100720', nickname: '黄河风', avatar: '../../../static/mock/photo-6.png', regionId: 3, type: 'reward', amount: 50, before: 146, after: 196, title: '活动奖励', description: '夜跑打卡活动奖励', relatedType: 'activity', relatedId: '402', operatorId: '1001', createdAt: '2026-12-31 21:12' },
+		{ id: 70213, userId: '100118', nickname: '武昌鱼', avatar: '../../../static/mock/photo-7.png', regionId: 1, type: 'task', amount: 300, before: 9560, after: 9860, title: '任务奖励', description: '邀请好友注册任务完成', relatedType: 'task', relatedId: '96', operatorId: '', createdAt: '2026-12-30 19:26' },
+		{ id: 70212, userId: '100902', nickname: '铲屎官阿橘', avatar: '../../../static/mock/photo-3.png', regionId: 2, type: 'sign_in', amount: 5, before: 1740, after: 1745, title: '每日签到', description: '签到奖励', relatedType: 'sign_in', relatedId: '20261230', operatorId: '', createdAt: '2026-12-30 09:02' },
+		{ id: 70211, userId: '100855', nickname: '嵩山夜跑', avatar: '../../../static/mock/photo-8.png', regionId: 3, type: 'exchange', amount: -500, before: 1123, after: 623, title: '积分兑换商品', description: '兑换运动水杯', relatedType: 'store_order', relatedId: '76990', operatorId: '', createdAt: '2026-12-30 20:48' },
+		{ id: 70210, userId: '100238', nickname: '江边散步', avatar: '../../../static/mock/photo-1.png', regionId: 1, type: 'admin_adjust', amount: -100, before: 1376, after: 1276, title: '纠错扣减', description: '重复发放签到积分，管理员调整扣回', relatedType: '', relatedId: '', operatorId: '1001', createdAt: '2026-12-29 22:10' },
+		{ id: 70209, userId: '100601', nickname: '星城吃货', avatar: '../../../static/mock/photo-5.png', regionId: 2, type: 'consumption', amount: -120, before: 5200, after: 5080, title: '积分抵扣', description: '外卖订单积分抵扣 1.20 元', relatedType: 'takeout_order', relatedId: '88102', operatorId: '', createdAt: '2026-12-29 18:15' },
+		{ id: 70208, userId: '100512', nickname: '过早达人', avatar: '../../../static/mock/photo-2.png', regionId: 1, type: 'reward', amount: 42, before: 500, after: 542, title: '笔记奖励', description: '优质笔记加精奖励', relatedType: 'note', relatedId: '88520', operatorId: '1001', createdAt: '2026-12-29 14:03' },
+		{ id: 70207, userId: '100720', nickname: '黄河风', avatar: '../../../static/mock/photo-6.png', regionId: 3, type: 'system', amount: -80, before: 226, after: 146, title: '系统变更', description: '过期积分清零回收', relatedType: '', relatedId: '', operatorId: '', createdAt: '2026-12-28 09:30' }
+	])
+	function refresh(): void {
+		const list: LogItem[] = []
+		for (let i: number = 0; i < logs.value.length; i++) list.push(logs.value[i])
+		logs.value = list
+		const us: DemoUser[] = []
+		for (let i: number = 0; i < users.value.length; i++) us.push(users.value[i])
+		users.value = us
+	}
+	function findItem(id: number): LogItem | null {
+		for (let i: number = 0; i < logs.value.length; i++) {
+			if (logs.value[i].id == id) return logs.value[i]
+		}
+		return null
+	}
+	function findUser(userId: string): DemoUser | null {
+		for (let i: number = 0; i < users.value.length; i++) {
+			if (users.value[i].userId == userId) return users.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function signedPoints(n: number): string {
+		return (n >= 0 ? '+' : '-') + Math.abs(n).toString() + ' 积分'
+	}
+	// 类型中文对照源 typeTabs（sign_in/task/consumption/exchange/reward/admin_adjust/system）
+	function typeLabel(t: string): string {
+		if (t == 'sign_in') return '签到'
+		if (t == 'task') return '任务'
+		if (t == 'consumption') return '消耗'
+		if (t == 'exchange') return '兑换'
+		if (t == 'reward') return '奖励'
+		if (t == 'admin_adjust' || t == 'admin') return '管理员调整'
+		if (t == 'system') return '系统变更'
+		return t.length > 0 ? t : '其他'
+	}
+	function typePillColor(r: LogItem): string {
+		if (r.type == 'admin_adjust') return 'purple'
+		if (r.type == 'system') return 'gray'
+		return r.amount >= 0 ? 'green' : 'red'
+	}
+	function relatedLabel(t: string): string {
+		if (t == 'sign_in') return '签到记录'
+		if (t == 'task') return '任务'
+		if (t == 'coupon') return '优惠券'
+		if (t == 'store_order') return '商城订单'
+		if (t == 'takeout_order') return '外卖订单'
+		if (t == 'activity') return '活动'
+		if (t == 'note') return '笔记'
+		return t
+	}
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const typeFilter = ref('')
+	const startDate = ref('')
+	const endDate = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, typeFilter, startDate, endDate, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	// 类型选项对照源 typeTabs 全量
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索用户ID / 描述', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '类型', key: 'type', type: 'select', placeholder: '全部', value: typeFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '签到', value: 'sign_in' },
+			{ label: '任务', value: 'task' }, { label: '消耗', value: 'consumption' },
+			{ label: '兑换', value: 'exchange' }, { label: '奖励', value: 'reward' },
+			{ label: '管理员调整', value: 'admin_adjust' }, { label: '系统变更', value: 'system' }
+		] as FilterOption[] },
+		{ label: '开始日期', key: 'start', type: 'date', placeholder: '时间范围起', value: startDate.value, options: [] as FilterOption[] },
+		{ label: '结束日期', key: 'end', type: 'date', placeholder: '时间范围止', value: endDate.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'type') typeFilter.value = value
+		else if (key == 'start') startDate.value = value
+		else if (key == 'end') endDate.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		typeFilter.value = ''
+		startDate.value = ''
+		endDate.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条流水记录', icon: 'none' })
+	}
+	function onRefresh(): void {
+		uni.showToast({ title: '已刷新积分流水，共 ' + logs.value.length.toString() + ' 条', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<LogItem[]>(() => {
+		const out: LogItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < logs.value.length; i++) {
+			const r: LogItem = logs.value[i]
+			if (kw.length > 0 && r.userId.indexOf(kw) < 0 && r.nickname.indexOf(kw) < 0 &&
+				r.title.indexOf(kw) < 0 && r.description.indexOf(kw) < 0) continue
+			if (typeFilter.value.length > 0 && r.type != typeFilter.value) continue
+			const day: string = r.createdAt.substring(0, 10)
+			if (startDate.value.length >= 10 && day < startDate.value.substring(0, 10)) continue
+			if (endDate.value.length >= 10 && day > endDate.value.substring(0, 10)) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	// 统计随区域筛选重算（对照源按 region_id 拉 content-stats 的口径）
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let income: number = 0
+		let expense: number = 0
+		for (let i: number = 0; i < logs.value.length; i++) {
+			const r: LogItem = logs.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			total = total + 1
+			if (r.amount >= 0) income = income + r.amount
+			else expense = expense - r.amount
+		}
+		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
+		return [
+			{ key: 'total', label: '区域流水合计', value: total.toString(), sub: scope, icon: 'gift', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'in', label: '获得积分', value: income.toString(), sub: '正向增加', icon: 'arrowUp', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'out', label: '消耗积分', value: expense.toString(), sub: '负向扣减', icon: 'arrowDown', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.1)' }
+		]
+	})
+	const cols: PtCol[] = [
+		ptCol('id', 'ID', 110), ptCol('user', '用户信息', 240), ptCol('region', '所属区域', 110),
+		ptCol('type', '类型', 140), ptCol('amount', '积分', 160), ptCol('before', '变动前', 140),
+		ptCol('after', '变动后', 140), ptCol('desc', '描述', 320), ptCol('time', '时间', 190),
+		ptCol('ops', '操作', 90)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: LogItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			out.push(ptRow(r.id, [
+				ptCell('id', 'mono', r.id.toString()),
+				ptPerson('user', r.nickname.length > 0 ? r.nickname : r.userId, 'UID ' + r.userId, r.avatar),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('type', typeLabel(r.type), typePillColor(r)),
+				ptCell('amount', 'bold', signedPoints(r.amount)),
+				ptCell('before', 'text', r.before.toString()),
+				ptCell('after', 'text', r.after.toString()),
+				ptCell('desc', 'text', r.title.length > 0 ? r.title : (r.description.length > 0 ? r.description : '-')),
+				ptCell('time', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<LogItem>(() => {
+		const r: LogItem | null = findItem(detailId.value)
+		return r != null ? r : logs.value[0]
+	})
+	const detailTitle = computed<string>(() => '流水详情 #' + detailItem.value.id.toString())
+
+	// 手动调整（校验对照源 submitAdjust：选用户/标题/金额非零/说明必填）
+	const adjustOpen = ref(false)
+	const pickerOpen = ref(false)
+	const pickerKeyword = ref('')
+	const selectedUserId = ref('')
+	const selectedUser = computed<DemoUser | null>(() => findUser(selectedUserId.value))
+	const pickerUsers = computed<DemoUser[]>(() => {
+		const out: DemoUser[] = []
+		const kw: string = pickerKeyword.value.trim()
+		for (let i: number = 0; i < users.value.length; i++) {
+			const u: DemoUser = users.value[i]
+			if (kw.length > 0 && u.nickname.indexOf(kw) < 0 && u.userId.indexOf(kw) < 0) continue
+			out.push(u)
+		}
+		return out
+	})
+	const mTitle = ref('')
+	const mAmount = ref('')
+	const mDescription = ref('')
+	function openAdjust(): void {
+		selectedUserId.value = ''
+		mTitle.value = ''
+		mAmount.value = ''
+		mDescription.value = ''
+		adjustOpen.value = true
+	}
+	function onUserSelected(userId: string): void {
+		selectedUserId.value = userId
+		pickerOpen.value = false
+	}
+	function submitAdjust(): void {
+		const u: DemoUser | null = selectedUser.value
+		if (u == null) {
+			uni.showToast({ title: '请选择用户', icon: 'none' })
+			return
+		}
+		const title: string = mTitle.value.trim()
+		if (title.length == 0) {
+			uni.showToast({ title: '请输入标题', icon: 'none' })
+			return
+		}
+		const amt: number = parseFloat(mAmount.value.trim())
+		if (isNaN(amt) || amt == 0) {
+			uni.showToast({ title: '请输入有效的调整积分', icon: 'none' })
+			return
+		}
+		if (mDescription.value.trim().length == 0) {
+			uni.showToast({ title: '请输入调整说明', icon: 'none' })
+			return
+		}
+		const before: number = u.balance
+		const after: number = before + Math.floor(amt)
+		u.balance = after
+		let maxId: number = 0
+		for (let i: number = 0; i < logs.value.length; i++) {
+			if (logs.value[i].id > maxId) maxId = logs.value[i].id
+		}
+		const item: LogItem = {
+			id: maxId + 1, userId: u.userId, nickname: u.nickname, avatar: u.avatar,
+			regionId: u.regionId, type: 'admin_adjust', amount: Math.floor(amt), before: before, after: after,
+			title: title, description: mDescription.value.trim(), relatedType: '', relatedId: '',
+			operatorId: '1001', createdAt: '2027-01-01 07:08'
+		}
+		const list: LogItem[] = [item]
+		for (let i: number = 0; i < logs.value.length; i++) list.push(logs.value[i])
+		logs.value = list
+		refresh()
+		adjustOpen.value = false
+		uni.showToast({ title: '调整成功 · ' + u.nickname + ' ' + signedPoints(Math.floor(amt)), icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key != 'detail') return
+		detailId.value = id
+		detailOpen.value = true
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 积分流水页内补充：统计卡、详情人物行/KV、选用户行（其余复用 ct- 类） */
+	.fn-stats { margin-bottom: 8rpx; }
+	.fn-kpi { flex-direction: column; }
+	.fn-kpi-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; margin-bottom: 20rpx; }
+	.fn-kpi-val { font-size: 44rpx; line-height: 56rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.fn-kpi-label { margin-top: 8rpx; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.fn-kpi-sub { margin-top: 4rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.fn-person { flex-direction: row; align-items: center; margin-bottom: 28rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.fn-avatar-wrap { margin-right: 24rpx; flex-shrink: 0; }
+	.fn-person-body { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.fn-person-name { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.fn-person-meta { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.fn-tag { border-radius: 1998rpx; padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 24rpx; padding-right: 24rpx; margin-left: 20rpx; flex-shrink: 0; }
+	.fn-tag-green { background-color: rgba(19, 185, 129, 0.12); }
+	.fn-tag-red { background-color: rgba(229, 72, 77, 0.1); }
+	.fn-tag-t { font-size: 24rpx; line-height: 34rpx; font-weight: 500; }
+	.fn-tag-t-green { color: #0E9F6E; }
+	.fn-tag-t-red { color: #E5484D; }
+	.fn-kv { flex-direction: row; align-items: flex-start; min-height: 56rpx; }
+	.fn-kv-k { width: 200rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.fn-kv-v { flex: 1; min-width: 0rpx; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.fn-picker { flex-direction: row; align-items: center; min-height: 96rpx; padding-top: 16rpx; padding-bottom: 16rpx; padding-left: 24rpx; padding-right: 24rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r6, 18rpx); background-color: var(--lm-box, #FFFFFF); }
+	.fn-picker-user { flex: 1; min-width: 0rpx; flex-direction: row; align-items: center; }
+	.fn-picker-tip { flex: 1; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+	.fn-picker-arrow { margin-left: 16rpx; font-size: 36rpx; line-height: 40rpx; color: var(--lm-text3, #909399); }
+	.fn-picker-row { flex-direction: row; align-items: center; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 16rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.fn-picker-bal { margin-left: 20rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.fn-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+</style>

@@ -1,0 +1,381 @@
+<template>
+	<!-- 资金交易：复刻 lingmeng admin fund/transactions/list.uvue 业务（统计卡/
+	     状态·方向·币种筛选/业务类型与用户筛选/交易详情全字段），UI 用 Pro X
+	     组件重构，模拟数据不对接接口，筛选与详情均真实作用于本地数据 -->
+	<lm-shell title="资金交易" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/finance/fund-transactions">
+		<view class="ct-page">
+			<!-- 统计卡（对照源 fundStatCards：交易合计/待处理/余额收入/余额支出，随区域筛选重算） -->
+			<view class="ct-row fn-stats">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<view class="fn-kpi">
+							<view class="fn-kpi-ic" :style="'background-color:' + k.bg">
+								<lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon>
+							</view>
+							<text class="fn-kpi-val">{{ k.value }}</text>
+							<text class="fn-kpi-label">{{ k.label }}</text>
+							<text class="fn-kpi-sub">{{ k.sub }}</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="资金交易列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无资金交易记录，可调整筛选条件或稍后再试" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 交易详情（对照源详情弹窗全字段；弹窗字段手机整行） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="fn-person">
+					<view class="fn-avatar-wrap"><lm-avatar :name="detailItem.nickname" :src="detailItem.avatar" :size="40"></lm-avatar></view>
+					<view class="fn-person-body">
+						<text class="fn-person-name">{{ detailItem.nickname.length > 0 ? detailItem.nickname : '未知用户' }}</text>
+						<text class="fn-person-meta">UID {{ detailItem.userId }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+					<view :class="'fn-tag fn-tag-' + statusTagColor(detailItem.status)"><text :class="'fn-tag-t fn-tag-t-' + statusTagColor(detailItem.status)">{{ statusLabel(detailItem.status) }}</text></view>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">交易 ID</text><text class="fn-kv-v">{{ detailItem.id.toString() }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">用户 / 区域</text><text class="fn-kv-v">{{ detailItem.nickname }} · {{ regionLabel(detailItem.regionId) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">账户类型</text><text class="fn-kv-v">{{ accountTypeLabel(detailItem.accountType) }} #{{ detailItem.accountId }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">方向</text><text class="fn-kv-v">{{ directionLabel(detailItem.direction) }}（{{ detailItem.direction }}）</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">币种</text><text class="fn-kv-v">{{ currencyLabel(detailItem.currency) }}（{{ detailItem.currency }}）</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">金额</text><text class="fn-kv-v">{{ amountText(detailItem) }}</text></view></view>
+					<view v-if="detailItem.points != 0" class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">积分</text><text class="fn-kv-v">{{ detailItem.points.toString() }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">状态</text><text class="fn-kv-v">{{ statusLabel(detailItem.status) }}（{{ detailItem.status }}）</text></view></view>
+					<view v-if="detailItem.title.length > 0" class="ct-form-col ct-w100"><view class="fn-kv"><text class="fn-kv-k">标题</text><text class="fn-kv-v">{{ detailItem.title }}</text></view></view>
+					<view v-if="detailItem.description.length > 0" class="ct-form-col ct-w100"><view class="fn-kv"><text class="fn-kv-k">说明</text><text class="fn-kv-v">{{ detailItem.description }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">业务来源</text><text class="fn-kv-v">{{ detailItem.bizType }} #{{ detailItem.bizId }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">统一订单</text><text class="fn-kv-v">{{ detailItem.orderId.length > 0 ? detailItem.orderId : '-' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">支付单</text><text class="fn-kv-v">{{ detailItem.paymentOrderId.length > 0 ? detailItem.paymentOrderId : '-' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">余额流水</text><text class="fn-kv-v">{{ detailItem.balanceLogId.length > 0 ? detailItem.balanceLogId : '-' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">积分流水</text><text class="fn-kv-v">{{ detailItem.pointsLogId.length > 0 ? detailItem.pointsLogId : '-' }}</text></view></view>
+					<view v-if="detailItem.idempotencyKey.length > 0" class="ct-form-col ct-w100"><view class="fn-kv"><text class="fn-kv-k">幂等键</text><text class="fn-kv-v">{{ detailItem.idempotencyKey }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">创建时间</text><text class="fn-kv-v">{{ detailItem.createdAt }}</text></view></view>
+					<view v-if="detailItem.updatedAt.length > 0" class="ct-form-col ct-w50"><view class="fn-kv"><text class="fn-kv-k">更新时间</text><text class="fn-kv-v">{{ detailItem.updatedAt }}</text></view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptPerson, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 fund/transactions/list.uvue：id/user_id/nickname/region_id/
+	// account_type/account_id/direction/currency_type/amount_yuan/points/status/
+	// title/description/biz_type/biz_id/order_id/payment_order_id/balance_log_id/
+	// points_log_id/idempotency_key/created_at/updated_at；状态/方向/币种页签与
+	// 账户类型中文对照源 statusTabs/directionTabs/currencyTabs/accountTypeLabel，
+	// 统计对照 content-stats fund_transactions 四卡（收入/支出为成功态汇总）
+	type TxItem = {
+		id: number, userId: string, nickname: string, avatar: string, regionId: number,
+		accountType: string, accountId: string, direction: string, currency: string,
+		amountYuan: number, points: number, status: string, title: string,
+		description: string, bizType: string, bizId: string, orderId: string,
+		paymentOrderId: string, balanceLogId: string, pointsLogId: string,
+		idempotencyKey: string, createdAt: string, updatedAt: string
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	const txs = ref<TxItem[]>([
+		{ id: 663120, userId: '100238', nickname: '江边散步', avatar: '../../../static/mock/photo-1.png', regionId: 1, accountType: 'user', accountId: '100238', direction: 'income', currency: 'wxpay', amountYuan: 100.00, points: 0, status: 'success', title: '微信充值', description: '用户微信充值到余额', bizType: 'recharge', bizId: '663120', orderId: 'UO20261231001', paymentOrderId: 'PAY663120', balanceLogId: '90218', pointsLogId: '', idempotencyKey: 'recharge:100238:663120', createdAt: '2026-12-31 21:14', updatedAt: '2026-12-31 21:14' },
+		{ id: 663118, userId: '100512', nickname: '过早达人', avatar: '../../../static/mock/photo-2.png', regionId: 1, accountType: 'user', accountId: '100512', direction: 'expense', currency: 'balance', amountYuan: 18.80, points: 0, status: 'success', title: '外卖订单支付', description: '热干面套餐订单余额支付', bizType: 'takeout_order', bizId: '88213', orderId: 'UO20261231002', paymentOrderId: '', balanceLogId: '90217', pointsLogId: '', idempotencyKey: 'pay:takeout:88213', createdAt: '2026-12-31 20:42', updatedAt: '2026-12-31 20:42' },
+		{ id: 663115, userId: '100601', nickname: '星城吃货', avatar: '../../../static/mock/photo-5.png', regionId: 2, accountType: 'merchant', accountId: 'M20031', direction: 'settlement', currency: 'balance', amountYuan: 436.35, points: 0, status: 'success', title: '商家收益结算', description: '商城订单货款结算', bizType: 'store_order', bizId: '77120', orderId: 'UO20261231003', paymentOrderId: '', balanceLogId: '90216', pointsLogId: '', idempotencyKey: 'settle:store:77120', createdAt: '2026-12-31 19:05', updatedAt: '2026-12-31 19:05' },
+		{ id: 663112, userId: '100429', nickname: '橙子汽水', avatar: '../../../static/mock/photo-4.png', regionId: 2, accountType: 'user', accountId: '100429', direction: 'refund', currency: 'balance', amountYuan: 29.90, points: 0, status: 'success', title: '订单退款', description: '外卖订单取消退款到余额', bizType: 'takeout_order', bizId: '88190', orderId: 'UO20261231004', paymentOrderId: '', balanceLogId: '90215', pointsLogId: '', idempotencyKey: 'refund:takeout:88190', createdAt: '2026-12-31 18:31', updatedAt: '2026-12-31 18:31' },
+		{ id: 663110, userId: '100720', nickname: '黄河风', avatar: '../../../static/mock/photo-6.png', regionId: 3, accountType: 'user', accountId: '100720', direction: 'transfer_out', currency: 'wxpay', amountYuan: 50.00, points: 0, status: 'processing', title: '提现打款', description: '提现至微信零钱，等待渠道确认', bizType: 'withdraw_request', bizId: '5120', orderId: '', paymentOrderId: 'PAY663110', balanceLogId: '90214', pointsLogId: '', idempotencyKey: 'withdraw:5120', createdAt: '2026-12-31 17:12', updatedAt: '2026-12-31 17:13' },
+		{ id: 663108, userId: '100118', nickname: '武昌鱼', avatar: '../../../static/mock/photo-7.png', regionId: 1, accountType: 'region_leader', accountId: '100118', direction: 'commission', currency: 'balance', amountYuan: 320.60, points: 0, status: 'success', title: '区域分成', description: '武汉区域订单分成入账', bizType: 'settlement', bizId: '202612', orderId: '', paymentOrderId: '', balanceLogId: '90213', pointsLogId: '', idempotencyKey: 'commission:region:1:202612', createdAt: '2026-12-31 16:00', updatedAt: '2026-12-31 16:00' },
+		{ id: 663105, userId: '100902', nickname: '铲屎官阿橘', avatar: '../../../static/mock/photo-3.png', regionId: 2, accountType: 'user', accountId: '100902', direction: 'reward', currency: 'points', amountYuan: 0, points: 50, status: 'success', title: '活动奖励积分', description: '夜跑打卡活动奖励积分', bizType: 'activity', bizId: '402', orderId: '', paymentOrderId: '', balanceLogId: '', pointsLogId: '70214', idempotencyKey: 'reward:activity:402:100902', createdAt: '2026-12-31 15:26', updatedAt: '2026-12-31 15:26' },
+		{ id: 663102, userId: '100855', nickname: '嵩山夜跑', avatar: '../../../static/mock/photo-8.png', regionId: 3, accountType: 'rider', accountId: '100855', direction: 'settlement', currency: 'balance', amountYuan: 68.90, points: 0, status: 'pending', title: '接单员收益结算', description: '跑腿订单配送收益，待结算', bizType: 'errand_order', bizId: '9021', orderId: 'UO20261231005', paymentOrderId: '', balanceLogId: '90211', pointsLogId: '', idempotencyKey: 'settle:errand:9021', createdAt: '2026-12-31 14:48', updatedAt: '' },
+		{ id: 663099, userId: '100512', nickname: '过早达人', avatar: '../../../static/mock/photo-2.png', regionId: 1, accountType: 'user', accountId: '100512', direction: 'expense', currency: 'points', amountYuan: 0, points: -200, status: 'success', title: '积分兑换优惠券', description: '兑换 5 元外卖券', bizType: 'coupon', bizId: '3318', orderId: '', paymentOrderId: '', balanceLogId: '', pointsLogId: '70217', idempotencyKey: 'exchange:coupon:3318:100512', createdAt: '2026-12-31 12:40', updatedAt: '2026-12-31 12:40' },
+		{ id: 663096, userId: '100238', nickname: '江边散步', avatar: '../../../static/mock/photo-1.png', regionId: 1, accountType: 'user', accountId: '100238', direction: 'transfer_in', currency: 'alipay', amountYuan: 66.00, points: 0, status: 'failed', title: '支付宝充值', description: '渠道返回支付失败，未入账', bizType: 'recharge', bizId: '663096', orderId: 'UO20261230009', paymentOrderId: 'PAY663096', balanceLogId: '', pointsLogId: '', idempotencyKey: 'recharge:100238:663096', createdAt: '2026-12-30 22:41', updatedAt: '2026-12-30 22:42' },
+		{ id: 663093, userId: '100601', nickname: '星城吃货', avatar: '../../../static/mock/photo-5.png', regionId: 2, accountType: 'platform', accountId: '0', direction: 'commission', currency: 'balance', amountYuan: 96.00, points: 0, status: 'reversed', title: '平台抽佣冲正', description: '订单售后退款，平台抽佣冲正', bizType: 'store_order', bizId: '77086', orderId: 'UO20261230007', paymentOrderId: '', balanceLogId: '90209', pointsLogId: '', idempotencyKey: 'commission:reverse:77086', createdAt: '2026-12-30 20:15', updatedAt: '2026-12-31 10:02' },
+		{ id: 663090, userId: '100720', nickname: '黄河风', avatar: '../../../static/mock/photo-6.png', regionId: 3, accountType: 'user', accountId: '100720', direction: 'expense', currency: 'cash', amountYuan: 25.00, points: 0, status: 'cancelled', title: '现金支付取消', description: '用户取消现金支付订单', bizType: 'takeout_order', bizId: '88051', orderId: 'UO20261230005', paymentOrderId: '', balanceLogId: '', pointsLogId: '', idempotencyKey: 'pay:cash:88051', createdAt: '2026-12-30 18:03', updatedAt: '2026-12-30 18:05' }
+	])
+	function findItem(id: number): TxItem | null {
+		for (let i: number = 0; i < txs.value.length; i++) {
+			if (txs.value[i].id == id) return txs.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function money(n: number): string {
+		return (Math.round(n * 100) / 100).toFixed(2)
+	}
+	function statusLabel(s: string): string {
+		if (s == 'pending') return '待处理'
+		if (s == 'processing') return '处理中'
+		if (s == 'success') return '成功'
+		if (s == 'failed') return '失败'
+		if (s == 'reversed') return '已冲正'
+		if (s == 'cancelled') return '已取消'
+		return s.length > 0 ? s : '未知'
+	}
+	function statusPillColor(s: string): string {
+		if (s == 'success') return 'green'
+		if (s == 'pending' || s == 'processing') return 'orange'
+		if (s == 'failed') return 'red'
+		return 'gray'
+	}
+	function statusTagColor(s: string): string {
+		if (s == 'success') return 'green'
+		if (s == 'failed') return 'red'
+		return 'orange'
+	}
+	function directionLabel(d: string): string {
+		if (d == 'income') return '收入'
+		if (d == 'expense') return '支出'
+		if (d == 'transfer_in') return '转入'
+		if (d == 'transfer_out') return '转出'
+		if (d == 'refund') return '退款'
+		if (d == 'reward') return '奖励'
+		if (d == 'settlement') return '结算'
+		if (d == 'commission') return '抽佣'
+		return d.length > 0 ? d : '-'
+	}
+	function directionPillColor(d: string): string {
+		if (d == 'income' || d == 'refund' || d == 'reward') return 'green'
+		if (d == 'expense' || d == 'transfer_out') return 'red'
+		if (d == 'transfer_in') return 'blue'
+		if (d == 'settlement' || d == 'commission') return 'purple'
+		return 'gray'
+	}
+	function currencyLabel(c: string): string {
+		if (c == 'balance') return '余额'
+		if (c == 'points') return '积分'
+		if (c == 'cash') return '现金'
+		if (c == 'wxpay') return '微信'
+		if (c == 'alipay') return '支付宝'
+		return c.length > 0 ? c : '-'
+	}
+	function accountTypeLabel(t: string): string {
+		if (t == 'user') return '用户'
+		if (t == 'merchant') return '商家'
+		if (t == 'rider') return '接单员'
+		if (t == 'region_leader') return '区域负责人'
+		if (t == 'platform') return '平台'
+		return t.length > 0 ? t : '-'
+	}
+	// 金额文案对照源 formatAmount：积分币种显积分，支出/转出/抽佣带负号
+	function amountText(r: TxItem): string {
+		if (r.currency == 'points') {
+			return (r.points >= 0 ? '+' : '') + r.points.toString() + ' 积分'
+		}
+		const neg: boolean = r.direction == 'expense' || r.direction == 'transfer_out' || r.direction == 'commission'
+		return (neg ? '-¥' : '¥') + money(r.amountYuan)
+	}
+	function titleText(r: TxItem): string {
+		const raw: string = r.title.length > 0 ? r.title : r.description
+		if (raw.length == 0) return '-'
+		return raw.length <= 48 ? raw : raw.substring(0, 48) + '…'
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const statusFilter = ref('')
+	const directionFilter = ref('')
+	const currencyFilter = ref('')
+	const bizFilter = ref('')
+	const userFilter = ref('')
+	const startDate = ref('')
+	const endDate = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([statusFilter, directionFilter, currencyFilter, bizFilter, userFilter, startDate, endDate, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部', value: statusFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '待处理', value: 'pending' },
+			{ label: '成功', value: 'success' }, { label: '失败', value: 'failed' },
+			{ label: '已冲正', value: 'reversed' }, { label: '已取消', value: 'cancelled' }
+		] as FilterOption[] },
+		{ label: '方向', key: 'direction', type: 'select', placeholder: '全部', value: directionFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '收入', value: 'income' },
+			{ label: '支出', value: 'expense' }, { label: '转入', value: 'transfer_in' },
+			{ label: '转出', value: 'transfer_out' }, { label: '退款', value: 'refund' },
+			{ label: '奖励', value: 'reward' }, { label: '结算', value: 'settlement' },
+			{ label: '抽佣', value: 'commission' }
+		] as FilterOption[] },
+		{ label: '币种', key: 'currency', type: 'select', placeholder: '全部', value: currencyFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '余额', value: 'balance' },
+			{ label: '积分', value: 'points' }, { label: '现金', value: 'cash' },
+			{ label: '微信', value: 'wxpay' }, { label: '支付宝', value: 'alipay' }
+		] as FilterOption[] },
+		{ label: '业务类型', key: 'biz', type: '', placeholder: '业务类型，如 takeout_order', value: bizFilter.value, options: [] as FilterOption[] },
+		{ label: '用户 ID', key: 'userId', type: '', placeholder: '选择用户（填用户 ID）', value: userFilter.value, options: [] as FilterOption[] },
+		{ label: '开始日期', key: 'start', type: 'date', placeholder: '时间范围起', value: startDate.value, options: [] as FilterOption[] },
+		{ label: '结束日期', key: 'end', type: 'date', placeholder: '时间范围止', value: endDate.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'status') statusFilter.value = value
+		else if (key == 'direction') directionFilter.value = value
+		else if (key == 'currency') currencyFilter.value = value
+		else if (key == 'biz') bizFilter.value = value
+		else if (key == 'userId') userFilter.value = value
+		else if (key == 'start') startDate.value = value
+		else if (key == 'end') endDate.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		statusFilter.value = ''
+		directionFilter.value = ''
+		currencyFilter.value = ''
+		bizFilter.value = ''
+		userFilter.value = ''
+		startDate.value = ''
+		endDate.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条资金交易', icon: 'none' })
+	}
+	function onRefresh(): void {
+		uni.showToast({ title: '已刷新资金交易，共 ' + txs.value.length.toString() + ' 条', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<TxItem[]>(() => {
+		const out: TxItem[] = []
+		const biz: string = bizFilter.value.trim()
+		const uid: string = userFilter.value.trim()
+		for (let i: number = 0; i < txs.value.length; i++) {
+			const r: TxItem = txs.value[i]
+			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
+			if (directionFilter.value.length > 0 && r.direction != directionFilter.value) continue
+			if (currencyFilter.value.length > 0 && r.currency != currencyFilter.value) continue
+			if (biz.length > 0 && r.bizType.indexOf(biz) < 0) continue
+			if (uid.length > 0 && r.userId != uid) continue
+			const day: string = r.createdAt.substring(0, 10)
+			if (startDate.value.length >= 10 && day < startDate.value.substring(0, 10)) continue
+			if (endDate.value.length >= 10 && day > endDate.value.substring(0, 10)) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	// 统计随区域筛选重算；余额收入/支出只汇总成功态（对照源成功态汇总口径）
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let pending: number = 0
+		let success: number = 0
+		let income: number = 0
+		let expense: number = 0
+		for (let i: number = 0; i < txs.value.length; i++) {
+			const r: TxItem = txs.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			total = total + 1
+			if (r.status == 'pending') pending = pending + 1
+			if (r.status == 'success') {
+				success = success + 1
+				if (r.currency != 'points') {
+					if (r.direction == 'expense' || r.direction == 'transfer_out' || r.direction == 'commission') expense = expense + r.amountYuan
+					else income = income + r.amountYuan
+				}
+			}
+		}
+		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
+		return [
+			{ key: 'total', label: '交易合计', value: total.toString(), sub: scope, icon: 'wallet', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'pending', label: '待处理', value: pending.toString(), sub: '成功 ' + success.toString(), icon: 'clock', color: '#D97706', bg: 'rgba(245, 158, 11, 0.14)' },
+			{ key: 'in', label: '余额收入', value: '¥' + money(income), sub: '成功态汇总', icon: 'arrowUp', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'out', label: '余额支出', value: '¥' + money(expense), sub: '成功态汇总', icon: 'arrowDown', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.1)' }
+		]
+	})
+	const cols: PtCol[] = [
+		ptCol('id', 'ID', 120), ptCol('user', '用户 / 区域', 250), ptCol('direction', '方向', 110),
+		ptCol('currency', '币种', 110), ptCol('amount', '金额', 160), ptCol('biz', '业务来源', 250),
+		ptCol('title', '标题', 280), ptCol('status', '状态', 110), ptCol('time', '时间', 190),
+		ptCol('ops', '操作', 90)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: TxItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			const biz: PtCell = ptCell('biz', 'main', r.bizType.length > 0 ? r.bizType : '-')
+			biz.sub = '#' + (r.bizId.length > 0 ? r.bizId : '0')
+			out.push(ptRow(r.id, [
+				ptCell('id', 'mono', '#' + r.id.toString()),
+				ptPerson('user', r.nickname.length > 0 ? r.nickname : '未知用户', regionLabel(r.regionId) + ' · UID ' + r.userId, r.avatar),
+				ptPill('direction', directionLabel(r.direction), directionPillColor(r.direction)),
+				ptPill('currency', currencyLabel(r.currency), 'gray'),
+				ptCell('amount', 'bold', amountText(r)),
+				biz,
+				ptCell('title', 'text', titleText(r)),
+				ptPill('status', statusLabel(r.status), statusPillColor(r.status)),
+				ptCell('time', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<TxItem>(() => {
+		const r: TxItem | null = findItem(detailId.value)
+		return r != null ? r : txs.value[0]
+	})
+	const detailTitle = computed<string>(() => '交易详情 #' + detailItem.value.id.toString())
+	function onRowAction(id: number, key: string): void {
+		if (key != 'detail') return
+		detailId.value = id
+		detailOpen.value = true
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 资金交易页内补充：统计卡、详情人物行/KV/状态标签（其余复用 ct- 类） */
+	.fn-stats { margin-bottom: 8rpx; }
+	.fn-kpi { flex-direction: column; }
+	.fn-kpi-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; margin-bottom: 20rpx; }
+	.fn-kpi-val { font-size: 44rpx; line-height: 56rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.fn-kpi-label { margin-top: 8rpx; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.fn-kpi-sub { margin-top: 4rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.fn-person { flex-direction: row; align-items: center; margin-bottom: 28rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.fn-avatar-wrap { margin-right: 24rpx; flex-shrink: 0; }
+	.fn-person-body { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.fn-person-name { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.fn-person-meta { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.fn-tag { border-radius: 1998rpx; padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 24rpx; padding-right: 24rpx; margin-left: 20rpx; flex-shrink: 0; }
+	.fn-tag-green { background-color: rgba(19, 185, 129, 0.12); }
+	.fn-tag-red { background-color: rgba(229, 72, 77, 0.1); }
+	.fn-tag-orange { background-color: rgba(245, 158, 11, 0.14); }
+	.fn-tag-t { font-size: 24rpx; line-height: 34rpx; font-weight: 500; }
+	.fn-tag-t-green { color: #0E9F6E; }
+	.fn-tag-t-red { color: #E5484D; }
+	.fn-tag-t-orange { color: #D97706; }
+	.fn-kv { flex-direction: row; align-items: flex-start; min-height: 56rpx; }
+	.fn-kv-k { width: 200rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.fn-kv-v { flex: 1; min-width: 0rpx; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+</style>

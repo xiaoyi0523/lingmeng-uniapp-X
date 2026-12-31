@@ -1,0 +1,320 @@
+<template>
+	<!-- 签到记录：复刻 lingmeng pages_admin/sign-in/list.uvue 业务（模拟数据，不对接接口）。
+	     筛选 用户/签到类型/签到日期 + 表格（头像/类型/日期/区域）+ 详情 + 发放补签卡弹窗，操作改本地数据。 -->
+	<lm-shell title="签到记录" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/user/sign-in">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="签到记录列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无签到记录，用户签到后将在此展示" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="+ 发放补签卡" @click="openGrant"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 详情弹窗 -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy">
+			<view class="ct-form">
+				<view class="si-hero">
+					<image v-if="detailItem.avatar.length > 0" class="si-hero-img" :src="detailItem.avatar" mode="aspectFill"></image>
+					<image v-else class="si-hero-img si-hero-ph" src="../../../static/logo.png" mode="aspectFit"></image>
+					<view class="si-hero-body">
+						<text class="si-hero-name">{{ detailItem.nickname }}</text>
+						<text class="si-hint">@{{ detailItem.username }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+				</view>
+				<view class="ct-prev-kv">
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">签到类型</text><text class="ct-prev-v">{{ optLabel(typeOpts, detailItem.type) }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">签到日期</text><text class="ct-prev-v">{{ detailItem.signDate }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">区域</text><text class="ct-prev-v">{{ regionLabel(detailItem.regionId) }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">获得积分</text><text class="ct-prev-v">{{ '+' + detailItem.points.toString() + ' 分' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">连续签到</text><text class="ct-prev-v">{{ detailItem.streak.toString() + ' 天' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">记录时间</text><text class="ct-prev-v">{{ detailItem.createdAt }}</text>
+					</view></view>
+				</view>
+
+			</view>
+			<template v-slot:footer>
+
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+		<!-- 发放补签卡弹窗（选择用户 / 数量 / 来源） -->
+		<lm-form-dialog v-model="grantOpen" title="发放补签卡" variant="legacy">
+			<view class="ct-form"><view class="ct-form-row">
+				<view class="ct-form-col ct-w100"><view class="ct-ffield">
+					<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>选择用户</text>
+					<view class="ct-ffield-ctl"><lm-input v-model="gUser" placeholder="点击选择用户（演示填昵称）"></lm-input></view>
+				</view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield">
+					<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>补签卡数量</text>
+					<view class="ct-ffield-ctl"><lm-input v-model="gCount" placeholder="请输入数量"></lm-input></view>
+				</view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield">
+					<text class="ct-ffield-label">发放来源</text>
+					<view class="ct-ffield-ctl"><lm-select v-model="gSource" :options="sourceOpts" placeholder="请选择来源"></lm-select></view>
+				</view></view>
+			</view></view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="grantOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="确定发放" @click="onGrant"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function optLabel(opts: Opt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) {
+			if (opts[i].value == v) return opts[i].label
+		}
+		return v.length > 0 ? v : '—'
+	}
+	function numOf(s: string, dflt: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+	function intOf(s: string, dflt: number): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+
+	const typeOpts: Opt[] = [
+		{ label: '全部类型', value: '' }, { label: '正常签到', value: 'normal' }, { label: '补签', value: 'makeup' }
+	]
+	const sourceOpts: Opt[] = [
+		{ label: '运营活动', value: 'campaign' }, { label: '客服补偿', value: 'support' },
+		{ label: '任务奖励', value: 'task_reward' }, { label: '手动发放', value: 'manual' }
+	]
+
+	// 字段对照源 SignInListItem：user.nickname/avatar/type(normal/makeup)/sign_date/region_id/created_at/points
+	type SignInItem = {
+		id: number, nickname: string, username: string, avatar: string, type: string,
+		signDate: string, regionId: number, points: number, streak: number, createdAt: string
+	}
+	const store = ref<SignInItem[]>([
+		{ id: 1, nickname: '江城小亦', username: 'xiaoyi0523', avatar: '../../../static/mock/photo-1.png', type: 'normal', signDate: '2026-12-31', regionId: 1, points: 10, streak: 26, createdAt: '2026-12-31 08:12' },
+		{ id: 2, nickname: '珞珈山下', username: 'luojia2024', avatar: '../../../static/mock/photo-2.png', type: 'normal', signDate: '2026-12-31', regionId: 1, points: 10, streak: 12, createdAt: '2026-12-31 07:45' },
+		{ id: 3, nickname: '星城吃货', username: 'xingchi', avatar: '../../../static/mock/photo-3.png', type: 'makeup', signDate: '2026-12-29', regionId: 2, points: 5, streak: 8, createdAt: '2026-12-31 10:03' },
+		{ id: 4, nickname: '上岸学姐', username: 'shangan', avatar: '../../../static/mock/photo-4.png', type: 'normal', signDate: '2026-12-31', regionId: 0, points: 15, streak: 60, createdAt: '2026-12-31 06:30' },
+		{ id: 5, nickname: '黄河风', username: 'huanghefeng', avatar: '../../../static/mock/photo-5.png', type: 'normal', signDate: '2026-12-30', regionId: 3, points: 10, streak: 5, createdAt: '2026-12-30 21:18' },
+		{ id: 6, nickname: '铲屎官阿橘', username: 'aju_cat', avatar: '../../../static/mock/photo-6.png', type: 'makeup', signDate: '2026-12-28', regionId: 0, points: 5, streak: 15, createdAt: '2026-12-30 09:52' },
+		{ id: 7, nickname: '嵩山路少年', username: 'songshan', avatar: '../../../static/mock/photo-7.png', type: 'normal', signDate: '2026-12-31', regionId: 3, points: 10, streak: 3, createdAt: '2026-12-31 12:26' },
+		{ id: 8, nickname: '过早达人', username: 'guozao', avatar: '../../../static/mock/photo-8.png', type: 'normal', signDate: '2026-12-31', regionId: 1, points: 10, streak: 19, createdAt: '2026-12-31 05:58' },
+		{ id: 9, nickname: '清晨瑜伽', username: 'yoga_am', avatar: '../../../static/mock/photo-1.png', type: 'normal', signDate: '2026-12-29', regionId: 2, points: 10, streak: 7, createdAt: '2026-12-29 06:15' },
+		{ id: 10, nickname: '橘子洲头', username: 'juzizhou', avatar: '../../../static/mock/photo-2.png', type: 'makeup', signDate: '2026-12-27', regionId: 2, points: 5, streak: 4, createdAt: '2026-12-29 20:44' }
+	])
+	function findItem(id: number): SignInItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: SignInItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function removeItem(id: number): void {
+		const list: SignInItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != id) list.push(store.value[i])
+		}
+		store.value = list
+	}
+	function prependItem(item: SignInItem): void {
+		const list: SignInItem[] = [item]
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const f_kw = ref('')
+	const f_type = ref('')
+	const f_date = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([f_kw, f_type, f_date, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '用户', key: 'kw', type: '', placeholder: '搜索用户昵称或用户名', value: f_kw.value, options: [] as FilterOption[] },
+		{ label: '签到类型', key: 'type', type: 'select', placeholder: '全部类型', value: f_type.value, options: typeOpts as FilterOption[] },
+		{ label: '签到日期', key: 'date', type: 'date', placeholder: '请选择签到日期', value: f_date.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kw') f_kw.value = value
+		else if (key == 'type') f_type.value = value
+		else if (key == 'date') f_date.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		f_kw.value = ''
+		f_type.value = ''
+		f_date.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条条签到', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<SignInItem[]>(() => {
+		const out: SignInItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const it: SignInItem = store.value[i]
+			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0 && it.nickname.indexOf(kw) < 0 && it.username.indexOf(kw) < 0) continue
+			if (f_type.value.length > 0 && it.type != f_type.value) continue
+			if (f_date.value.length >= 10 && it.signDate != f_date.value.substring(0, 10)) continue
+			out.push(it)
+		}
+
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('user', '用户', 240), ptCol('type', '签到类型', 120),
+		ptCol('date', '签到日期', 130), ptCol('region', '区域', 110), ptCol('points', '积分 / 连签', 150),
+		ptCol('created', '记录时间', 180), ptCol('ops', '操作', 110)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const it: SignInItem = filtered.value[i]
+			const acts: PtAct[] = []
+			acts.push(ptLabelAct('detail', '详情', '#377DFF'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(it.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptPerson('user', it.nickname, '@' + it.username, it.avatar),
+				ptPill('type', optLabel(typeOpts, it.type), it.type == 'makeup' ? 'orange' : 'green'),
+				ptCell('date', 'text', it.signDate),
+				ptCell('region', 'text', regionLabel(it.regionId)),
+				ptCell('points', 'text', '+' + it.points.toString() + ' 分 / 连签 ' + it.streak.toString() + ' 天'),
+				ptCell('created', 'text', it.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<SignInItem>(() => {
+		const it: SignInItem | null = findItem(detailId.value)
+		return it != null ? it : { id: 0, nickname: '', username: '', avatar: '', type: '', signDate: '', regionId: 0, points: 0, streak: 0, createdAt: '' }
+	})
+	const detailTitle = computed<string>(() => '签到详情 #' + detailItem.value.id.toString())
+	function openDetail(id: number): void {
+		detailId.value = id
+		detailOpen.value = true
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const it: SignInItem | null = findItem(confirmId.value)
+		const name: string = it != null ? (it.nickname) : ''
+
+		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
+	})
+	function askConfirm(id: number, kind: string): void {
+		confirmId.value = id
+		confirmKind.value = kind
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const it: SignInItem | null = findItem(id)
+		if (it == null) return
+		if (key == 'detail') { openDetail(id); return }
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const it: SignInItem | null = findItem(confirmId.value)
+		if (it == null) return
+
+	}
+
+	const grantOpen = ref(false)
+	const gUser = ref('')
+	const gCount = ref('1')
+	const gSource = ref('manual')
+	function openGrant(): void {
+		gUser.value = ''
+		gCount.value = '1'
+		gSource.value = 'manual'
+		grantOpen.value = true
+	}
+	function onGrant(): void {
+		if (gUser.value.trim().length == 0) {
+			uni.showToast({ title: '请选择用户', icon: 'none' })
+			return
+		}
+		const n: number = intOf(gCount.value, 0)
+		if (n <= 0) {
+			uni.showToast({ title: '请输入正确的补签卡数量', icon: 'none' })
+			return
+		}
+		grantOpen.value = false
+		uni.showToast({ title: '已向 ' + gUser.value.trim() + ' 发放 ' + n.toString() + ' 张补签卡（' + optLabel(sourceOpts, gSource.value) + '）', icon: 'none' })
+	}
+
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 签到记录页内补充：工具栏间距/弹窗头图/提示（其余复用 ct- 类），样式一律 rpx */
+	.si-tb-gap { margin-left: 24rpx; }
+	.si-hero { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.si-hero-img { width: 112rpx; height: 112rpx; border-radius: 56rpx; background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.si-hero-sq { border-radius: var(--lm-r8, 24rpx); }
+	.si-hero-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.si-hero-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; flex-direction: column; }
+	.si-hero-name { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.si-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.si-thumbs { flex-direction: row; flex-wrap: wrap; margin-bottom: 8rpx; }
+	.si-thumb { width: 160rpx; height: 160rpx; border-radius: var(--lm-r8, 24rpx); margin-right: 20rpx; margin-bottom: 20rpx; background-color: var(--lm-gray200, #F2F4F5); }
+
+</style>

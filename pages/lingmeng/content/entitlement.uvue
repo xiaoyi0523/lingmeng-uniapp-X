@@ -1,0 +1,488 @@
+<template>
+	<!-- 虚拟权益：复刻 lingmeng pages_admin/entitlement/index.uvue 业务（模拟数据，
+	     不对接接口）。付费表情包 / 装扮两类；筛选 关键字/类型/状态 + 区域
+	     （scope-filter）+ 表格（封面/名称/类型/排序/状态/开通数）+ 新增编辑弹窗
+	     （表情包：名称/封面地址/简介/排序/状态；装扮：类型 头像框或昵称特效/
+	     框图地址/特效/预览色）+ 批量停用/批量删除，操作改本地数据。 -->
+	<lm-shell title="虚拟权益" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/content/entitlement">
+		<view class="ct-page">
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="权益列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无虚拟权益" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @switch="onSwitch" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" text="批量停用" @click="onBatchDisable"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" text="批量删除" @click="askBatchDelete"></lm-btn>
+					<lm-btn cls="primary" text="新增权益" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑权益 - ' + mName : '新增权益'" variant="legacy">
+			<view class="ct-form">
+				<view class="en-cover-row">
+					<image v-if="mCover.length > 0" class="en-cover-img" :src="mCover" mode="aspectFill"></image>
+					<image v-else class="en-cover-img en-cover-ph" src="../../../static/logo.png" mode="aspectFit"></image>
+					<view class="en-cover-body">
+						<text class="en-cover-t">{{ mKind == 'emoji' ? '表情包封面' : '装扮预览' }}</text>
+						<text class="en-hint" :style="previewStyle">{{ previewText }}</text>
+					</view>
+					<lm-btn text="选择图片" @click="onPickCover"></lm-btn>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>权益类别</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mKind" :options="kindOpts" placeholder="请选择类别"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>名称</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mName" :placeholder="mKind == 'emoji' ? '如：灵萌限定包' : '如：金边头像框'"></lm-input></view>
+						</view>
+					</view>
+					<view v-if="mKind == 'decoration'" class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">装扮类型</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mDecoType" :options="decoTypeOpts" placeholder="头像框 / 昵称特效"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">{{ mKind == 'emoji' ? '封面地址' : '框图地址' }}</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mCover" :placeholder="mKind == 'emoji' ? '可留空' : '透明底 PNG 地址'"></lm-input></view>
+						</view>
+					</view>
+					<view v-if="mKind == 'decoration' && mDecoType == 'nickname'" class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">昵称特效</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mEffect" :options="effectOpts" placeholder="请选择特效"></lm-select></view>
+						</view>
+					</view>
+					<view v-if="mKind == 'decoration'" class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">预览色</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mPreviewColor" placeholder="如 #d4af37，可留空"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">简介</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="mDesc" placeholder="可留空" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">排序号</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mSort" placeholder="数字越小越靠前"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="ct-ffield-ctl"><lm-switch v-model="mEnabled" label="启用"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	// 字段对照源 entitlement/index：类别 emoji 付费表情包 / decoration 装扮；
+	// 表情包 name/cover/简介/sort/状态；装扮 类型 头像框/昵称特效、框图地址、
+	// 特效 gradient_gold 流光金/rainbow 彩虹/blue 冰蓝/pink 粉紫、预览色
+	type EntitlementItem = {
+		id: number, kind: string, name: string, cover: string, desc: string,
+		decoType: string, effect: string, previewColor: string,
+		sort: number, enabled: boolean, regionId: number, owners: number
+	}
+
+	const kindFilterOpts: Opt[] = [
+		{ label: '全部类别', value: '' }, { label: '付费表情包', value: 'emoji' },
+		{ label: '装扮', value: 'decoration' }
+	]
+	const kindOpts: Opt[] = [
+		{ label: '付费表情包', value: 'emoji' }, { label: '装扮', value: 'decoration' }
+	]
+	const decoTypeOpts: Opt[] = [
+		{ label: '头像框', value: 'frame' }, { label: '昵称特效', value: 'nickname' }
+	]
+	const effectOpts: Opt[] = [
+		{ label: '流光金', value: 'gradient_gold' }, { label: '彩虹', value: 'gradient_rainbow' },
+		{ label: '冰蓝', value: 'gradient_blue' }, { label: '粉紫', value: 'gradient_pink' }
+	]
+	const statusOpts: Opt[] = [
+		{ label: '全部状态', value: '' }, { label: '启用', value: 'on' },
+		{ label: '停用', value: 'off' }
+	]
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+
+	const store = ref<EntitlementItem[]>([
+		{ id: 1, kind: 'emoji', name: '灵萌限定包', cover: '../../../static/mock/logo-circle-1.png', desc: '灵萌 IP 限定表情 24 枚', decoType: '', effect: '', previewColor: '', sort: 1, enabled: true, regionId: 0, owners: 12840 },
+		{ id: 2, kind: 'emoji', name: '武汉过早包', cover: '../../../static/mock/logo-circle-10.png', desc: '热干面、豆皮、面窝主题表情', decoType: '', effect: '', previewColor: '', sort: 2, enabled: true, regionId: 1, owners: 6420 },
+		{ id: 3, kind: 'emoji', name: '萌宠日常包', cover: '../../../static/mock/logo-circle-6.png', desc: '猫狗日常表情 32 枚', decoType: '', effect: '', previewColor: '', sort: 3, enabled: true, regionId: 0, owners: 9860 },
+		{ id: 4, kind: 'decoration', name: '金边头像框', cover: '../../../static/mock/logo-circle-4.png', desc: '金色描边头像框', decoType: 'frame', effect: '', previewColor: '#d4af37', sort: 1, enabled: true, regionId: 0, owners: 8420 },
+		{ id: 5, kind: 'decoration', name: '樱花头像框', cover: '../../../static/mock/photo-1.png', desc: '武汉樱花季限定头像框', decoType: 'frame', effect: '', previewColor: '#f2a7bb', sort: 2, enabled: true, regionId: 1, owners: 5210 },
+		{ id: 6, kind: 'decoration', name: '流光金昵称', cover: '', desc: '昵称流光金渐变特效', decoType: 'nickname', effect: 'gradient_gold', previewColor: '#d4af37', sort: 3, enabled: true, regionId: 0, owners: 7340 },
+		{ id: 7, kind: 'decoration', name: '冰蓝昵称', cover: '', desc: '昵称冰蓝渐变特效', decoType: 'nickname', effect: 'gradient_blue', previewColor: '#4da3ff', sort: 4, enabled: true, regionId: 0, owners: 4180 },
+		{ id: 8, kind: 'decoration', name: '粉紫昵称', cover: '', desc: '昵称粉紫渐变特效', decoType: 'nickname', effect: 'gradient_pink', previewColor: '#e07be0', sort: 5, enabled: true, regionId: 2, owners: 2960 },
+		{ id: 9, kind: 'emoji', name: '长沙夜宵包', cover: '../../../static/mock/logo-circle-11.png', desc: '小龙虾、臭豆腐主题表情', decoType: '', effect: '', previewColor: '', sort: 4, enabled: true, regionId: 2, owners: 3840 },
+		{ id: 10, kind: 'decoration', name: '彩虹昵称', cover: '', desc: '昵称彩虹渐变特效', decoType: 'nickname', effect: 'gradient_rainbow', previewColor: '#ff7a59', sort: 6, enabled: false, regionId: 0, owners: 1240 },
+		{ id: 11, kind: 'emoji', name: '郑州夜跑包', cover: '../../../static/mock/logo-circle-5.png', desc: '夜跑团专属表情', decoType: '', effect: '', previewColor: '', sort: 5, enabled: true, regionId: 3, owners: 1680 },
+		{ id: 12, kind: 'decoration', name: '夜跑荧光头像框', cover: '../../../static/mock/photo-8.png', desc: '夜跑荧光描边头像框', decoType: 'frame', effect: '', previewColor: '#39d98a', sort: 7, enabled: true, regionId: 3, owners: 960 }
+	])
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const region = ref('')
+	const kindFilter = ref('')
+	const status = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	const checkedIds = ref<number[]>([])
+	watch([keyword, region, kindFilter, status], () => { page.value = 1 })
+
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索权益名称 / 简介', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '类别', key: 'kind', type: 'select', placeholder: '全部类别', value: kindFilter.value, options: kindFilterOpts as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: status.value, options: statusOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') region.value = value
+		else if (key == 'kind') kindFilter.value = value
+		else if (key == 'status') status.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		region.value = ''
+		kindFilter.value = ''
+		status.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+	function onToggleRow(id: number): void {
+		const out: number[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+
+	function kindLabel(e: EntitlementItem): string {
+		if (e.kind == 'emoji') return '付费表情包'
+		return e.decoType == 'nickname' ? '装扮 · 昵称特效' : '装扮 · 头像框'
+	}
+	function effectLabel(v: string): string {
+		for (let i: number = 0; i < effectOpts.length; i++) {
+			if (effectOpts[i].value == v) return effectOpts[i].label
+		}
+		return ''
+	}
+
+	const filtered = computed<EntitlementItem[]>(() => {
+		const out: EntitlementItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const e: EntitlementItem = store.value[i]
+			if (kw.length > 0 && e.name.indexOf(kw) < 0 && e.desc.indexOf(kw) < 0) continue
+			if (!rowInScope(e.regionId, region.value)) continue
+			if (kindFilter.value.length > 0 && e.kind != kindFilter.value) continue
+			if (status.value == 'on' && !e.enabled) continue
+			if (status.value == 'off' && e.enabled) continue
+			out.push(e)
+		}
+		for (let i: number = 0; i < out.length; i++) {
+			for (let j: number = 0; j + 1 < out.length - i; j++) {
+				if (out[j].sort > out[j + 1].sort) {
+					const tmp: EntitlementItem = out[j]
+					out[j] = out[j + 1]
+					out[j + 1] = tmp
+				}
+			}
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('name', '权益', 300), ptCol('kind', '类别', 170), ptCol('region', '区域', 100),
+		ptCol('sort', '排序号', 90), ptCol('owners', '开通人数', 110),
+		ptCol('status', '状态', 110), ptCol('ops', '操作', 240)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const e: EntitlementItem = filtered.value[i]
+			const acts: PtAct[] = [
+				ptLabelAct('edit', '编辑', '#377DFF'),
+				ptLabelAct(e.enabled ? 'disable' : 'enable', e.enabled ? '停用' : '启用', e.enabled ? '#D97706' : '#0E9F6E'),
+				ptLabelAct('delete', '删除', '#E5484D')
+			]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			const sw: PtCell = ptCell('status', 'switch', e.enabled ? '启用' : '停用')
+			sw.on = e.enabled
+			const sub: string = e.desc + (e.effect.length > 0 ? ' · ' + effectLabel(e.effect) : '')
+			const r: PtRow = ptRow(e.id, [
+				ptMedia('name', e.name, sub, e.cover),
+				ptPill('kind', kindLabel(e), e.kind == 'emoji' ? 'orange' : 'purple'),
+				ptCell('region', 'text', regionName(e.regionId)),
+				ptCell('sort', 'text', e.sort.toString()),
+				ptCell('owners', 'text', e.owners.toString()),
+				sw,
+				ops
+			])
+			r.checked = checkedIds.value.indexOf(e.id) >= 0
+			out.push(r)
+		}
+		return out
+	})
+	function findItem(id: number): EntitlementItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function replaceItem(next: EntitlementItem): void {
+		const list: EntitlementItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			list.push(store.value[i].id == next.id ? next : store.value[i])
+		}
+		store.value = list
+	}
+	function cloneItem(e: EntitlementItem): EntitlementItem {
+		return {
+			id: e.id, kind: e.kind, name: e.name, cover: e.cover, desc: e.desc,
+			decoType: e.decoType, effect: e.effect, previewColor: e.previewColor,
+			sort: e.sort, enabled: e.enabled, regionId: e.regionId, owners: e.owners
+		}
+	}
+	function onSwitch(id: number, colKey: string): void {
+		if (colKey != 'status') return
+		const e: EntitlementItem | null = findItem(id)
+		if (e == null) return
+		const next: EntitlementItem = cloneItem(e)
+		next.enabled = !e.enabled
+		replaceItem(next)
+		uni.showToast({ title: (next.enabled ? '已启用 · ' : '已停用 · ') + e.name, icon: 'none' })
+	}
+	function onBatchDisable(): void {
+		const list: EntitlementItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const e: EntitlementItem = store.value[i]
+			if (checkedIds.value.indexOf(e.id) >= 0) {
+				const next: EntitlementItem = cloneItem(e)
+				next.enabled = false
+				list.push(next)
+			} else {
+				list.push(e)
+			}
+		}
+		store.value = list
+		uni.showToast({ title: '已批量停用 ' + checkedIds.value.length.toString() + ' 项权益', icon: 'none' })
+		checkedIds.value = []
+	}
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mKind = ref('emoji')
+	const mName = ref('')
+	const mCover = ref('')
+	const mDesc = ref('')
+	const mDecoType = ref('frame')
+	const mEffect = ref('gradient_gold')
+	const mPreviewColor = ref('')
+	const mSort = ref('0')
+	const mEnabled = ref(true)
+	const mRegion = ref('0')
+	const previewText = computed<string>(() => {
+		const name: string = mName.value.trim().length > 0 ? mName.value.trim() : '昵称预览'
+		if (mKind.value == 'emoji') return '表情包封面预览'
+		if (mDecoType.value == 'nickname') return name + ' · ' + effectLabel(mEffect.value)
+		return '头像框预览'
+	})
+	const previewStyle = computed<string>(() => {
+		if (mKind.value == 'decoration' && mPreviewColor.value.trim().length > 0) {
+			return 'color:' + mPreviewColor.value.trim() + ';font-weight:600;'
+		}
+		return ''
+	})
+	function openNew(): void {
+		editId.value = 0
+		mKind.value = 'emoji'
+		mName.value = ''
+		mCover.value = ''
+		mDesc.value = ''
+		mDecoType.value = 'frame'
+		mEffect.value = 'gradient_gold'
+		mPreviewColor.value = ''
+		mSort.value = '0'
+		mEnabled.value = true
+		mRegion.value = '0'
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const e: EntitlementItem | null = findItem(id)
+		if (e == null) return
+		editId.value = id
+		mKind.value = e.kind
+		mName.value = e.name
+		mCover.value = e.cover
+		mDesc.value = e.desc
+		mDecoType.value = e.decoType.length > 0 ? e.decoType : 'frame'
+		mEffect.value = e.effect.length > 0 ? e.effect : 'gradient_gold'
+		mPreviewColor.value = e.previewColor
+		mSort.value = e.sort.toString()
+		mEnabled.value = e.enabled
+		mRegion.value = e.regionId.toString()
+		dialogOpen.value = true
+	}
+	function onPickCover(): void {
+		mCover.value = '../../../static/mock/logo-circle-12.png'
+		uni.showToast({ title: '已选用演示图片，接接口后走文件中心选图', icon: 'none' })
+	}
+	function onSave(): void {
+		const name: string = mName.value.trim()
+		if (name.length == 0) {
+			uni.showToast({ title: '请输入权益名称', icon: 'none' })
+			return
+		}
+		let sort: number = parseInt(mSort.value)
+		if (isNaN(sort)) sort = 0
+		let regionId: number = parseInt(mRegion.value)
+		if (isNaN(regionId)) regionId = 0
+		const decoType: string = mKind.value == 'decoration' ? mDecoType.value : ''
+		const effect: string = mKind.value == 'decoration' && mDecoType.value == 'nickname' ? mEffect.value : ''
+		if (editId.value > 0) {
+			const e: EntitlementItem | null = findItem(editId.value)
+			if (e == null) return
+			const next: EntitlementItem = cloneItem(e)
+			next.kind = mKind.value
+			next.name = name
+			next.cover = mCover.value.trim()
+			next.desc = mDesc.value.trim()
+			next.decoType = decoType
+			next.effect = effect
+			next.previewColor = mPreviewColor.value.trim()
+			next.sort = sort
+			next.enabled = mEnabled.value
+			next.regionId = regionId
+			replaceItem(next)
+			uni.showToast({ title: '保存成功 · ' + name, icon: 'none' })
+		} else {
+			const item: EntitlementItem = {
+				id: Date.now() % 100000, kind: mKind.value, name: name,
+				cover: mCover.value.trim(), desc: mDesc.value.trim(),
+				decoType: decoType, effect: effect,
+				previewColor: mPreviewColor.value.trim(), sort: sort,
+				enabled: mEnabled.value, regionId: regionId, owners: 0
+			}
+			const list: EntitlementItem[] = [item]
+			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+			store.value = list
+			uni.showToast({ title: '新增成功 · ' + name, icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'batch') {
+			return { title: '批量删除确认', desc: '确认批量删除已选的 ' + checkedIds.value.length.toString() + ' 项权益吗？已开通用户的权益将回收。', okText: '确定删除', primary: false }
+		}
+		const e: EntitlementItem | null = findItem(confirmId.value)
+		const name: string = e != null ? e.name : ''
+		return { title: '删除确认', desc: '确认删除权益“' + name + '”吗？已开通用户的权益将回收。', okText: '确定删除', primary: false }
+	})
+	function askBatchDelete(): void {
+		confirmKind.value = 'batch'
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const e: EntitlementItem | null = findItem(id)
+		if (e == null) return
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'enable' || key == 'disable') {
+			const next: EntitlementItem = cloneItem(e)
+			next.enabled = key == 'enable'
+			replaceItem(next)
+			uni.showToast({ title: (next.enabled ? '已启用 · ' : '已停用 · ') + e.name, icon: 'none' })
+			return
+		}
+		confirmId.value = id
+		confirmKind.value = key
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		if (confirmKind.value == 'batch') {
+			const list: EntitlementItem[] = []
+			for (let i: number = 0; i < store.value.length; i++) {
+				if (checkedIds.value.indexOf(store.value[i].id) < 0) list.push(store.value[i])
+			}
+			const n: number = checkedIds.value.length
+			store.value = list
+			checkedIds.value = []
+			uni.showToast({ title: '已批量删除 ' + n.toString() + ' 项权益', icon: 'none' })
+			return
+		}
+		const e: EntitlementItem | null = findItem(confirmId.value)
+		if (e == null) return
+		const list: EntitlementItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != confirmId.value) list.push(store.value[i])
+		}
+		store.value = list
+		uni.showToast({ title: '删除成功 · ' + e.name, icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	.en-cover-row { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.en-cover-img { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.en-cover-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.en-cover-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; margin-right: 24rpx; }
+	.en-cover-t { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.en-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+</style>

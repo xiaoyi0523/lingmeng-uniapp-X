@@ -1,0 +1,355 @@
+<template>
+	<!-- 随机头像：复刻 lingmeng pages_admin/avatar-library/list.uvue 业务（模拟数据，不对接接口）。
+	     筛选 归属（全平台/按区域）+ 表格（头像大图预览/归属）+ 添加编辑（文件库选择或粘贴 URL、预览效果）+ 删除，操作改本地数据。 -->
+	<lm-shell title="随机头像" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/user/avatar-library">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="头像列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无头像，添加后新用户注册将随机分配" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="+ 添加头像" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 头像（从文件库选择图片，或粘贴公网 URL）（字段整行，手机端单列） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑头像' : '添加头像'" variant="legacy">
+			<view class="ct-form">
+				<view class="av-hero">
+					<image v-if="mUrl.length > 0" class="av-hero-img" :src="mUrl" mode="aspectFill"></image>
+					<image v-else class="av-hero-img av-hero-ph" src="../../../static/logo.png" mode="aspectFit"></image>
+					<view class="av-hero-body">
+						<text class="av-hero-name">预览效果</text>
+						<text class="av-hint">{{ mUrl.length > 0 ? '已设置头像地址' : '从文件库选择图片，或粘贴公网 URL' }}</text>
+					</view>
+					<lm-btn text="从文件库选择" @click="onPickFile"></lm-btn>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">头像名称</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mName" placeholder="如 樱花少女"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>头像地址</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mUrl" placeholder="https://..."></lm-input>
+								<text class="av-hint">修改头像地址或归属区域</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>归属</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mBelong" :options="belongOpts" placeholder="请选择归属"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>指定区域</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<!-- 详情弹窗 -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy">
+			<view class="ct-form">
+				<view class="av-hero">
+					<image v-if="detailItem.url.length > 0" class="av-hero-img" :src="detailItem.url" mode="aspectFill"></image>
+					<image v-else class="av-hero-img av-hero-ph" src="../../../static/logo.png" mode="aspectFit"></image>
+					<view class="av-hero-body">
+						<text class="av-hero-name">{{ detailItem.name }}</text>
+						<text class="av-hint">预览效果 · {{ detailItem.regionId == 0 ? '全平台池' : regionLabel(detailItem.regionId) + '专属' }} · 已分配 {{ detailItem.usedCount.toString() }} 人</text>
+					</view>
+				</view>
+				<view class="ct-prev-kv">
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">头像地址</text><text class="ct-prev-v">{{ detailItem.url }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">归属</text><text class="ct-prev-v">{{ detailItem.regionId == 0 ? '全平台' : regionLabel(detailItem.regionId) }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">添加时间</text><text class="ct-prev-v">{{ detailItem.createdAt }}</text>
+					</view></view>
+				</view>
+
+			</view>
+			<template v-slot:footer>
+
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function optLabel(opts: Opt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) {
+			if (opts[i].value == v) return opts[i].label
+		}
+		return v.length > 0 ? v : '—'
+	}
+	function numOf(s: string, dflt: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+	function intOf(s: string, dflt: number): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+
+	const scopeOpts: Opt[] = [
+		{ label: '全部', value: '' }, { label: '全平台', value: 'platform' }, { label: '按区域', value: 'region' }
+	]
+	const belongOpts: Opt[] = [
+		{ label: '全平台', value: 'platform' }, { label: '指定区域', value: 'region' }
+	]
+
+	// 字段对照源 AvatarLibraryItem：url/region_id(0=全平台)/created_at
+	type AvatarItem = {
+		id: number, url: string, name: string, regionId: number, createdAt: string, usedCount: number
+	}
+	const store = ref<AvatarItem[]>([
+		{ id: 1, url: '../../../static/mock/photo-1.png', name: '樱花少女', regionId: 0, createdAt: '2026-11-01 10:00', usedCount: 1280 },
+		{ id: 2, url: '../../../static/mock/photo-2.png', name: '江滩少年', regionId: 1, createdAt: '2026-11-03 09:24', usedCount: 860 },
+		{ id: 3, url: '../../../static/mock/photo-3.png', name: '橘子洲头', regionId: 2, createdAt: '2026-11-05 14:41', usedCount: 640 },
+		{ id: 4, url: '../../../static/mock/photo-4.png', name: '黄河落日', regionId: 3, createdAt: '2026-11-08 18:02', usedCount: 420 },
+		{ id: 5, url: '../../../static/mock/photo-5.png', name: '萌宠阿橘', regionId: 0, createdAt: '2026-11-12 11:36', usedCount: 1530 },
+		{ id: 6, url: '../../../static/mock/photo-6.png', name: '夜跑达人', regionId: 0, createdAt: '2026-11-15 07:58', usedCount: 980 },
+		{ id: 7, url: '../../../static/mock/photo-7.png', name: '热干面君', regionId: 1, createdAt: '2026-11-20 08:15', usedCount: 720 },
+		{ id: 8, url: '../../../static/mock/photo-8.png', name: '湘江夜色', regionId: 2, createdAt: '2026-11-24 20:47', usedCount: 510 },
+		{ id: 9, url: '../../../static/mock/photo-1.png', name: '嵩山少年', regionId: 3, createdAt: '2026-11-28 13:29', usedCount: 365 },
+		{ id: 10, url: '../../../static/mock/photo-2.png', name: '考研上岸', regionId: 0, createdAt: '2026-12-02 09:10', usedCount: 1140 }
+	])
+	function findItem(id: number): AvatarItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: AvatarItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function removeItem(id: number): void {
+		const list: AvatarItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != id) list.push(store.value[i])
+		}
+		store.value = list
+	}
+	function prependItem(item: AvatarItem): void {
+		const list: AvatarItem[] = [item]
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const f_kw = ref('')
+	const f_scope = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([f_kw, f_scope, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索头像名称', value: f_kw.value, options: [] as FilterOption[] },
+		{ label: '归属', key: 'scope', type: 'select', placeholder: '全部', value: f_scope.value, options: scopeOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kw') f_kw.value = value
+		else if (key == 'scope') f_scope.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		f_kw.value = ''
+		f_scope.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个头像', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<AvatarItem[]>(() => {
+		const out: AvatarItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const it: AvatarItem = store.value[i]
+			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0 && it.name.indexOf(kw) < 0) continue
+			if (f_scope.value == 'platform' && it.regionId != 0) continue
+			if (f_scope.value == 'region' && it.regionId == 0) continue
+			out.push(it)
+		}
+
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('avatar', '预览', 300), ptCol('belong', '归属', 160),
+		ptCol('used', '已分配', 130), ptCol('created', '添加时间', 180), ptCol('ops', '操作', 220)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const it: AvatarItem = filtered.value[i]
+			const acts: PtAct[] = []
+			acts.push(ptLabelAct('preview', '预览', '#377DFF'))
+			acts.push(ptLabelAct('edit', '编辑', '#606266'))
+			acts.push(ptLabelAct('delete', '删除', '#E5484D'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(it.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptPerson('avatar', it.name, it.url, it.url),
+				ptPill('belong', it.regionId == 0 ? '全平台池' : regionLabel(it.regionId) + '专属', it.regionId == 0 ? 'blue' : 'green'),
+				ptCell('used', 'text', it.usedCount.toString() + ' 人'),
+				ptCell('created', 'text', it.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<AvatarItem>(() => {
+		const it: AvatarItem | null = findItem(detailId.value)
+		return it != null ? it : { id: 0, url: '', name: '', regionId: 0, createdAt: '', usedCount: 0 }
+	})
+	const detailTitle = computed<string>(() => '头像预览 · ' + detailItem.value.name)
+	function openDetail(id: number): void {
+		detailId.value = id
+		detailOpen.value = true
+	}
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mName = ref('')
+	const mUrl = ref('')
+	const mBelong = ref('platform')
+	const mRegion = ref('1')
+	function openNew(): void {
+		editId.value = 0
+		mName.value = ''
+		mUrl.value = ''
+		mBelong.value = 'platform'
+		mRegion.value = regionFilter.value.length > 0 && regionFilter.value != '0' ? regionFilter.value : '1' 
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const it: AvatarItem | null = findItem(id)
+		if (it == null) return
+		editId.value = id
+		mName.value = it.name
+		mUrl.value = it.url
+		mBelong.value = it.regionId == 0 ? 'platform' : 'region'
+		mRegion.value = it.regionId == 0 ? '1' : it.regionId.toString()
+		dialogOpen.value = true
+	}
+	function onSave(): void {
+		if (mUrl.value.trim().length == 0) {
+			uni.showToast({ title: '请填写头像地址或从文件库选择', icon: 'none' })
+			return
+		}
+		if (editId.value > 0) {
+			const it: AvatarItem | null = findItem(editId.value)
+			if (it == null) return
+			it.name = mName.value.trim().length > 0 ? mName.value.trim() : it.name
+			it.url = mUrl.value.trim()
+			it.regionId = mBelong.value == 'platform' ? 0 : intOf(mRegion.value, 1)
+			refresh()
+			uni.showToast({ title: ''已保存头像'', icon: 'none' })
+		} else {
+			prependItem({ id: Date.now(), url: mUrl.value.trim(), name: mName.value.trim().length > 0 ? mName.value.trim() : '未命名头像', regionId: mBelong.value == 'platform' ? 0 : intOf(mRegion.value, 1), createdAt: '刚刚', usedCount: 0 })
+			uni.showToast({ title: '已添加头像', icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const it: AvatarItem | null = findItem(confirmId.value)
+		const name: string = it != null ? (it.name) : ''
+
+		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
+	})
+	function askConfirm(id: number, kind: string): void {
+		confirmId.value = id
+		confirmKind.value = kind
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const it: AvatarItem | null = findItem(id)
+		if (it == null) return
+		if (key == 'preview') { openDetail(id); return }
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'delete') { askConfirm(id, 'delete'); return }
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const it: AvatarItem | null = findItem(confirmId.value)
+		if (it == null) return
+		removeItem(confirmId.value)
+		uni.showToast({ title: '已删除头像 · ' + it.name, icon: 'none' })
+	}
+
+	function onPickFile(): void {
+		uni.showToast({ title: '演示层暂不支持文件库选图，可粘贴公网 URL', icon: 'none' })
+	}
+
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 随机头像页内补充：工具栏间距/弹窗头图/提示（其余复用 ct- 类），样式一律 rpx */
+	.av-tb-gap { margin-left: 24rpx; }
+	.av-hero { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.av-hero-img { width: 112rpx; height: 112rpx; border-radius: 56rpx; background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.av-hero-sq { border-radius: var(--lm-r8, 24rpx); }
+	.av-hero-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.av-hero-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; flex-direction: column; }
+	.av-hero-name { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.av-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.av-thumbs { flex-direction: row; flex-wrap: wrap; margin-bottom: 8rpx; }
+	.av-thumb { width: 160rpx; height: 160rpx; border-radius: var(--lm-r8, 24rpx); margin-right: 20rpx; margin-bottom: 20rpx; background-color: var(--lm-gray200, #F2F4F5); }
+
+</style>

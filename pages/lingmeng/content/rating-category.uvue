@@ -1,0 +1,418 @@
+<template>
+	<!-- 评分分类：复刻 lingmeng pages_admin/rating/category-list.uvue 业务（模拟数据，
+	     不对接接口）。筛选 关键字/作用域/状态 + 区域（scope-filter）+ 表格
+	     （名称/作用域/区域/圈子/排序/状态/描述）+ 新建编辑弹窗
+	     （名称/描述/作用域 平台区域圈子/区域/圈子/封面/排序/状态/默认排序）+ 删除，
+	     操作改本地数据。 -->
+	<lm-shell title="评分分类" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/content/rating-category">
+		<view class="ct-page">
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="分类列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无评分分类" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @switch="onSwitch" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="新建分类" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑评分分类' : '新建评分分类'" variant="legacy">
+			<view class="ct-form">
+				<view class="rc-cover-row">
+					<image v-if="mCover.length > 0" class="rc-cover-img" :src="mCover" mode="aspectFill"></image>
+					<image v-else class="rc-cover-img rc-cover-ph" src="../../../static/logo.png" mode="aspectFit"></image>
+					<view class="rc-cover-body">
+						<text class="rc-cover-t">封面</text>
+						<text class="rc-hint">{{ mCover.length > 0 ? '已设置封面，分类卡片展示' : '未设置时用系统 Logo 占位' }}</text>
+					</view>
+					<lm-btn text="上传" @click="onPickCover"></lm-btn>
+					<view v-if="mCover.length > 0" class="ct-foot-act"><lm-btn text="清除" @click="mCover = ''"></lm-btn></view>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>名称</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mName" placeholder="分类名称，如：美食评分"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">描述</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="mDesc" placeholder="可选" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>作用域</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mScope" :options="scopeOpts" placeholder="平台 / 区域 / 圈子"></lm-select></view>
+						</view>
+					</view>
+					<view v-if="mScope == 'region' || mScope == 'circle'" class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>区域</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="选择区域"></lm-select></view>
+						</view>
+					</view>
+					<view v-if="mScope == 'circle'" class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>圈子</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mCircle" :options="circleOpts" placeholder="选择圈子"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">默认排序</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mDefaultSort" :options="sortOpts" placeholder="默认"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">排序</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mSort" placeholder="0，数字越小越靠前"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="ct-ffield-ctl"><lm-switch v-model="mEnabled" label="启用"></lm-switch></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	// 字段对照源 rating/category-list：name/description、作用域 platform 平台 /
+	// region 区域 / circle 圈子、region_id/circle_id、cover 封面、sort 排序、
+	// status 启用停用、默认排序 hot 热门/high 高分/low 低分/latest 最新
+	type CategoryItem = {
+		id: number, name: string, desc: string, scope: string, regionId: number,
+		circle: string, cover: string, sort: number, enabled: boolean,
+		defaultSort: string, items: number
+	}
+
+	const scopeFilterOpts: Opt[] = [
+		{ label: '全部作用域', value: '' }, { label: '平台', value: 'platform' },
+		{ label: '区域', value: 'region' }, { label: '圈子', value: 'circle' }
+	]
+	const scopeOpts: Opt[] = [
+		{ label: '平台', value: 'platform' }, { label: '区域', value: 'region' },
+		{ label: '圈子', value: 'circle' }
+	]
+	const statusOpts: Opt[] = [
+		{ label: '全部状态', value: '' }, { label: '启用', value: 'on' },
+		{ label: '停用', value: 'off' }
+	]
+	const sortOpts: Opt[] = [
+		{ label: '默认', value: '' }, { label: '热门', value: 'hot' },
+		{ label: '高分', value: 'high' }, { label: '低分', value: 'low' },
+		{ label: '最新', value: 'latest' }
+	]
+	const regionFormOpts: Opt[] = [
+		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' },
+		{ label: '郑州区域', value: '3' }
+	]
+	const circleOpts: Opt[] = [
+		{ label: '武汉校园生活圈', value: '武汉校园生活圈' }, { label: '长沙美食探店', value: '长沙美食探店' },
+		{ label: '萌宠日常', value: '萌宠日常' }, { label: '郑州校园墙', value: '郑州校园墙' }
+	]
+
+	const store = ref<CategoryItem[]>([
+		{ id: 1, name: '美食评分', desc: '餐馆、小吃、夜市摊位评分', scope: 'platform', regionId: 0, circle: '', cover: '../../../static/mock/photo-4.png', sort: 1, enabled: true, defaultSort: 'hot', items: 486 },
+		{ id: 2, name: '电影评分', desc: '院线电影与经典影片评分', scope: 'platform', regionId: 0, circle: '', cover: '../../../static/mock/photo-7.png', sort: 2, enabled: true, defaultSort: 'high', items: 352 },
+		{ id: 3, name: '武汉过早评分', desc: '武汉过早名店评分', scope: 'region', regionId: 1, circle: '', cover: '../../../static/mock/photo-1.png', sort: 1, enabled: true, defaultSort: 'hot', items: 128 },
+		{ id: 4, name: '长沙夜宵评分', desc: '长沙夜市摊位与夜宵店评分', scope: 'region', regionId: 2, circle: '', cover: '../../../static/mock/photo-5.png', sort: 1, enabled: true, defaultSort: 'hot', items: 96 },
+		{ id: 5, name: '校园食堂评分', desc: '圈内食堂窗口评分', scope: 'circle', regionId: 1, circle: '武汉校园生活圈', cover: '../../../static/mock/photo-2.png', sort: 1, enabled: true, defaultSort: 'latest', items: 64 },
+		{ id: 6, name: '宠物用品评分', desc: '猫粮、猫砂、玩具用品评分', scope: 'circle', regionId: 0, circle: '萌宠日常', cover: '../../../static/mock/photo-6.png', sort: 2, enabled: true, defaultSort: 'high', items: 88 },
+		{ id: 7, name: '郑州校园周边评分', desc: '郑州高校周边小吃与店铺评分', scope: 'region', regionId: 3, circle: '', cover: '../../../static/mock/photo-3.png', sort: 1, enabled: true, defaultSort: 'hot', items: 74 },
+		{ id: 8, name: '游戏评分', desc: '手游端游评分（已停用）', scope: 'platform', regionId: 0, circle: '', cover: '', sort: 99, enabled: false, defaultSort: '', items: 42 }
+	])
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const region = ref('')
+	const scopeFilter = ref('')
+	const status = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, region, scopeFilter, status], () => { page.value = 1 })
+
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索分类名称 / 描述', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '作用域', key: 'scope', type: 'select', placeholder: '全部作用域', value: scopeFilter.value, options: scopeFilterOpts as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: status.value, options: statusOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') region.value = value
+		else if (key == 'scope') scopeFilter.value = value
+		else if (key == 'status') status.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		region.value = ''
+		scopeFilter.value = ''
+		status.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	function scopeLabel(s: string): string {
+		if (s == 'region') return '区域'
+		if (s == 'circle') return '圈子'
+		return '平台'
+	}
+	function sortLabel(v: string): string {
+		for (let i: number = 0; i < sortOpts.length; i++) {
+			if (sortOpts[i].value == v) return sortOpts[i].label
+		}
+		return '默认'
+	}
+
+	const filtered = computed<CategoryItem[]>(() => {
+		const out: CategoryItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const c: CategoryItem = store.value[i]
+			if (kw.length > 0 && c.name.indexOf(kw) < 0 && c.desc.indexOf(kw) < 0) continue
+			if (!rowInScope(c.regionId, region.value)) continue
+			if (scopeFilter.value.length > 0 && c.scope != scopeFilter.value) continue
+			if (status.value == 'on' && !c.enabled) continue
+			if (status.value == 'off' && c.enabled) continue
+			out.push(c)
+		}
+		for (let i: number = 0; i < out.length; i++) {
+			for (let j: number = 0; j + 1 < out.length - i; j++) {
+				if (out[j].sort > out[j + 1].sort) {
+					const tmp: CategoryItem = out[j]
+					out[j] = out[j + 1]
+					out[j + 1] = tmp
+				}
+			}
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '名称', 300), ptCol('scope', '作用域', 100),
+		ptCol('region', '区域', 110), ptCol('circle', '圈子', 170),
+		ptCol('sort', '排序', 80), ptCol('items', '项目数', 90),
+		ptCol('status', '状态', 110), ptCol('desc', '描述', 280), ptCol('ops', '操作', 220)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const c: CategoryItem = filtered.value[i]
+			const acts: PtAct[] = [
+				ptLabelAct('edit', '编辑', '#377DFF'),
+				ptLabelAct(c.enabled ? 'disable' : 'enable', c.enabled ? '停用' : '启用', c.enabled ? '#D97706' : '#0E9F6E'),
+				ptLabelAct('delete', '删除', '#E5484D')
+			]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			const sw: PtCell = ptCell('status', 'switch', c.enabled ? '启用' : '停用')
+			sw.on = c.enabled
+			out.push(ptRow(c.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptMedia('name', c.name, 'ID ' + c.id.toString() + ' · 默认排序 ' + sortLabel(c.defaultSort), c.cover),
+				ptPill('scope', scopeLabel(c.scope), c.scope == 'platform' ? 'blue' : c.scope == 'region' ? 'purple' : 'orange'),
+				ptCell('region', 'text', c.scope == 'platform' ? '平台' : regionName(c.regionId)),
+				ptCell('circle', 'text', c.circle.length > 0 ? c.circle : '—'),
+				ptCell('sort', 'text', c.sort.toString()),
+				ptCell('items', 'text', c.items.toString()),
+				sw,
+				ptCell('desc', 'text', c.desc),
+				ops
+			]))
+		}
+		return out
+	})
+	function findItem(id: number): CategoryItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function replaceItem(next: CategoryItem): void {
+		const list: CategoryItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			list.push(store.value[i].id == next.id ? next : store.value[i])
+		}
+		store.value = list
+	}
+	function cloneItem(c: CategoryItem): CategoryItem {
+		return {
+			id: c.id, name: c.name, desc: c.desc, scope: c.scope, regionId: c.regionId,
+			circle: c.circle, cover: c.cover, sort: c.sort, enabled: c.enabled,
+			defaultSort: c.defaultSort, items: c.items
+		}
+	}
+	function onSwitch(id: number, colKey: string): void {
+		if (colKey != 'status') return
+		const c: CategoryItem | null = findItem(id)
+		if (c == null) return
+		const next: CategoryItem = cloneItem(c)
+		next.enabled = !c.enabled
+		replaceItem(next)
+		uni.showToast({ title: (next.enabled ? '已启用 · ' : '已停用 · ') + c.name, icon: 'none' })
+	}
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mName = ref('')
+	const mDesc = ref('')
+	const mScope = ref('platform')
+	const mRegion = ref('1')
+	const mCircle = ref('')
+	const mCover = ref('')
+	const mSort = ref('0')
+	const mEnabled = ref(true)
+	const mDefaultSort = ref('')
+	function openNew(): void {
+		editId.value = 0
+		mName.value = ''
+		mDesc.value = ''
+		mScope.value = 'platform'
+		mRegion.value = '1'
+		mCircle.value = ''
+		mCover.value = ''
+		mSort.value = '0'
+		mEnabled.value = true
+		mDefaultSort.value = ''
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const c: CategoryItem | null = findItem(id)
+		if (c == null) return
+		editId.value = id
+		mName.value = c.name
+		mDesc.value = c.desc
+		mScope.value = c.scope
+		mRegion.value = c.regionId > 0 ? c.regionId.toString() : '1'
+		mCircle.value = c.circle
+		mCover.value = c.cover
+		mSort.value = c.sort.toString()
+		mEnabled.value = c.enabled
+		mDefaultSort.value = c.defaultSort
+		dialogOpen.value = true
+	}
+	function onPickCover(): void {
+		mCover.value = '../../../static/mock/photo-4.png'
+		uni.showToast({ title: '已选用演示封面，接接口后走文件中心选图', icon: 'none' })
+	}
+	function onSave(): void {
+		const name: string = mName.value.trim()
+		if (name.length == 0) {
+			uni.showToast({ title: '请输入分类名称', icon: 'none' })
+			return
+		}
+		if (mScope.value == 'circle' && mCircle.value.length == 0) {
+			uni.showToast({ title: '请选择圈子', icon: 'none' })
+			return
+		}
+		let sort: number = parseInt(mSort.value)
+		if (isNaN(sort)) sort = 0
+		let regionId: number = 0
+		if (mScope.value != 'platform') {
+			regionId = parseInt(mRegion.value)
+			if (isNaN(regionId)) regionId = 1
+		}
+		const circle: string = mScope.value == 'circle' ? mCircle.value : ''
+		if (editId.value > 0) {
+			const c: CategoryItem | null = findItem(editId.value)
+			if (c == null) return
+			const next: CategoryItem = cloneItem(c)
+			next.name = name
+			next.desc = mDesc.value.trim()
+			next.scope = mScope.value
+			next.regionId = regionId
+			next.circle = circle
+			next.cover = mCover.value
+			next.sort = sort
+			next.enabled = mEnabled.value
+			next.defaultSort = mDefaultSort.value
+			replaceItem(next)
+			uni.showToast({ title: '保存成功 · ' + name, icon: 'none' })
+		} else {
+			const item: CategoryItem = {
+				id: Date.now() % 100000, name: name, desc: mDesc.value.trim(),
+				scope: mScope.value, regionId: regionId, circle: circle,
+				cover: mCover.value, sort: sort, enabled: mEnabled.value,
+				defaultSort: mDefaultSort.value, items: 0
+			}
+			const list: CategoryItem[] = [item]
+			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+			store.value = list
+			uni.showToast({ title: '新建成功 · ' + name, icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const c: CategoryItem | null = findItem(confirmId.value)
+		const name: string = c != null ? c.name : ''
+		return { title: '删除确认', desc: '确认删除评分分类“' + name + '”吗？分类下评分项目将一并删除。', okText: '确定删除', primary: false }
+	})
+	function onRowAction(id: number, key: string): void {
+		const c: CategoryItem | null = findItem(id)
+		if (c == null) return
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'enable' || key == 'disable') {
+			const next: CategoryItem = cloneItem(c)
+			next.enabled = key == 'enable'
+			replaceItem(next)
+			uni.showToast({ title: (next.enabled ? '已启用 · ' : '已停用 · ') + c.name, icon: 'none' })
+			return
+		}
+		confirmId.value = id
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const c: CategoryItem | null = findItem(confirmId.value)
+		if (c == null) return
+		const list: CategoryItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != confirmId.value) list.push(store.value[i])
+		}
+		store.value = list
+		uni.showToast({ title: '删除成功 · ' + c.name, icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	.rc-cover-row { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.rc-cover-img { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.rc-cover-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.rc-cover-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; margin-right: 24rpx; }
+	.rc-cover-t { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.rc-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+</style>

@@ -1,0 +1,469 @@
+<template>
+	<!-- 用量与日志：复刻 lingmeng admin ai-platform/usage.uvue 业务（含 logs.uvue 跳转
+	     合并至此页；用量摘要 8 指标/场景与模型分布/调用日志列表/调用详情），
+	     UI 用 Pro X 组件重构，模拟数据不对接接口，筛选与详情均真实作用于本地数据 -->
+	<lm-shell title="用量与日志" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/ai/ai-usage">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 用量摘要（对照源 8 张统计卡；口径随日期/用户/区域筛选，状态与场景只筛日志列表） -->
+			<view class="ct-row">
+				<view v-for="(s, si) in statCards" :key="si" class="ct-col ct-w25">
+					<lm-stat-card variant="workflow" :label="s.label" :value="s.value" :sub="s.sub" :icon="s.icon" :color="s.color"></lm-stat-card>
+				</view>
+			</view>
+
+			<!-- 分布明细（对照源可折叠分布：场景分布 / 模型分布，各取前 6） -->
+			<lm-card cls="au-break-card">
+				<view class="au-break-head" @click="breakdownExpanded = !breakdownExpanded">
+					<view class="au-break-head-body">
+						<text class="au-break-title">分布明细</text>
+						<text v-if="!breakdownExpanded" class="au-hint">{{ breakdownSummary }}</text>
+					</view>
+					<text class="au-break-toggle">{{ breakdownExpanded ? '收起' : '展开' }}</text>
+				</view>
+				<view v-if="breakdownExpanded" class="ct-form-row au-break-row">
+					<view class="ct-form-col ct-w50">
+						<text class="au-break-sub">场景分布</text>
+						<view v-for="(r, ri) in scenarioBreakdown" :key="'bs-' + ri" class="au-break-item">
+							<view class="au-break-line">
+								<text class="au-break-key">{{ r.label }}</text>
+								<text class="au-break-val">{{ r.count }} 次 · {{ r.cost }}</text>
+							</view>
+							<view class="au-bar"><view class="au-bar-fill" :style="{ width: r.pct + '%' }"></view></view>
+						</view>
+						<text v-if="scenarioBreakdown.length == 0" class="au-hint">暂无数据</text>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<text class="au-break-sub">模型分布</text>
+						<view v-for="(r, ri) in modelBreakdown" :key="'bm-' + ri" class="au-break-item">
+							<view class="au-break-line">
+								<text class="au-break-key">{{ r.label }}</text>
+								<text class="au-break-val">{{ r.count }} 次 · {{ r.cost }}</text>
+							</view>
+							<view class="au-bar"><view class="au-bar-fill au-bar-fill-alt" :style="{ width: r.pct + '%' }"></view></view>
+						</view>
+						<text v-if="modelBreakdown.length == 0" class="au-hint">暂无数据</text>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="调用日志" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无调用日志，调整筛选条件后查询" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 调用详情（对照源侧滑详情：调用概览/用量与费用/生成内容/思考过程/请求快照/错误信息；
+		     弹窗字段手机整行） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="au-sec"><text class="au-sec-t">调用概览</text></view>
+				<view v-if="detailItem.userId.length > 0" class="au-person">
+					<view class="au-avatar-wrap"><lm-avatar :name="detailItem.nickname" :src="detailItem.avatar" :size="40"></lm-avatar></view>
+					<view class="au-person-body">
+						<text class="au-person-name">{{ detailItem.nickname.length > 0 ? detailItem.nickname : '未设置昵称' }}</text>
+						<text class="au-person-meta">UID {{ detailItem.userId }} · {{ detailItem.regionId == 0 ? '平台' : regionName(detailItem.regionId) }} · {{ detailItem.time }}</text>
+					</view>
+					<view :class="'au-tag au-tag-' + statusTone(detailItem.status)"><text :class="'au-tag-t au-tag-t-' + statusTone(detailItem.status)">{{ statusLabel(detailItem.status) }}</text></view>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">场景</text><text class="au-kv-v">{{ detailItem.scenarioName }}（{{ detailItem.scenario }}）</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">状态</text><text class="au-kv-v">{{ statusLabel(detailItem.status) }} · {{ detailItem.jsonMode ? '结构化 JSON' : '文本' }} · {{ detailItem.cacheHit ? '结果缓存命中' : '实时调用' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">供应商</text><text class="au-kv-v">{{ detailItem.provider }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">模型</text><text class="au-kv-v">{{ detailItem.model }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">所属区域</text><text class="au-kv-v">{{ detailItem.regionId == 0 ? '平台' : regionName(detailItem.regionId) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">延迟</text><text class="au-kv-v">{{ detailItem.latencyMs.toString() }}ms</text></view></view>
+				</view>
+
+				<view class="au-sec"><text class="au-sec-t">用量与费用</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w25"><view class="au-stat"><text class="au-stat-k">提示 Token</text><text class="au-stat-v">{{ detailItem.promptTokens }}</text></view></view>
+					<view class="ct-form-col ct-w25"><view class="au-stat"><text class="au-stat-k">缓存命中</text><text class="au-stat-v">{{ detailItem.cachedTokens }}</text></view></view>
+					<view class="ct-form-col ct-w25"><view class="au-stat"><text class="au-stat-k">缓存写入</text><text class="au-stat-v">{{ detailItem.cacheWriteTokens }}</text></view></view>
+					<view class="ct-form-col ct-w25"><view class="au-stat"><text class="au-stat-k">输出 Token</text><text class="au-stat-v">{{ detailItem.completionTokens }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">合计 Token</text><text class="au-kv-v">{{ detailItem.totalTokens }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">费用</text><text class="au-kv-v">{{ costText(detailItem) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">计费状态</text><text class="au-kv-v">{{ costStatusLabel(detailItem.costStatus) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">结束原因</text><text class="au-kv-v">{{ finishLabel(detailItem.finishReason) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">输出上限</text><text class="au-kv-v">{{ detailItem.maxOutputTokens > 0 ? detailItem.maxOutputTokens.toString() + ' tok' : '不限制' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="au-kv"><text class="au-kv-k">思考字符</text><text class="au-kv-v">{{ detailItem.reasoningChars }}</text></view></view>
+				</view>
+				<view v-if="detailItem.outputNotice.length > 0" class="au-notice"><text class="au-notice-t">{{ detailItem.outputNotice }}</text></view>
+
+				<view class="au-sec"><text class="au-sec-t">生成内容</text></view>
+				<text class="au-pre">{{ detailItem.content.length > 0 ? detailItem.content : '—' }}</text>
+				<view v-if="detailItem.reasoning.length > 0">
+					<view class="au-sec"><text class="au-sec-t">思考过程</text></view>
+					<text class="au-pre">{{ detailItem.reasoning }}</text>
+				</view>
+				<view v-if="detailItem.snapshot.length > 0">
+					<view class="au-sec"><text class="au-sec-t">请求快照</text><text class="au-hint">只读 · 调试用</text></view>
+					<text class="au-pre">{{ detailItem.snapshot }}</text>
+				</view>
+				<view v-if="detailItem.errorMessage.length > 0">
+					<view class="au-sec"><text class="au-sec-t">错误信息</text></view>
+					<text class="au-pre au-pre-err">{{ detailItem.errorMessage }}</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPerson, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 usage.uvue：摘要 total_calls/billable_calls/cache_hit_count/
+	// cached_prompt_tokens/cache_creation_prompt_tokens/estimated_cost/saved_cost/
+	// total_tokens + by_scenario/by_model 分布；日志 scenario(_name)/user_id/
+	// user_nickname/user_avatar/region_id/status/provider_name/model_used/content(_preview)/
+	// latency_ms/estimated_cost/saved_cost/billable_cny/created_at，详情另含
+	// prompt/cached/cache_creation/completion/total_tokens、cost_status、finish_reason、
+	// max_output_tokens、reasoning_chars/content、json_mode、cache_hit、output_notice、
+	// request_snapshot、error_message。logs.uvue 在源站即跳转本页，故合并为一页。
+	type LogItem = {
+		id: number, scenario: string, scenarioName: string, logo: string,
+		userId: string, nickname: string, avatar: string, regionId: number,
+		status: string, provider: string, model: string, content: string,
+		latencyMs: number, cost: number, savedCost: number, billable: number,
+		time: string, day: string, promptTokens: number, cachedTokens: number,
+		cacheWriteTokens: number, completionTokens: number, totalTokens: number,
+		costStatus: string, finishReason: string, maxOutputTokens: number,
+		reasoningChars: number, reasoning: string, jsonMode: boolean, cacheHit: boolean,
+		outputNotice: string, snapshot: string, errorMessage: string
+	}
+	type StatCard = { label: string, value: string, sub: string, icon: string, color: string }
+	type BreakRow = { label: string, count: number, cost: string, pct: number }
+
+	const logs = ref<LogItem[]>([
+		{ id: 1, scenario: 'smart_comment', scenarioName: '智能评论', logo: '../../../static/mock/logo-circle-3.png', userId: '100238', nickname: '江边散步', avatar: '../../../static/mock/photo-1.png', regionId: 1, status: 'success', provider: 'DeepSeek', model: 'deepseek-flash', content: '这家热干面芝麻酱给得真足，周末去试了，排队也值', latencyMs: 842, cost: 0.0012, savedCost: 0.0003, billable: 0.0012, time: '2026-12-31 21:14', day: '2026-12-31', promptTokens: 412, cachedTokens: 256, cacheWriteTokens: 0, completionTokens: 38, totalTokens: 450, costStatus: 'billed', finishReason: 'stop', maxOutputTokens: 512, reasoningChars: 0, reasoning: '', jsonMode: false, cacheHit: false, outputNotice: '', snapshot: '{"scenario":"smart_comment","model":"deepseek-flash"}', errorMessage: '' },
+		{ id: 2, scenario: 'content_moderation', scenarioName: '内容审核', logo: '../../../static/mock/logo-circle-1.png', userId: '', nickname: '', avatar: '', regionId: 0, status: 'cache_hit', provider: 'DeepSeek', model: 'deepseek-flash', content: '{"verdict":"pass","category":"normal"}', latencyMs: 12, cost: 0, savedCost: 0.0009, billable: 0, time: '2026-12-31 21:02', day: '2026-12-31', promptTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, completionTokens: 0, totalTokens: 0, costStatus: 'cache_hit', finishReason: 'cache_hit', maxOutputTokens: 0, reasoningChars: 0, reasoning: '', jsonMode: true, cacheHit: true, outputNotice: '', snapshot: '', errorMessage: '' },
+		{ id: 3, scenario: 'chat_reply', scenarioName: '机器人回复', logo: '../../../static/mock/logo-circle-6.png', userId: '100429', nickname: '橙子汽水', avatar: '../../../static/mock/photo-4.png', regionId: 2, status: 'success', provider: '通义千问', model: 'qwen-plus', content: '可以在订单页查看骑手位置，预计 10 分钟内送达', latencyMs: 1260, cost: 0.0038, savedCost: 0, billable: 0.0038, time: '2026-12-31 20:11', day: '2026-12-31', promptTokens: 980, cachedTokens: 0, cacheWriteTokens: 640, completionTokens: 96, totalTokens: 1076, costStatus: 'billed', finishReason: 'stop', maxOutputTokens: 1024, reasoningChars: 210, reasoning: '先确认订单状态，再给预计时间，不编造骑手信息。', jsonMode: false, cacheHit: false, outputNotice: '', snapshot: '{"scenario":"chat_reply","model":"qwen-plus"}', errorMessage: '' },
+		{ id: 4, scenario: 'note_summary', scenarioName: '笔记摘要', logo: '../../../static/mock/logo-circle-5.png', userId: '100155', nickname: '武汉伢', avatar: '../../../static/mock/photo-7.png', regionId: 1, status: 'failed', provider: 'DeepSeek', model: 'deepseek-flash', content: '', latencyMs: 30012, cost: 0, savedCost: 0, billable: 0, time: '2026-12-31 19:48', day: '2026-12-31', promptTokens: 1530, cachedTokens: 0, cacheWriteTokens: 0, completionTokens: 0, totalTokens: 1530, costStatus: 'failed', finishReason: 'stream_error', maxOutputTokens: 256, reasoningChars: 0, reasoning: '', jsonMode: false, cacheHit: false, outputNotice: '', snapshot: '{"scenario":"note_summary"}', errorMessage: '上游请求超时（30s），已自动放弃本次调用' },
+		{ id: 5, scenario: 'risk_review', scenarioName: '风控复核', logo: '../../../static/mock/logo-circle-8.png', userId: '', nickname: '', avatar: '', regionId: 3, status: 'success', provider: '智谱', model: 'glm-4-flash', content: '{"risk":"low","reason":"语境为正常交易咨询"}', latencyMs: 640, cost: 0.0006, savedCost: 0, billable: 0, time: '2026-12-31 18:20', day: '2026-12-31', promptTokens: 620, cachedTokens: 320, cacheWriteTokens: 0, completionTokens: 44, totalTokens: 664, costStatus: 'free', finishReason: 'stop', maxOutputTokens: 512, reasoningChars: 0, reasoning: '', jsonMode: true, cacheHit: false, outputNotice: '', snapshot: '', errorMessage: '' },
+		{ id: 6, scenario: 'smart_comment', scenarioName: '智能评论', logo: '../../../static/mock/logo-circle-3.png', userId: '100346', nickname: '阿哲', avatar: '../../../static/mock/photo-3.png', regionId: 1, status: 'fallback', provider: '通义千问', model: 'qwen-turbo', content: '车况看着不错，武昌自提方便吗', latencyMs: 2105, cost: 0.0008, savedCost: 0, billable: 0.0008, time: '2026-12-31 17:36', day: '2026-12-31', promptTokens: 388, cachedTokens: 0, cacheWriteTokens: 0, completionTokens: 31, totalTokens: 419, costStatus: 'billed', finishReason: 'fallback', maxOutputTokens: 512, reasoningChars: 0, reasoning: '', jsonMode: false, cacheHit: false, outputNotice: '主模型超时，已降级到备用模型生成', snapshot: '', errorMessage: '' },
+		{ id: 7, scenario: 'title_generate', scenarioName: '标题生成', logo: '../../../static/mock/logo-circle-9.png', userId: '100512', nickname: '过早达人', avatar: '../../../static/mock/photo-2.png', regionId: 1, status: 'success', provider: 'DeepSeek', model: 'deepseek-flash', content: '武汉过早地图：这 5 家热干面值得排队', latencyMs: 930, cost: 0.0015, savedCost: 0.0002, billable: 0.0015, time: '2027-01-01 00:42', day: '2027-01-01', promptTokens: 540, cachedTokens: 128, cacheWriteTokens: 0, completionTokens: 72, totalTokens: 612, costStatus: 'billed', finishReason: 'stop', maxOutputTokens: 256, reasoningChars: 0, reasoning: '', jsonMode: false, cacheHit: false, outputNotice: '', snapshot: '', errorMessage: '' },
+		{ id: 8, scenario: 'chat_reply', scenarioName: '机器人回复', logo: '../../../static/mock/logo-circle-6.png', userId: '100601', nickname: '星城吃货', avatar: '../../../static/mock/photo-5.png', regionId: 2, status: 'success', provider: '通义千问', model: 'qwen-plus', content: '长沙夜市推荐冬瓜山和四方坪，避开饭点排队更少', latencyMs: 1180, cost: 0.0031, savedCost: 0, billable: 0.0031, time: '2027-01-01 01:05', day: '2027-01-01', promptTokens: 860, cachedTokens: 512, cacheWriteTokens: 0, completionTokens: 88, totalTokens: 948, costStatus: 'billed', finishReason: 'length', maxOutputTokens: 80, reasoningChars: 0, reasoning: '', jsonMode: false, cacheHit: false, outputNotice: '输出达到上限被截断', snapshot: '', errorMessage: '' },
+		{ id: 9, scenario: 'search_rewrite', scenarioName: '搜索改写', logo: '../../../static/mock/logo-circle-7.png', userId: '100720', nickname: '黄河风', avatar: '../../../static/mock/photo-6.png', regionId: 3, status: 'cache_hit', provider: '智谱', model: 'glm-4-flash', content: '郑州夜跑 集合点 新手配速', latencyMs: 9, cost: 0, savedCost: 0.0004, billable: 0, time: '2027-01-01 02:18', day: '2027-01-01', promptTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, completionTokens: 0, totalTokens: 0, costStatus: 'cache_hit', finishReason: 'cache_hit', maxOutputTokens: 0, reasoningChars: 0, reasoning: '', jsonMode: false, cacheHit: true, outputNotice: '', snapshot: '', errorMessage: '' },
+		{ id: 10, scenario: 'content_moderation', scenarioName: '内容审核', logo: '../../../static/mock/logo-circle-1.png', userId: '', nickname: '', avatar: '', regionId: 0, status: 'success', provider: 'DeepSeek', model: 'deepseek-flash', content: '{"verdict":"block","category":"ad"}', latencyMs: 580, cost: 0.0009, savedCost: 0, billable: 0, time: '2027-01-01 03:30', day: '2027-01-01', promptTokens: 470, cachedTokens: 256, cacheWriteTokens: 128, completionTokens: 36, totalTokens: 506, costStatus: 'skipped', finishReason: 'stop', maxOutputTokens: 512, reasoningChars: 0, reasoning: '', jsonMode: true, cacheHit: false, outputNotice: '', snapshot: '{"scenario":"content_moderation"}', errorMessage: '' },
+		{ id: 11, scenario: 'note_summary', scenarioName: '笔记摘要', logo: '../../../static/mock/logo-circle-5.png', userId: '100845', nickname: '上岸学姐', avatar: '../../../static/mock/photo-8.png', regionId: 0, status: 'success', provider: 'DeepSeek', model: 'deepseek-flash', content: '考研资料整理：真题按年份归档，错题本每周复盘', latencyMs: 1015, cost: 0.0018, savedCost: 0.0001, billable: 0.0018, time: '2027-01-01 04:12', day: '2027-01-01', promptTokens: 1120, cachedTokens: 384, cacheWriteTokens: 0, completionTokens: 54, totalTokens: 1174, costStatus: 'billed', finishReason: 'stop', maxOutputTokens: 256, reasoningChars: 0, reasoning: '', jsonMode: false, cacheHit: false, outputNotice: '', snapshot: '', errorMessage: '' },
+		{ id: 12, scenario: 'smart_comment', scenarioName: '智能评论', logo: '../../../static/mock/logo-circle-3.png', userId: '100902', nickname: '铲屎官阿橘', avatar: '', regionId: 2, status: 'failed', provider: '通义千问', model: 'qwen-plus', content: '', latencyMs: 420, cost: 0, savedCost: 0, billable: 0, time: '2027-01-01 04:55', day: '2027-01-01', promptTokens: 402, cachedTokens: 0, cacheWriteTokens: 0, completionTokens: 0, totalTokens: 402, costStatus: 'quota_exceeded', finishReason: 'content_filter', maxOutputTokens: 512, reasoningChars: 0, reasoning: '', jsonMode: false, cacheHit: false, outputNotice: '', snapshot: '', errorMessage: '超出该区域智能评论每日配额，调用被拒绝' }
+	])
+	function findItem(id: number): LogItem | null {
+		for (let i: number = 0; i < logs.value.length; i++) {
+			if (logs.value[i].id == id) return logs.value[i]
+		}
+		return null
+	}
+	function statusLabel(s: string): string {
+		if (s == 'success') return '成功'
+		if (s == 'cache_hit') return '缓存命中'
+		if (s == 'failed') return '失败'
+		if (s == 'fallback') return '降级'
+		return s
+	}
+	function statusTone(s: string): string {
+		if (s == 'success' || s == 'cache_hit') return 'green'
+		if (s == 'failed') return 'red'
+		return 'orange'
+	}
+	function costStatusLabel(s: string): string {
+		if (s == 'billed') return '已扣费'
+		if (s == 'free') return '免费'
+		if (s == 'cache_hit') return '缓存免计费'
+		if (s == 'quota_exceeded') return '超出配额'
+		if (s == 'no_price') return '无定价'
+		if (s == 'skipped') return '跳过计费'
+		if (s == 'failed') return '计费失败'
+		return s.length > 0 ? s : '—'
+	}
+	function finishLabel(s: string): string {
+		if (s == 'stop') return '正常结束（stop）'
+		if (s == 'length' || s == 'max_tokens') return '输出截断（' + s + '）'
+		if (s == 'content_filter') return '内容过滤（content_filter）'
+		if (s == 'fallback') return '降级兜底（fallback）'
+		if (s == 'cache_hit') return '缓存命中（cache_hit）'
+		if (s == 'stream_error') return '流式失败（stream_error）'
+		return s.length > 0 ? s : '—'
+	}
+	function costText(r: LogItem): string {
+		if (r.status == 'cache_hit') {
+			return r.savedCost > 0 ? '结果缓存省 ¥' + r.savedCost.toFixed(4) : '¥0'
+		}
+		let text: string = '¥' + r.cost.toFixed(4)
+		if (r.cachedTokens > 0) text += ' · cache ' + r.cachedTokens.toString() + 'tok'
+		if (r.savedCost > 0) text += ' · 省 ¥' + r.savedCost.toFixed(4)
+		if (r.billable > 0) text += ' · 扣 ¥' + r.billable.toFixed(4)
+		return text
+	}
+	function preview(r: LogItem): string {
+		const text: string = r.outputNotice.length > 0 ? r.outputNotice : r.content
+		if (text.length == 0) return '—'
+		return text.length > 60 ? text.substring(0, 60) + '…' : text
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const statusFilter = ref('')
+	const scenarioFilter = ref('')
+	const dayFilter = ref('')
+	const userFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	const breakdownExpanded = ref(false)
+	watch([statusFilter, scenarioFilter, dayFilter, userFilter, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '成功', value: 'success' },
+			{ label: '缓存命中', value: 'cache_hit' }, { label: '失败', value: 'failed' },
+			{ label: '降级', value: 'fallback' }
+		] as FilterOption[] },
+		{ label: '场景', key: 'scenario', type: 'select', placeholder: '全部场景', value: scenarioFilter.value, options: [
+			{ label: '全部场景', value: '' },
+			{ label: '智能评论（smart_comment）', value: 'smart_comment' },
+			{ label: '内容审核（content_moderation）', value: 'content_moderation' },
+			{ label: '机器人回复（chat_reply）', value: 'chat_reply' },
+			{ label: '笔记摘要（note_summary）', value: 'note_summary' },
+			{ label: '风控复核（risk_review）', value: 'risk_review' },
+			{ label: '搜索改写（search_rewrite）', value: 'search_rewrite' },
+			{ label: '标题生成（title_generate）', value: 'title_generate' }
+		] as FilterOption[] },
+		{ label: '日期', key: 'day', type: '', placeholder: '如 2026-12-31，留空查全部', value: dayFilter.value, options: [] as FilterOption[] },
+		{ label: '用户编号', key: 'userId', type: '', placeholder: '用户编号', value: userFilter.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'status') statusFilter.value = value
+		else if (key == 'scenario') scenarioFilter.value = value
+		else if (key == 'day') dayFilter.value = value
+		else if (key == 'userId') userFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		statusFilter.value = ''
+		scenarioFilter.value = ''
+		dayFilter.value = ''
+		userFilter.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条调用记录', icon: 'none' })
+	}
+	function onRefresh(): void {
+		uni.showToast({ title: '已刷新用量与日志', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	// 摘要口径（照源 buildUsageParams）：只随日期/用户/区域，不随状态/场景
+	const usageRows = computed<LogItem[]>(() => {
+		const out: LogItem[] = []
+		const day: string = dayFilter.value.trim()
+		const uid: string = userFilter.value.trim()
+		for (let i: number = 0; i < logs.value.length; i++) {
+			const r: LogItem = logs.value[i]
+			if (day.length > 0 && r.day != day) continue
+			if (uid.length > 0 && r.userId != uid) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let billable: number = 0
+		let cacheHits: number = 0
+		let cachedTok: number = 0
+		let cacheWriteTok: number = 0
+		let cost: number = 0
+		let saved: number = 0
+		let tokens: number = 0
+		for (let i: number = 0; i < usageRows.value.length; i++) {
+			const r: LogItem = usageRows.value[i]
+			if (r.billable > 0) billable++
+			if (r.status == 'cache_hit') cacheHits++
+			cachedTok += r.cachedTokens
+			cacheWriteTok += r.cacheWriteTokens
+			cost += r.cost
+			saved += r.savedCost
+			tokens += r.totalTokens
+		}
+		const day: string = dayFilter.value.trim()
+		const scope: string = day.length > 0 ? '按日聚合（' + day + '）' : '全部数据摘要'
+		return [
+			{ label: '总调用', value: usageRows.value.length.toString(), sub: scope, icon: 'activity', color: '#377DFF' },
+			{ label: '计费调用', value: billable.toString(), sub: '实际扣费的调用', icon: 'wallet', color: '#7C5CD6' },
+			{ label: '结果缓存命中', value: cacheHits.toString(), sub: '未调用模型', icon: 'database', color: '#0E9F6E' },
+			{ label: '提示词缓存', value: cachedTok.toString(), sub: '缓存命中 Token', icon: 'layers', color: '#D97706' },
+			{ label: '缓存写入', value: cacheWriteTok.toString(), sub: '写入缓存 Token', icon: 'archive', color: '#606266' },
+			{ label: '估算费用', value: '¥' + cost.toFixed(4), sub: 'CNY', icon: 'dollar', color: '#E5484D' },
+			{ label: '缓存节省', value: '¥' + saved.toFixed(4), sub: 'CNY', icon: 'percent', color: '#0E9F6E' },
+			{ label: 'Token 合计', value: tokens.toString(), sub: '提示 + 输出', icon: 'zap', color: '#377DFF' }
+		] as StatCard[]
+	})
+	function buildBreakdown(byModel: boolean): BreakRow[] {
+		const labels: string[] = []
+		const counts: number[] = []
+		const costs: number[] = []
+		for (let i: number = 0; i < usageRows.value.length; i++) {
+			const r: LogItem = usageRows.value[i]
+			const label: string = byModel ? r.model : r.scenarioName
+			let idx: number = -1
+			for (let j: number = 0; j < labels.length; j++) {
+				if (labels[j] == label) idx = j
+			}
+			if (idx < 0) {
+				labels.push(label)
+				counts.push(0)
+				costs.push(0)
+				idx = labels.length - 1
+			}
+			counts[idx] = counts[idx] + 1
+			costs[idx] = costs[idx] + r.cost
+		}
+		const out: BreakRow[] = []
+		let max: number = 0
+		for (let i: number = 0; i < labels.length; i++) {
+			if (counts[i] > max) max = counts[i]
+		}
+		for (let i: number = 0; i < labels.length; i++) {
+			out.push({
+				label: labels[i], count: counts[i],
+				cost: '¥' + costs[i].toFixed(4),
+				pct: max > 0 ? Math.round(counts[i] * 100 / max) : 0
+			})
+		}
+		out.sort((a: BreakRow, b: BreakRow): number => b.count - a.count)
+		return out.slice(0, 6)
+	}
+	const scenarioBreakdown = computed<BreakRow[]>(() => buildBreakdown(false))
+	const modelBreakdown = computed<BreakRow[]>(() => buildBreakdown(true))
+	const breakdownSummary = computed<string>(() => {
+		const parts: string[] = []
+		if (scenarioBreakdown.value.length > 0) parts.push('场景 ' + scenarioBreakdown.value.length.toString() + ' 项')
+		if (modelBreakdown.value.length > 0) parts.push('模型 ' + modelBreakdown.value.length.toString() + ' 项')
+		return parts.length > 0 ? parts.join(' · ') : '暂无分布数据'
+	})
+
+	const filtered = computed<LogItem[]>(() => {
+		const out: LogItem[] = []
+		for (let i: number = 0; i < usageRows.value.length; i++) {
+			const r: LogItem = usageRows.value[i]
+			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
+			if (scenarioFilter.value.length > 0 && r.scenario != scenarioFilter.value) continue
+			out.push(r)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('scenario', '场景', 240), ptCol('user', '用户', 240),
+		ptCol('region', '所属区域', 110), ptCol('status', '状态', 110),
+		ptCol('model', '供应商 / 模型', 240), ptCol('content', '生成内容', 360),
+		ptCol('latency', '延迟', 110), ptCol('cost', '费用', 260),
+		ptCol('time', '时间', 170), ptCol('ops', '操作', 90)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: LogItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			out.push(ptRow(r.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptMedia('scenario', r.scenarioName, r.scenario, r.logo),
+				r.userId.length > 0
+					? ptPerson('user', r.nickname.length > 0 ? r.nickname : '未设置昵称', 'UID ' + r.userId, r.avatar)
+					: ptPerson('user', '系统调用', '无用户', ''),
+				ptPill('region', r.regionId == 0 ? '平台' : regionName(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('status', statusLabel(r.status), statusTone(r.status) == 'green' ? 'green' : statusTone(r.status) == 'red' ? 'red' : 'orange'),
+				ptCell('model', 'text', r.provider + ' / ' + r.model),
+				ptCell('content', 'text', preview(r)),
+				ptCell('latency', 'text', r.latencyMs.toString() + 'ms'),
+				ptCell('cost', 'text', costText(r)),
+				ptCell('time', 'text', r.time),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<LogItem>(() => {
+		const r: LogItem | null = findItem(detailId.value)
+		return r != null ? r : logs.value[0]
+	})
+	const detailTitle = computed<string>(() => {
+		const r: LogItem = detailItem.value
+		return '调用详情 · ' + r.scenarioName + ' · ' + r.model
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key != 'detail') return
+		detailId.value = id
+		detailOpen.value = true
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 用量与日志页内补充：分布折叠/条形、分区标题、详情人物行/KV/统计/预格式化 */
+	.au-break-card { margin-top: 8rpx; margin-bottom: 8rpx; padding-top: 32rpx; padding-bottom: 32rpx; padding-left: 40rpx; padding-right: 40rpx; }
+	.au-break-head { flex-direction: row; align-items: center; }
+	.au-break-head-body { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.au-break-title { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.au-break-toggle { font-size: 26rpx; line-height: 38rpx; color: var(--lm-brand, #377DFF); flex-shrink: 0; margin-left: 24rpx; }
+	.au-break-row { margin-top: 28rpx; }
+	.au-break-sub { font-size: 26rpx; line-height: 38rpx; font-weight: 600; color: var(--lm-text, #303133); margin-bottom: 20rpx; }
+	.au-break-item { flex-direction: column; margin-bottom: 20rpx; }
+	.au-break-line { flex-direction: row; align-items: center; margin-bottom: 10rpx; }
+	.au-break-key { flex: 1; min-width: 0rpx; font-size: 26rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.au-break-val { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); flex-shrink: 0; margin-left: 20rpx; }
+	.au-bar { height: 14rpx; border-radius: 1998rpx; background-color: var(--lm-hover, #F5F7FA); }
+	.au-bar-fill { height: 14rpx; border-radius: 1998rpx; background-color: #377DFF; }
+	.au-bar-fill-alt { background-color: #0E9F6E; }
+	.au-sec { flex-direction: column; margin-top: 24rpx; margin-bottom: 24rpx; padding-bottom: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.au-sec-t { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.au-hint { margin-top: 6rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.au-person { flex-direction: row; align-items: center; margin-bottom: 28rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.au-avatar-wrap { margin-right: 24rpx; flex-shrink: 0; }
+	.au-person-body { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.au-person-name { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.au-person-meta { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.au-tag { border-radius: 1998rpx; padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 24rpx; padding-right: 24rpx; margin-left: 20rpx; flex-shrink: 0; }
+	.au-tag-green { background-color: rgba(19, 185, 129, 0.12); }
+	.au-tag-red { background-color: rgba(229, 72, 77, 0.1); }
+	.au-tag-orange { background-color: rgba(245, 158, 11, 0.14); }
+	.au-tag-t { font-size: 24rpx; line-height: 34rpx; font-weight: 500; }
+	.au-tag-t-green { color: #0E9F6E; }
+	.au-tag-t-red { color: #E5484D; }
+	.au-tag-t-orange { color: #D97706; }
+	.au-kv { flex-direction: row; align-items: flex-start; min-height: 56rpx; }
+	.au-kv-k { width: 180rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.au-kv-v { flex: 1; min-width: 0rpx; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.au-stat { flex-direction: column; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.au-stat-k { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-bottom: 8rpx; }
+	.au-stat-v { font-size: 32rpx; line-height: 44rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.au-notice { margin-top: 8rpx; margin-bottom: 8rpx; padding-top: 18rpx; padding-bottom: 18rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: rgba(245, 158, 11, 0.12); }
+	.au-notice-t { font-size: 25rpx; line-height: 38rpx; color: #B45309; }
+	.au-pre { font-size: 26rpx; line-height: 42rpx; color: var(--lm-text, #303133); background-color: var(--lm-hover, #F5F7FA); border-radius: var(--lm-r8, 24rpx); padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 16rpx; }
+	.au-pre-err { color: #E5484D; background-color: rgba(229, 72, 77, 0.08); }
+</style>

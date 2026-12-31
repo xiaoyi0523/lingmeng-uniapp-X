@@ -1,0 +1,685 @@
+<template>
+	<!-- AI中控台概览：复刻 lingmeng admin ai-platform/dashboard.uvue 业务（今日调用/
+	     成功率/失败/结果缓存/费用等统计、供应商健康、场景与模型排行、供应商与模型费用、
+	     供应商成功率、失败原因与错误类型、粘滞提示词缓存），UI 用 Pro X 组件重构，
+	     模拟数据不对接接口；所属区域筛选按演示层归属收敛统计与健康列表 -->
+	<lm-shell title="中控台概览" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/ai/ai-dashboard">
+		<view class="ct-page">
+			<!-- 筛选卡（scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 今日核心指标（对照源 heroStatCards 五项） -->
+			<view class="ad-kpis">
+				<view v-for="k in heroKpis" :key="k.key" :class="kpiCls">
+					<lm-card>
+						<view class="ad-kpi">
+							<view class="ad-kpi-ic" :style="'background-color:' + k.bg">
+								<lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon>
+							</view>
+							<text class="ad-kpi-val">{{ k.value }}</text>
+							<text class="ad-kpi-label">{{ k.label }}</text>
+							<text class="ad-kpi-sub">{{ k.sub }}</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 次级指标（对照源 secondaryStatCards 九项） -->
+			<lm-card cls="ad-sec-card">
+				<view class="ad-sec-head">
+					<text class="ad-sec-t">缓存与延迟</text>
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</view>
+				<view class="ad-secs">
+					<view v-for="k in secondaryKpis" :key="k.key" :class="secCls">
+						<view class="ad-sec">
+							<text class="ad-sec-val">{{ k.value }}</text>
+							<text class="ad-sec-label">{{ k.label }}</text>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 供应商健康：统一表格，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="供应商健康" :columns="healthCols" :rows="healthRows" :selectable="true" :has-search="true"
+					empty-text="暂无供应商健康数据" :total="filteredHealth.length" :page="page" :size="pageSize"
+					@action="onHealthAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="全部连通检测" @click="onPingAll"></lm-btn>
+				</lm-table>
+			</lm-card>
+
+			<!-- 场景 / 模型排行 -->
+			<view class="ct-row ad-panels">
+				<view class="ct-col ct-w50">
+					<lm-card>
+						<view class="ad-panel">
+							<text class="ad-panel-t">场景排行</text>
+							<view v-for="r in scenarioRank" :key="r.key" class="ad-rank">
+								<text class="ad-rank-key">{{ r.key }}</text>
+								<view class="ad-bar"><view class="ad-bar-in" :style="'width:' + barPct(r.count, scenarioMax) + '%;background-color:#377DFF'"></view></view>
+								<text class="ad-rank-val">{{ fmtInt(r.count) }}</text>
+							</view>
+						</view>
+					</lm-card>
+				</view>
+				<view class="ct-col ct-w50">
+					<lm-card>
+						<view class="ad-panel">
+							<text class="ad-panel-t">模型排行</text>
+							<view v-for="r in modelRank" :key="r.key" class="ad-rank">
+								<text class="ad-rank-key">{{ r.key }}</text>
+								<view class="ad-bar"><view class="ad-bar-in" :style="'width:' + barPct(r.count, modelMax) + '%;background-color:#7C5CD6'"></view></view>
+								<text class="ad-rank-val">{{ fmtInt(r.count) }}</text>
+							</view>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 供应商 / 模型费用 -->
+			<view class="ct-row ad-panels">
+				<view class="ct-col ct-w50">
+					<lm-card>
+						<view class="ad-panel">
+							<text class="ad-panel-t">供应商费用</text>
+							<view v-for="r in costByProvider" :key="r.key" class="ad-rank">
+								<text class="ad-rank-key">{{ r.key }}</text>
+								<view class="ad-bar"><view class="ad-bar-in" :style="'width:' + barPct(r.count, costProviderMax) + '%;background-color:#0E9F6E'"></view></view>
+								<text class="ad-rank-val">{{ fmtCost(r.count) }}</text>
+							</view>
+						</view>
+					</lm-card>
+				</view>
+				<view class="ct-col ct-w50">
+					<lm-card>
+						<view class="ad-panel">
+							<text class="ad-panel-t">模型费用</text>
+							<view v-for="r in costByModel" :key="r.key" class="ad-rank">
+								<text class="ad-rank-key">{{ r.key }}</text>
+								<view class="ad-bar"><view class="ad-bar-in" :style="'width:' + barPct(r.count, costModelMax) + '%;background-color:#D97706'"></view></view>
+								<text class="ad-rank-val">{{ fmtCost(r.count) }}</text>
+							</view>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 供应商成功率 -->
+			<lm-card cls="ad-wide-card">
+				<view class="ad-panel">
+					<text class="ad-panel-t">供应商成功率</text>
+					<view class="ad-rates">
+						<view v-for="r in providerSuccessRate" :key="r.key" :class="secCls">
+							<view class="ad-rate">
+								<view class="ad-rate-head">
+									<text class="ad-rate-key">{{ r.key }}</text>
+									<text class="ad-rate-val">{{ fmtRate(r.count) }}</text>
+								</view>
+								<view class="ad-bar ad-bar-wide"><view class="ad-bar-in" :style="'width:' + ratePct(r.count) + '%;background-color:' + rateColor(r.count)"></view></view>
+							</view>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 失败原因 / 错误类型 -->
+			<view class="ct-row ad-panels">
+				<view class="ct-col ct-w50">
+					<lm-card>
+						<view class="ad-panel">
+							<text class="ad-panel-t">失败原因</text>
+							<text class="ad-panel-hint">按调用记录统计；若用户重试后已成功，仍会保留当次失败记录</text>
+							<view v-for="r in failureReasons" :key="r.key" class="ad-rank">
+								<text class="ad-rank-key">{{ r.key }}</text>
+								<view class="ad-bar"><view class="ad-bar-in" :style="'width:' + barPct(r.count, failureMax) + '%;background-color:#E5484D'"></view></view>
+								<text class="ad-rank-val">{{ fmtInt(r.count) }}</text>
+							</view>
+						</view>
+					</lm-card>
+				</view>
+				<view class="ct-col ct-w50">
+					<lm-card>
+						<view class="ad-panel">
+							<text class="ad-panel-t">错误类型</text>
+							<view v-for="r in errorKinds" :key="r.key" class="ad-rank">
+								<text class="ad-rank-key">{{ r.key }}</text>
+								<view class="ad-bar"><view class="ad-bar-in" :style="'width:' + barPct(r.count, errorMax) + '%;background-color:#F59E0B'"></view></view>
+								<text class="ad-rank-val">{{ fmtInt(r.count) }}</text>
+							</view>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 粘滞提示词缓存（近 1 小时）：统一表格，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="粘滞提示词缓存（近 1 小时）" :columns="affCols" :rows="affRows" :selectable="true" :has-search="false"
+					empty-text="近 1 小时暂无粘滞缓存命中" :total="filteredAff.length" :page="affPage" :size="affPageSize"
+					@action="onAffAction" @page="onAffPage" @size="onAffSize">
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 供应商健康详情 / 拨测结果（弹窗字段整行） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="ad-head">
+					<image v-if="detailItem.logo.length > 0" class="ad-logo" :src="detailItem.logo" mode="aspectFill"></image>
+					<image v-else class="ad-logo ad-logo-ph" src="../../../static/logo.png" mode="aspectFit"></image>
+					<view class="ad-head-body">
+						<text class="ad-head-name">{{ detailItem.name }}</text>
+						<text class="ad-hint">{{ detailItem.code }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+					<text class="ad-time">最近检测 {{ detailItem.lastPingAt }}</text>
+				</view>
+				<view class="ad-block"><text class="ad-block-label">状态 / 连通</text><text class="ad-block-value">{{ detailItem.enabled ? '启用' : '禁用' }} · 连通{{ pingLabel(detailItem.ping) }} · 拨测{{ pingLabel(detailItem.probe) }}</text></view>
+				<view class="ad-block"><text class="ad-block-label">今日调用</text><text class="ad-block-value">{{ fmtInt(detailItem.calls) }} 次 · 成功率 {{ fmtRate(detailItem.successRate) }} · 费用 {{ fmtCost(detailItem.cost) }}</text></view>
+				<view class="ad-block"><text class="ad-block-label">平均延迟</text><text class="ad-block-value">{{ detailItem.latencyMs }} ms</text></view>
+				<view v-if="detailItem.pingError.length > 0" class="ad-block"><text class="ad-block-label">最近错误</text><text class="ad-block-value ad-err">{{ detailItem.pingError }}</text></view>
+				<view v-if="probeText.length > 0" class="ad-block"><text class="ad-block-label">拨测结果</text><text class="ad-block-value">{{ probeText }}</text></view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn text="连通检测" @click="pingDetail"></lm-btn></view>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="渠道拨测" @click="probeDetail"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 粘滞缓存详情（弹窗字段整行） -->
+		<lm-form-dialog v-model="affOpen" :title="affTitle" variant="legacy">
+			<view class="ct-form">
+				<view class="ad-person">
+					<view class="ad-avatar-wrap"><lm-avatar :name="affItem.userName" :size="40"></lm-avatar></view>
+					<view class="ad-person-body">
+						<text class="ad-person-name">{{ affItem.userName }}</text>
+						<text class="ad-hint">用户 {{ affItem.userId }} · {{ regionLabel(affItem.regionId) }}</text>
+					</view>
+				</view>
+				<view class="ad-block"><text class="ad-block-label">模型 / 供应商</text><text class="ad-block-value">{{ affItem.model }} / {{ affItem.provider }}</text></view>
+				<view class="ad-block"><text class="ad-block-label">命中</text><text class="ad-block-value">{{ affItem.hit }}/{{ affItem.total }} · 命中率 {{ fmtRate(affItem.hitRate) }}</text></view>
+				<view class="ad-block"><text class="ad-block-label">缓存 Token</text><text class="ad-block-value">{{ fmtInt(affItem.cachedTokens) }}</text></view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="affOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPerson, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../../utils/types.uts'
+	import { effectiveRegionId, rowInScope } from '../../../utils/scope.uts'
+	import { useWindow } from '../../../utils/use-window.uts'
+
+	// 字段对照源 dashboard.uvue：today_calls/today_success_rate/today_failed/
+	// today_cache_hit/estimated_cost|today_cost/today_cache_hit_rate/
+	// today_cached_prompt_tokens/today_prompt_cache_hits/today_saved_cost/
+	// today_prompt_tokens+today_completion_tokens/average_latency_ms/p95_latency_ms/
+	// today_fallback/high_risk_reviews/provider_health(name/status/last_ping_status/
+	// last_ping_at/last_ping_error)/scenario_ranking/model_ranking/cost_by_provider/
+	// cost_by_model/provider_success_rate/failure_reasons/error_kind_distribution/
+	// channel affinity(user_id/model/provider/hit/total/hit_rate/cached_prompt_tokens)
+	// regionId 为演示层归属（0=平台，1武汉/2长沙/3郑州），源页统计为全平台聚合
+	type HealthItem = {
+		id: number, name: string, code: string, logo: string, regionId: number,
+		enabled: boolean, ping: string, probe: string, lastPingAt: string, pingError: string,
+		calls: number, successRate: number, cost: number, latencyMs: number
+	}
+	type RankItem = { key: string, count: number }
+	type AffItem = {
+		id: number, userId: string, userName: string, regionId: number,
+		model: string, provider: string, hit: number, total: number, hitRate: number, cachedTokens: number
+	}
+	type Kpi = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	const windowState = useWindow(1200)
+	const tier = windowState.tier
+	// 核心指标桌面五列、平板三列、手机一列；次级指标桌面三列、手机一列
+	const kpiCls = computed<string>(() => tier.value == 'phone' ? 'ad-kpi-col ad-kpi-1' : tier.value == 'tablet' ? 'ad-kpi-col ad-kpi-3' : 'ad-kpi-col ad-kpi-5')
+	const secCls = computed<string>(() => tier.value == 'phone' ? 'ad-sec-col ad-sec-1' : 'ad-sec-col ad-sec-3')
+
+	function regionLabel(regionId: number): string {
+		if (regionId == 0) return '平台'
+		if (regionId == 1) return '武汉区域'
+		if (regionId == 2) return '长沙区域'
+		if (regionId == 3) return '郑州区域'
+		return '区域' + regionId.toString()
+	}
+	function pingLabel(s: string): string {
+		if (s == 'success') return '正常'
+		if (s == 'failed') return '失败'
+		if (s == 'timeout') return '超时'
+		return '未检测'
+	}
+	function pingPill(s: string): string {
+		if (s == 'success') return 'green'
+		if (s == 'failed') return 'red'
+		if (s == 'timeout') return 'orange'
+		return 'gray'
+	}
+	function fmtInt(n: number): string {
+		const v: number = Math.round(n)
+		const neg: boolean = v < 0
+		let s: string = Math.abs(v).toString()
+		let out: string = ''
+		while (s.length > 3) {
+			out = ',' + s.substring(s.length - 3) + out
+			s = s.substring(0, s.length - 3)
+		}
+		return (neg ? '-' : '') + s + out
+	}
+	function fmtRate(r: number): string {
+		return (Math.round(r * 1000) / 10).toFixed(1) + '%'
+	}
+	function fmtCost(n: number): string {
+		return '¥' + (Math.round(n * 100) / 100).toFixed(2)
+	}
+	function barPct(count: number, max: number): string {
+		if (max <= 0) return '0'
+		const p: number = Math.round(count / max * 100)
+		return (p < 3 ? 3 : p).toString()
+	}
+	function ratePct(r: number): string {
+		const p: number = Math.round(r * 100)
+		return (p < 3 ? 3 : p > 100 ? 100 : p).toString()
+	}
+	function rateColor(r: number): string {
+		if (r >= 0.98) return '#0E9F6E'
+		if (r >= 0.95) return '#377DFF'
+		if (r >= 0.9) return '#D97706'
+		return '#E5484D'
+	}
+	function nowText(): string {
+		const d: Date = new Date()
+		const pad = (n: number): string => n < 10 ? '0' + n.toString() : n.toString()
+		return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds())
+	}
+
+	const health = ref<HealthItem[]>([
+		{ id: 1, name: 'DeepSeek 官方', code: 'deepseek', logo: '../../../static/mock/logo-circle-1.png', regionId: 0, enabled: true, ping: 'success', probe: 'success', lastPingAt: '05:21:08', pingError: '', calls: 18420, successRate: 0.992, cost: 96.42, latencyMs: 1180 },
+		{ id: 2, name: '小米 MiMo', code: 'xiaomi_mimo', logo: '../../../static/mock/logo-circle-2.png', regionId: 1, enabled: true, ping: 'success', probe: 'success', lastPingAt: '05:21:11', pingError: '', calls: 9320, successRate: 0.986, cost: 41.18, latencyMs: 1420 },
+		{ id: 3, name: '通义千问', code: 'qwen', logo: '../../../static/mock/logo-circle-3.png', regionId: 0, enabled: true, ping: 'success', probe: 'timeout', lastPingAt: '05:20:47', pingError: '', calls: 6110, successRate: 0.971, cost: 38.65, latencyMs: 1690 },
+		{ id: 4, name: '智谱 GLM', code: 'zhipu', logo: '../../../static/mock/logo-circle-4.png', regionId: 2, enabled: true, ping: 'failed', probe: 'failed', lastPingAt: '05:19:32', pingError: '上游返回 429：请求过于频繁，已自动降级', calls: 2870, successRate: 0.903, cost: 17.24, latencyMs: 2310 },
+		{ id: 5, name: 'ChatGPT 订阅', code: 'chatgpt_codex', logo: '../../../static/mock/logo-circle-5.png', regionId: 0, enabled: true, ping: 'success', probe: 'success', lastPingAt: '05:21:02', pingError: '', calls: 1940, successRate: 0.978, cost: 0, latencyMs: 2040 },
+		{ id: 6, name: 'Moonshot Kimi', code: 'kimi', logo: '../../../static/mock/logo-circle-6.png', regionId: 3, enabled: true, ping: 'timeout', probe: '', lastPingAt: '05:18:15', pingError: '连通检测超时（3000ms）', calls: 1260, successRate: 0.941, cost: 9.87, latencyMs: 3120 },
+		{ id: 7, name: '火山方舟', code: 'volcengine', logo: '../../../static/mock/logo-circle-7.png', regionId: 1, enabled: false, ping: '', probe: '', lastPingAt: '—', pingError: '', calls: 0, successRate: 0, cost: 0, latencyMs: 0 },
+		{ id: 8, name: '硅基流动', code: 'siliconflow', logo: '', regionId: 2, enabled: true, ping: 'success', probe: 'success', lastPingAt: '05:20:59', pingError: '', calls: 840, successRate: 0.989, cost: 3.56, latencyMs: 980 }
+	])
+	function refreshHealth(): void {
+		const list: HealthItem[] = []
+		for (let i: number = 0; i < health.value.length; i++) list.push(health.value[i])
+		health.value = list
+	}
+	function findHealth(id: number): HealthItem | null {
+		for (let i: number = 0; i < health.value.length; i++) {
+			if (health.value[i].id == id) return health.value[i]
+		}
+		return null
+	}
+
+	// 排行/费用/失败为全量演示聚合，区域筛选只收敛 KPI 与健康/粘滞列表（见汇报未复刻项）
+	const scenarioRank: RankItem[] = [
+		{ key: '智能评论生成', count: 12840 }, { key: '笔记标题生成', count: 8620 },
+		{ key: 'AI 对话', count: 5940 }, { key: '内容安全审核', count: 4310 },
+		{ key: '标签样式推荐', count: 2860 }, { key: '商品文案润色', count: 1740 },
+		{ key: '私信机器人回复', count: 1120 }, { key: '搜索意图理解', count: 760 }
+	]
+	const modelRank: RankItem[] = [
+		{ key: 'deepseek-chat', count: 15230 }, { key: 'mimo-v2-flash', count: 9110 },
+		{ key: 'qwen-plus', count: 5480 }, { key: 'deepseek-reasoner', count: 3190 },
+		{ key: 'glm-4-flash', count: 2870 }, { key: 'gpt-5-codex', count: 1940 },
+		{ key: 'kimi-k2', count: 1260 }, { key: 'qwen-vl-max', count: 680 }
+	]
+	const costByProvider: RankItem[] = [
+		{ key: 'DeepSeek 官方', count: 96.42 }, { key: '小米 MiMo', count: 41.18 },
+		{ key: '通义千问', count: 38.65 }, { key: '智谱 GLM', count: 17.24 },
+		{ key: 'Moonshot Kimi', count: 9.87 }, { key: '硅基流动', count: 3.56 }
+	]
+	const costByModel: RankItem[] = [
+		{ key: 'deepseek-chat', count: 62.18 }, { key: 'deepseek-reasoner', count: 34.24 },
+		{ key: 'mimo-v2-flash', count: 41.18 }, { key: 'qwen-plus', count: 29.40 },
+		{ key: 'glm-4-flash', count: 17.24 }, { key: 'qwen-vl-max', count: 9.25 }
+	]
+	const providerSuccessRate: RankItem[] = [
+		{ key: 'DeepSeek 官方', count: 0.992 }, { key: '硅基流动', count: 0.989 },
+		{ key: '小米 MiMo', count: 0.986 }, { key: 'ChatGPT 订阅', count: 0.978 },
+		{ key: '通义千问', count: 0.971 }, { key: 'Moonshot Kimi', count: 0.941 },
+		{ key: '智谱 GLM', count: 0.903 }
+	]
+	const failureReasons: RankItem[] = [
+		{ key: '上游限流（429）', count: 186 }, { key: '请求超时', count: 142 },
+		{ key: '上游 5xx', count: 97 }, { key: '内容安全拦截', count: 64 },
+		{ key: '配额不足', count: 41 }, { key: '结构化解析失败', count: 28 }
+	]
+	const errorKinds: RankItem[] = [
+		{ key: 'rate_limited', count: 186 }, { key: 'timeout', count: 142 },
+		{ key: 'upstream_error', count: 97 }, { key: 'safety_blocked', count: 64 },
+		{ key: 'quota_exceeded', count: 41 }, { key: 'parse_error', count: 28 }
+	]
+	function maxOf(list: RankItem[]): number {
+		let m: number = 0
+		for (let i: number = 0; i < list.length; i++) {
+			if (list[i].count > m) m = list[i].count
+		}
+		return m
+	}
+	const scenarioMax: number = maxOf(scenarioRank)
+	const modelMax: number = maxOf(modelRank)
+	const costProviderMax: number = maxOf(costByProvider)
+	const costModelMax: number = maxOf(costByModel)
+	const failureMax: number = maxOf(failureReasons)
+	const errorMax: number = maxOf(errorKinds)
+
+	const affinity = ref<AffItem[]>([
+		{ id: 1, userId: '10086', userName: '陈晓峰', regionId: 1, model: 'deepseek-chat', provider: 'deepseek', hit: 42, total: 48, hitRate: 0.875, cachedTokens: 186240 },
+		{ id: 2, userId: '10092', userName: '刘子涵', regionId: 1, model: 'mimo-v2-flash', provider: 'xiaomi_mimo', hit: 31, total: 36, hitRate: 0.861, cachedTokens: 98210 },
+		{ id: 3, userId: '10115', userName: '李思远', regionId: 2, model: 'deepseek-chat', provider: 'deepseek', hit: 27, total: 35, hitRate: 0.771, cachedTokens: 76480 },
+		{ id: 4, userId: '10128', userName: '张建国', regionId: 3, model: 'qwen-plus', provider: 'qwen', hit: 18, total: 24, hitRate: 0.75, cachedTokens: 42160 },
+		{ id: 5, userId: '10001', userName: '平台运营', regionId: 0, model: 'gpt-5-codex', provider: 'chatgpt_codex', hit: 15, total: 17, hitRate: 0.882, cachedTokens: 58930 },
+		{ id: 6, userId: '10140', userName: '吴佳怡', regionId: 2, model: 'glm-4-flash', provider: 'zhipu', hit: 9, total: 16, hitRate: 0.563, cachedTokens: 21340 }
+	])
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const healthFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	const affPage = ref(1)
+	const affPageSize = ref(20)
+	watch([keyword, regionFilter, healthFilter], () => {
+		page.value = 1
+		affPage.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索供应商名称、标识', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '健康状态', key: 'health', type: 'select', placeholder: '全部状态', value: healthFilter.value, options: [
+			{ label: '全部状态', value: '' }, { label: '连通正常', value: 'success' },
+			{ label: '连通异常', value: 'abnormal' }, { label: '已禁用', value: 'disabled' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'health') healthFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		healthFilter.value = ''
+		page.value = 1
+		affPage.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onRefresh(): void {
+		refreshHealth()
+		uni.showToast({ title: '已刷新今日统计', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+	function onAffPage(p: number): void { affPage.value = p }
+	function onAffSize(s: number): void { affPageSize.value = s }
+
+	// KPI 按当前查看范围/所属区域筛选等比收敛（演示聚合口径）
+	const scopeFactor = computed<number>(() => {
+		let eff: number = effectiveRegionId()
+		if (regionFilter.value.length > 0) eff = parseInt(regionFilter.value)
+		if (eff == 0) return 0.42
+		if (eff == 1) return 0.31
+		if (eff == 2) return 0.17
+		if (eff == 3) return 0.10
+		return 1
+	})
+	const scopeText = computed<string>(() => {
+		let eff: number = effectiveRegionId()
+		if (regionFilter.value.length > 0) eff = parseInt(regionFilter.value)
+		return eff < 0 ? '全部范围' : regionLabel(eff)
+	})
+	const heroKpis = computed<Kpi[]>(() => {
+		const f: number = scopeFactor.value
+		return [
+			{ key: 'calls', label: '今日调用', value: fmtInt(40760 * f), sub: scopeText.value + ' · 较昨日 +8.4%', icon: 'activity', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'rate', label: '成功率', value: fmtRate(0.982), sub: '含降级后成功', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'failed', label: '失败', value: fmtInt(558 * f), sub: '限流与超时占大头', icon: 'zap', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.1)' },
+			{ key: 'cache', label: '结果缓存命中', value: fmtInt(9640 * f), sub: '命中率 ' + fmtRate(0.237), icon: 'copy', color: '#7C5CD6', bg: 'rgba(124, 92, 214, 0.12)' },
+			{ key: 'cost', label: '今日费用', value: fmtCost(206.92 * f), sub: '币种 CNY · 预估', icon: 'wallet', color: '#D97706', bg: 'rgba(245, 158, 11, 0.14)' }
+		]
+	})
+	const secondaryKpis = computed<Kpi[]>(() => {
+		const f: number = scopeFactor.value
+		return [
+			{ key: 'cache-rate', label: '结果缓存命中率', value: fmtRate(0.237), sub: '', icon: '', color: '', bg: '' },
+			{ key: 'prompt-cache', label: '上游提示缓存 Token', value: fmtInt(4821360 * f), sub: '', icon: '', color: '', bg: '' },
+			{ key: 'prompt-cache-hits', label: '上游提示缓存次数', value: fmtInt(12840 * f), sub: '', icon: '', color: '', bg: '' },
+			{ key: 'saved', label: '结果缓存节省', value: fmtCost(48.36 * f), sub: '', icon: '', color: '', bg: '' },
+			{ key: 'tokens', label: 'Token 合计', value: fmtInt(28640320 * f), sub: '', icon: '', color: '', bg: '' },
+			{ key: 'latency', label: '平均延迟', value: '1.46 s', sub: '', icon: '', color: '', bg: '' },
+			{ key: 'p95', label: 'P95 延迟', value: '3.82 s', sub: '', icon: '', color: '', bg: '' },
+			{ key: 'fallback', label: '降级', value: fmtInt(412 * f), sub: '', icon: '', color: '', bg: '' },
+			{ key: 'risk', label: '高风险复核', value: fmtInt(23 * f), sub: '', icon: '', color: '', bg: '' }
+		]
+	})
+
+	const filteredHealth = computed<HealthItem[]>(() => {
+		const out: HealthItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < health.value.length; i++) {
+			const h: HealthItem = health.value[i]
+			if (kw.length > 0 && h.name.indexOf(kw) < 0 && h.code.indexOf(kw) < 0) continue
+			if (!rowInScope(h.regionId, regionFilter.value)) continue
+			if (healthFilter.value == 'success' && h.ping != 'success') continue
+			if (healthFilter.value == 'abnormal' && (h.ping == 'success' || h.ping.length == 0)) continue
+			if (healthFilter.value == 'disabled' && h.enabled) continue
+			out.push(h)
+		}
+		return out
+	})
+	const healthCols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '供应商', 280), ptCol('region', '所属区域', 110),
+		ptCol('status', '状态', 90), ptCol('ping', '连通', 90), ptCol('probe', '拨测', 90),
+		ptCol('calls', '今日调用', 110), ptCol('rate', '成功率', 100), ptCol('cost', '今日费用', 110),
+		ptCol('lastPingAt', '最近检测', 110), ptCol('ops', '操作', 170)
+	]
+	const healthRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filteredHealth.value.length && i < start + pageSize.value; i++) {
+			const h: HealthItem = filteredHealth.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+				ptAct('ping', 'activity', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'),
+				ptAct('probe', 'zap', '#D97706', 'rgba(245, 158, 11, 0.14)')
+			]
+			out.push(ptRow(h.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 供应商 Logo + 名称 + 标识/错误摘要；无 Logo 时系统 Logo 占位
+				ptMedia('name', h.name, h.pingError.length > 0 ? h.pingError : h.code, h.logo),
+				ptPill('region', regionLabel(h.regionId), h.regionId == 0 ? 'blue' : 'green'),
+				ptPill('status', h.enabled ? '启用' : '禁用', h.enabled ? 'green' : 'orange'),
+				ptPill('ping', pingLabel(h.ping), pingPill(h.ping)),
+				ptPill('probe', pingLabel(h.probe), pingPill(h.probe)),
+				ptCell('calls', 'text', fmtInt(h.calls)),
+				ptCell('rate', 'text', h.calls > 0 ? fmtRate(h.successRate) : '—'),
+				ptCell('cost', 'text', fmtCost(h.cost)),
+				ptCell('lastPingAt', 'text', h.lastPingAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const filteredAff = computed<AffItem[]>(() => {
+		const out: AffItem[] = []
+		for (let i: number = 0; i < affinity.value.length; i++) {
+			const a: AffItem = affinity.value[i]
+			if (!rowInScope(a.regionId, regionFilter.value)) continue
+			out.push(a)
+		}
+		return out
+	})
+	const affCols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('user', '用户', 220), ptCol('region', '所属区域', 110),
+		ptCol('model', '模型', 200), ptCol('provider', '供应商', 160), ptCol('hit', '命中', 110),
+		ptCol('hitRate', '命中率', 100), ptCol('cached', '缓存 Token', 130), ptCol('ops', '操作', 90)
+	]
+	const affRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (affPage.value - 1) * affPageSize.value
+		for (let i: number = start; i < filteredAff.value.length && i < start + affPageSize.value; i++) {
+			const a: AffItem = filteredAff.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			out.push(ptRow(a.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 用户头像 + 姓名 + 用户编号
+				ptPerson('user', a.userName, '用户 ' + a.userId, ''),
+				ptPill('region', regionLabel(a.regionId), a.regionId == 0 ? 'blue' : 'green'),
+				ptCell('model', 'text', a.model),
+				ptCell('provider', 'text', a.provider),
+				ptCell('hit', 'text', a.hit.toString() + '/' + a.total.toString()),
+				ptCell('hitRate', 'text', fmtRate(a.hitRate)),
+				ptCell('cached', 'text', fmtInt(a.cachedTokens)),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 健康详情 / 拨测
+	const detailOpen = ref(false)
+	const detailId = ref(1)
+	const probeText = ref('')
+	const detailItem = computed<HealthItem>(() => {
+		const h: HealthItem | null = findHealth(detailId.value)
+		return h != null ? h : health.value[0]
+	})
+	const detailTitle = computed<string>(() => '供应商健康 · ' + detailItem.value.name)
+	function doPing(h: HealthItem): void {
+		h.lastPingAt = nowText()
+		if (h.enabled && h.ping != 'success') {
+			h.ping = 'success'
+			h.pingError = ''
+		}
+		refreshHealth()
+		uni.showToast({ title: h.name + ' 连通' + pingLabel(h.ping), icon: 'none' })
+	}
+	function doProbe(h: HealthItem): void {
+		h.probe = h.enabled ? 'success' : h.probe
+		h.lastPingAt = nowText()
+		refreshHealth()
+		probeText.value = h.enabled
+			? '状态 正常 · 模型 ' + h.code + ' 默认模型 · 延迟 ' + h.latencyMs.toString() + ' ms · 回复摘要：你好，我是 AI 助手。'
+			: '供应商已禁用，未发起拨测'
+		uni.showToast({ title: h.name + ' 拨测' + pingLabel(h.probe), icon: 'none' })
+	}
+	function pingDetail(): void { doPing(detailItem.value) }
+	function probeDetail(): void { doProbe(detailItem.value) }
+	function onPingAll(): void {
+		for (let i: number = 0; i < health.value.length; i++) {
+			const h: HealthItem = health.value[i]
+			if (!h.enabled) continue
+			h.lastPingAt = nowText()
+			if (h.ping != 'success') {
+				h.ping = 'success'
+				h.pingError = ''
+			}
+		}
+		refreshHealth()
+		uni.showToast({ title: '全部启用供应商连通检测完成', icon: 'none' })
+	}
+	function onHealthAction(id: number, key: string): void {
+		const h: HealthItem | null = findHealth(id)
+		if (h == null) return
+		if (key == 'ping') {
+			doPing(h)
+			return
+		}
+		detailId.value = id
+		probeText.value = ''
+		if (key == 'probe') doProbe(h)
+		detailOpen.value = true
+	}
+
+	// 粘滞缓存详情
+	const affOpen = ref(false)
+	const affId = ref(1)
+	const affItem = computed<AffItem>(() => {
+		for (let i: number = 0; i < affinity.value.length; i++) {
+			if (affinity.value[i].id == affId.value) return affinity.value[i]
+		}
+		return affinity.value[0]
+	})
+	const affTitle = computed<string>(() => '粘滞缓存 · ' + affItem.value.model)
+	function onAffAction(id: number, key: string): void {
+		affId.value = id
+		affOpen.value = true
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* AI中控台页内补充：KPI 卡/次级指标/排行条/详情块（其余复用 ct- 类） */
+	.ad-kpis { flex-direction: row; flex-wrap: wrap; margin-top: 24rpx; margin-left: -16rpx; margin-right: -16rpx; }
+	.ad-kpi-col { padding-left: 16rpx; padding-right: 16rpx; padding-bottom: 32rpx; }
+	.ad-kpi-5 { width: 20%; }
+	.ad-kpi-3 { width: 33.33%; }
+	.ad-kpi-1 { width: 100%; }
+	.ad-kpi { flex-direction: column; padding-top: 32rpx; padding-bottom: 32rpx; padding-left: 32rpx; padding-right: 32rpx; }
+	.ad-kpi-ic { width: 80rpx; height: 80rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; margin-bottom: 24rpx; }
+	.ad-kpi-val { font-size: 44rpx; line-height: 58rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.ad-kpi-label { margin-top: 8rpx; font-size: 26rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.ad-kpi-sub { margin-top: 6rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.ad-sec-card { margin-bottom: 8rpx; }
+	.ad-sec-head { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 32rpx; padding-left: 32rpx; padding-right: 32rpx; }
+	.ad-sec-t { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.ad-secs { flex-direction: row; flex-wrap: wrap; padding-top: 16rpx; padding-bottom: 16rpx; padding-left: 16rpx; padding-right: 16rpx; }
+	.ad-sec-col { padding-left: 16rpx; padding-right: 16rpx; padding-bottom: 16rpx; }
+	.ad-sec-3 { width: 33.33%; }
+	.ad-sec-1 { width: 100%; }
+	.ad-sec { flex-direction: column; padding-top: 24rpx; padding-bottom: 24rpx; padding-left: 28rpx; padding-right: 28rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.ad-sec-val { font-size: 34rpx; line-height: 46rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.ad-sec-label { margin-top: 6rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.ad-panels { margin-top: 24rpx; }
+	.ad-wide-card { margin-top: 24rpx; }
+	.ad-panel { flex-direction: column; padding-top: 32rpx; padding-bottom: 20rpx; padding-left: 32rpx; padding-right: 32rpx; }
+	.ad-panel-t { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); margin-bottom: 20rpx; }
+	.ad-panel-hint { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-top: -12rpx; margin-bottom: 16rpx; }
+	.ad-rank { flex-direction: row; align-items: center; padding-top: 14rpx; padding-bottom: 14rpx; }
+	.ad-rank-key { width: 300rpx; flex-shrink: 0; font-size: 26rpx; line-height: 36rpx; color: var(--lm-text2, #606266); margin-right: 24rpx; }
+	.ad-bar { flex: 1; min-width: 0rpx; height: 16rpx; border-radius: 999rpx; background-color: var(--lm-hover, #F5F7FA); overflow: hidden; margin-right: 24rpx; }
+	.ad-bar-wide { flex: none; width: 100%; margin-right: 0rpx; }
+	.ad-bar-in { height: 16rpx; border-radius: 999rpx; }
+	.ad-rank-val { width: 160rpx; flex-shrink: 0; text-align: right; font-size: 26rpx; line-height: 36rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.ad-rates { flex-direction: row; flex-wrap: wrap; margin-left: -16rpx; margin-right: -16rpx; }
+	.ad-rate { flex-direction: column; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 28rpx; padding-right: 28rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.ad-rate-head { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 16rpx; }
+	.ad-rate-key { font-size: 26rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.ad-rate-val { font-size: 28rpx; line-height: 38rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.ad-head { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.ad-logo { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.ad-logo-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.ad-head-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; margin-right: 24rpx; flex-direction: column; }
+	.ad-head-name { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.ad-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.ad-time { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); flex-shrink: 0; }
+	.ad-block { flex-direction: column; margin-bottom: 24rpx; }
+	.ad-block-label { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-bottom: 8rpx; }
+	.ad-block-value { font-size: 28rpx; line-height: 42rpx; color: var(--lm-text, #303133); }
+	.ad-err { color: #E5484D; }
+	.ad-person { flex-direction: row; align-items: center; margin-bottom: 28rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.ad-avatar-wrap { margin-right: 24rpx; flex-shrink: 0; }
+	.ad-person-body { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.ad-person-name { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+</style>

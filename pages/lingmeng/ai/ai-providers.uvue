@@ -1,0 +1,1009 @@
+<template>
+	<!-- AI供应商管理：复刻 lingmeng admin ai-platform/providers.uvue 业务（名称/类型/
+	     状态/Base URL/默认模型/连通/拨测/能力，编辑含基础信息/连接与密钥/上游模型检测/
+	     默认模型/调度参数/能力支持，行操作编辑/模型/连通/拨测/测试/启停/余额/刷新凭证/
+	     删除），UI 用 Pro X 组件重构，模拟数据不对接接口，增删改均真实改本地数据 -->
+	<lm-shell title="供应商管理" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/ai/ai-providers">
+		<view class="ct-page">
+			<!-- 筛选卡（scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="供应商列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无供应商，点击右上角新增供应商" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="新增供应商" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新增 / 编辑供应商（分组与源弹窗一致；弹窗字段手机整行） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑供应商' : '新增供应商'" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="ap-sec"><text class="ap-sec-t">基础信息</text><text class="ap-hint">供应商标识保存后不可修改</text></view>
+				<view class="ap-logo-row">
+					<image v-if="mLogo.length > 0" class="ap-logo-img" :src="mLogo" mode="aspectFill"></image>
+					<image v-else class="ap-logo-img ap-logo-ph" src="../../../static/logo.png" mode="aspectFit"></image>
+					<view class="ap-logo-body">
+						<text class="ap-logo-t">供应商 Logo</text>
+						<text class="ap-hint">{{ mLogo.length > 0 ? '已设置专属 Logo，列表中展示' : '未设置时用系统 Logo 占位' }}</text>
+					</view>
+					<lm-btn text="更换 Logo" @click="onPickLogo"></lm-btn>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>供应商标识</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mName" placeholder="如 deepseek、xiaomi_mimo" :disabled="editId > 0"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">展示名称</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mDisplayName" placeholder="如 DeepSeek 官方"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">协议类型</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mType" :options="typeOpts" placeholder="请选择协议"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择所属区域"></lm-select></view>
+						</view>
+					</view>
+					<view v-if="mType == 'openai_compatible'" class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">常用供应商</text>
+							<view class="ct-ffield-ctl">
+								<lm-select v-model="mVendor" :options="vendorOpts" placeholder="暂不选择"></lm-select>
+								<text class="ap-hint">选择后将自动填充接口地址、默认模型，并展示内置参考模型</text>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<view class="ap-sec"><text class="ap-sec-t">连接与密钥</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">接口地址</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mBaseUrl" :placeholder="isCodexForm ? 'https://chatgpt.com' : 'https://api.deepseek.com'"></lm-input></view>
+						</view>
+					</view>
+					<template v-if="isCodexForm">
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">凭证方式</text>
+								<view class="ct-ffield-ctl">
+									<view class="ap-pills">
+										<view :class="codexMode == 'json' ? 'ap-pill ap-pill-on' : 'ap-pill'" @click="codexMode = 'json'"><text :class="codexMode == 'json' ? 'ap-pill-t ap-pill-t-on' : 'ap-pill-t'">粘贴 JSON</text></view>
+										<view :class="codexMode == 'fields' ? 'ap-pill ap-pill-on' : 'ap-pill'" @click="codexMode = 'fields'"><text :class="codexMode == 'fields' ? 'ap-pill-t ap-pill-t-on' : 'ap-pill-t'">分项填写</text></view>
+									</view>
+									<text class="ap-hint">粘贴 Codex CLI 导出的 OAuth JSON，或分项填写访问令牌。系统每 10 分钟自动续期，也可在列表手动刷新</text>
+								</view>
+							</view>
+						</view>
+						<view v-if="codexMode == 'json'" class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">OAuth 凭证</text>
+								<view class="ct-ffield-ctl"><lm-textarea v-model="mOauthJson" :placeholder="editId > 0 ? '留空不修改' : '粘贴 OAuth 凭证 JSON（必填）'" :rows="3"></lm-textarea></view>
+							</view>
+						</view>
+						<template v-else>
+							<view class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">访问令牌</text>
+									<view class="ct-ffield-ctl"><lm-input v-model="mAccessToken" :password="true" :placeholder="editId > 0 ? '留空不修改' : 'eyJ...（必填）'"></lm-input></view>
+								</view>
+							</view>
+							<view class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">刷新令牌</text>
+									<view class="ct-ffield-ctl"><lm-input v-model="mRefreshToken" :password="true" :placeholder="editId > 0 ? '留空不修改' : 'rt_...（必填）'"></lm-input></view>
+								</view>
+							</view>
+							<view class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">账号编号</text>
+									<view class="ct-ffield-ctl"><lm-input v-model="mAccountId" :placeholder="editId > 0 ? '留空不修改' : 'user-...（必填）'"></lm-input></view>
+								</view>
+							</view>
+							<view class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">登录邮箱</text>
+									<view class="ct-ffield-ctl"><lm-input v-model="mEmail" placeholder="user@example.com"></lm-input></view>
+								</view>
+							</view>
+							<view class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">身份令牌</text>
+									<view class="ct-ffield-ctl"><lm-input v-model="mIdToken" :password="true" placeholder="可选"></lm-input></view>
+								</view>
+							</view>
+							<view class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">过期时间</text>
+									<view class="ct-ffield-ctl"><lm-input v-model="mExpired" placeholder="2026-06-28T12:00:00Z"></lm-input></view>
+								</view>
+							</view>
+						</template>
+						<view v-if="editId > 0 && mEmail.length > 0" class="ct-form-col ct-w100">
+							<text class="ap-hint">当前账号：{{ mEmail }}<text v-if="mExpired.length > 0"> · 过期 {{ mExpired }}</text></text>
+						</view>
+					</template>
+					<template v-else>
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">密钥方式</text>
+								<view class="ct-ffield-ctl">
+									<view class="ap-pills">
+										<view :class="keyMode == 'single' ? 'ap-pill ap-pill-on' : 'ap-pill'" @click="keyMode = 'single'"><text :class="keyMode == 'single' ? 'ap-pill-t ap-pill-t-on' : 'ap-pill-t'">单密钥</text></view>
+										<view :class="keyMode == 'multi' ? 'ap-pill ap-pill-on' : 'ap-pill'" @click="keyMode = 'multi'"><text :class="keyMode == 'multi' ? 'ap-pill-t ap-pill-t-on' : 'ap-pill-t'">多密钥</text></view>
+									</view>
+								</view>
+							</view>
+						</view>
+						<view v-if="keyMode == 'single'" class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">接口密钥</text>
+								<view class="ct-ffield-ctl">
+									<lm-input v-model="mApiKey" :password="true" :placeholder="editId > 0 ? '未改则保留原密钥，填写则更换' : 'sk-...（必填）'"></lm-input>
+									<text v-if="editId > 0 && editKeyMask.length > 0" class="ap-hint">已保存脱敏预览 {{ editKeyMask }}；填写新密钥后保存即更换</text>
+								</view>
+							</view>
+						</view>
+						<view v-else class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">接口密钥</text>
+								<view class="ct-ffield-ctl">
+									<view v-if="editId > 0 && editKeyMask.length > 0" class="ap-keymask">
+										<text class="ap-keymask-label">当前首个密钥</text>
+										<text class="ap-keymask-val">{{ editKeyMask }}</text>
+										<text v-if="editKeyCount > 1" class="ap-hint">共 {{ editKeyCount }} 个</text>
+									</view>
+									<lm-textarea v-model="mApiKeysText" :placeholder="editId > 0 ? '留空不修改，填写则整组替换（每行一个密钥）' : '每行一个密钥（必填）'" :rows="3"></lm-textarea>
+									<text class="ap-hint">遇到鉴权失败或限流时，将按顺序自动切换下一个密钥</text>
+								</view>
+							</view>
+						</view>
+					</template>
+				</view>
+
+				<template v-if="!isCodexForm">
+					<view class="ap-sec"><text class="ap-sec-t">上游模型检测</text><text class="ap-hint">对比上游模型列表与本地缓存</text></view>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">自动检测</text>
+								<view class="ct-ffield-ctl">
+									<view class="ct-switches"><lm-switch v-model="mUpstreamCheck" label="自动检测上游变更"></lm-switch></view>
+									<text class="ap-hint">定期拉取上游模型列表并对比本地</text>
+								</view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">自动同步</text>
+								<view class="ct-ffield-ctl">
+									<view class="ct-switches"><lm-switch v-model="mUpstreamAutoSync" label="检测到变更时自动同步"></lm-switch></view>
+									<text class="ap-hint">将新增的上游模型写入本地缓存</text>
+								</view>
+							</view>
+						</view>
+						<view v-if="!capOn('模型列表')" class="ct-form-col ct-w100">
+							<text class="ap-hint ap-warn">需先在「能力支持」中开启「模型列表」，自动检测与自动同步才会生效</text>
+						</view>
+					</view>
+				</template>
+
+				<view class="ap-sec"><text class="ap-sec-t">默认模型</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">默认模型</text>
+							<view class="ct-ffield-ctl">
+								<lm-select v-model="mDefaultModel" :options="modelOpts" placeholder="请选择默认模型"></lm-select>
+								<text class="ap-hint">{{ modelHint }}</text>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<view class="ap-sec"><text class="ap-sec-t">调度参数</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">优先级</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mPriority" placeholder="100，越小越优先"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">权重</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mWeight" placeholder="1"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">超时（毫秒）</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mTimeoutMs" placeholder="30000"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">最大重试</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mMaxRetries" placeholder="1"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">限流（次/秒）</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mRateLimitQps" placeholder="0 表示不限"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">默认深度思考</text>
+							<view class="ct-ffield-ctl">
+								<lm-select v-model="mThinking" :options="thinkingOpts" placeholder="跟随模型默认"></lm-select>
+								<text class="ap-hint">对可切换思考模式的上游生效；场景路由可再覆盖</text>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<view class="ap-sec"><text class="ap-sec-t">能力支持</text><text class="ap-hint">与上游实际能力保持一致</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">能力</text>
+							<view class="ct-ffield-ctl"><lm-chip-group :options="capLabels" :selected="mCaps" @toggle="onToggleCap"></lm-chip-group></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 供应商对话测试（弹窗字段整行） -->
+		<lm-form-dialog v-model="testOpen" title="供应商对话测试" variant="legacy">
+			<view class="ct-form">
+				<text class="ap-hint ap-top-hint">供应商：{{ testTargetName }}</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">模型（可选）</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="testModel" placeholder="deepseek-chat"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">测试消息</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="testMessage" placeholder="你好"></lm-input></view>
+						</view>
+					</view>
+					<view v-if="testReply.length > 0" class="ct-form-col ct-w100">
+						<view class="ap-result"><text class="ap-result-t">{{ testReply }}</text></view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="testOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="发送" @click="submitTest"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 渠道拨测（弹窗字段整行） -->
+		<lm-form-dialog v-model="probeOpen" title="渠道拨测" variant="legacy">
+			<view class="ct-form">
+				<text class="ap-hint ap-top-hint">主动发送 Chat 请求验证 API Key 与模型可用性（走多密钥链路）</text>
+				<text class="ap-hint ap-top-hint">供应商：{{ probeTargetName }}</text>
+				<view v-if="probeResult.length == 0" class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">模型（可选）</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="probeModel" placeholder="默认使用默认模型"></lm-input></view>
+						</view>
+					</view>
+				</view>
+				<template v-else>
+					<view class="ap-block"><text class="ap-block-label">状态</text><text class="ap-block-value">{{ probeStatus }}</text></view>
+					<view class="ap-block"><text class="ap-block-label">模型</text><text class="ap-block-value">{{ probeResultModel }}</text></view>
+					<view class="ap-block"><text class="ap-block-label">延迟</text><text class="ap-block-value">{{ probeLatency }} ms</text></view>
+					<view class="ap-block"><text class="ap-block-label">回复摘要</text><text class="ap-block-value">{{ probeReply }}</text></view>
+					<view class="ap-block"><text class="ap-block-label">模型列表</text><text class="ap-block-value">{{ probeModels }}</text></view>
+				</template>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="probeOpen = false"></lm-btn>
+				<view v-if="probeResult.length == 0" class="ct-foot-act"><lm-btn cls="primary" text="开始拨测" @click="submitProbe"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 余额（DeepSeek 官方，弹窗字段整行） -->
+		<lm-form-dialog v-model="balanceOpen" title="账户余额" variant="legacy">
+			<view class="ct-form">
+				<text class="ap-hint ap-top-hint">供应商：{{ balanceName }}</text>
+				<view class="ap-block"><text class="ap-block-label">可用余额</text><text class="ap-block-value">¥128.46</text></view>
+				<view class="ap-block"><text class="ap-block-label">赠送余额</text><text class="ap-block-value">¥10.00</text></view>
+				<view class="ap-block"><text class="ap-block-label">充值余额</text><text class="ap-block-value">¥118.46</text></view>
+				<view class="ap-block"><text class="ap-block-label">状态</text><text class="ap-block-value">余额充足，可正常调用</text></view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="balanceOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmDelete"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { defaultRegionIdForNew, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 providers.uvue：name/display_name/type/base_url/api_key(s)/
+	// default_model/priority/weight/timeout_ms/max_retries/rate_limit_qps/
+	// default_thinking_mode/support_stream|json|tools|models|reasoning|embedding/
+	// upstream_check_enabled/upstream_auto_sync/status/last_ping_status/
+	// last_probe_status；Codex 凭证 oauth_json/access_token/refresh_token/
+	// account_id/email/id_token/expired。regionId 为演示层归属（0=平台）
+	type ProviderItem = {
+		id: number, name: string, displayName: string, logo: string, regionId: number,
+		type: string, baseUrl: string, keyMask: string, keyCount: number, defaultModel: string,
+		priority: number, weight: number, timeoutMs: number, maxRetries: number, rateLimitQps: number,
+		thinking: string, caps: string[], upstreamCheck: boolean, upstreamAutoSync: boolean,
+		enabled: boolean, ping: string, probe: string, email: string, expired: string, latencyMs: number
+	}
+	type Opt = { label: string, value: string }
+	type VendorPreset = { value: string, label: string, baseUrl: string, defaultModel: string, models: string[] }
+	const typeOpts: Opt[] = [
+		{ label: 'OpenAI 兼容', value: 'openai_compatible' },
+		{ label: 'OpenAI Chat Completions', value: 'openai_chat_completions' },
+		{ label: 'OpenAI Responses', value: 'openai_responses' },
+		{ label: 'Anthropic Messages', value: 'anthropic_messages' },
+		{ label: 'Gemini generateContent', value: 'gemini_generate_content' },
+		{ label: 'ChatGPT 订阅 (Codex)', value: 'chatgpt_codex' }
+	]
+	const thinkingOpts: Opt[] = [
+		{ label: '跟随上级配置', value: 'inherit' },
+		{ label: '开启深度思考', value: 'enabled' },
+		{ label: '关闭（快速回复）', value: 'disabled' }
+	]
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	const capLabels: string[] = ['流式', '结构化', '工具调用', '模型列表', '推理', '向量']
+	// 常用供应商预设（演示内置目录：选中自动填充接口地址与默认模型）
+	const vendorPresets: VendorPreset[] = [
+		{ value: 'deepseek', label: 'DeepSeek 官方', baseUrl: 'https://api.deepseek.com', defaultModel: 'deepseek-chat', models: ['deepseek-chat', 'deepseek-reasoner'] },
+		{ value: 'xiaomi_mimo', label: '小米 MiMo', baseUrl: 'https://api.xiaomimimo.com/v1', defaultModel: 'mimo-v2-flash', models: ['mimo-v2-flash', 'mimo-v2-pro'] },
+		{ value: 'qwen', label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', defaultModel: 'qwen-plus', models: ['qwen-plus', 'qwen-max', 'qwen-vl-max'] },
+		{ value: 'zhipu', label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', defaultModel: 'glm-4-flash', models: ['glm-4-flash', 'glm-4-plus'] },
+		{ value: 'kimi', label: 'Moonshot Kimi', baseUrl: 'https://api.moonshot.cn/v1', defaultModel: 'kimi-k2', models: ['kimi-k2', 'moonshot-v1-8k'] },
+		{ value: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', defaultModel: 'deepseek-ai/DeepSeek-V3', models: ['deepseek-ai/DeepSeek-V3', 'Qwen/Qwen2.5-72B-Instruct'] },
+		{ value: 'volcengine', label: '火山方舟', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', defaultModel: 'doubao-seed-1-6', models: ['doubao-seed-1-6', 'doubao-1-5-pro'] }
+	]
+	function typeLabel(t: string): string {
+		for (let i: number = 0; i < typeOpts.length; i++) {
+			if (typeOpts[i].value == t) return typeOpts[i].label
+		}
+		return t.length > 0 ? t : '—'
+	}
+	function regionLabel(regionId: number): string {
+		if (regionId == 0) return '平台'
+		if (regionId == 1) return '武汉区域'
+		if (regionId == 2) return '长沙区域'
+		if (regionId == 3) return '郑州区域'
+		return '区域' + regionId.toString()
+	}
+	function pingLabel(s: string, empty: string): string {
+		if (s == 'success') return '正常'
+		if (s == 'failed') return '失败'
+		if (s == 'timeout') return '超时'
+		return empty
+	}
+	function pingPill(s: string): string {
+		if (s == 'success') return 'green'
+		if (s == 'failed') return 'red'
+		if (s == 'timeout') return 'orange'
+		return 'gray'
+	}
+	function capsText(caps: string[]): string {
+		return caps.length > 0 ? caps.join(' · ') : '—'
+	}
+
+	const providers = ref<ProviderItem[]>([
+		{ id: 1, name: 'deepseek', displayName: 'DeepSeek 官方', logo: '../../../static/mock/logo-circle-1.png', regionId: 0, type: 'openai_compatible', baseUrl: 'https://api.deepseek.com', keyMask: 'sk-••••••••3f9a', keyCount: 2, defaultModel: 'deepseek-chat', priority: 10, weight: 5, timeoutMs: 30000, maxRetries: 1, rateLimitQps: 0, thinking: 'inherit', caps: ['流式', '结构化', '工具调用', '模型列表', '推理'], upstreamCheck: true, upstreamAutoSync: true, enabled: true, ping: 'success', probe: 'success', email: '', expired: '', latencyMs: 1180 },
+		{ id: 2, name: 'xiaomi_mimo', displayName: '小米 MiMo', logo: '../../../static/mock/logo-circle-2.png', regionId: 1, type: 'openai_compatible', baseUrl: 'https://api.xiaomimimo.com/v1', keyMask: 'sk-••••••••7c21', keyCount: 1, defaultModel: 'mimo-v2-flash', priority: 20, weight: 3, timeoutMs: 30000, maxRetries: 1, rateLimitQps: 20, thinking: 'disabled', caps: ['流式', '结构化', '模型列表', '推理'], upstreamCheck: true, upstreamAutoSync: false, enabled: true, ping: 'success', probe: 'success', email: '', expired: '', latencyMs: 1420 },
+		{ id: 3, name: 'qwen', displayName: '通义千问', logo: '../../../static/mock/logo-circle-3.png', regionId: 0, type: 'openai_compatible', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', keyMask: 'sk-••••••••a804', keyCount: 1, defaultModel: 'qwen-plus', priority: 30, weight: 2, timeoutMs: 45000, maxRetries: 2, rateLimitQps: 0, thinking: 'inherit', caps: ['流式', '结构化', '工具调用', '模型列表', '向量'], upstreamCheck: false, upstreamAutoSync: false, enabled: true, ping: 'success', probe: 'timeout', email: '', expired: '', latencyMs: 1690 },
+		{ id: 4, name: 'zhipu', displayName: '智谱 GLM', logo: '../../../static/mock/logo-circle-4.png', regionId: 2, type: 'openai_compatible', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', keyMask: '••••••••5d6e', keyCount: 3, defaultModel: 'glm-4-flash', priority: 40, weight: 1, timeoutMs: 30000, maxRetries: 1, rateLimitQps: 10, thinking: 'inherit', caps: ['流式', '结构化', '模型列表'], upstreamCheck: true, upstreamAutoSync: false, enabled: true, ping: 'failed', probe: 'failed', email: '', expired: '', latencyMs: 2310 },
+		{ id: 5, name: 'chatgpt_codex', displayName: 'ChatGPT 订阅', logo: '../../../static/mock/logo-circle-5.png', regionId: 0, type: 'chatgpt_codex', baseUrl: 'https://chatgpt.com', keyMask: '', keyCount: 0, defaultModel: 'gpt-5-codex', priority: 50, weight: 1, timeoutMs: 60000, maxRetries: 0, rateLimitQps: 0, thinking: 'enabled', caps: ['流式', '结构化', '工具调用', '推理'], upstreamCheck: false, upstreamAutoSync: false, enabled: true, ping: 'success', probe: 'success', email: 'ops@example.com', expired: '2026-07-15T12:00:00Z', latencyMs: 2040 },
+		{ id: 6, name: 'kimi', displayName: 'Moonshot Kimi', logo: '../../../static/mock/logo-circle-6.png', regionId: 3, type: 'openai_compatible', baseUrl: 'https://api.moonshot.cn/v1', keyMask: 'sk-••••••••91b0', keyCount: 1, defaultModel: 'kimi-k2', priority: 60, weight: 1, timeoutMs: 30000, maxRetries: 1, rateLimitQps: 0, thinking: 'inherit', caps: ['流式', '结构化', '工具调用', '模型列表'], upstreamCheck: false, upstreamAutoSync: false, enabled: true, ping: 'timeout', probe: '', email: '', expired: '', latencyMs: 3120 },
+		{ id: 7, name: 'volcengine', displayName: '火山方舟', logo: '../../../static/mock/logo-circle-7.png', regionId: 1, type: 'openai_compatible', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', keyMask: '••••••••c337', keyCount: 1, defaultModel: 'doubao-seed-1-6', priority: 70, weight: 1, timeoutMs: 30000, maxRetries: 1, rateLimitQps: 0, thinking: 'inherit', caps: ['流式', '模型列表'], upstreamCheck: false, upstreamAutoSync: false, enabled: false, ping: '', probe: '', email: '', expired: '', latencyMs: 0 },
+		{ id: 8, name: 'siliconflow', displayName: '硅基流动', logo: '', regionId: 2, type: 'openai_compatible', baseUrl: 'https://api.siliconflow.cn/v1', keyMask: 'sk-••••••••e512', keyCount: 1, defaultModel: 'deepseek-ai/DeepSeek-V3', priority: 80, weight: 1, timeoutMs: 30000, maxRetries: 1, rateLimitQps: 30, thinking: 'inherit', caps: ['流式', '结构化', '模型列表', '向量'], upstreamCheck: true, upstreamAutoSync: true, enabled: true, ping: 'success', probe: 'success', email: '', expired: '', latencyMs: 980 }
+	])
+	function refresh(): void {
+		const list: ProviderItem[] = []
+		for (let i: number = 0; i < providers.value.length; i++) list.push(providers.value[i])
+		providers.value = list
+	}
+	function findItem(id: number): ProviderItem | null {
+		for (let i: number = 0; i < providers.value.length; i++) {
+			if (providers.value[i].id == id) return providers.value[i]
+		}
+		return null
+	}
+	function presetOf(value: string): VendorPreset | null {
+		for (let i: number = 0; i < vendorPresets.length; i++) {
+			if (vendorPresets[i].value == value) return vendorPresets[i]
+		}
+		return null
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const typeFilter = ref('')
+	const statusFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, regionFilter, typeFilter, statusFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索展示名称、标识、默认模型', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '协议类型', key: 'type', type: 'select', placeholder: '全部协议', value: typeFilter.value, options: [
+			{ label: '全部协议', value: '' }, { label: 'OpenAI 兼容', value: 'openai_compatible' },
+			{ label: 'OpenAI Chat Completions', value: 'openai_chat_completions' },
+			{ label: 'OpenAI Responses', value: 'openai_responses' },
+			{ label: 'Anthropic Messages', value: 'anthropic_messages' },
+			{ label: 'Gemini generateContent', value: 'gemini_generate_content' },
+			{ label: 'ChatGPT 订阅 (Codex)', value: 'chatgpt_codex' }
+		] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+			{ label: '全部状态', value: '' }, { label: '启用', value: 'enabled' }, { label: '禁用', value: 'disabled' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'type') typeFilter.value = value
+		else if (key == 'status') statusFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		typeFilter.value = ''
+		statusFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<ProviderItem[]>(() => {
+		const out: ProviderItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < providers.value.length; i++) {
+			const p: ProviderItem = providers.value[i]
+			if (kw.length > 0 && p.displayName.indexOf(kw) < 0 && p.name.indexOf(kw) < 0 && p.defaultModel.indexOf(kw) < 0) continue
+			if (!rowInScope(p.regionId, regionFilter.value)) continue
+			if (typeFilter.value.length > 0 && p.type != typeFilter.value) continue
+			if (statusFilter.value == 'enabled' && !p.enabled) continue
+			if (statusFilter.value == 'disabled' && p.enabled) continue
+			out.push(p)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '名称', 260), ptCol('region', '所属区域', 110),
+		ptCol('type', '类型', 200), ptCol('status', '状态', 90), ptCol('baseUrl', 'Base URL', 280),
+		ptCol('defaultModel', '默认模型', 220), ptCol('ping', '连通', 90), ptCol('probe', '拨测', 90),
+		ptCol('caps', '能力', 300), ptCol('ops', '操作', 460)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const p: ProviderItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts: PtAct[] = [
+				ptLabelAct('edit', '编辑', '#377DFF'),
+				ptLabelAct('models', '模型', '#7C5CD6'),
+				ptLabelAct('ping', '连通', '#0E9F6E'),
+				ptLabelAct('probe', '拨测', '#D97706'),
+				ptLabelAct('test', '测试', '#606266')
+			]
+			if (p.type == 'chatgpt_codex') acts.push(ptLabelAct('refreshCred', '刷新凭证', '#377DFF'))
+			acts.push(ptLabelAct('toggle', p.enabled ? '禁用' : '启用', p.enabled ? '#D97706' : '#0E9F6E'))
+			if (p.name == 'deepseek') acts.push(ptLabelAct('balance', '余额', '#377DFF'))
+			else acts.push(ptLabelAct('delete', '删除', '#E5484D'))
+			ops.acts = acts
+			out.push(ptRow(p.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 供应商 Logo + 展示名称 + 标识（Codex 附账号邮箱）；无 Logo 时系统 Logo 占位
+				ptMedia('name', p.displayName.length > 0 ? p.displayName : p.name,
+					p.type == 'chatgpt_codex' && p.email.length > 0 ? p.name + ' · ' + p.email : p.name, p.logo),
+				ptPill('region', regionLabel(p.regionId), p.regionId == 0 ? 'blue' : 'green'),
+				ptCell('type', 'text', typeLabel(p.type)),
+				ptPill('status', p.enabled ? '启用' : '禁用', p.enabled ? 'green' : 'orange'),
+				ptCell('baseUrl', 'text', p.baseUrl.length > 0 ? p.baseUrl : '—'),
+				ptCell('defaultModel', 'text', p.defaultModel.length > 0 ? p.defaultModel : '—'),
+				ptPill('ping', pingLabel(p.ping, '未检测'), pingPill(p.ping)),
+				ptPill('probe', pingLabel(p.probe, '未拨测'), pingPill(p.probe)),
+				ptCell('caps', 'text', capsText(p.caps)),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 新增 / 编辑表单
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mName = ref('')
+	const mDisplayName = ref('')
+	const mLogo = ref('')
+	const mRegion = ref('0')
+	const mType = ref('openai_compatible')
+	const mVendor = ref('')
+	const mBaseUrl = ref('')
+	const keyMode = ref('single')
+	const mApiKey = ref('')
+	const mApiKeysText = ref('')
+	const editKeyMask = ref('')
+	const editKeyCount = ref(0)
+	const codexMode = ref('json')
+	const mOauthJson = ref('')
+	const mAccessToken = ref('')
+	const mRefreshToken = ref('')
+	const mAccountId = ref('')
+	const mEmail = ref('')
+	const mIdToken = ref('')
+	const mExpired = ref('')
+	const mUpstreamCheck = ref(false)
+	const mUpstreamAutoSync = ref(false)
+	const mDefaultModel = ref('')
+	const mPriority = ref('100')
+	const mWeight = ref('1')
+	const mTimeoutMs = ref('30000')
+	const mMaxRetries = ref('1')
+	const mRateLimitQps = ref('0')
+	const mThinking = ref('inherit')
+	const mCaps = ref<string[]>(['流式', '结构化', '模型列表'])
+	const isCodexForm = computed<boolean>(() => mType.value == 'chatgpt_codex')
+	const vendorOpts = computed<Opt[]>(() => {
+		const opts: Opt[] = [{ label: '暂不选择', value: '' }]
+		for (let i: number = 0; i < vendorPresets.length; i++) {
+			opts.push({ label: vendorPresets[i].label, value: vendorPresets[i].value })
+		}
+		return opts
+	})
+	// 默认模型候选：常用供应商预设参考模型优先，其次按标识匹配预设，当前值始终保留可选
+	const modelOpts = computed<Opt[]>(() => {
+		const opts: Opt[] = []
+		let preset: VendorPreset | null = presetOf(mVendor.value)
+		if (preset == null) preset = presetOf(mName.value.trim())
+		if (preset != null) {
+			for (let i: number = 0; i < preset.models.length; i++) {
+				opts.push({ label: preset.models[i], value: preset.models[i] })
+			}
+		}
+		if (mDefaultModel.value.length > 0) {
+			let found: boolean = false
+			for (let i: number = 0; i < opts.length; i++) {
+				if (opts[i].value == mDefaultModel.value) found = true
+			}
+			if (!found) opts.unshift({ label: mDefaultModel.value + '（当前）', value: mDefaultModel.value })
+		}
+		if (opts.length == 0) opts.push({ label: 'deepseek-chat', value: 'deepseek-chat' })
+		return opts
+	})
+	const modelHint = computed<string>(() => {
+		const preset: VendorPreset | null = presetOf(mVendor.value)
+		if (preset != null) return '内置参考模型 ' + preset.models.length.toString() + ' 个，保存后可在模型管理中同步上游列表'
+		return '未选常用供应商时仅保留当前默认模型；同步上游模型后可在模型管理中查看全部'
+	})
+	function capOn(label: string): boolean {
+		return mCaps.value.indexOf(label) >= 0
+	}
+	function onToggleCap(label: string): void {
+		const list: string[] = []
+		let removed: boolean = false
+		for (let i: number = 0; i < mCaps.value.length; i++) {
+			if (mCaps.value[i] == label) removed = true
+			else list.push(mCaps.value[i])
+		}
+		if (!removed) list.push(label)
+		mCaps.value = list
+	}
+	// 选常用供应商自动填充接口地址与默认模型（仅新建或地址为空时覆盖，避免冲掉已改配置）
+	watch([mVendor], () => {
+		const preset: VendorPreset | null = presetOf(mVendor.value)
+		if (preset == null) return
+		if (editId.value == 0 || mBaseUrl.value.trim().length == 0) {
+			mBaseUrl.value = preset.baseUrl
+			mDefaultModel.value = preset.defaultModel
+			if (mName.value.trim().length == 0) mName.value = preset.value
+			if (mDisplayName.value.trim().length == 0) mDisplayName.value = preset.label
+		}
+	})
+	function openNew(): void {
+		editId.value = 0
+		mName.value = ''
+		mDisplayName.value = ''
+		mLogo.value = ''
+		mRegion.value = defaultRegionIdForNew().toString()
+		mType.value = 'openai_compatible'
+		mVendor.value = ''
+		mBaseUrl.value = ''
+		keyMode.value = 'single'
+		mApiKey.value = ''
+		mApiKeysText.value = ''
+		editKeyMask.value = ''
+		editKeyCount.value = 0
+		codexMode.value = 'json'
+		mOauthJson.value = ''
+		mAccessToken.value = ''
+		mRefreshToken.value = ''
+		mAccountId.value = ''
+		mEmail.value = ''
+		mIdToken.value = ''
+		mExpired.value = ''
+		mUpstreamCheck.value = false
+		mUpstreamAutoSync.value = false
+		mDefaultModel.value = ''
+		mPriority.value = '100'
+		mWeight.value = '1'
+		mTimeoutMs.value = '30000'
+		mMaxRetries.value = '1'
+		mRateLimitQps.value = '0'
+		mThinking.value = 'inherit'
+		mCaps.value = ['流式', '结构化', '模型列表']
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const p: ProviderItem | null = findItem(id)
+		if (p == null) return
+		editId.value = id
+		mName.value = p.name
+		mDisplayName.value = p.displayName
+		mLogo.value = p.logo
+		mRegion.value = p.regionId.toString()
+		mType.value = p.type
+		mVendor.value = presetOf(p.name) != null ? p.name : ''
+		mBaseUrl.value = p.baseUrl
+		keyMode.value = p.keyCount > 1 ? 'multi' : 'single'
+		mApiKey.value = ''
+		mApiKeysText.value = ''
+		editKeyMask.value = p.keyMask
+		editKeyCount.value = p.keyCount
+		codexMode.value = 'json'
+		mOauthJson.value = ''
+		mAccessToken.value = ''
+		mRefreshToken.value = ''
+		mAccountId.value = ''
+		mEmail.value = p.email
+		mIdToken.value = ''
+		mExpired.value = p.expired
+		mUpstreamCheck.value = p.upstreamCheck
+		mUpstreamAutoSync.value = p.upstreamAutoSync
+		mDefaultModel.value = p.defaultModel
+		mPriority.value = p.priority.toString()
+		mWeight.value = p.weight.toString()
+		mTimeoutMs.value = p.timeoutMs.toString()
+		mMaxRetries.value = p.maxRetries.toString()
+		mRateLimitQps.value = p.rateLimitQps.toString()
+		mThinking.value = p.thinking
+		const caps: string[] = []
+		for (let i: number = 0; i < p.caps.length; i++) caps.push(p.caps[i])
+		mCaps.value = caps
+		dialogOpen.value = true
+	}
+	function onPickLogo(): void {
+		uni.showToast({ title: '演示层暂不支持上传，接接口后走文件中心选图', icon: 'none' })
+	}
+	function numOr(s: string, fallback: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? fallback : n
+	}
+	function countKeys(text: string): number {
+		const lines: string[] = text.split('\n')
+		let n: number = 0
+		for (let i: number = 0; i < lines.length; i++) {
+			if (lines[i].trim().length > 0) n++
+		}
+		return n
+	}
+	function maskOf(key: string): string {
+		const k: string = key.trim()
+		if (k.length <= 4) return '••••'
+		return k.substring(0, 3) + '••••••••' + k.substring(k.length - 4)
+	}
+	function onSave(): void {
+		const name: string = mName.value.trim()
+		if (name.length == 0) {
+			uni.showToast({ title: '请输入供应商标识', icon: 'none' })
+			return
+		}
+		for (let i: number = 0; i < providers.value.length; i++) {
+			if (providers.value[i].name == name && providers.value[i].id != editId.value) {
+				uni.showToast({ title: '供应商标识已存在：' + name, icon: 'none' })
+				return
+			}
+		}
+		if (mBaseUrl.value.trim().length == 0) {
+			uni.showToast({ title: '请输入接口地址', icon: 'none' })
+			return
+		}
+		const isNew: boolean = editId.value == 0
+		if (isCodexForm.value) {
+			if (isNew && codexMode.value == 'json' && mOauthJson.value.trim().length == 0) {
+				uni.showToast({ title: '请粘贴 OAuth 凭证 JSON', icon: 'none' })
+				return
+			}
+			if (isNew && codexMode.value == 'fields' &&
+				(mAccessToken.value.trim().length == 0 || mRefreshToken.value.trim().length == 0 || mAccountId.value.trim().length == 0)) {
+				uni.showToast({ title: '请填写访问令牌、刷新令牌与账号编号', icon: 'none' })
+				return
+			}
+		} else if (isNew) {
+			if (keyMode.value == 'single' && mApiKey.value.trim().length == 0) {
+				uni.showToast({ title: '请输入接口密钥', icon: 'none' })
+				return
+			}
+			if (keyMode.value == 'multi' && countKeys(mApiKeysText.value) == 0) {
+				uni.showToast({ title: '请输入接口密钥（每行一个）', icon: 'none' })
+				return
+			}
+		}
+		const caps: string[] = []
+		for (let i: number = 0; i < mCaps.value.length; i++) caps.push(mCaps.value[i])
+		// 未开启「模型列表」能力时上游检测不生效，保存时一并关掉避免假开启
+		const upstreamCheck: boolean = mUpstreamCheck.value && caps.indexOf('模型列表') >= 0
+		const upstreamAutoSync: boolean = mUpstreamAutoSync.value && upstreamCheck
+		if (!isNew) {
+			const p: ProviderItem | null = findItem(editId.value)
+			if (p == null) return
+			p.displayName = mDisplayName.value.trim()
+			p.logo = mLogo.value
+			p.regionId = parseInt(mRegion.value)
+			p.type = mType.value
+			p.baseUrl = mBaseUrl.value.trim()
+			if (!isCodexForm.value) {
+				if (keyMode.value == 'single' && mApiKey.value.trim().length > 0) {
+					p.keyMask = maskOf(mApiKey.value)
+					p.keyCount = 1
+				} else if (keyMode.value == 'multi' && countKeys(mApiKeysText.value) > 0) {
+					const first: string = mApiKeysText.value.split('\n')[0]
+					p.keyMask = maskOf(first)
+					p.keyCount = countKeys(mApiKeysText.value)
+				}
+			} else {
+				p.email = mEmail.value.trim()
+				p.expired = mExpired.value.trim()
+			}
+			p.defaultModel = mDefaultModel.value
+			p.priority = Math.round(numOr(mPriority.value, 100))
+			p.weight = numOr(mWeight.value, 1)
+			p.timeoutMs = Math.round(numOr(mTimeoutMs.value, 30000))
+			p.maxRetries = Math.round(numOr(mMaxRetries.value, 1))
+			p.rateLimitQps = numOr(mRateLimitQps.value, 0)
+			p.thinking = mThinking.value
+			p.caps = caps
+			p.upstreamCheck = upstreamCheck
+			p.upstreamAutoSync = upstreamAutoSync
+			refresh()
+			uni.showToast({ title: '保存成功 · ' + (p.displayName.length > 0 ? p.displayName : p.name), icon: 'none' })
+		} else {
+			let keyMask: string = ''
+			let keyCount: number = 0
+			if (!isCodexForm.value) {
+				if (keyMode.value == 'single') {
+					keyMask = maskOf(mApiKey.value)
+					keyCount = 1
+				} else {
+					keyMask = maskOf(mApiKeysText.value.split('\n')[0])
+					keyCount = countKeys(mApiKeysText.value)
+				}
+			}
+			const item: ProviderItem = {
+				id: Date.now(), name: name, displayName: mDisplayName.value.trim(), logo: mLogo.value,
+				regionId: parseInt(mRegion.value), type: mType.value, baseUrl: mBaseUrl.value.trim(),
+				keyMask: keyMask, keyCount: keyCount, defaultModel: mDefaultModel.value,
+				priority: Math.round(numOr(mPriority.value, 100)), weight: numOr(mWeight.value, 1),
+				timeoutMs: Math.round(numOr(mTimeoutMs.value, 30000)),
+				maxRetries: Math.round(numOr(mMaxRetries.value, 1)),
+				rateLimitQps: numOr(mRateLimitQps.value, 0), thinking: mThinking.value, caps: caps,
+				upstreamCheck: upstreamCheck, upstreamAutoSync: upstreamAutoSync,
+				enabled: true, ping: '', probe: '', email: mEmail.value.trim(), expired: mExpired.value.trim(),
+				latencyMs: 1200
+			}
+			const list: ProviderItem[] = [item]
+			for (let i: number = 0; i < providers.value.length; i++) list.push(providers.value[i])
+			providers.value = list
+			uni.showToast({ title: '新增成功 · ' + (item.displayName.length > 0 ? item.displayName : item.name), icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	// 对话测试
+	const testOpen = ref(false)
+	const testId = ref(0)
+	const testModel = ref('')
+	const testMessage = ref('你好')
+	const testReply = ref('')
+	const testTargetName = computed<string>(() => {
+		const p: ProviderItem | null = findItem(testId.value)
+		return p != null ? p.name : ''
+	})
+	function submitTest(): void {
+		const p: ProviderItem | null = findItem(testId.value)
+		if (p == null) return
+		if (!p.enabled) {
+			uni.showToast({ title: '供应商已禁用，无法测试', icon: 'none' })
+			return
+		}
+		const model: string = testModel.value.trim().length > 0 ? testModel.value.trim() : p.defaultModel
+		testReply.value = '【' + model + '】你好，我是 AI 助手，已收到你的消息「' + testMessage.value.trim() + '」，渠道与密钥可用。'
+		p.probe = 'success'
+		refresh()
+	}
+
+	// 渠道拨测
+	const probeOpen = ref(false)
+	const probeId = ref(0)
+	const probeModel = ref('')
+	const probeResult = ref('')
+	const probeStatus = ref('')
+	const probeResultModel = ref('')
+	const probeLatency = ref(0)
+	const probeReply = ref('')
+	const probeModels = ref('')
+	const probeTargetName = computed<string>(() => {
+		const p: ProviderItem | null = findItem(probeId.value)
+		return p != null ? p.name : ''
+	})
+	function submitProbe(): void {
+		const p: ProviderItem | null = findItem(probeId.value)
+		if (p == null) return
+		if (!p.enabled) {
+			uni.showToast({ title: '供应商已禁用，无法拨测', icon: 'none' })
+			return
+		}
+		const model: string = probeModel.value.trim().length > 0 ? probeModel.value.trim() : p.defaultModel
+		probeResult.value = 'done'
+		probeStatus.value = '正常'
+		probeResultModel.value = model
+		probeLatency.value = p.latencyMs > 0 ? p.latencyMs : 1200
+		probeReply.value = '你好，我是 AI 助手，渠道拨测通过。'
+		const preset: VendorPreset | null = presetOf(p.name)
+		probeModels.value = preset != null ? preset.models.join('、') : p.defaultModel
+		p.probe = 'success'
+		p.ping = 'success'
+		refresh()
+	}
+
+	// 余额
+	const balanceOpen = ref(false)
+	const balanceName = ref('')
+
+	const confirmOpen = ref(false)
+	const deleteId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const p: ProviderItem | null = findItem(deleteId.value)
+		return { title: '删除确认', desc: '确认删除供应商“' + (p != null ? (p.displayName.length > 0 ? p.displayName : p.name) : '') + '”吗？引用它的场景路由将失效，此操作不可恢复。', okText: '确定', primary: false }
+	})
+	function onRowAction(id: number, key: string): void {
+		const p: ProviderItem | null = findItem(id)
+		if (p == null) return
+		if (key == 'edit') {
+			openEdit(id)
+			return
+		}
+		if (key == 'models') {
+			// 模型页尚未注册路由（本批不改 pages.json/菜单），先提示入口位置
+			uni.showToast({ title: '在模型管理中按供应商「' + p.name + '」筛选查看', icon: 'none' })
+			return
+		}
+		if (key == 'ping') {
+			if (p.enabled) p.ping = 'success'
+			refresh()
+			uni.showToast({ title: p.name + ' 连通' + pingLabel(p.ping, '未检测'), icon: 'none' })
+			return
+		}
+		if (key == 'probe') {
+			probeId.value = id
+			probeModel.value = ''
+			probeResult.value = ''
+			probeOpen.value = true
+			return
+		}
+		if (key == 'test') {
+			testId.value = id
+			testModel.value = ''
+			testMessage.value = '你好'
+			testReply.value = ''
+			testOpen.value = true
+			return
+		}
+		if (key == 'refreshCred') {
+			p.expired = '2026-08-14T12:00:00Z'
+			p.ping = 'success'
+			refresh()
+			uni.showToast({ title: '凭证已刷新，过期时间已顺延', icon: 'none' })
+			return
+		}
+		if (key == 'toggle') {
+			p.enabled = !p.enabled
+			refresh()
+			uni.showToast({ title: (p.enabled ? '已启用 · ' : '已禁用 · ') + p.name, icon: 'none' })
+			return
+		}
+		if (key == 'balance') {
+			balanceName.value = p.name
+			balanceOpen.value = true
+			return
+		}
+		deleteId.value = id
+		confirmOpen.value = true
+	}
+	function onConfirmDelete(): void {
+		confirmOpen.value = false
+		const p: ProviderItem | null = findItem(deleteId.value)
+		const list: ProviderItem[] = []
+		for (let i: number = 0; i < providers.value.length; i++) {
+			if (providers.value[i].id != deleteId.value) list.push(providers.value[i])
+		}
+		providers.value = list
+		uni.showToast({ title: '删除成功 · ' + (p != null ? p.name : ''), icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* AI供应商页内补充：分区标题/Logo 行/单多密钥胶囊/密钥脱敏/结果块（其余复用 ct- 类） */
+	.ap-sec { flex-direction: column; margin-top: 16rpx; margin-bottom: 24rpx; padding-bottom: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.ap-sec-t { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.ap-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.ap-warn { color: #D97706; }
+	.ap-top-hint { margin-top: 0rpx; margin-bottom: 20rpx; }
+	.ap-logo-row { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.ap-logo-img { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.ap-logo-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.ap-logo-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; margin-right: 24rpx; flex-direction: column; }
+	.ap-logo-t { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.ap-pills { flex-direction: row; flex-wrap: wrap; align-items: center; min-height: 72rpx; }
+	.ap-pill { border-radius: 1998rpx; padding-top: 12rpx; padding-bottom: 12rpx; padding-left: 32rpx; padding-right: 32rpx; margin-right: 20rpx; margin-bottom: 12rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); background-color: var(--lm-box, #FFFFFF); }
+	.ap-pill-on { border-color: var(--lm-brand, #377DFF); background-color: var(--lm-soft, #EEF4FF); }
+	.ap-pill-t { font-size: 26rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.ap-pill-t-on { color: var(--lm-brand, #377DFF); font-weight: 600; }
+	.ap-keymask { flex-direction: row; flex-wrap: wrap; align-items: center; margin-bottom: 16rpx; padding-top: 16rpx; padding-bottom: 16rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.ap-keymask-label { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.ap-keymask-val { font-size: 26rpx; line-height: 36rpx; font-weight: 600; color: var(--lm-text, #303133); margin-right: 20rpx; }
+	.ap-result { padding-top: 24rpx; padding-bottom: 24rpx; padding-left: 28rpx; padding-right: 28rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.ap-result-t { font-size: 28rpx; line-height: 44rpx; color: var(--lm-text, #303133); }
+	.ap-block { flex-direction: column; margin-bottom: 24rpx; }
+	.ap-block-label { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-bottom: 8rpx; }
+	.ap-block-value { font-size: 28rpx; line-height: 42rpx; color: var(--lm-text, #303133); }
+</style>

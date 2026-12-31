@@ -1,0 +1,638 @@
+<template>
+	<!-- 区域管理：复刻 lingmeng admin 区域管理业务（名称/类型/地址/描述/热门/负责人与子负责人/
+	     区域私信/二维码检测/禁止其他区域用户/提现设置/距离限制/经纬度），UI 用 Pro X 组件重构，
+	     模拟数据不对接接口，增删改/启停/任命子负责人均真实改本地数据 -->
+	<lm-shell title="区域管理" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/region/region">
+		<view class="ct-page">
+			<lm-content-search v-if="searchBarOn" :plain="true" @reset="onReset" @query="onQuery">
+				<view class="ct-fields">
+					<view class="ct-fcol ct-w25p">
+						<view class="ct-field">
+							<text class="ct-field-label">关键字</text>
+							<view class="ct-field-ctl"><lm-input v-model="keyword" placeholder="搜索区域名称、地址、负责人"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-fcol ct-w25p">
+						<view class="ct-field">
+							<text class="ct-field-label">所属区域</text>
+							<view class="ct-field-ctl"><lm-select v-model="regionFilter" :options="regionOpts" placeholder="全部区域"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-fcol ct-w25p">
+						<view class="ct-field">
+							<text class="ct-field-label">类型</text>
+							<view class="ct-field-ctl"><lm-select v-model="typeFilter" :options="typeOpts" placeholder="全部类型"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-fcol ct-w25p">
+						<view class="ct-field">
+							<text class="ct-field-label">热门</text>
+							<view class="ct-field-ctl"><lm-select v-model="hotFilter" :options="hotOpts" placeholder="不限"></lm-select></view>
+						</view>
+					</view>
+				</view>
+			</lm-content-search>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="区域列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无数据" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="新建区域" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新增 / 编辑区域 -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑区域' : '新建区域'" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="rg-sec"><text class="rg-sec-t">基本信息</text></view>
+				<view class="rg-logo-row">
+					<image v-if="mLogo.length > 0" class="rg-logo-img" :src="mLogo" mode="aspectFill"></image>
+					<image v-else class="rg-logo-img rg-logo-ph" src="../../../static/logo.png" mode="aspectFit"></image>
+					<view class="rg-logo-body">
+						<text class="rg-logo-t">区域 Logo</text>
+						<text class="rg-hint">{{ mLogo.length > 0 ? '已设置专属 Logo，列表与区域切换处展示' : '未设置时用系统 Logo 占位' }}</text>
+					</view>
+					<lm-btn text="更换 Logo" @click="onPickLogo"></lm-btn>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>名称</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mName" placeholder="区域名称（必填）"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">类型</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mType" :options="typeOpts" placeholder="请选择类型"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">地址</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mAddress" placeholder="详细地址"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="ct-ffield-ctl ct-switches">
+								<lm-switch v-model="mEnabled" label="启用"></lm-switch>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">描述</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="mDesc" placeholder="区域描述" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="rg-sec"><text class="rg-sec-t">位置信息</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w33">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">纬度</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mLat" placeholder="如 30.5928"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w33">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">经度</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mLng" placeholder="如 114.3055"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w33">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">距离限制</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mDistance" placeholder="米（0为不限）"></lm-input></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="rg-sec"><text class="rg-sec-t">负责人</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">负责人姓名</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mManagerName" placeholder="负责人姓名"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">负责人手机</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mManagerPhone" placeholder="负责人手机号"></lm-input></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="rg-sec"><text class="rg-sec-t">开关选项</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">热门</text>
+							<view class="ct-ffield-ctl ct-switches">
+								<lm-switch v-model="mHot" label="热门区域"></lm-switch>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">区域私信</text>
+							<view class="ct-ffield-ctl">
+								<view class="ct-switches"><lm-switch v-model="mPrivateMsg" label="开启"></lm-switch></view>
+								<text class="rg-hint">关闭后，本区域用户仅可与官方机器人私聊</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">二维码检测</text>
+							<view class="ct-ffield-ctl">
+								<view class="ct-switches"><lm-switch v-model="mQrcode" label="开启"></lm-switch></view>
+								<text class="rg-hint">开启后，上传图片含二维码将自动用小程序 Logo 覆盖</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">禁止跨区</text>
+							<view class="ct-ffield-ctl">
+								<view class="ct-switches"><lm-switch v-model="mForbidOther" label="开启"></lm-switch></view>
+								<text class="rg-hint">开启后，已绑定其他区域的用户无法进入本区域</text>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<view class="rg-sec"><text class="rg-sec-t">提现设置</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w33">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">允许提现</text>
+							<view class="ct-ffield-ctl ct-switches">
+								<lm-switch v-model="mWithdraw" label="开启"></lm-switch>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w33">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">固定手续费</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mWithdrawFee" placeholder="元/笔，0为不收"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w33">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">比例手续费</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mWithdrawRate" placeholder="%，如 2 表示 2%"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<text class="rg-hint">手续费 = 固定手续费 + 提现金额 × 比例手续费 ÷ 100；{{ withdrawPreview }}</text>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="提交" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 区域负责人（主负责人 + 子负责人） -->
+		<lm-form-dialog v-model="mgrOpen" :title="mgrTitle" variant="legacy">
+			<view class="ct-form">
+				<view class="rg-sec"><text class="rg-sec-t">主负责人</text></view>
+				<view v-if="mgrItem != null && mgrItem.managerName.length > 0" class="rg-person">
+					<view class="rg-avatar-wrap"><lm-avatar :name="mgrItem.managerName" :size="40"></lm-avatar></view>
+					<view class="rg-person-body">
+						<text class="rg-person-name">{{ mgrItem.managerName }}</text>
+						<text class="rg-person-meta">UID：{{ mgrItem.managerUid }}<text v-if="mgrItem.managerPhone.length > 0"> · 手机：{{ mgrItem.managerPhone }}</text></text>
+					</view>
+				</view>
+				<text v-else class="rg-empty">暂未设置主负责人，可在编辑区域中填写</text>
+
+				<view class="rg-sec"><text class="rg-sec-t">子负责人（{{ mgrDeputies.length }} 人）</text></view>
+				<view v-if="mgrDeputies.length == 0" class="rg-empty-wrap"><text class="rg-empty">暂无子负责人</text></view>
+				<view v-for="(d, di) in mgrDeputies" :key="di" class="rg-person">
+					<view class="rg-avatar-wrap"><lm-avatar :name="d" variant="initial" :size="40"></lm-avatar></view>
+					<view class="rg-person-body">
+						<text class="rg-person-name">{{ d }}</text>
+						<text class="rg-person-meta">子负责人</text>
+					</view>
+					<view class="rg-remove" @click="removeDeputy(di)"><text class="rg-remove-t">移除</text></view>
+				</view>
+				<view class="rg-add-row">
+					<view class="rg-add-ctl"><lm-input v-model="newDeputy" placeholder="输入子负责人姓名"></lm-input></view>
+					<view class="ct-foot-act"><lm-btn cls="primary" text="任命" @click="addDeputy"></lm-btn></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="mgrOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmDelete"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPerson, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo } from '../../../utils/types.uts'
+	import { rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 list.uvue：name/region_type/address/description/is_hot/manager(_name/_phone)/
+	// 子负责人 deputies/private_message_enabled/enable_qrcode_filter/forbid_other_region_users/
+	// withdraw_enabled/withdraw_fee/withdraw_rate/latitude/longitude/distance_limit/status
+	type RegionItem = {
+		id: number, name: string, logo: string, type: string, address: string, desc: string,
+		managerName: string, managerPhone: string, managerUid: number, deputies: string[],
+		users: number, hot: boolean, privateMsg: boolean, qrcode: boolean, forbidOther: boolean,
+		withdraw: boolean, withdrawFee: number, withdrawRate: number,
+		lat: string, lng: string, distance: number, enabled: boolean
+	}
+	type Opt = { label: string, value: string }
+	const typeOpts: Opt[] = [
+		{ label: '校园', value: 'campus' },
+		{ label: '社区', value: 'community' },
+		{ label: '其他', value: 'other' }
+	]
+	const hotOpts: Opt[] = [
+		{ label: '热门', value: 'hot' },
+		{ label: '非热门', value: 'normal' }
+	]
+	// 所属区域筛选（与顶栏范围同口径：1武汉/2长沙/3郑州）
+	const regionOpts: Opt[] = [
+		{ label: '全部区域', value: '' },
+		{ label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' },
+		{ label: '郑州区域', value: '3' }
+	]
+	function cityScopeId(r: RegionItem): number {
+		const s: string = r.name + r.address
+		if (s.indexOf('武汉') >= 0) return 1
+		if (s.indexOf('长沙') >= 0) return 2
+		if (s.indexOf('郑州') >= 0) return 3
+		return 0
+	}
+	function typeLabel(t: string): string {
+		if (t == 'campus') return '校园'
+		if (t == 'community') return '社区'
+		return '其他'
+	}
+
+	const regions = ref<RegionItem[]>([
+		{ id: 1, name: '武汉 · 武昌校园', logo: '../../../static/mock/logo-region-1.png', type: 'campus', address: '湖北省武汉市武昌区珞喻路', desc: '武昌高校聚集区，覆盖周边三所院校', managerName: '陈晓峰', managerPhone: '13800001001', managerUid: 1001, deputies: ['刘子涵', '王一诺'], users: 12840, hot: true, privateMsg: true, qrcode: true, forbidOther: false, withdraw: true, withdrawFee: 1, withdrawRate: 2, lat: '30.5283', lng: '114.3601', distance: 8000, enabled: true },
+		{ id: 2, name: '武汉 · 光谷社区', logo: '../../../static/mock/logo-region-2.png', type: 'community', address: '湖北省武汉市洪山区关山大道', desc: '光谷片区社区生活圈', managerName: '周敏', managerPhone: '13800001002', managerUid: 1002, deputies: ['赵天宇'], users: 9620, hot: true, privateMsg: true, qrcode: false, forbidOther: false, withdraw: true, withdrawFee: 0, withdrawRate: 1.5, lat: '30.5050', lng: '114.4100', distance: 0, enabled: true },
+		{ id: 3, name: '长沙 · 岳麓校园', logo: '../../../static/mock/logo-region-3.png', type: 'campus', address: '湖南省长沙市岳麓区麓山南路', desc: '岳麓山下大学城区域', managerName: '李思远', managerPhone: '13800001003', managerUid: 1003, deputies: ['吴佳怡', '郑浩然', '孙悦'], users: 15320, hot: true, privateMsg: false, qrcode: true, forbidOther: true, withdraw: true, withdrawFee: 2, withdrawRate: 1, lat: '28.1848', lng: '112.9447', distance: 6000, enabled: true },
+		{ id: 4, name: '长沙 · 芙蓉社区', logo: '../../../static/mock/logo-region-4.png', type: 'community', address: '湖南省长沙市芙蓉区五一大道', desc: '市中心社区，商圈密集', managerName: '何静', managerPhone: '13800001004', managerUid: 1004, deputies: [], users: 7410, hot: false, privateMsg: true, qrcode: true, forbidOther: false, withdraw: false, withdrawFee: 0, withdrawRate: 0, lat: '28.1955', lng: '112.9763', distance: 5000, enabled: true },
+		{ id: 5, name: '郑州 · 郑东新区', logo: '../../../static/mock/logo-region-5.png', type: 'community', address: '河南省郑州市郑东新区商务内环路', desc: '郑东新区 CBD 及周边社区', managerName: '张建国', managerPhone: '13800001005', managerUid: 1005, deputies: ['郭子睿'], users: 8930, hot: true, privateMsg: true, qrcode: false, forbidOther: false, withdraw: true, withdrawFee: 1, withdrawRate: 2.5, lat: '34.7700', lng: '113.7300', distance: 0, enabled: true },
+		{ id: 6, name: '郑州 · 龙子湖校园', logo: '../../../static/mock/logo-region-6.png', type: 'campus', address: '河南省郑州市郑东新区龙子湖高校园区', desc: '龙子湖高校园区专属区域', managerName: '马雪', managerPhone: '13800001006', managerUid: 1006, deputies: ['韩东升', '冯婉婷'], users: 11060, hot: false, privateMsg: true, qrcode: true, forbidOther: true, withdraw: true, withdrawFee: 0.5, withdrawRate: 1, lat: '34.7850', lng: '113.8150', distance: 7000, enabled: true },
+		{ id: 7, name: '武汉 · 汉口江滩', logo: '', type: 'other', address: '湖北省武汉市江岸区沿江大道', desc: '江滩休闲活动区域，季节性开放', managerName: '', managerPhone: '', managerUid: 0, deputies: [], users: 3260, hot: false, privateMsg: false, qrcode: false, forbidOther: false, withdraw: false, withdrawFee: 0, withdrawRate: 0, lat: '30.6050', lng: '114.2980', distance: 3000, enabled: false },
+		{ id: 8, name: '长沙 · 梅溪湖社区', logo: '../../../static/mock/logo-region-8.png', type: 'community', address: '湖南省长沙市岳麓区梅溪湖路', desc: '梅溪湖新城社区', managerName: '唐婉', managerPhone: '13800001008', managerUid: 1008, deputies: ['罗建军'], users: 5480, hot: false, privateMsg: true, qrcode: false, forbidOther: false, withdraw: true, withdrawFee: 1, withdrawRate: 0, lat: '28.1850', lng: '112.8850', distance: 0, enabled: true },
+		{ id: 9, name: '郑州 · 高新区校园', logo: '../../../static/mock/logo-region-9.png', type: 'campus', address: '河南省郑州市高新区科学大道', desc: '高新区院校与产业园区域', managerName: '徐磊', managerPhone: '13800001009', managerUid: 1009, deputies: [], users: 6720, hot: false, privateMsg: false, qrcode: true, forbidOther: false, withdraw: true, withdrawFee: 0, withdrawRate: 3, lat: '34.8200', lng: '113.5600', distance: 9000, enabled: true }
+	])
+	function refresh(): void {
+		const list: RegionItem[] = []
+		for (let i: number = 0; i < regions.value.length; i++) list.push(regions.value[i])
+		regions.value = list
+	}
+	function findItem(id: number): RegionItem | null {
+		for (let i: number = 0; i < regions.value.length; i++) {
+			if (regions.value[i].id == id) return regions.value[i]
+		}
+		return null
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const typeFilter = ref('')
+	const hotFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, regionFilter, typeFilter, hotFilter], () => {
+		page.value = 1
+	})
+	function onReset(): void {
+		keyword.value = ''
+		regionFilter.value = ''
+		typeFilter.value = ''
+		hotFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+	}
+	function onPage(p: number): void {
+		page.value = p
+	}
+	function onSize(s: number): void {
+		pageSize.value = s
+	}
+
+	const filtered = computed<RegionItem[]>(() => {
+		const out: RegionItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < regions.value.length; i++) {
+			const r: RegionItem = regions.value[i]
+			if (kw.length > 0 && r.name.indexOf(kw) < 0 && r.address.indexOf(kw) < 0 && r.managerName.indexOf(kw) < 0) continue
+			// 双模式：当前查看范围收敛 + 列表内所属区域筛选
+			if (!rowInScope(cityScopeId(r), regionFilter.value)) continue
+			if (typeFilter.value.length > 0 && r.type != typeFilter.value) continue
+			if (hotFilter.value == 'hot' && !r.hot) continue
+			if (hotFilter.value == 'normal' && r.hot) continue
+			out.push(r)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '区域名称', 280), ptCol('type', '类型', 90),
+		ptCol('manager', '负责人', 200), ptCol('users', '用户数', 90), ptCol('hot', '热门', 85),
+		ptCol('privateMsg', '私信', 85), ptCol('withdraw', '提现', 85), ptCol('status', '状态', 90),
+		ptCol('ops', '操作', 210)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: RegionItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptAct('managers', 'users', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+				ptAct('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)'),
+				ptAct('toggle', r.enabled ? 'eyeOff' : 'eye', '#D97706', 'rgba(245, 158, 11, 0.14)'),
+				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')
+			]
+			out.push(ptRow(r.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 区域 Logo + 名称 + 地址；未设置 Logo 时系统 Logo 占位
+				ptMedia('name', r.name, r.address, r.logo),
+				ptPill('type', typeLabel(r.type), r.type == 'campus' ? 'blue' : r.type == 'community' ? 'green' : 'gray'),
+				r.managerName.length > 0
+					? ptPerson('manager', r.managerName, r.managerPhone + ' · UID ' + r.managerUid.toString(), '')
+					: ptPerson('manager', '未设置', '点击操作列任命负责人', ''),
+				ptCell('users', 'text', r.users.toString()),
+				ptPill('hot', r.hot ? '热门' : '普通', r.hot ? 'orange' : 'gray'),
+				ptPill('privateMsg', r.privateMsg ? '开启' : '关闭', r.privateMsg ? 'green' : 'gray'),
+				ptPill('withdraw', r.withdraw ? '开启' : '关闭', r.withdraw ? 'green' : 'gray'),
+				ptPill('status', r.enabled ? '启用' : '禁用', r.enabled ? 'green' : 'red'),
+				ops
+			]))
+		}
+		return out
+	})
+	// 新增 / 编辑表单
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mName = ref('')
+	const mLogo = ref('')
+	const mType = ref('campus')
+	const mAddress = ref('')
+	const mDesc = ref('')
+	const mEnabled = ref(true)
+	const mLat = ref('')
+	const mLng = ref('')
+	const mDistance = ref('')
+	const mManagerName = ref('')
+	const mManagerPhone = ref('')
+	const mHot = ref(false)
+	const mPrivateMsg = ref(false)
+	const mQrcode = ref(false)
+	const mForbidOther = ref(false)
+	const mWithdraw = ref(true)
+	const mWithdrawFee = ref('')
+	const mWithdrawRate = ref('')
+	const withdrawPreview = computed<string>(() => {
+		const fee: number = parseFloat(mWithdrawFee.value)
+		const rate: number = parseFloat(mWithdrawRate.value)
+		const f: number = isNaN(fee) || fee < 0 ? 0 : fee
+		const rt: number = isNaN(rate) || rate < 0 ? 0 : rate
+		const total: number = Math.round((f + 100 * rt / 100) * 100) / 100
+		if (total <= 0) return '示例：提现 100 元免手续费，实扣 100.00 元'
+		return '示例：提现 100 元手续费 ' + total.toFixed(2) + ' 元，实扣 ' + (100 + total).toFixed(2) + ' 元'
+	})
+	function openNew(): void {
+		editId.value = 0
+		mName.value = ''
+		mLogo.value = ''
+		mType.value = 'campus'
+		mAddress.value = ''
+		mDesc.value = ''
+		mEnabled.value = true
+		mLat.value = ''
+		mLng.value = ''
+		mDistance.value = ''
+		mManagerName.value = ''
+		mManagerPhone.value = ''
+		mHot.value = false
+		mPrivateMsg.value = false
+		mQrcode.value = false
+		mForbidOther.value = false
+		mWithdraw.value = true
+		mWithdrawFee.value = ''
+		mWithdrawRate.value = ''
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const r: RegionItem | null = findItem(id)
+		if (r == null) return
+		editId.value = id
+		mName.value = r.name
+		mLogo.value = r.logo
+		mType.value = r.type
+		mAddress.value = r.address
+		mDesc.value = r.desc
+		mEnabled.value = r.enabled
+		mLat.value = r.lat
+		mLng.value = r.lng
+		mDistance.value = r.distance.toString()
+		mManagerName.value = r.managerName
+		mManagerPhone.value = r.managerPhone
+		mHot.value = r.hot
+		mPrivateMsg.value = r.privateMsg
+		mQrcode.value = r.qrcode
+		mForbidOther.value = r.forbidOther
+		mWithdraw.value = r.withdraw
+		mWithdrawFee.value = r.withdrawFee.toString()
+		mWithdrawRate.value = r.withdrawRate.toString()
+		dialogOpen.value = true
+	}
+	function onPickLogo(): void {
+		uni.showToast({ title: '演示层暂不支持上传，接接口后走文件中心选图', icon: 'none' })
+	}
+	function numOr0(s: string): number {
+		const n: number = parseFloat(s)
+		return isNaN(n) || n < 0 ? 0 : n
+	}
+	function onSave(): void {
+		const name: string = mName.value.trim()
+		if (name.length == 0) {
+			uni.showToast({ title: '请输入区域名称', icon: 'none' })
+			return
+		}
+		if (editId.value > 0) {
+			const r: RegionItem | null = findItem(editId.value)
+			if (r == null) return
+			r.name = name
+			r.logo = mLogo.value
+			r.type = mType.value.length > 0 ? mType.value : 'other'
+			r.address = mAddress.value.trim()
+			r.desc = mDesc.value.trim()
+			r.enabled = mEnabled.value
+			r.lat = mLat.value.trim()
+			r.lng = mLng.value.trim()
+			r.distance = Math.round(numOr0(mDistance.value))
+			r.managerName = mManagerName.value.trim()
+			r.managerPhone = mManagerPhone.value.trim()
+			r.hot = mHot.value
+			r.privateMsg = mPrivateMsg.value
+			r.qrcode = mQrcode.value
+			r.forbidOther = mForbidOther.value
+			r.withdraw = mWithdraw.value
+			r.withdrawFee = numOr0(mWithdrawFee.value)
+			r.withdrawRate = numOr0(mWithdrawRate.value)
+			refresh()
+			uni.showToast({ title: '保存成功 · ' + name, icon: 'none' })
+		} else {
+			const item: RegionItem = {
+				id: Date.now(), name: name, logo: mLogo.value, type: mType.value.length > 0 ? mType.value : 'other',
+				address: mAddress.value.trim(), desc: mDesc.value.trim(),
+				managerName: mManagerName.value.trim(), managerPhone: mManagerPhone.value.trim(),
+				managerUid: mManagerName.value.trim().length > 0 ? 2000 + regions.value.length : 0,
+				deputies: [] as string[], users: 0, hot: mHot.value, privateMsg: mPrivateMsg.value,
+				qrcode: mQrcode.value, forbidOther: mForbidOther.value, withdraw: mWithdraw.value,
+				withdrawFee: numOr0(mWithdrawFee.value), withdrawRate: numOr0(mWithdrawRate.value),
+				lat: mLat.value.trim(), lng: mLng.value.trim(),
+				distance: Math.round(numOr0(mDistance.value)), enabled: mEnabled.value
+			}
+			const list: RegionItem[] = [item]
+			for (let i: number = 0; i < regions.value.length; i++) list.push(regions.value[i])
+			regions.value = list
+			uni.showToast({ title: '新建成功 · ' + name, icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	// 负责人弹窗
+	const mgrOpen = ref(false)
+	const mgrId = ref(0)
+	const newDeputy = ref('')
+	const mgrItem = computed<RegionItem>(() => {
+		const r: RegionItem | null = findItem(mgrId.value)
+		return r != null ? r : regions.value[0]
+	})
+	const mgrTitle = computed<string>(() => {
+		const r: RegionItem | null = mgrItem.value
+		return r != null ? '区域负责人 · ' + r.name : '区域负责人'
+	})
+	const mgrDeputies = computed<string[]>(() => {
+		const r: RegionItem | null = mgrItem.value
+		return r != null ? r.deputies : [] as string[]
+	})
+	function openManagers(id: number): void {
+		mgrId.value = id
+		newDeputy.value = ''
+		mgrOpen.value = true
+	}
+	function addDeputy(): void {
+		const name: string = newDeputy.value.trim()
+		const r: RegionItem | null = findItem(mgrId.value)
+		if (r == null) return
+		if (name.length == 0) {
+			uni.showToast({ title: '请输入子负责人姓名', icon: 'none' })
+			return
+		}
+		for (let i: number = 0; i < r.deputies.length; i++) {
+			if (r.deputies[i] == name) {
+				uni.showToast({ title: name + ' 已是子负责人', icon: 'none' })
+				return
+			}
+		}
+		r.deputies.push(name)
+		refresh()
+		newDeputy.value = ''
+		uni.showToast({ title: '已任命子负责人 · ' + name, icon: 'none' })
+	}
+	function removeDeputy(idx: number): void {
+		const r: RegionItem | null = findItem(mgrId.value)
+		if (r == null || idx < 0 || idx >= r.deputies.length) return
+		const name: string = r.deputies[idx]
+		const list: string[] = []
+		for (let i: number = 0; i < r.deputies.length; i++) {
+			if (i != idx) list.push(r.deputies[i])
+		}
+		r.deputies = list
+		refresh()
+		uni.showToast({ title: '已移除子负责人 · ' + name, icon: 'none' })
+	}
+
+	const confirmOpen = ref(false)
+	const deleteId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const r: RegionItem | null = findItem(deleteId.value)
+		return { title: '删除确认', desc: '确认删除区域“' + (r != null ? r.name : '') + '”吗？此操作不可恢复。', okText: '确定', primary: false }
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') {
+			openEdit(id)
+			return
+		}
+		if (key == 'managers') {
+			openManagers(id)
+			return
+		}
+		if (key == 'toggle') {
+			const r: RegionItem | null = findItem(id)
+			if (r == null) return
+			r.enabled = !r.enabled
+			refresh()
+			uni.showToast({ title: (r.enabled ? '已启用 · ' : '已禁用 · ') + r.name, icon: 'none' })
+			return
+		}
+		deleteId.value = id
+		confirmOpen.value = true
+	}
+	function onConfirmDelete(): void {
+		confirmOpen.value = false
+		const r: RegionItem | null = findItem(deleteId.value)
+		const list: RegionItem[] = []
+		for (let i: number = 0; i < regions.value.length; i++) {
+			if (regions.value[i].id != deleteId.value) list.push(regions.value[i])
+		}
+		regions.value = list
+		uni.showToast({ title: '删除成功 · ' + (r != null ? r.name : ''), icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 区域管理页内补充：分区标题/开关说明/负责人行（其余复用 ct- 类） */
+	.rg-sec { flex-direction: row; align-items: center; margin-top: 16rpx; margin-bottom: 24rpx; padding-bottom: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.rg-sec-t { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.rg-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.rg-empty-wrap { margin-bottom: 24rpx; }
+	.rg-empty { font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-bottom: 24rpx; }
+	.rg-person { flex-direction: row; align-items: center; margin-bottom: 20rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.rg-logo-row { flex-direction: row; align-items: center; margin-bottom: 28rpx; }
+	.rg-logo-img { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.rg-logo-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.rg-logo-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; margin-right: 24rpx; }
+	.rg-logo-t { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.rg-avatar-wrap { margin-right: 24rpx; flex-shrink: 0; }
+	.rg-avatar { width: 80rpx; height: 80rpx; border-radius: 999rpx; align-items: center; justify-content: center; background-color: var(--lm-soft, #EEF4FF); margin-right: 24rpx; }
+	.rg-avatar-sub { background-color: rgba(124, 92, 214, 0.12); }
+	.rg-avatar-t { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: #377DFF; }
+	.rg-person-body { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.rg-person-name { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.rg-person-meta { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.rg-remove { padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 20rpx; padding-right: 20rpx; }
+	.rg-remove-t { font-size: 26rpx; line-height: 36rpx; color: #E5484D; }
+	.rg-add-row { flex-direction: row; align-items: center; margin-top: 8rpx; }
+	.rg-add-ctl { flex: 1; min-width: 0rpx; }
+</style>

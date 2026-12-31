@@ -1,0 +1,418 @@
+<template>
+	<!-- Prompt模板：复刻 lingmeng admin ai-platform/prompts.uvue 业务（名称/场景/版本/
+	     区域/默认/启用/System Prompt/User Prompt模板，含新增编辑/设默认/删除/Prompt测试；
+	     平台配置与区域配置完全独立），UI 用 Pro X 组件重构，模拟数据不对接接口，
+	     增删改/设默认/测试均真实改本地数据或本地模拟运行 -->
+	<lm-shell title="Prompt模板" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/ai/ai-prompts">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="Prompt模板列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无 Prompt，可调整场景筛选或新增模板" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="新增模板" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新增 / 编辑 Prompt（字段与源弹窗一致，另补启用开关；弹窗字段手机整行） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑 Prompt' : '新增 Prompt'" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="ap-sec"><text class="ap-sec-t">基本信息</text><text class="ap-hint">场景编码创建后不可修改；区域模板与平台模板完全独立，不回退平台行</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>场景</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mScenario" :disabled="editId > 0" placeholder="如 content_moderation"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">名称</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mName" placeholder="便于列表区分"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">版本</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="mVersion" placeholder="v1"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="mRegionId" :options="formRegionOpts" placeholder="请选择区域"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mEnabled" label="启用"></lm-switch></view>
+						</view>
+					</view>
+				</view>
+				<view class="ap-sec"><text class="ap-sec-t">提示词</text><text class="ap-hint">User 模板可用双花括号占位符引用示例输入字段，如 content</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>System</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="mSystem" placeholder="系统提示词" :rows="4"></lm-textarea></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>User模板</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="mUserTpl" placeholder="用户提示词模板" :rows="4"></lm-textarea></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- Prompt 测试（对照源测试弹窗：示例输入 JSON + 结构化输出模式 + 运行结果） -->
+		<lm-form-dialog v-model="testOpen" :title="testTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">示例输入</text>
+							<view class="ct-ffield-ctl">
+								<lm-textarea v-model="testInput" placeholder="JSON，如包含 content 字段的对象" :rows="3"></lm-textarea>
+								<text class="ap-hint">演示层本地模拟：按模板占位符替换示例输入后生成结果，不调用真实模型</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">输出模式</text>
+							<view class="ct-ffield-ctl ct-switches"><lm-switch v-model="testJsonMode" label="结构化输出模式"></lm-switch></view>
+						</view>
+					</view>
+					<view v-if="testResult.length > 0" class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">运行结果</text>
+							<view class="ct-ffield-ctl"><text class="ap-pre">{{ testResult }}</text></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="testOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="运行" @click="runTest"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmDelete"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 prompts.uvue：name/scenario/version/region_id/is_default/enabled/
+	// system_prompt/user_prompt_template；regionId 0=平台配置，>0=区域独立配置
+	type PromptItem = {
+		id: number, name: string, scenario: string, version: string, regionId: number,
+		isDefault: boolean, enabled: boolean, systemPrompt: string, userTpl: string, logo: string
+	}
+	const formRegionOpts: FilterOption[] = [
+		{ label: '平台配置', value: '0' },
+		{ label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' },
+		{ label: '郑州区域', value: '3' }
+	]
+
+	const prompts = ref<PromptItem[]>([
+		{ id: 1, name: '内容审核 · 标准版', scenario: 'content_moderation', version: 'v3', regionId: 0, isDefault: true, enabled: true, systemPrompt: '你是内容安全审核员，只输出结构化判定结果，不解释过程。命中广告、辱骂、引流时给出对应类别。', userTpl: '请审核以下内容：{{content}}', logo: '../../../static/mock/logo-circle-1.png' },
+		{ id: 2, name: '内容审核 · 宽松版', scenario: 'content_moderation', version: 'v2', regionId: 0, isDefault: false, enabled: false, systemPrompt: '你是内容安全审核员，疑似违规但语境正常时放行，只拦截明确违规内容。', userTpl: '请审核以下内容：{{content}}', logo: '../../../static/mock/logo-circle-2.png' },
+		{ id: 3, name: '智能评论 · 武汉口吻', scenario: 'smart_comment', version: 'v2', regionId: 1, isDefault: true, enabled: true, systemPrompt: '你以武汉本地用户口吻写一条自然评论，不超过 40 字，不带营销话术。', userTpl: '笔记内容：{{content}}，请写一条评论。', logo: '../../../static/mock/logo-circle-3.png' },
+		{ id: 4, name: '智能评论 · 通用版', scenario: 'smart_comment', version: 'v1', regionId: 0, isDefault: true, enabled: true, systemPrompt: '你以普通用户口吻写一条自然评论，不超过 40 字。', userTpl: '笔记内容：{{content}}，请写一条评论。', logo: '../../../static/mock/logo-circle-4.png' },
+		{ id: 5, name: '笔记摘要', scenario: 'note_summary', version: 'v1', regionId: 0, isDefault: true, enabled: true, systemPrompt: '把笔记压缩成一句不超过 30 字的摘要，保留地点与结论。', userTpl: '标题：{{title}} 正文：{{content}}', logo: '../../../static/mock/logo-circle-5.png' },
+		{ id: 6, name: '机器人回复 · 长沙', scenario: 'chat_reply', version: 'v4', regionId: 2, isDefault: true, enabled: true, systemPrompt: '你是长沙区域智能助手，回答简洁，涉及订单先引导查单，不编造政策。', userTpl: '用户问题：{{content}}', logo: '../../../static/mock/logo-circle-6.png' },
+		{ id: 7, name: '搜索改写', scenario: 'search_rewrite', version: 'v1', regionId: 0, isDefault: false, enabled: true, systemPrompt: '把口语化搜索词改写成 3 个检索关键词，只输出关键词列表。', userTpl: '搜索词：{{content}}', logo: '../../../static/mock/logo-circle-7.png' },
+		{ id: 8, name: '风控复核', scenario: 'risk_review', version: 'v2', regionId: 3, isDefault: true, enabled: true, systemPrompt: '你是风控复核员，结合举报原因判断是否违规，输出风险等级与理由。', userTpl: '举报原因：{{reason}} 内容：{{content}}', logo: '../../../static/mock/logo-circle-8.png' },
+		{ id: 9, name: '标题生成', scenario: 'title_generate', version: 'v1', regionId: 1, isDefault: false, enabled: true, systemPrompt: '为笔记生成 3 个标题，每个不超过 20 字，不用夸张词。', userTpl: '笔记内容：{{content}}', logo: '../../../static/mock/logo-circle-9.png' },
+		{ id: 10, name: '翻译 · 中英', scenario: 'translate', version: 'v1', regionId: 0, isDefault: true, enabled: false, systemPrompt: '只输出译文，不加解释，保留专有名词原文。', userTpl: '请翻译：{{content}}', logo: '../../../static/mock/logo-circle-10.png' }
+	])
+	function refresh(): void {
+		const list: PromptItem[] = []
+		for (let i: number = 0; i < prompts.value.length; i++) list.push(prompts.value[i])
+		prompts.value = list
+	}
+	function findItem(id: number): PromptItem | null {
+		for (let i: number = 0; i < prompts.value.length; i++) {
+			if (prompts.value[i].id == id) return prompts.value[i]
+		}
+		return null
+	}
+	function preview(text: string): string {
+		if (text.length == 0) return '—'
+		return text.length > 60 ? text.substring(0, 60) + '…' : text
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const statusFilter = ref('')
+	const defaultFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, regionFilter, statusFilter, defaultFilter], () => {
+		page.value = 1
+	})
+	// lm-filter-card 字段（所属区域由 scope-filter 注入，手机一列）
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索名称、场景编码', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '不限', value: statusFilter.value, options: [
+			{ label: '不限', value: '' }, { label: '启用', value: 'on' }, { label: '停用', value: 'off' }
+		] as FilterOption[] },
+		{ label: '是否默认', key: 'isDefault', type: 'select', placeholder: '不限', value: defaultFilter.value, options: [
+			{ label: '不限', value: '' }, { label: '默认模板', value: 'yes' }, { label: '非默认', value: 'no' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'isDefault') defaultFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		statusFilter.value = ''
+		defaultFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条模板', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<PromptItem[]>(() => {
+		const out: PromptItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < prompts.value.length; i++) {
+			const r: PromptItem = prompts.value[i]
+			if (kw.length > 0 && r.name.indexOf(kw) < 0 && r.scenario.indexOf(kw) < 0) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (statusFilter.value == 'on' && !r.enabled) continue
+			if (statusFilter.value == 'off' && r.enabled) continue
+			if (defaultFilter.value == 'yes' && !r.isDefault) continue
+			if (defaultFilter.value == 'no' && r.isDefault) continue
+			out.push(r)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '名称', 260), ptCol('scenario', '场景', 200),
+		ptCol('region', '所属区域', 120), ptCol('version', '版本', 80), ptCol('status', '状态', 90),
+		ptCol('isDefault', '默认', 90), ptCol('system', 'System Prompt', 320),
+		ptCol('userTpl', 'User 模板', 320), ptCol('ops', '操作', 210)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: PromptItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptAct('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)'),
+				ptAct('test', 'zap', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'),
+				ptAct('setDefault', 'check', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')
+			]
+			out.push(ptRow(r.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptMedia('name', r.name.length > 0 ? r.name : r.scenario, r.scenario + ' · ' + r.version, r.logo),
+				ptCell('scenario', 'mono', r.scenario),
+				ptPill('region', r.regionId == 0 ? '平台配置' : regionName(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptCell('version', 'text', r.version.length > 0 ? r.version : 'v1'),
+				ptPill('status', r.enabled ? '启用' : '停用', r.enabled ? 'green' : 'orange'),
+				ptPill('isDefault', r.isDefault ? '默认' : '非默认', r.isDefault ? 'blue' : 'gray'),
+				ptCell('system', 'text', preview(r.systemPrompt)),
+				ptCell('userTpl', 'text', preview(r.userTpl)),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 新增 / 编辑表单
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mScenario = ref('')
+	const mName = ref('')
+	const mVersion = ref('v1')
+	const mRegionId = ref('0')
+	const mEnabled = ref(true)
+	const mSystem = ref('')
+	const mUserTpl = ref('')
+	function openNew(): void {
+		editId.value = 0
+		mScenario.value = ''
+		mName.value = ''
+		mVersion.value = 'v1'
+		mRegionId.value = regionFilter.value.length > 0 ? regionFilter.value : '0'
+		mEnabled.value = true
+		mSystem.value = ''
+		mUserTpl.value = ''
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const r: PromptItem | null = findItem(id)
+		if (r == null) return
+		editId.value = id
+		mScenario.value = r.scenario
+		mName.value = r.name
+		mVersion.value = r.version
+		mRegionId.value = r.regionId.toString()
+		mEnabled.value = r.enabled
+		mSystem.value = r.systemPrompt
+		mUserTpl.value = r.userTpl
+		dialogOpen.value = true
+	}
+	function onSave(): void {
+		const scenario: string = mScenario.value.trim()
+		if (scenario.length == 0 || mSystem.value.trim().length == 0 || mUserTpl.value.trim().length == 0) {
+			uni.showToast({ title: '请填写场景、System 与 User 模板', icon: 'none' })
+			return
+		}
+		const regionId: number = parseInt(mRegionId.value)
+		if (editId.value > 0) {
+			const r: PromptItem | null = findItem(editId.value)
+			if (r == null) return
+			r.name = mName.value.trim()
+			r.version = mVersion.value.trim().length > 0 ? mVersion.value.trim() : 'v1'
+			r.regionId = isNaN(regionId) ? 0 : regionId
+			r.enabled = mEnabled.value
+			r.systemPrompt = mSystem.value
+			r.userTpl = mUserTpl.value
+			refresh()
+			uni.showToast({ title: '保存成功 · ' + scenario, icon: 'none' })
+		} else {
+			const item: PromptItem = {
+				id: Date.now(), name: mName.value.trim(), scenario: scenario,
+				version: mVersion.value.trim().length > 0 ? mVersion.value.trim() : 'v1',
+				regionId: isNaN(regionId) ? 0 : regionId, isDefault: false, enabled: mEnabled.value,
+				systemPrompt: mSystem.value, userTpl: mUserTpl.value,
+				logo: '../../../static/mock/logo-circle-' + ((prompts.value.length % 12) + 1).toString() + '.png'
+			}
+			const list: PromptItem[] = [item]
+			for (let i: number = 0; i < prompts.value.length; i++) list.push(prompts.value[i])
+			prompts.value = list
+			uni.showToast({ title: '新增成功 · ' + scenario, icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	// 设默认：同场景 + 同区域内只保留一个默认（照源 setDefault 语义）
+	function doSetDefault(id: number): void {
+		const r: PromptItem | null = findItem(id)
+		if (r == null) return
+		if (r.isDefault) {
+			uni.showToast({ title: '已是默认模板 · ' + r.scenario, icon: 'none' })
+			return
+		}
+		for (let i: number = 0; i < prompts.value.length; i++) {
+			const o: PromptItem = prompts.value[i]
+			if (o.scenario == r.scenario && o.regionId == r.regionId) o.isDefault = false
+		}
+		r.isDefault = true
+		refresh()
+		uni.showToast({ title: '已设为默认 · ' + r.name, icon: 'none' })
+	}
+
+	// Prompt 测试：本地模拟替换占位符，不调用真实模型
+	const testOpen = ref(false)
+	const testId = ref(0)
+	const testInput = ref('{"content":"示例内容"}')
+	const testJsonMode = ref(false)
+	const testResult = ref('')
+	const testTitle = computed<string>(() => {
+		const r: PromptItem | null = findItem(testId.value)
+		return r != null ? 'Prompt 测试 · ' + (r.name.length > 0 ? r.name : r.scenario) : 'Prompt 测试'
+	})
+	function openTest(id: number): void {
+		testId.value = id
+		testInput.value = '{"content":"示例内容"}'
+		testJsonMode.value = false
+		testResult.value = ''
+		testOpen.value = true
+	}
+	function runTest(): void {
+		const r: PromptItem | null = findItem(testId.value)
+		if (r == null) return
+		let sample: UTSJSONObject | null = null
+		try {
+			sample = JSON.parse(testInput.value) as UTSJSONObject
+		} catch (_e: any) {
+			uni.showToast({ title: '示例输入不是合法 JSON', icon: 'none' })
+			return
+		}
+		let rendered: string = r.userTpl
+		if (sample != null) {
+			const keys: string[] = Object.keys(sample)
+			for (let i: number = 0; i < keys.length; i++) {
+				const v: any = sample[keys[i]]
+				rendered = rendered.split('{{' + keys[i] + '}}').join(v != null ? String(v) : '')
+			}
+		}
+		if (testJsonMode.value) {
+			testResult.value = '{"scenario":"' + r.scenario + '","version":"' + r.version +
+				'","rendered_prompt":' + JSON.stringify(rendered) + ',"result":"演示结果：已按结构化模式模拟返回"}'
+		} else {
+			testResult.value = '【System】' + r.systemPrompt + '\n【User】' + rendered +
+				'\n【演示结果】已按模板模拟运行，接入接口后此处为模型真实输出。'
+		}
+	}
+
+	const confirmOpen = ref(false)
+	const deleteId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const r: PromptItem | null = findItem(deleteId.value)
+		return { title: '删除确认', desc: '确认删除 Prompt「' + (r != null ? r.scenario : '') + '」吗？此操作不可恢复。', okText: '确定', primary: false }
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'test') { openTest(id); return }
+		if (key == 'setDefault') { doSetDefault(id); return }
+		deleteId.value = id
+		confirmOpen.value = true
+	}
+	function onConfirmDelete(): void {
+		confirmOpen.value = false
+		const r: PromptItem | null = findItem(deleteId.value)
+		const list: PromptItem[] = []
+		for (let i: number = 0; i < prompts.value.length; i++) {
+			if (prompts.value[i].id != deleteId.value) list.push(prompts.value[i])
+		}
+		prompts.value = list
+		uni.showToast({ title: '删除成功 · ' + (r != null ? r.scenario : ''), icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* Prompt模板页内补充：分区标题/说明/测试结果预格式化（其余复用 ct- 类） */
+	.ap-sec { flex-direction: column; margin-top: 16rpx; margin-bottom: 24rpx; padding-bottom: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.ap-sec-t { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.ap-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.ap-pre { font-size: 26rpx; line-height: 40rpx; color: var(--lm-text, #303133); background-color: var(--lm-hover, #F5F7FA); border-radius: var(--lm-r8, 24rpx); padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; }
+</style>

@@ -1,0 +1,285 @@
+<template>
+	<!-- 洞察分析：复刻 lingmeng admin ai-platform/insights.uvue 业务（AI 结构化结果
+	     沉淀：笔记/商家/接单员/订单/区域/用户六类洞察，统计卡 + 类型页签 + 场景/
+	     关联对象/摘要/区域/时间，详情含结构化结果），UI 用 Pro X 组件重构，
+	     模拟数据不对接接口，筛选与详情真实作用于本地数据 -->
+	<lm-shell title="洞察分析" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/ai/ai-insights">
+		<view class="ct-page">
+			<!-- 统计卡（对照源 statCards：洞察总量/当前类型/本页展示；无顶部标题卡） -->
+			<view class="ct-row">
+				<view class="ct-col ct-w33">
+					<lm-content-stat label="洞察总量" :value="totalAll.toString()" badge="Insights" cls="primary" helper="六类洞察在当前范围内的沉淀总量"></lm-content-stat>
+				</view>
+				<view class="ct-col ct-w33">
+					<lm-content-stat :label="kindLabel(activeKind)" :value="filtered.length.toString()" badge="Current" cls="success" helper="当前类型筛选后的条数"></lm-content-stat>
+				</view>
+				<view class="ct-col ct-w33">
+					<lm-content-stat label="本页展示" :value="rows.length.toString()" badge="Page" cls="warning" helper="当前分页实际展示条数"></lm-content-stat>
+				</view>
+			</view>
+
+			<!-- 类型页签（带各类计数，手机自动换行） -->
+			<view class="in-kind-row">
+				<lm-seg v-model="activeKind" :options="kindOpts"></lm-seg>
+			</view>
+
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧，手机卡片 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="洞察列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无洞察" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 洞察详情（字段整行展示，含摘要与结构化结果） -->
+		<lm-form-dialog v-model="detailOpen" title="洞察详情" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="in-head">
+					<image class="in-thumb" :src="detailItem.image" mode="aspectFill"></image>
+					<view class="in-head-body">
+						<text class="in-head-name">{{ detailItem.scenarioName }}</text>
+						<text class="in-hint">{{ detailItem.scenario }}</text>
+					</view>
+					<lm-scope-tag :region-id="detailItem.regionId"></lm-scope-tag>
+				</view>
+				<view class="in-tags">
+					<view class="in-tag in-tag-on"><text class="in-tag-t in-tag-t-on">{{ kindLabel(detailItem.kind) }}</text></view>
+					<view class="in-tag"><text class="in-tag-t">{{ targetLabel(detailItem) }}</text></view>
+					<view class="in-tag"><text class="in-tag-t">{{ detailItem.createdAt }}</text></view>
+				</view>
+				<view class="in-block"><text class="in-block-label">类型</text><text class="in-block-value">{{ kindLabel(detailItem.kind) }}</text></view>
+				<view class="in-block"><text class="in-block-label">场景</text><text class="in-block-value">{{ detailItem.scenarioName }}（{{ detailItem.scenario }}）</text></view>
+				<view class="in-block"><text class="in-block-label">关联对象</text><text class="in-block-value">{{ targetLabel(detailItem) }}</text></view>
+				<view class="in-block"><text class="in-block-label">区域</text><text class="in-block-value">{{ regionName(detailItem.regionId) }}</text></view>
+				<view class="in-block"><text class="in-block-label">时间</text><text class="in-block-value">{{ detailItem.createdAt }}</text></view>
+				<view class="in-block"><text class="in-block-label">摘要</text><text class="in-pre">{{ detailItem.summary }}</text></view>
+				<view class="in-block"><text class="in-block-label">结构化结果</text><text class="in-pre in-pre-json">{{ detailItem.jsonPayload }}</text></view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 insights.uvue：kind(note/merchant/rider/order/region/user)/scenario/
+	// scenario_name/target_type/target_id/summary/json_payload/region_id/region_name/
+	// created_at；源页只读列表 + 详情弹窗，overview 为六类计数
+	type InsightItem = {
+		id: number, kind: string, scenario: string, scenarioName: string,
+		targetType: string, targetId: string, targetName: string, summary: string,
+		jsonPayload: string, regionId: number, image: string, createdAt: string
+	}
+	type SegOpt = { label: string, value: string }
+	function kindLabel(kind: string): string {
+		if (kind == 'note') return '笔记洞察'
+		if (kind == 'merchant') return '商家快照'
+		if (kind == 'rider') return '接单员画像'
+		if (kind == 'order') return '订单建议'
+		if (kind == 'region') return '区域报告'
+		if (kind == 'user') return '用户兴趣'
+		return '洞察'
+	}
+	function kindShort(kind: string): string {
+		if (kind == 'note') return '笔记'
+		if (kind == 'merchant') return '商家'
+		if (kind == 'rider') return '接单员'
+		if (kind == 'order') return '订单'
+		if (kind == 'region') return '区域'
+		if (kind == 'user') return '用户'
+		return kind
+	}
+	function kindTone(kind: string): string {
+		if (kind == 'note') return 'blue'
+		if (kind == 'merchant') return 'orange'
+		if (kind == 'rider') return 'green'
+		if (kind == 'order') return 'purple'
+		if (kind == 'region') return 'gray'
+		return 'blue'
+	}
+	function targetLabel(r: InsightItem): string {
+		const base: string = kindShort(r.targetType) + ' #' + r.targetId
+		return r.targetName.length > 0 ? base + ' · ' + r.targetName : base
+	}
+	function regionTone(regionId: number): string {
+		if (regionId == 1) return 'blue'
+		if (regionId == 2) return 'green'
+		if (regionId == 3) return 'purple'
+		return 'gray'
+	}
+
+	const records = ref<InsightItem[]>([
+		{ id: 1, kind: 'note', scenario: 'note_quality', scenarioName: '笔记质量评估', targetType: 'note', targetId: '88401', targetName: '江滩夜景', summary: '图文完整、地点信息明确，互动率高于同类笔记均值，建议进热门池', jsonPayload: '{\n  "quality_score": 92,\n  "tags": ["夜景", "江滩", "跨年"],\n  "suggestion": "推荐进热门池"\n}', regionId: 1, image: '../../../static/mock/photo-7.png', createdAt: '2026-12-31 23:24' },
+		{ id: 2, kind: 'note', scenario: 'note_tags', scenarioName: '笔记标签提取', targetType: 'note', targetId: '88390', targetName: '热干面探店', summary: '提取美食、探店、排队三个核心标签，与商家类目匹配度高', jsonPayload: '{\n  "tags": ["美食", "探店", "排队"],\n  "confidence": 0.9\n}', regionId: 1, image: '../../../static/mock/photo-1.png', createdAt: '2026-12-31 21:40' },
+		{ id: 3, kind: 'note', scenario: 'note_quality', scenarioName: '笔记质量评估', targetType: 'note', targetId: '77120', targetName: '梅溪湖骑行', summary: '图片清晰但正文较短，补充路线信息后可提升收藏率', jsonPayload: '{\n  "quality_score": 76,\n  "suggestion": "引导作者补充路线"\n}', regionId: 2, image: '../../../static/mock/photo-5.png', createdAt: '2026-12-31 19:12' },
+		{ id: 4, kind: 'note', scenario: 'note_sentiment', scenarioName: '笔记情绪分析', targetType: 'note', targetId: '66018', targetName: '龙子湖日落', summary: '情绪积极，评论区氛围友好，无争议话题', jsonPayload: '{\n  "sentiment": "positive",\n  "score": 0.88\n}', regionId: 3, image: '../../../static/mock/photo-8.png', createdAt: '2026-12-31 18:03' },
+		{ id: 5, kind: 'merchant', scenario: 'merchant_snapshot', scenarioName: '商家经营快照', targetType: 'merchant', targetId: '3098', targetName: '郑东小吃店', summary: '近 7 天订单量环比上升 18%，差评集中在出餐速度', jsonPayload: '{\n  "orders_7d": 412,\n  "growth": 0.18,\n  "weakness": "出餐速度"\n}', regionId: 3, image: '../../../static/mock/photo-2.png', createdAt: '2026-12-31 17:26' },
+		{ id: 6, kind: 'merchant', scenario: 'merchant_snapshot', scenarioName: '商家经营快照', targetType: 'merchant', targetId: '2041', targetName: '光谷咖啡', summary: '复购率稳定，工作日下午茶时段为订单高峰', jsonPayload: '{\n  "orders_7d": 286,\n  "repurchase_rate": 0.41\n}', regionId: 1, image: '../../../static/mock/photo-4.png', createdAt: '2026-12-31 16:48' },
+		{ id: 7, kind: 'merchant', scenario: 'merchant_risk', scenarioName: '商家风险提示', targetType: 'merchant', targetId: '1187', targetName: '五一大道粉店', summary: '退款率连续三天高于区域均值，建议运营回访', jsonPayload: '{\n  "refund_rate": 0.09,\n  "region_avg": 0.04\n}', regionId: 2, image: '../../../static/mock/photo-3.png', createdAt: '2026-12-31 15:19' },
+		{ id: 8, kind: 'rider', scenario: 'rider_profile', scenarioName: '接单员画像', targetType: 'rider', targetId: '7712', targetName: '高新骑手老徐', summary: '晚高峰接单活跃，准时率 96%，熟悉高新区写字楼路线', jsonPayload: '{\n  "on_time_rate": 0.96,\n  "active_period": "晚高峰"\n}', regionId: 3, image: '../../../static/mock/photo-6.png', createdAt: '2026-12-31 14:52' },
+		{ id: 9, kind: 'rider', scenario: 'rider_profile', scenarioName: '接单员画像', targetType: 'rider', targetId: '5103', targetName: '武昌跑腿小刘', summary: '校园单占比高，午间订单集中，评分保持 4.9', jsonPayload: '{\n  "rating": 4.9,\n  "campus_ratio": 0.63\n}', regionId: 1, image: '../../../static/mock/photo-2.png', createdAt: '2026-12-31 13:37' },
+		{ id: 10, kind: 'rider', scenario: 'rider_capacity', scenarioName: '运力缺口预测', targetType: 'rider', targetId: '0', targetName: '岳麓大学城', summary: '预计今晚 19 点运力缺口约 12 人，建议提前发单补贴', jsonPayload: '{\n  "gap": 12,\n  "peak_hour": 19\n}', regionId: 2, image: '../../../static/mock/photo-5.png', createdAt: '2026-12-31 12:20' },
+		{ id: 11, kind: 'order', scenario: 'order_advice', scenarioName: '订单履约建议', targetType: 'order', targetId: '663120', targetName: '外卖订单', summary: '商家出餐慢于同类均值，建议对该时段订单延长预计送达', jsonPayload: '{\n  "prep_minutes": 26,\n  "suggestion": "延长预计送达 8 分钟"\n}', regionId: 2, image: '../../../static/mock/photo-4.png', createdAt: '2026-12-31 11:44' },
+		{ id: 12, kind: 'order', scenario: 'order_advice', scenarioName: '订单履约建议', targetType: 'order', targetId: '881204', targetName: '跑腿订单', summary: '取货点与送达点距离较远，顺路单匹配可降低空驶', jsonPayload: '{\n  "distance_km": 6.4,\n  "suggestion": "优先匹配顺路单"\n}', regionId: 1, image: '../../../static/mock/photo-6.png', createdAt: '2026-12-31 10:58' },
+		{ id: 13, kind: 'order', scenario: 'order_anomaly', scenarioName: '订单异常提示', targetType: 'order', targetId: '990312', targetName: '团购订单', summary: '核销后短时间申请退款，金额较小，建议自动通过并观察', jsonPayload: '{\n  "amount": 19.9,\n  "suggestion": "自动通过退款"\n}', regionId: 3, image: '../../../static/mock/photo-1.png', createdAt: '2026-12-31 10:11' },
+		{ id: 14, kind: 'region', scenario: 'region_report', scenarioName: '区域运营报告', targetType: 'region', targetId: '1', targetName: '武汉区域', summary: '本周新增用户环比上升，笔记发布量创近四周新高', jsonPayload: '{\n  "new_users_growth": 0.14,\n  "notes_growth": 0.22\n}', regionId: 1, image: '../../../static/mock/logo-region-1.png', createdAt: '2026-12-31 09:30' },
+		{ id: 15, kind: 'region', scenario: 'region_report', scenarioName: '区域运营报告', targetType: 'region', targetId: '2', targetName: '长沙区域', summary: '商家入驻增速放缓，校园区域活跃度保持领先', jsonPayload: '{\n  "merchant_growth": 0.03,\n  "campus_active": 0.58\n}', regionId: 2, image: '../../../static/mock/logo-region-3.png', createdAt: '2026-12-31 09:28' },
+		{ id: 16, kind: 'region', scenario: 'region_report', scenarioName: '区域运营报告', targetType: 'region', targetId: '3', targetName: '郑州区域', summary: '外卖订单量稳定增长，差评率降至近四周最低', jsonPayload: '{\n  "orders_growth": 0.09,\n  "bad_rate": 0.021\n}', regionId: 3, image: '../../../static/mock/logo-region-5.png', createdAt: '2026-12-31 09:26' },
+		{ id: 17, kind: 'region', scenario: 'region_hot', scenarioName: '区域热点分析', targetType: 'region', targetId: '0', targetName: '全平台', summary: '跨年夜景类内容在三地同步升温，可策划联动话题', jsonPayload: '{\n  "topic": "跨年夜景",\n  "heat_growth": 1.86\n}', regionId: 0, image: '../../../static/mock/photo-7.png', createdAt: '2026-12-31 08:40' },
+		{ id: 18, kind: 'user', scenario: 'user_interest', scenarioName: '用户兴趣画像', targetType: 'user', targetId: '100155', targetName: '武汉伢', summary: '偏好江景、夜跑与本地美食，晚间活跃度最高', jsonPayload: '{\n  "interests": ["江景", "夜跑", "美食"],\n  "active_period": "晚间"\n}', regionId: 1, image: '../../../static/mock/photo-8.png', createdAt: '2026-12-30 22:15' },
+		{ id: 19, kind: 'user', scenario: 'user_interest', scenarioName: '用户兴趣画像', targetType: 'user', targetId: '200402', targetName: '芙蓉夜跑者', summary: '关注运动装备与城市跑路线，周末发布频率高', jsonPayload: '{\n  "interests": ["跑步", "装备"],\n  "active_period": "周末"\n}', regionId: 2, image: '../../../static/mock/photo-3.png', createdAt: '2026-12-30 21:02' },
+		{ id: 20, kind: 'user', scenario: 'user_churn', scenarioName: '用户流失预警', targetType: 'user', targetId: '300733', targetName: '高新骑手老徐', summary: '近 14 天登录频次下降一半，建议推送接单激励', jsonPayload: '{\n  "login_drop": 0.5,\n  "suggestion": "推送接单激励"\n}', regionId: 3, image: '../../../static/mock/photo-6.png', createdAt: '2026-12-30 20:18' }
+	])
+	function findItem(id: number): InsightItem | null {
+		for (let i: number = 0; i < records.value.length; i++) {
+			if (records.value[i].id == id) return records.value[i]
+		}
+		return null
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const activeKind = ref('note')
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([activeKind, keyword, regionFilter], () => {
+		page.value = 1
+	})
+	// 六类计数（当前查看范围 + 所属区域筛选内，与源 overview 同口径）
+	function kindCount(kind: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < records.value.length; i++) {
+			const r: InsightItem = records.value[i]
+			if (r.kind == kind && rowInScope(r.regionId, regionFilter.value)) n++
+		}
+		return n
+	}
+	const totalAll = computed<number>(() => {
+		return kindCount('note') + kindCount('merchant') + kindCount('rider') +
+			kindCount('order') + kindCount('region') + kindCount('user')
+	})
+	const kindOpts = computed<SegOpt[]>(() => [
+		{ label: '笔记 ' + kindCount('note').toString(), value: 'note' },
+		{ label: '商家 ' + kindCount('merchant').toString(), value: 'merchant' },
+		{ label: '接单员 ' + kindCount('rider').toString(), value: 'rider' },
+		{ label: '订单 ' + kindCount('order').toString(), value: 'order' },
+		{ label: '区域 ' + kindCount('region').toString(), value: 'region' },
+		{ label: '用户 ' + kindCount('user').toString(), value: 'user' }
+	])
+	// lm-filter-card 字段（value 随原筛选状态，change 写回原 ref；所属区域由 scope-filter 注入）
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索场景名称、场景编码、摘要、关联对象', value: keyword.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onRefresh(): void {
+		const list: InsightItem[] = []
+		for (let i: number = 0; i < records.value.length; i++) list.push(records.value[i])
+		records.value = list
+		uni.showToast({ title: '已刷新洞察数据', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<InsightItem[]>(() => {
+		const out: InsightItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < records.value.length; i++) {
+			const r: InsightItem = records.value[i]
+			if (r.kind != activeKind.value) continue
+			if (kw.length > 0 && r.scenarioName.indexOf(kw) < 0 && r.scenario.indexOf(kw) < 0 && r.summary.indexOf(kw) < 0 && r.targetName.indexOf(kw) < 0) continue
+			// 双模式：当前查看范围收敛 + 列表内所属区域筛选
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('scenario', '场景', 280), ptCol('target', '关联对象', 220),
+		ptCol('summary', '摘要', 380), ptCol('region', '所属区域', 110), ptCol('kind', '类型', 110),
+		ptCol('createdAt', '时间', 150), ptCol('ops', '操作', 90)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: InsightItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			out.push(ptRow(r.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 关联对象配图 + 场景名称 + 场景编码
+				ptMedia('scenario', r.scenarioName, r.scenario, r.image),
+				ptCell('target', 'text', targetLabel(r)),
+				ptCell('summary', 'text', r.summary),
+				ptPill('region', regionName(r.regionId), regionTone(r.regionId)),
+				ptPill('kind', kindLabel(r.kind), kindTone(r.kind)),
+				ptCell('createdAt', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 洞察详情弹窗
+	const detailOpen = ref(false)
+	const detailId = ref(1)
+	const detailItem = computed<InsightItem>(() => {
+		const r: InsightItem | null = findItem(detailId.value)
+		return r != null ? r : records.value[0]
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key != 'detail') return
+		detailId.value = id
+		detailOpen.value = true
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 洞察分析页内补充：类型页签行/详情头图/标签/整行字段块（其余复用 ct- 类） */
+	.in-kind-row { flex-direction: row; flex-wrap: wrap; margin-bottom: 24rpx; }
+	.in-head { flex-direction: row; align-items: center; margin-bottom: 24rpx; }
+	.in-thumb { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.in-head-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; margin-right: 24rpx; flex-direction: column; }
+	.in-head-name { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.in-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.in-tags { flex-direction: row; flex-wrap: wrap; margin-bottom: 12rpx; }
+	.in-tag { border-radius: 1998rpx; padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 24rpx; padding-right: 24rpx; margin-right: 16rpx; margin-bottom: 16rpx; background-color: var(--lm-hover, #F5F7FA); }
+	.in-tag-on { background-color: var(--lm-soft, #EEF4FF); }
+	.in-tag-t { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text2, #606266); }
+	.in-tag-t-on { color: #377DFF; font-weight: 500; }
+	.in-block { flex-direction: column; margin-bottom: 24rpx; }
+	.in-block-label { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-bottom: 8rpx; }
+	.in-block-value { font-size: 28rpx; line-height: 42rpx; color: var(--lm-text, #303133); }
+	.in-pre { font-size: 27rpx; line-height: 42rpx; color: var(--lm-text, #303133); background-color: var(--lm-hover, #F5F7FA); border-radius: var(--lm-r8, 24rpx); padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.in-pre-json { font-size: 25rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+</style>

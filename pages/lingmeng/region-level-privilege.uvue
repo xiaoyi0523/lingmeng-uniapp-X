@@ -1,0 +1,774 @@
+<template>
+	<!-- 区域等级特权：复刻 lingmeng admin region-level-privilege/list.uvue 业务（平台默认模板 +
+	     各区域单独覆盖等级能力开关与限制项；统计/补齐未配置/从平台默认复制/
+	     新增编辑删除配置/用户升级发放经验），UI 用 Pro X 组件重构，模拟数据不对接接口，
+	     配置增删改、批量补齐复制、经验发放均真实改本地数据 -->
+	<lm-shell title="区域等级特权" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/region-level-privilege">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统计条（对照源 stat cards：当前区域/系统等级/已配置/未配置，按当前查看范围口径） -->
+			<view class="lp-stats">
+				<view class="lp-stat"><text class="lp-stat-label">当前区域</text><text class="lp-stat-value">{{ statRegionText }}</text></view>
+				<view class="lp-stat"><text class="lp-stat-label">系统等级</text><text class="lp-stat-value">{{ levelDefs.length }} 个</text></view>
+				<view class="lp-stat"><text class="lp-stat-label">已配置</text><text class="lp-stat-value">{{ statConfigured }} 个等级</text></view>
+				<view class="lp-stat"><text class="lp-stat-label">未配置</text><text class="lp-stat-value">{{ statUnconfigured }} 个等级</text></view>
+			</view>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="等级特权列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无等级定义" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="补齐未配置" @click="fillMissingLevels"></lm-btn>
+					<view class="lp-tb-gap"><lm-btn text="从平台默认复制" @click="copyFromPlatform"></lm-btn></view>
+					<view class="lp-tb-gap"><lm-btn cls="primary" text="用户升级" @click="openGrantExp"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新增 / 编辑等级特权配置（区域与等级只读，能力开关 + 限制项与源弹窗一致） -->
+		<lm-form-dialog v-model="dialogOpen" :title="isCreating ? '新增等级特权配置' : '编辑等级特权配置'" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="editRegionText" placeholder="所属区域" :disabled="true"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">等级</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="editLevelText" placeholder="等级" :disabled="true"></lm-input></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="lp-sec"><text class="lp-sec-t">能力开关</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">发笔记</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanNote" label="允许发笔记"></lm-switch></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">闲置交易</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanTrade" label="允许发闲置交易"></lm-switch></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">话题辩论</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanDebate" label="允许发话题辩论"></lm-switch></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">评论</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanComment" label="允许评论"></lm-switch></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">私信</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanMessage" label="允许私信"></lm-switch></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">建圈</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanCircle" label="允许建圈"></lm-switch></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">建话题</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanTopic" label="允许建话题"></lm-switch></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">发投票</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanVote" label="允许发投票"></lm-switch></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">匿名</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanAnonymous" label="允许匿名"></lm-switch></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">上传视频</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanVideo" label="允许上传视频"></lm-switch></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">上传音频</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="mCanAudio" label="允许上传音频"></lm-switch></view></view></view>
+				</view>
+
+				<view class="lp-sec"><text class="lp-sec-t">限制项</text><text class="lp-hint">数值填 0 表示不限制（能力开关关闭则禁止）</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">笔记字数</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxNoteLength" placeholder="笔记最大字数，如 2000"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">评论字数</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxCommentLength" placeholder="评论最大字数，如 300"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">每日笔记</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxNotesPerDay" placeholder="每日普通笔记，如 10"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">每日闲置</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxTradePerDay" placeholder="每日闲置交易，如 5"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">每日辩论</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxDebatePerDay" placeholder="每日话题辩论，如 3"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">每日投票</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxVotePerDay" placeholder="每日投票笔记，如 3"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">每日评论</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxCommentsPerDay" placeholder="每日最多评论，如 30"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">每日点赞</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxLikesPerDay" placeholder="每日最多点赞，如 100"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">每日关注</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxFollowsPerDay" placeholder="每日最多关注，如 50"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">每日上传</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxUploadsPerDay" placeholder="每日最多上传，如 20"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">单贴图片</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxImagesPerNote" placeholder="单贴最多图片，如 9"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">每日私信</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxMessagesPerDay" placeholder="每日最多私信，如 50"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">每日分享</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxSharesPerDay" placeholder="每日最多分享，如 30"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">上传上限</text><view class="ct-ffield-ctl"><lm-input v-model="mMaxUploadSizeMb" placeholder="上传大小上限(MB)，如 20"></lm-input></view></view></view>
+					<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">发帖间隔</text><view class="ct-ffield-ctl"><lm-input v-model="mNoteInterval" placeholder="发笔记间隔(秒)，0=不限"></lm-input></view></view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 用户升级（对照源 grant-exp 弹窗：选用户/发放经验/操作标题/发放说明/升级预览） -->
+		<lm-form-dialog v-model="grantOpen" title="用户升级" variant="legacy">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>选择用户</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="grantUserId" :options="userOpts" placeholder="点击选择用户"></lm-select></view>
+						</view>
+					</view>
+				</view>
+				<view v-if="grantUser != null" class="lp-person">
+					<image v-if="grantUserSafe.avatar.length > 0" class="lp-avatar" :src="grantUserSafe.avatar" mode="aspectFill"></image>
+					<view v-else class="lp-avatar lp-avatar-ph"><text class="lp-avatar-t">{{ grantUserSafe.nickname.substring(0, 1) }}</text></view>
+					<view class="lp-person-body">
+						<text class="lp-person-name">{{ grantUserSafe.nickname }}</text>
+						<text class="lp-person-meta">编号 {{ grantUserSafe.id }} · 当前 Lv.{{ grantUserSafe.level }} · 经验 {{ grantUserSafe.exp }}</text>
+					</view>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>发放经验</text>
+							<view class="ct-ffield-ctl">
+								<lm-input v-model="grantExp" placeholder="请输入正整数经验值"></lm-input>
+								<text class="lp-hint">发放后将按等级定义自动计算并提升用户等级</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>操作标题</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="grantTitle" placeholder="如：运营奖励"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>发放说明</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="grantDesc" placeholder="请填写发放原因" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+				</view>
+				<view v-if="grantPreviewText.length > 0" class="lp-preview">
+					<text class="lp-preview-line">{{ grantPreviewText }}</text>
+					<text class="lp-preview-strong">{{ grantPreviewNext }}</text>
+					<text class="lp-hint">{{ grantPreviewHint }}</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="closeGrant"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="确认发放" @click="submitGrant"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmDelete"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { effectiveRegionId, regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 list.uvue：等级定义 level/name/icon/min_exp；特权 config 能力开关
+	// can_publish_note/can_publish_trade/can_create_debate/can_comment/can_send_message/
+	// can_create_circle/can_create_topic/can_create_vote/can_create_anonymous/
+	// can_upload_video/can_upload_audio；限制项 max_note_length/max_comment_length/
+	// max_notes_per_day/max_trade_notes_per_day/max_debate_notes_per_day/
+	// max_vote_notes_per_day/max_comments_per_day/max_likes_per_day/max_follows_per_day/
+	// max_daily_uploads/max_images_per_note/max_messages_per_day/max_shares_per_day/
+	// max_upload_size_mb/note_publish_interval。regionId 0=平台默认，>0=区域单独覆盖
+	type LevelDef = { level: number, name: string, icon: string, minExp: number }
+	type PrivConfig = {
+		canNote: boolean, canTrade: boolean, canDebate: boolean, canComment: boolean,
+		canMessage: boolean, canCircle: boolean, canTopic: boolean, canVote: boolean,
+		canAnonymous: boolean, canVideo: boolean, canAudio: boolean,
+		maxNoteLength: number, maxCommentLength: number, maxNotesPerDay: number,
+		maxTradePerDay: number, maxDebatePerDay: number, maxVotePerDay: number,
+		maxCommentsPerDay: number, maxLikesPerDay: number, maxFollowsPerDay: number,
+		maxUploadsPerDay: number, maxImagesPerNote: number, maxMessagesPerDay: number,
+		maxSharesPerDay: number, maxUploadSizeMb: number, noteInterval: number
+	}
+	type PrivRow = { regionId: number, level: number, hasConfig: boolean, config: PrivConfig, updatedAt: string }
+	type MockUser = { id: number, nickname: string, avatar: string, level: number, exp: number }
+
+	const levelDefs: LevelDef[] = [
+		{ level: 1, name: '新手', icon: '../../static/mock/logo-circle-1.png', minExp: 0 },
+		{ level: 2, name: '进阶', icon: '../../static/mock/logo-circle-2.png', minExp: 100 },
+		{ level: 3, name: '活跃', icon: '../../static/mock/logo-circle-3.png', minExp: 500 },
+		{ level: 4, name: '资深', icon: '../../static/mock/logo-circle-4.png', minExp: 1500 },
+		{ level: 5, name: '精英', icon: '../../static/mock/logo-circle-5.png', minExp: 4000 },
+		{ level: 6, name: '传奇', icon: '../../static/mock/logo-circle-6.png', minExp: 10000 }
+	]
+	function levelDef(level: number): LevelDef {
+		for (let i: number = 0; i < levelDefs.length; i++) {
+			if (levelDefs[i].level == level) return levelDefs[i]
+		}
+		return levelDefs[0]
+	}
+	// 默认特权（与源 defaultConfig 一致，补齐未配置/新增配置时用）
+	function defaultConfig(): PrivConfig {
+		return {
+			canNote: true, canTrade: true, canDebate: false, canComment: true,
+			canMessage: true, canCircle: false, canTopic: false, canVote: false,
+			canAnonymous: false, canVideo: false, canAudio: false,
+			maxNoteLength: 2000, maxCommentLength: 300, maxNotesPerDay: 10,
+			maxTradePerDay: 5, maxDebatePerDay: 3, maxVotePerDay: 3,
+			maxCommentsPerDay: 30, maxLikesPerDay: 100, maxFollowsPerDay: 50,
+			maxUploadsPerDay: 20, maxImagesPerNote: 9, maxMessagesPerDay: 50,
+			maxSharesPerDay: 30, maxUploadSizeMb: 20, noteInterval: 0
+		}
+	}
+	function cloneConfig(c: PrivConfig): PrivConfig {
+		return {
+			canNote: c.canNote, canTrade: c.canTrade, canDebate: c.canDebate, canComment: c.canComment,
+			canMessage: c.canMessage, canCircle: c.canCircle, canTopic: c.canTopic, canVote: c.canVote,
+			canAnonymous: c.canAnonymous, canVideo: c.canVideo, canAudio: c.canAudio,
+			maxNoteLength: c.maxNoteLength, maxCommentLength: c.maxCommentLength,
+			maxNotesPerDay: c.maxNotesPerDay, maxTradePerDay: c.maxTradePerDay,
+			maxDebatePerDay: c.maxDebatePerDay, maxVotePerDay: c.maxVotePerDay,
+			maxCommentsPerDay: c.maxCommentsPerDay, maxLikesPerDay: c.maxLikesPerDay,
+			maxFollowsPerDay: c.maxFollowsPerDay, maxUploadsPerDay: c.maxUploadsPerDay,
+			maxImagesPerNote: c.maxImagesPerNote, maxMessagesPerDay: c.maxMessagesPerDay,
+			maxSharesPerDay: c.maxSharesPerDay, maxUploadSizeMb: c.maxUploadSizeMb,
+			noteInterval: c.noteInterval
+		}
+	}
+	// 按等级放大默认限制，生成各档演示配置（高等级能力逐步放开）
+	function scaledConfig(level: number): PrivConfig {
+		const c: PrivConfig = defaultConfig()
+		if (level >= 2) { c.canVote = true; c.canVideo = true }
+		if (level >= 3) { c.canDebate = true; c.canTopic = true; c.canAudio = true }
+		if (level >= 4) { c.canCircle = true; c.canAnonymous = true }
+		c.maxNoteLength = 1000 + level * 1000
+		c.maxCommentLength = 200 + level * 100
+		c.maxNotesPerDay = 5 + level * 5
+		c.maxTradePerDay = 2 + level * 3
+		c.maxDebatePerDay = level
+		c.maxVotePerDay = level
+		c.maxCommentsPerDay = 20 + level * 20
+		c.maxLikesPerDay = 50 + level * 50
+		c.maxFollowsPerDay = 20 + level * 20
+		c.maxUploadsPerDay = 10 + level * 10
+		c.maxImagesPerNote = 9
+		c.maxMessagesPerDay = 20 + level * 20
+		c.maxSharesPerDay = 10 + level * 10
+		c.maxUploadSizeMb = 10 + level * 10
+		c.noteInterval = level <= 1 ? 60 : 0
+		return c
+	}
+	function makeRow(regionId: number, level: number, hasConfig: boolean, updatedAt: string): PrivRow {
+		return { regionId: regionId, level: level, hasConfig: hasConfig, config: scaledConfig(level), updatedAt: updatedAt }
+	}
+	// 平台 6 档全配置；武汉缺 Lv.5/6、长沙缺 Lv.6、郑州只配 Lv.1/2（演示未配置与批量补齐）
+	const privRows = ref<PrivRow[]>([
+		makeRow(0, 1, true, '2026-12-26 11:02'), makeRow(0, 2, true, '2026-12-26 11:03'),
+		makeRow(0, 3, true, '2026-12-26 11:04'), makeRow(0, 4, true, '2026-12-26 11:05'),
+		makeRow(0, 5, true, '2026-12-26 11:06'), makeRow(0, 6, true, '2026-12-26 11:07'),
+		makeRow(1, 1, true, '2026-12-30 15:20'), makeRow(1, 2, true, '2026-12-30 15:21'),
+		makeRow(1, 3, true, '2026-12-30 15:22'), makeRow(1, 4, true, '2026-12-30 15:23'),
+		makeRow(1, 5, false, ''), makeRow(1, 6, false, ''),
+		makeRow(2, 1, true, '2026-12-29 10:11'), makeRow(2, 2, true, '2026-12-29 10:12'),
+		makeRow(2, 3, true, '2026-12-29 10:13'), makeRow(2, 4, true, '2026-12-29 10:14'),
+		makeRow(2, 5, true, '2026-12-29 10:15'), makeRow(2, 6, false, ''),
+		makeRow(3, 1, true, '2026-12-27 09:31'), makeRow(3, 2, true, '2026-12-27 09:32'),
+		makeRow(3, 3, false, ''), makeRow(3, 4, false, ''),
+		makeRow(3, 5, false, ''), makeRow(3, 6, false, '')
+	])
+	function refresh(): void {
+		const list: PrivRow[] = []
+		for (let i: number = 0; i < privRows.value.length; i++) list.push(privRows.value[i])
+		privRows.value = list
+	}
+	function findRow(regionId: number, level: number): PrivRow | null {
+		for (let i: number = 0; i < privRows.value.length; i++) {
+			if (privRows.value[i].regionId == regionId && privRows.value[i].level == level) return privRows.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台默认' : regionName(regionId)
+	}
+	function abilitySummary(c: PrivConfig): string {
+		const parts: string[] = []
+		if (c.canNote) parts.push('发笔记')
+		if (c.canTrade) parts.push('闲置交易')
+		if (c.canDebate) parts.push('话题辩论')
+		if (c.canComment) parts.push('评论')
+		if (c.canMessage) parts.push('私信')
+		if (c.canCircle) parts.push('建圈')
+		if (c.canTopic) parts.push('建话题')
+		if (c.canVote) parts.push('发投票')
+		if (c.canAnonymous) parts.push('匿名')
+		if (c.canVideo) parts.push('视频')
+		if (c.canAudio) parts.push('音频')
+		return parts.length > 0 ? parts.join(' / ') : '未开启任何能力'
+	}
+	function limitSummary(c: PrivConfig): string {
+		return '普通笔记/日 ' + c.maxNotesPerDay.toString() +
+			' / 闲置交易/日 ' + c.maxTradePerDay.toString() +
+			' / 话题辩论/日 ' + c.maxDebatePerDay.toString() +
+			' / 投票笔记/日 ' + c.maxVotePerDay.toString() +
+			' / 评论/日 ' + c.maxCommentsPerDay.toString() +
+			' / 点赞/日 ' + c.maxLikesPerDay.toString() +
+			' / 关注/日 ' + c.maxFollowsPerDay.toString() +
+			' / 私信/日 ' + c.maxMessagesPerDay.toString() +
+			' / 分享/日 ' + c.maxSharesPerDay.toString() +
+			' / 上传/日 ' + c.maxUploadsPerDay.toString() +
+			' / 图片/帖 ' + c.maxImagesPerNote.toString() +
+			' / 字数 ' + c.maxNoteLength.toString() +
+			' / 评论长度 ' + c.maxCommentLength.toString() +
+			' / 上传上限 ' + c.maxUploadSizeMb.toString() + 'MB' +
+			' / 发笔记间隔 ' + c.noteInterval.toString() + 's'
+	}
+	function abilityOn(c: PrivConfig, key: string): boolean {
+		if (key == 'note') return c.canNote
+		if (key == 'trade') return c.canTrade
+		if (key == 'debate') return c.canDebate
+		if (key == 'circle') return c.canCircle
+		if (key == 'anonymous') return c.canAnonymous
+		if (key == 'video') return c.canVideo
+		return true
+	}
+
+	// 统计条：按当前查看范围（全部档统计全部行，指定区域/仅平台统计该归属）
+	const statRegionText = computed<string>(() => {
+		const eff: number = effectiveRegionId()
+		if (eff < 0) return '全部数据'
+		if (eff == 0) return '0（平台默认）'
+		return regionName(eff)
+	})
+	const statConfigured = computed<number>(() => {
+		const eff: number = effectiveRegionId()
+		let n: number = 0
+		for (let i: number = 0; i < privRows.value.length; i++) {
+			if (eff >= 0 && privRows.value[i].regionId != eff) continue
+			if (privRows.value[i].hasConfig) n++
+		}
+		return n
+	})
+	const statUnconfigured = computed<number>(() => {
+		const eff: number = effectiveRegionId()
+		let total: number = 0
+		for (let i: number = 0; i < privRows.value.length; i++) {
+			if (eff >= 0 && privRows.value[i].regionId != eff) continue
+			total++
+		}
+		return total - statConfigured.value
+	})
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const configFilter = ref('')
+	const abilityFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, regionFilter, configFilter, abilityFilter], () => {
+		page.value = 1
+	})
+	// lm-filter-card 字段（value 随原筛选状态，change 写回原 ref；所属区域由 scope-filter 注入）
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索等级名称，如 资深', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '配置状态', key: 'config', type: 'select', placeholder: '全部状态', value: configFilter.value, options: [
+			{ label: '全部状态', value: '' }, { label: '已配置', value: 'done' }, { label: '未配置', value: 'missing' }
+		] as FilterOption[] },
+		{ label: '核心能力', key: 'ability', type: 'select', placeholder: '不限能力', value: abilityFilter.value, options: [
+			{ label: '不限能力', value: '' }, { label: '允许发笔记', value: 'note' },
+			{ label: '允许发闲置交易', value: 'trade' }, { label: '允许发话题辩论', value: 'debate' },
+			{ label: '允许建圈', value: 'circle' }, { label: '允许匿名', value: 'anonymous' },
+			{ label: '允许上传视频', value: 'video' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'config') configFilter.value = value
+		else if (key == 'ability') abilityFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		configFilter.value = ''
+		abilityFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<PrivRow[]>(() => {
+		const out: PrivRow[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < privRows.value.length; i++) {
+			const r: PrivRow = privRows.value[i]
+			const def: LevelDef = levelDef(r.level)
+			if (kw.length > 0 && def.name.indexOf(kw) < 0 && ('Lv.' + r.level.toString()).indexOf(kw) < 0) continue
+			// 双模式：当前查看范围收敛 + 列表内所属区域筛选
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (configFilter.value == 'done' && !r.hasConfig) continue
+			if (configFilter.value == 'missing' && r.hasConfig) continue
+			if (abilityFilter.value.length > 0 && (!r.hasConfig || !abilityOn(r.config, abilityFilter.value))) continue
+			out.push(r)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('level', '等级', 240), ptCol('region', '所属区域', 110),
+		ptCol('status', '配置状态', 100), ptCol('ability', '核心能力', 340),
+		ptCol('limit', '限制摘要', 420), ptCol('updatedAt', '更新时间', 150), ptCol('ops', '操作', 150)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: PrivRow = filtered.value[i]
+			const def: LevelDef = levelDef(r.level)
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			if (r.hasConfig) {
+				ops.acts = [
+					ptAct('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)'),
+					ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')
+				]
+			} else {
+				ops.acts = [ptAct('create', 'plus', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			}
+			out.push(ptRow(r.regionId * 100 + r.level, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 等级图标 + Lv.等级名 + 最低经验
+				ptMedia('level', 'Lv.' + r.level.toString() + ' · ' + def.name, '最低经验 ' + def.minExp.toString(), def.icon),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'gray'),
+				ptPill('status', r.hasConfig ? '已配置' : '未配置', r.hasConfig ? 'green' : 'orange'),
+				ptCell('ability', 'text', r.hasConfig ? abilitySummary(r.config) : '未配置'),
+				ptCell('limit', 'text', r.hasConfig ? limitSummary(r.config) : '未配置'),
+				ptCell('updatedAt', 'text', r.updatedAt.length > 0 ? r.updatedAt : '—'),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 批量：补齐未配置 / 从平台默认复制（源仅具体区域可操作，目标取当前查看范围）
+	function batchTargetRegion(): number {
+		const eff: number = effectiveRegionId()
+		if (eff <= 0) {
+			uni.showToast({ title: '请先在顶栏切换到具体区域，再批量操作该区域配置', icon: 'none' })
+			return -1
+		}
+		return eff
+	}
+	function nowText(): string {
+		const d: Date = new Date()
+		const pad = (n: number): string => n < 10 ? '0' + n.toString() : n.toString()
+		return d.getFullYear().toString() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+			' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
+	}
+	function fillMissingLevels(): void {
+		const regionId: number = batchTargetRegion()
+		if (regionId < 0) return
+		let n: number = 0
+		for (let i: number = 0; i < privRows.value.length; i++) {
+			const r: PrivRow = privRows.value[i]
+			if (r.regionId == regionId && !r.hasConfig) {
+				r.config = defaultConfig()
+				r.hasConfig = true
+				r.updatedAt = nowText()
+				n++
+			}
+		}
+		if (n == 0) {
+			uni.showToast({ title: '所有等级均已配置', icon: 'none' })
+			return
+		}
+		refresh()
+		uni.showToast({ title: '已补齐 ' + n.toString() + ' 个等级 · ' + regionName(regionId), icon: 'none' })
+	}
+	function copyFromPlatform(): void {
+		const regionId: number = batchTargetRegion()
+		if (regionId < 0) return
+		let n: number = 0
+		for (let i: number = 0; i < privRows.value.length; i++) {
+			const r: PrivRow = privRows.value[i]
+			if (r.regionId != regionId) continue
+			const p: PrivRow | null = findRow(0, r.level)
+			if (p == null || !p.hasConfig) continue
+			r.config = cloneConfig(p.config)
+			r.hasConfig = true
+			r.updatedAt = nowText()
+			n++
+		}
+		if (n == 0) {
+			uni.showToast({ title: '平台默认模板为空', icon: 'none' })
+			return
+		}
+		refresh()
+		uni.showToast({ title: '已从平台默认复制 ' + n.toString() + ' 个等级 · ' + regionName(regionId), icon: 'none' })
+	}
+
+	// 新增 / 编辑配置表单
+	const dialogOpen = ref(false)
+	const isCreating = ref(false)
+	const editRegionId = ref(0)
+	const editLevel = ref(0)
+	const editRegionText = ref('')
+	const editLevelText = ref('')
+	const mCanNote = ref(true)
+	const mCanTrade = ref(true)
+	const mCanDebate = ref(false)
+	const mCanComment = ref(true)
+	const mCanMessage = ref(true)
+	const mCanCircle = ref(false)
+	const mCanTopic = ref(false)
+	const mCanVote = ref(false)
+	const mCanAnonymous = ref(false)
+	const mCanVideo = ref(false)
+	const mCanAudio = ref(false)
+	const mMaxNoteLength = ref('2000')
+	const mMaxCommentLength = ref('300')
+	const mMaxNotesPerDay = ref('10')
+	const mMaxTradePerDay = ref('5')
+	const mMaxDebatePerDay = ref('3')
+	const mMaxVotePerDay = ref('3')
+	const mMaxCommentsPerDay = ref('30')
+	const mMaxLikesPerDay = ref('100')
+	const mMaxFollowsPerDay = ref('50')
+	const mMaxUploadsPerDay = ref('20')
+	const mMaxImagesPerNote = ref('9')
+	const mMaxMessagesPerDay = ref('50')
+	const mMaxSharesPerDay = ref('30')
+	const mMaxUploadSizeMb = ref('20')
+	const mNoteInterval = ref('0')
+	function openEdit(regionId: number, level: number, creating: boolean): void {
+		const r: PrivRow | null = findRow(regionId, level)
+		if (r == null) return
+		const def: LevelDef = levelDef(level)
+		const c: PrivConfig = creating ? defaultConfig() : r.config
+		isCreating.value = creating
+		editRegionId.value = regionId
+		editLevel.value = level
+		editRegionText.value = regionLabel(regionId) + '（ID ' + regionId.toString() + '）'
+		editLevelText.value = 'Lv.' + level.toString() + ' · ' + def.name
+		mCanNote.value = c.canNote
+		mCanTrade.value = c.canTrade
+		mCanDebate.value = c.canDebate
+		mCanComment.value = c.canComment
+		mCanMessage.value = c.canMessage
+		mCanCircle.value = c.canCircle
+		mCanTopic.value = c.canTopic
+		mCanVote.value = c.canVote
+		mCanAnonymous.value = c.canAnonymous
+		mCanVideo.value = c.canVideo
+		mCanAudio.value = c.canAudio
+		mMaxNoteLength.value = c.maxNoteLength.toString()
+		mMaxCommentLength.value = c.maxCommentLength.toString()
+		mMaxNotesPerDay.value = c.maxNotesPerDay.toString()
+		mMaxTradePerDay.value = c.maxTradePerDay.toString()
+		mMaxDebatePerDay.value = c.maxDebatePerDay.toString()
+		mMaxVotePerDay.value = c.maxVotePerDay.toString()
+		mMaxCommentsPerDay.value = c.maxCommentsPerDay.toString()
+		mMaxLikesPerDay.value = c.maxLikesPerDay.toString()
+		mMaxFollowsPerDay.value = c.maxFollowsPerDay.toString()
+		mMaxUploadsPerDay.value = c.maxUploadsPerDay.toString()
+		mMaxImagesPerNote.value = c.maxImagesPerNote.toString()
+		mMaxMessagesPerDay.value = c.maxMessagesPerDay.toString()
+		mMaxSharesPerDay.value = c.maxSharesPerDay.toString()
+		mMaxUploadSizeMb.value = c.maxUploadSizeMb.toString()
+		mNoteInterval.value = c.noteInterval.toString()
+		dialogOpen.value = true
+	}
+	function intOrNeg(s: string): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? -1 : n
+	}
+	function onSave(): void {
+		const r: PrivRow | null = findRow(editRegionId.value, editLevel.value)
+		if (r == null || editLevel.value <= 0) {
+			uni.showToast({ title: '请先选择区域和等级', icon: 'none' })
+			return
+		}
+		const nums: number[] = [
+			intOrNeg(mMaxNoteLength.value), intOrNeg(mMaxCommentLength.value),
+			intOrNeg(mMaxNotesPerDay.value), intOrNeg(mMaxTradePerDay.value),
+			intOrNeg(mMaxDebatePerDay.value), intOrNeg(mMaxVotePerDay.value),
+			intOrNeg(mMaxCommentsPerDay.value), intOrNeg(mMaxLikesPerDay.value),
+			intOrNeg(mMaxFollowsPerDay.value), intOrNeg(mMaxUploadsPerDay.value),
+			intOrNeg(mMaxImagesPerNote.value), intOrNeg(mMaxMessagesPerDay.value),
+			intOrNeg(mMaxSharesPerDay.value), intOrNeg(mMaxUploadSizeMb.value),
+			intOrNeg(mNoteInterval.value)
+		]
+		for (let i: number = 0; i < nums.length; i++) {
+			if (nums[i] < 0) {
+				uni.showToast({ title: '限制项不能为负数，0 表示不限制', icon: 'none' })
+				return
+			}
+		}
+		r.config = {
+			canNote: mCanNote.value, canTrade: mCanTrade.value, canDebate: mCanDebate.value,
+			canComment: mCanComment.value, canMessage: mCanMessage.value, canCircle: mCanCircle.value,
+			canTopic: mCanTopic.value, canVote: mCanVote.value, canAnonymous: mCanAnonymous.value,
+			canVideo: mCanVideo.value, canAudio: mCanAudio.value,
+			maxNoteLength: nums[0], maxCommentLength: nums[1], maxNotesPerDay: nums[2],
+			maxTradePerDay: nums[3], maxDebatePerDay: nums[4], maxVotePerDay: nums[5],
+			maxCommentsPerDay: nums[6], maxLikesPerDay: nums[7], maxFollowsPerDay: nums[8],
+			maxUploadsPerDay: nums[9], maxImagesPerNote: nums[10], maxMessagesPerDay: nums[11],
+			maxSharesPerDay: nums[12], maxUploadSizeMb: nums[13], noteInterval: nums[14]
+		}
+		r.hasConfig = true
+		r.updatedAt = nowText()
+		refresh()
+		dialogOpen.value = false
+		uni.showToast({ title: (isCreating.value ? '创建成功 · ' : '保存成功 · ') + regionLabel(r.regionId) + ' Lv.' + r.level.toString(), icon: 'none' })
+	}
+
+	const confirmOpen = ref(false)
+	const deleteRegionId = ref(0)
+	const deleteLevel = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		return {
+			title: '删除确认',
+			desc: '确定删除' + regionLabel(deleteRegionId.value) + ' Lv.' + deleteLevel.value.toString() + ' 的等级特权配置吗？',
+			okText: '确定', primary: false
+		}
+	})
+	function onConfirmDelete(): void {
+		confirmOpen.value = false
+		const r: PrivRow | null = findRow(deleteRegionId.value, deleteLevel.value)
+		if (r == null) return
+		r.hasConfig = false
+		r.updatedAt = ''
+		refresh()
+		uni.showToast({ title: '删除成功 · ' + regionLabel(r.regionId) + ' Lv.' + r.level.toString(), icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		const regionId: number = Math.floor(id / 100)
+		const level: number = id % 100
+		if (key == 'create') {
+			openEdit(regionId, level, true)
+			return
+		}
+		if (key == 'edit') {
+			openEdit(regionId, level, false)
+			return
+		}
+		deleteRegionId.value = regionId
+		deleteLevel.value = level
+		confirmOpen.value = true
+	}
+
+	// 用户升级：模拟用户目录 + 按等级定义 min_exp 预览升级结果
+	const mockUsers = ref<MockUser[]>([
+		{ id: 1001, nickname: '陈晓峰', avatar: '../../static/mock/photo-1.png', level: 3, exp: 860 },
+		{ id: 1002, nickname: '周敏', avatar: '../../static/mock/photo-2.png', level: 2, exp: 240 },
+		{ id: 1003, nickname: '李思远', avatar: '../../static/mock/photo-3.png', level: 4, exp: 2100 },
+		{ id: 1004, nickname: '何静', avatar: '', level: 1, exp: 60 },
+		{ id: 1005, nickname: '张建国', avatar: '../../static/mock/photo-5.png', level: 5, exp: 5200 }
+	])
+	const userOpts = computed<FilterOption[]>(() => {
+		const out: FilterOption[] = []
+		for (let i: number = 0; i < mockUsers.value.length; i++) {
+			const u: MockUser = mockUsers.value[i]
+			out.push({ label: u.nickname + '（编号 ' + u.id.toString() + ' · Lv.' + u.level.toString() + '）', value: u.id.toString() })
+		}
+		return out
+	})
+	const grantOpen = ref(false)
+	const grantUserId = ref('')
+	const grantExp = ref('')
+	const grantTitle = ref('运营奖励')
+	const grantDesc = ref('')
+	const grantUser = computed<MockUser | null>(() => {
+		const id: number = parseInt(grantUserId.value)
+		if (isNaN(id)) return null
+		for (let i: number = 0; i < mockUsers.value.length; i++) {
+			if (mockUsers.value[i].id == id) return mockUsers.value[i]
+		}
+		return null
+	})
+	const grantUserSafe = computed<MockUser>(() => {
+		const u: MockUser | null = grantUser.value
+		if (u != null) return u
+		return { id: 0, nickname: '', avatar: '', level: 1, exp: 0 } as MockUser
+	})
+	function levelForExp(exp: number): LevelDef {
+		let cur: LevelDef = levelDefs[0]
+		for (let i: number = 0; i < levelDefs.length; i++) {
+			if (exp >= levelDefs[i].minExp) cur = levelDefs[i]
+		}
+		return cur
+	}
+	const grantPreviewText = computed<string>(() => {
+		const u: MockUser | null = grantUser.value
+		const exp: number = parseInt(grantExp.value.trim())
+		if (u == null || isNaN(exp) || exp <= 0) return ''
+		return '当前等级：Lv.' + u.level.toString() + '，累计经验 ' + u.exp.toString() +
+			'；发放 ' + exp.toString() + ' 经验后：累计经验 ' + (u.exp + exp).toString()
+	})
+	const grantPreviewNext = computed<string>(() => {
+		const u: MockUser | null = grantUser.value
+		const exp: number = parseInt(grantExp.value.trim())
+		if (u == null || isNaN(exp) || exp <= 0) return ''
+		const next: LevelDef = levelForExp(u.exp + exp)
+		return '预计等级：Lv.' + next.level.toString() + ' · ' + next.name
+	})
+	const grantPreviewHint = computed<string>(() => {
+		const u: MockUser | null = grantUser.value
+		const exp: number = parseInt(grantExp.value.trim())
+		if (u == null || isNaN(exp) || exp <= 0) return ''
+		const next: LevelDef = levelForExp(u.exp + exp)
+		if (next.level > u.level) return '将从 Lv.' + u.level.toString() + ' 升至 Lv.' + next.level.toString()
+		return '发放后等级不变，仅增加经验值'
+	})
+	function openGrantExp(): void {
+		grantOpen.value = true
+	}
+	function closeGrant(): void {
+		grantOpen.value = false
+		grantUserId.value = ''
+		grantExp.value = ''
+		grantTitle.value = '运营奖励'
+		grantDesc.value = ''
+	}
+	function submitGrant(): void {
+		const u: MockUser | null = grantUser.value
+		if (u == null) {
+			uni.showToast({ title: '请选择用户', icon: 'none' })
+			return
+		}
+		if (grantTitle.value.trim().length == 0) {
+			uni.showToast({ title: '请输入操作标题', icon: 'none' })
+			return
+		}
+		const exp: number = parseInt(grantExp.value.trim())
+		if (isNaN(exp) || exp <= 0) {
+			uni.showToast({ title: '请输入有效的经验值', icon: 'none' })
+			return
+		}
+		if (grantDesc.value.trim().length == 0) {
+			uni.showToast({ title: '请填写发放说明', icon: 'none' })
+			return
+		}
+		const before: number = u.level
+		u.exp = u.exp + exp
+		u.level = levelForExp(u.exp).level
+		const list: MockUser[] = []
+		for (let i: number = 0; i < mockUsers.value.length; i++) list.push(mockUsers.value[i])
+		mockUsers.value = list
+		if (u.level != before) {
+			uni.showToast({ title: '升级成功：Lv.' + before.toString() + ' → Lv.' + u.level.toString() + ' · ' + u.nickname, icon: 'none' })
+		} else {
+			uni.showToast({ title: '经验发放成功 · ' + u.nickname, icon: 'none' })
+		}
+		closeGrant()
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	/* 区域等级特权页内补充：统计条/分区标题/用户行/升级预览（其余复用 ct- 类） */
+	.lp-stats { flex-direction: row; flex-wrap: wrap; margin-top: 24rpx; margin-left: -12rpx; margin-right: -12rpx; }
+	.lp-stat { flex: 1; min-width: 240rpx; margin-left: 12rpx; margin-right: 12rpx; margin-bottom: 24rpx; padding-top: 24rpx; padding-bottom: 24rpx; padding-left: 28rpx; padding-right: 28rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-box, #FFFFFF); flex-direction: column; }
+	.lp-stat-label { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-bottom: 8rpx; }
+	.lp-stat-value { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.lp-tb-gap { margin-left: 20rpx; }
+	.lp-sec { flex-direction: column; margin-top: 16rpx; margin-bottom: 24rpx; padding-bottom: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.lp-sec-t { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.lp-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.lp-person { flex-direction: row; align-items: center; margin-bottom: 28rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.lp-avatar { width: 96rpx; height: 96rpx; border-radius: 999rpx; flex-shrink: 0; background-color: var(--lm-gray200, #F2F4F5); }
+	.lp-avatar-ph { align-items: center; justify-content: center; background-color: var(--lm-soft, #EEF4FF); }
+	.lp-avatar-t { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: #377DFF; }
+	.lp-person-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; flex-direction: column; }
+	.lp-person-name { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.lp-person-meta { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.lp-preview { flex-direction: column; padding-top: 24rpx; padding-bottom: 24rpx; padding-left: 28rpx; padding-right: 28rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.lp-preview-line { font-size: 26rpx; line-height: 40rpx; color: var(--lm-text2, #606266); }
+	.lp-preview-strong { margin-top: 8rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+</style>

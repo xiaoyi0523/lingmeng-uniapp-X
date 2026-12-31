@@ -1,0 +1,417 @@
+<template>
+	<!-- 微信模板：复刻 lingmeng admin system/wechat-notify-templates.uvue
+	     对照字段 id/channel/scene/template_id/status/remark/updated_at/extra(page+字段映射)，
+	     筛选渠道+场景，统计模板合计/筛选渠道/筛选场景，操作新增/一键填入小程序订阅模板/
+	     测试发送(选用户+订阅额度查询)/编辑/启停/删除。模拟数据不对接接口，作用于本地数据 -->
+	<lm-shell title="微信模板" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/notification/wechat-templates">
+		<view class="ct-page">
+			<view class="ct-row nt-stats">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33">
+					<lm-card><view class="nt-kpi">
+						<view class="nt-kpi-ic" :style="'background-color:' + k.bg"><lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon></view>
+						<text class="nt-kpi-val">{{ k.value }}</text>
+						<text class="nt-kpi-label">{{ k.label }}</text>
+						<text class="nt-kpi-sub">{{ k.sub }}</text>
+					</view></lm-card>
+				</view>
+			</view>
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			<lm-card cls="ct-table-card">
+				<lm-table title="微信通知模板列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无模板配置，可点击新增或调整筛选条件" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<lm-btn v-if="channelFilter == 'mini_program'" text="一键填入小程序订阅模板" @click="provision"></lm-btn>
+					<view class="ct-foot-act"><lm-btn cls="primary" text="新增" @click="openCreate"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+			<text class="nt-hint">一键填入前请给小程序添加笔记/跑腿两个类目；筛选渠道为小程序时工具栏显示该按钮（对照源页）。</text>
+		</view>
+
+		<lm-form-dialog v-model="formOpen" :title="editingId > 0 ? '编辑模板' : '新增模板'" variant="legacy" :wide="true">
+			<view class="ct-form"><view class="ct-form-row">
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label"><text class="ct-ffield-req">*</text>推送渠道</text>
+					<view class="ct-ffield-ctl"><lm-select v-model="mChannel" :options="channelOpts" placeholder="请选择推送渠道"></lm-select></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label"><text class="ct-ffield-req">*</text>业务场景</text>
+					<view class="ct-ffield-ctl"><lm-select v-model="mScene" :options="sceneOpts" placeholder="请选择业务场景"></lm-select></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label"><text class="ct-ffield-req">*</text>模板 ID</text>
+					<view class="ct-ffield-ctl"><lm-input v-model="mTemplateId" placeholder="微信后台订阅消息模板 ID"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">所属区域</text>
+					<view class="ct-ffield-ctl"><lm-select v-model="mRegion" :options="regionOpts" placeholder="请选择所属区域"></lm-select></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">状态</text>
+					<view class="ct-ffield-ctl"><view class="ct-switches"><lm-switch v-model="mEnabled" :label="mEnabled ? '启用' : '停用'"></lm-switch></view></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">点击跳转页面</text>
+					<view class="ct-ffield-ctl"><lm-input v-model="mPage" placeholder="小程序页面路径，留空则不跳转"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield"><text class="ct-ffield-label">备注</text>
+					<view class="ct-ffield-ctl"><lm-textarea v-model="mRemark" placeholder="可选" :rows="2"></lm-textarea></view></view></view>
+				<view class="ct-form-col ct-w100">
+					<view class="nt-sec-head"><text class="nt-sec-t">订阅消息字段映射</text><lm-btn text="添加字段" @click="addField"></lm-btn></view>
+					<text class="nt-hint">左侧填微信字段名（如 thing5、phrase1），右侧填取值模板；常用变量 .note_title / .sender_name / .comment_content / .now_datetime / .withdraw_amount / .target_id。留空则回退为 thing1/thing2。</text>
+					<view v-for="(f, idx) in mFields" :key="idx" class="nt-field-row">
+						<view class="nt-field-in"><lm-input v-model="f.key" placeholder="字段名 thing5"></lm-input></view>
+						<view class="nt-field-in"><lm-input v-model="f.value" placeholder="取值模板，如 .note_title"></lm-input></view>
+						<lm-btn text="删除" @click="removeField(idx)"></lm-btn>
+					</view>
+					<text v-if="mFields.length == 0" class="nt-hint">暂无字段，点击右上角添加</text>
+				</view>
+			</view></view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="formOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存" @click="submitForm"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-form-dialog v-model="testOpen" title="发送测试通知" variant="legacy" :wide="true">
+			<view class="ct-form"><view class="ct-form-row">
+				<view class="ct-form-col ct-w100"><view class="nt-kv"><text class="nt-kv-k">模板场景</text><text class="nt-kv-v">{{ testSceneText }}</text></view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield"><text class="ct-ffield-label"><text class="ct-ffield-req">*</text>选择用户</text>
+					<view class="ct-ffield-ctl"><view class="nt-picker" @click="pickerOpen = true">
+						<view v-if="testUser != null" class="nt-picker-user">
+							<view class="nt-avatar-wrap"><lm-avatar :name="testUser.nickname" :src="testUser.avatar" :size="32"></lm-avatar></view>
+							<view class="nt-person-body"><text class="nt-person-name">{{ testUser.nickname }}</text>
+							<text class="nt-person-meta">UID {{ testUser.userId }} · {{ testUser.openid.length > 0 ? '已绑定小程序 OpenID' : '未绑定小程序 OpenID' }}</text></view>
+						</view>
+						<text v-else class="nt-picker-tip">点击选择用户</text><text class="nt-picker-arrow">›</text>
+					</view></view></view></view>
+				<view class="ct-form-col ct-w100">
+					<view class="nt-sec-head"><text class="nt-sec-t">小程序订阅额度</text><lm-btn text="查询订阅额度" @click="queryQuota"></lm-btn></view>
+					<text v-if="quotaText.length > 0" class="nt-hint">{{ quotaText }}</text>
+					<text v-else class="nt-hint">选择用户后查询本模板剩余与全部合计；发送将消耗 1 次本模板额度。</text>
+				</view>
+			</view></view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="testOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="发送测试" @click="sendTest"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-form-dialog v-model="pickerOpen" title="选择用户" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view v-for="u in users" :key="u.userId" class="nt-picker-row" @click="pickUser(u.userId)">
+					<view class="nt-avatar-wrap"><lm-avatar :name="u.nickname" :src="u.avatar" :size="36"></lm-avatar></view>
+					<view class="nt-person-body"><text class="nt-person-name">{{ u.nickname }}</text>
+					<text class="nt-person-meta">UID {{ u.userId }} · {{ regionLabel(u.regionId) }} · {{ u.openid.length > 0 ? '已绑定 OpenID' : '未绑定 OpenID' }}</text></view>
+					<text class="nt-picker-bal">额度 {{ u.quota }}</text>
+				</view>
+			</view>
+			<template v-slot:footer><lm-btn text="取消" @click="pickerOpen = false"></lm-btn></template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmDelete"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	type FieldRow = { key: string, value: string }
+	type Tpl = { id: number, regionId: number, channel: string, scene: string, templateId: string, enabled: boolean, remark: string, page: string, fields: FieldRow[], updatedAt: string }
+	type DemoUser = { userId: string, nickname: string, avatar: string, regionId: number, openid: string, quota: number, quotaTotal: number }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type Opt = { label: string, value: string }
+
+	const sceneOpts: Opt[] = [
+		{ label: '笔记被点赞', value: 'note_liked' }, { label: '新的评论', value: 'comment' },
+		{ label: '回复评论', value: 'reply' }, { label: '笔记审核通过', value: 'note_audit_approved' },
+		{ label: '笔记审核未通过', value: 'note_audit_rejected' }, { label: '提现成功', value: 'withdraw_completed' },
+		{ label: '提现驳回', value: 'withdraw_rejected' }, { label: '未读私信', value: 'private_message' },
+		{ label: '签到提醒', value: 'sign_in_reminder' }, { label: '新增粉丝', value: 'new_follower' },
+		{ label: '笔记发布成功', value: 'note_publish_success' }, { label: '笔记被蹲', value: 'note_squatted' },
+		{ label: '蹲笔记动态', value: 'note_squat_activity' }, { label: '学生认证结果', value: 'student_auth_result' },
+		{ label: '举报处理结果', value: 'report_handled' }, { label: '笔记被评论（旧）', value: 'note_commented' },
+		{ label: '蹲一蹲相关（旧）', value: 'note_squat' }, { label: '审核结果通用（旧）', value: 'audit_result' },
+		{ label: '学生认证（旧）', value: 'student_auth' }
+	]
+	const channelOpts: Opt[] = [
+		{ label: '小程序 (mini_program)', value: 'mini_program' },
+		{ label: '公众号 (official_account)', value: 'official_account' }
+	]
+	const regionOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function sceneLabel(v: string): string {
+		for (let i: number = 0; i < sceneOpts.length; i++) if (sceneOpts[i].value == v) return sceneOpts[i].label
+		return v.length > 0 ? v : '—'
+	}
+	function channelLabel(v: string): string {
+		if (v == 'mini_program') return '小程序'
+		if (v == 'official_account') return '公众号'
+		return v.length > 0 ? v : '—'
+	}
+	function regionLabel(id: number): string { return id == 0 ? '平台' : regionName(id) }
+	function fld(k: string, v: string): FieldRow { return { key: k, value: v } }
+
+	const users = ref<DemoUser[]>([
+		{ userId: '100238', nickname: '江边散步', avatar: '../../../static/mock/photo-1.png', regionId: 1, openid: 'oDemo238', quota: 3, quotaTotal: 12 },
+		{ userId: '100512', nickname: '过早达人', avatar: '../../../static/mock/photo-2.png', regionId: 1, openid: 'oDemo512', quota: 0, quotaTotal: 5 },
+		{ userId: '100429', nickname: '橙子汽水', avatar: '../../../static/mock/photo-4.png', regionId: 2, openid: '', quota: 0, quotaTotal: 0 },
+		{ userId: '100601', nickname: '星城吃货', avatar: '../../../static/mock/photo-5.png', regionId: 2, openid: 'oDemo601', quota: 6, quotaTotal: 20 },
+		{ userId: '100720', nickname: '黄河风', avatar: '../../../static/mock/photo-6.png', regionId: 3, openid: 'oDemo720', quota: 2, quotaTotal: 8 }
+	])
+	const items = ref<Tpl[]>([
+		{ id: 1, regionId: 0, channel: 'mini_program', scene: 'note_liked', templateId: 'TPL_LIKE_8f3a', enabled: true, remark: '核心订阅场景', page: 'pages/note/detail', fields: [fld('thing5', '.note_title'), fld('phrase1', '.sender_name')], updatedAt: '2026-12-31 21:14' },
+		{ id: 2, regionId: 0, channel: 'mini_program', scene: 'comment', templateId: 'TPL_COMMENT_21bc', enabled: true, remark: '', page: 'pages/note/detail', fields: [fld('thing1', '.comment_content')], updatedAt: '2026-12-31 20:42' },
+		{ id: 3, regionId: 1, channel: 'mini_program', scene: 'reply', templateId: 'TPL_REPLY_77d0', enabled: true, remark: '武汉专属文案', page: '', fields: [], updatedAt: '2026-12-30 18:03' },
+		{ id: 4, regionId: 0, channel: 'mini_program', scene: 'note_audit_approved', templateId: 'TPL_AUDIT_OK_19e2', enabled: true, remark: '审核通过', page: 'pages/mine/notes', fields: [fld('thing2', '.note_title')], updatedAt: '2026-12-30 16:20' },
+		{ id: 5, regionId: 2, channel: 'mini_program', scene: 'note_audit_rejected', templateId: 'TPL_AUDIT_NO_55aa', enabled: false, remark: '待换模板', page: '', fields: [], updatedAt: '2026-12-29 11:08' },
+		{ id: 6, regionId: 0, channel: 'official_account', scene: 'withdraw_completed', templateId: 'TPL_WD_OK_c901', enabled: true, remark: '公众号提现到账', page: '', fields: [fld('amount1', '.withdraw_amount')], updatedAt: '2026-12-29 09:30' },
+		{ id: 7, regionId: 3, channel: 'official_account', scene: 'withdraw_rejected', templateId: 'TPL_WD_NO_03f7', enabled: true, remark: '', page: '', fields: [], updatedAt: '2026-12-28 22:15' },
+		{ id: 8, regionId: 1, channel: 'mini_program', scene: 'private_message', templateId: 'TPL_PM_6b18', enabled: true, remark: '未读私信聚合', page: 'pages/message/list', fields: [fld('thing3', '.sender_name')], updatedAt: '2026-12-28 19:44' },
+		{ id: 9, regionId: 2, channel: 'mini_program', scene: 'sign_in_reminder', templateId: 'TPL_SIGN_90de', enabled: false, remark: '活动期开启', page: 'pages/mine/sign', fields: [], updatedAt: '2026-12-27 08:00' },
+		{ id: 10, regionId: 0, channel: 'mini_program', scene: 'new_follower', templateId: 'TPL_FOLLOW_4c66', enabled: true, remark: '', page: 'pages/mine/fans', fields: [fld('name1', '.sender_name')], updatedAt: '2026-12-26 15:31' },
+		{ id: 11, regionId: 3, channel: 'mini_program', scene: 'student_auth_result', templateId: 'TPL_AUTH_81b9', enabled: true, remark: '学生认证', page: 'pages/mine/auth', fields: [], updatedAt: '2026-12-25 13:12' },
+		{ id: 12, regionId: 0, channel: 'official_account', scene: 'report_handled', templateId: 'TPL_REPORT_2e40', enabled: true, remark: '举报处理结果', page: '', fields: [], updatedAt: '2026-12-24 10:05' }
+	])
+	function refresh(): void {
+		const list: Tpl[] = []
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		items.value = list
+		const us: DemoUser[] = []
+		for (let i: number = 0; i < users.value.length; i++) us.push(users.value[i])
+		users.value = us
+	}
+	function findItem(id: number): Tpl | null {
+		for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id == id) return items.value[i]
+		return null
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const channelFilter = ref('')
+	const sceneFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([channelFilter, sceneFilter, regionFilter], () => { page.value = 1 })
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => {
+		const scenes: FilterOption[] = [{ label: '全部场景', value: '' }]
+		for (let i: number = 0; i < sceneOpts.length; i++) scenes.push({ label: sceneOpts[i].label, value: sceneOpts[i].value })
+		return [
+			{ label: '渠道', key: 'channel', type: 'select', placeholder: '全部渠道', value: channelFilter.value, options: [
+				{ label: '全部', value: '' }, { label: '小程序', value: 'mini_program' }, { label: '公众号', value: 'official_account' }
+			] as FilterOption[] },
+			{ label: '场景', key: 'scene', type: 'select', placeholder: '全部场景', value: sceneFilter.value, options: scenes }
+		]
+	})
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'channel') channelFilter.value = value
+		else if (key == 'scene') sceneFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void { filterState.value = {}; channelFilter.value = ''; sceneFilter.value = ''; regionFilter.value = ''; page.value = 1 }
+	function onQuery(): void { page.value = 1; uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条模板', icon: 'none' }) }
+	function onRefresh(): void { uni.showToast({ title: '已刷新微信模板，共 ' + items.value.length.toString() + ' 条', icon: 'none' }) }
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<Tpl[]>(() => {
+		const out: Tpl[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: Tpl = items.value[i]
+			if (channelFilter.value.length > 0 && r.channel != channelFilter.value) continue
+			if (sceneFilter.value.length > 0 && r.scene != sceneFilter.value) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => [
+		{ key: 'total', label: '模板合计', value: filtered.value.length.toString(), sub: '符合当前筛选', icon: 'message', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+		{ key: 'channel', label: '筛选渠道', value: channelFilter.value.length > 0 ? channelLabel(channelFilter.value) : '全部渠道', sub: channelFilter.value.length > 0 ? channelFilter.value : 'channel', icon: 'send', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+		{ key: 'scene', label: '筛选场景', value: sceneFilter.value.length > 0 ? sceneLabel(sceneFilter.value) : '全部场景', sub: sceneFilter.value.length > 0 ? sceneFilter.value : '全部场景', icon: 'bell', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' }
+	])
+	const cols: PtCol[] = [
+		ptCol('id', 'ID', 90), ptCol('tpl', '模板', 300), ptCol('channel', '渠道', 200),
+		ptCol('scene', '业务场景', 240), ptCol('templateId', '模板 ID', 260), ptCol('region', '所属区域', 130),
+		ptCol('status', '状态', 120), ptCol('remark', '备注', 280), ptCol('updated', '更新时间', 190),
+		ptCol('ops', '操作', 220)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Tpl = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts = [ptAct('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
+				ptAct('toggle', 'toggle', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'),
+				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')]
+			if (r.channel == 'mini_program') acts.unshift(ptAct('test', 'send', '#377DFF', 'rgba(55, 125, 255, 0.12)'))
+			ops.acts = acts
+			out.push(ptRow(r.id, [
+				ptCell('id', 'mono', r.id.toString()),
+				ptMedia('tpl', sceneLabel(r.scene), channelLabel(r.channel) + ' · ' + r.scene, '../../../static/mock/logo-circle-' + ((r.id % 12) + 1).toString() + '.png'),
+				ptCell('channel', 'text', channelLabel(r.channel) + '（' + r.channel + '）'),
+				ptCell('scene', 'text', sceneLabel(r.scene) + '（' + r.scene + '）'),
+				ptCell('templateId', 'mono', r.templateId.length > 0 ? r.templateId : '—'),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('status', r.enabled ? '启用' : '停用', r.enabled ? 'green' : 'gray'),
+				ptCell('remark', 'text', r.remark.length > 0 ? r.remark : '—'),
+				ptCell('updated', 'text', r.updatedAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const formOpen = ref(false)
+	const editingId = ref(0)
+	const mChannel = ref('mini_program')
+	const mScene = ref('')
+	const mTemplateId = ref('')
+	const mRegion = ref('0')
+	const mEnabled = ref(true)
+	const mPage = ref('')
+	const mRemark = ref('')
+	const mFields = ref<FieldRow[]>([])
+	function openCreate(): void {
+		editingId.value = 0; mChannel.value = channelFilter.value.length > 0 ? channelFilter.value : 'mini_program'
+		mScene.value = sceneFilter.value; mTemplateId.value = ''; mRegion.value = regionFilter.value.length > 0 ? regionFilter.value : '0'
+		mEnabled.value = true; mPage.value = ''; mRemark.value = ''; mFields.value = []; formOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const r: Tpl | null = findItem(id)
+		if (r == null) return
+		editingId.value = r.id; mChannel.value = r.channel; mScene.value = r.scene; mTemplateId.value = r.templateId
+		mRegion.value = r.regionId.toString(); mEnabled.value = r.enabled; mPage.value = r.page; mRemark.value = r.remark
+		const fs: FieldRow[] = []
+		for (let i: number = 0; i < r.fields.length; i++) fs.push(fld(r.fields[i].key, r.fields[i].value))
+		mFields.value = fs; formOpen.value = true
+	}
+	function addField(): void { const fs: FieldRow[] = []; for (let i: number = 0; i < mFields.value.length; i++) fs.push(mFields.value[i]); fs.push(fld('', '')); mFields.value = fs }
+	function removeField(idx: number): void { const fs: FieldRow[] = []; for (let i: number = 0; i < mFields.value.length; i++) if (i != idx) fs.push(mFields.value[i]); mFields.value = fs }
+	function submitForm(): void {
+		if (mChannel.value.length == 0 || mScene.value.length == 0 || mTemplateId.value.trim().length == 0) {
+			uni.showToast({ title: '请选择渠道、业务场景并填写模板 ID', icon: 'none' }); return
+		}
+		for (let i: number = 0; i < mFields.value.length; i++) {
+			if (mFields.value[i].key.trim().length == 0 && mFields.value[i].value.trim().length > 0) {
+				uni.showToast({ title: '字段映射存在空字段名', icon: 'none' }); return
+			}
+		}
+		const fs: FieldRow[] = []
+		for (let i: number = 0; i < mFields.value.length; i++) if (mFields.value[i].key.trim().length > 0) fs.push(fld(mFields.value[i].key.trim(), mFields.value[i].value.trim()))
+		if (editingId.value > 0) {
+			const r: Tpl | null = findItem(editingId.value)
+			if (r != null) {
+				r.channel = mChannel.value; r.scene = mScene.value; r.templateId = mTemplateId.value.trim()
+				r.regionId = parseInt(mRegion.value); r.enabled = mEnabled.value; r.page = mPage.value.trim()
+				r.remark = mRemark.value.trim(); r.fields = fs; r.updatedAt = '2027-01-01 07:46'
+			}
+			refresh(); formOpen.value = false; uni.showToast({ title: '已保存', icon: 'none' }); return
+		}
+		let maxId: number = 0
+		for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id > maxId) maxId = items.value[i].id
+		const item: Tpl = { id: maxId + 1, regionId: parseInt(mRegion.value), channel: mChannel.value, scene: mScene.value,
+			templateId: mTemplateId.value.trim(), enabled: mEnabled.value, remark: mRemark.value.trim(), page: mPage.value.trim(),
+			fields: fs, updatedAt: '2027-01-01 07:46' }
+		const list: Tpl[] = [item]
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		items.value = list; formOpen.value = false; uni.showToast({ title: '已创建', icon: 'none' })
+	}
+	function provision(): void {
+		const core: string[] = ['note_liked', 'comment', 'note_audit_approved', 'note_publish_success']
+		let added: number = 0
+		let maxId: number = 0
+		for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id > maxId) maxId = items.value[i].id
+		const list: Tpl[] = []
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		for (let i: number = 0; i < core.length; i++) {
+			let exists: boolean = false
+			for (let j: number = 0; j < list.length; j++) if (list[j].channel == 'mini_program' && list[j].scene == core[i] && list[j].regionId == 0) exists = true
+			if (!exists) {
+				maxId = maxId + 1; added = added + 1
+				list.unshift({ id: maxId, regionId: 0, channel: 'mini_program', scene: core[i], templateId: 'TPL_AUTO_' + core[i],
+					enabled: true, remark: '一键填入', page: '', fields: [], updatedAt: '2027-01-01 07:46' })
+			}
+		}
+		items.value = list
+		uni.showToast({ title: added > 0 ? '已成功填入 ' + added.toString() + ' 项，失败 0 项' : '核心场景模板已齐全，无需填入', icon: 'none' })
+	}
+
+	const testOpen = ref(false)
+	const pickerOpen = ref(false)
+	const testId = ref(0)
+	const testUserId = ref('')
+	const quotaText = ref('')
+	const testUser = computed<DemoUser | null>(() => {
+		for (let i: number = 0; i < users.value.length; i++) if (users.value[i].userId == testUserId.value) return users.value[i]
+		return null
+	})
+	const testSceneText = computed<string>(() => {
+		const r: Tpl | null = findItem(testId.value)
+		return r != null ? sceneLabel(r.scene) + '（' + r.scene + '）· ' + r.templateId : '—'
+	})
+	function openTest(id: number): void { testId.value = id; testUserId.value = ''; quotaText.value = ''; testOpen.value = true }
+	function pickUser(userId: string): void { testUserId.value = userId; pickerOpen.value = false; quotaText.value = '' }
+	function queryQuota(): void {
+		const u: DemoUser | null = testUser.value
+		if (u == null) { uni.showToast({ title: '请选择已绑定小程序且有订阅额度的用户', icon: 'none' }); return }
+		if (u.openid.length == 0) { quotaText.value = '该用户未绑定小程序 OpenID，无法发送'; return }
+		quotaText.value = '本模板剩余 ' + u.quota.toString() + ' 次 · 全部合计 ' + u.quotaTotal.toString() + ' 次'
+		if (u.quota == 0) quotaText.value = quotaText.value + '；本模板订阅次数为 0，请让用户在小程序端先授权订阅'
+	}
+	function sendTest(): void {
+		const u: DemoUser | null = testUser.value
+		if (u == null) { uni.showToast({ title: '请选择已绑定小程序且有订阅额度的用户', icon: 'none' }); return }
+		if (u.openid.length == 0) { uni.showToast({ title: '该用户未绑定小程序 OpenID，无法发送', icon: 'none' }); return }
+		if (u.quota == 0) { uni.showToast({ title: '本模板订阅次数为 0，请让用户先授权订阅', icon: 'none' }); return }
+		u.quota = u.quota - 1; u.quotaTotal = u.quotaTotal - 1; refresh(); queryQuota()
+		uni.showToast({ title: '测试通知已发送，已消耗 1 次本模板额度', icon: 'none' })
+	}
+
+	const confirmOpen = ref(false)
+	const deleteId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const r: Tpl | null = findItem(deleteId.value)
+		return { title: '删除确认', desc: r != null ? '确定删除渠道 ' + channelLabel(r.channel) + ' 场景 ' + sceneLabel(r.scene) + ' 的配置吗？' : '确定删除该模板配置吗？', okText: '确定', primary: false }
+	})
+	function onConfirmDelete(): void {
+		const list: Tpl[] = []
+		for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id != deleteId.value) list.push(items.value[i])
+		items.value = list; confirmOpen.value = false; uni.showToast({ title: '已删除', icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key == 'test') { openTest(id); return }
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'toggle') {
+			const r: Tpl | null = findItem(id)
+			if (r != null) { r.enabled = !r.enabled; r.updatedAt = '2027-01-01 07:46'; refresh(); uni.showToast({ title: r.enabled ? '已启用' : '已停用', icon: 'none' }) }
+			return
+		}
+		if (key == 'delete') { deleteId.value = id; confirmOpen.value = true }
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	.nt-stats { margin-bottom: 8rpx; }
+	.nt-kpi { flex-direction: column; }
+	.nt-kpi-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; margin-bottom: 20rpx; }
+	.nt-kpi-val { font-size: 44rpx; line-height: 56rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.nt-kpi-label { margin-top: 8rpx; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.nt-kpi-sub { margin-top: 4rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.nt-hint { margin-top: 16rpx; font-size: 24rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.nt-sec-head { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 16rpx; }
+	.nt-sec-t { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.nt-field-row { flex-direction: row; align-items: center; margin-bottom: 16rpx; }
+	.nt-field-in { flex: 1; min-width: 0rpx; margin-right: 20rpx; }
+	.nt-kv { flex-direction: row; align-items: flex-start; min-height: 56rpx; }
+	.nt-kv-k { width: 200rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.nt-kv-v { flex: 1; min-width: 0rpx; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.nt-picker { flex-direction: row; align-items: center; min-height: 96rpx; padding-top: 16rpx; padding-bottom: 16rpx; padding-left: 24rpx; padding-right: 24rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r6, 18rpx); background-color: var(--lm-box, #FFFFFF); }
+	.nt-picker-user { flex: 1; min-width: 0rpx; flex-direction: row; align-items: center; }
+	.nt-picker-tip { flex: 1; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+	.nt-picker-arrow { margin-left: 16rpx; font-size: 36rpx; line-height: 40rpx; color: var(--lm-text3, #909399); }
+	.nt-picker-row { flex-direction: row; align-items: center; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 16rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.nt-picker-bal { margin-left: 20rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.nt-avatar-wrap { margin-right: 24rpx; flex-shrink: 0; }
+	.nt-person-body { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.nt-person-name { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.nt-person-meta { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+</style>

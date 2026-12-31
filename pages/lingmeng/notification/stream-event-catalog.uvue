@@ -1,0 +1,343 @@
+<template>
+	<!-- 事件目录：移植 lingmeng admin open-stream/event-catalog.uvue（事件目录/
+	     版本变更双页签、payload 字段档位 minimal·standard·full、信封 schema 与
+	     变更策略、changelog 破坏性标记），UI 用 Pro X 组件重构，模拟数据不对接
+	     接口，页签/筛选/详情/复制类型代码均真实作用于本地数据 -->
+	<lm-shell title="事件目录" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/notification/stream-event-catalog">
+		<view class="ct-page">
+			<!-- 统计卡（对照源页头：共 N 种事件；破坏性变更与字段档位随区域筛选重算） -->
+			<view class="ct-row nt-stats">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33">
+					<lm-card>
+						<view class="nt-kpi">
+							<view class="nt-kpi-ic" :style="'background-color:' + k.bg">
+								<lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon>
+							</view>
+							<text class="nt-kpi-val">{{ k.value }}</text>
+							<text class="nt-kpi-label">{{ k.label }}</text>
+							<text class="nt-kpi-sub">{{ k.sub }}</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 页签（对照源 chip：事件目录 / 版本变更） -->
+			<view class="nt-seg-row">
+				<lm-seg v-model="tab" :options="tabOptions"></lm-seg>
+			</view>
+
+			<!-- 筛选卡（scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：目录与变更共用，列随页签切换，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table :title="tab == 'catalog' ? '对外事件类型目录' : '版本变更记录'" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					:empty-text="tab == 'catalog' ? '暂无事件目录，请检查后端 schema 配置' : '暂无版本记录，schema changelog 为空'"
+					:total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="ct-foot-act"><lm-btn cls="primary" text="复制全部类型" @click="copyAllTypes"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 事件详情（对照源卡片：类型/版本/说明/信封 schema/变更策略/三档字段/变更历史） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="nt-head">
+					<view class="nt-head-ic"><lm-icon name="rss" :size="20" color="#377DFF"></lm-icon></view>
+					<view class="nt-head-body">
+						<text class="nt-head-name">{{ detailItem.type }}</text>
+						<text class="nt-head-meta">{{ detailItem.label }} · {{ categoryLabel(detailItem.category) }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+					<view class="nt-tag nt-tag-blue"><text class="nt-tag-t nt-tag-t-blue">v{{ detailItem.payloadVersion }}</text></view>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100"><view class="nt-kv"><text class="nt-kv-k">说明</text><text class="nt-kv-v">{{ detailItem.description }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="nt-kv"><text class="nt-kv-k">信封 schema</text><text class="nt-kv-v">{{ detailItem.schemaVersion }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="nt-kv"><text class="nt-kv-k">变更策略</text><text class="nt-kv-v">{{ detailItem.changePolicy }}</text></view></view>
+				</view>
+				<text class="nt-sec-t">payload 字段档位</text>
+				<view class="nt-profile">
+					<view class="nt-profile-row">
+						<text class="nt-profile-k">精简 minimal</text>
+						<text class="nt-profile-v">{{ detailItem.minimal }}</text>
+					</view>
+					<view class="nt-profile-row">
+						<text class="nt-profile-k">标准 standard</text>
+						<text class="nt-profile-v">{{ detailItem.standard }}</text>
+					</view>
+					<view class="nt-profile-row">
+						<text class="nt-profile-k">完整 full</text>
+						<text class="nt-profile-v">{{ detailItem.full }}</text>
+					</view>
+				</view>
+				<text class="nt-sec-t">版本变更历史</text>
+				<view class="nt-profile">
+					<view v-for="ch in detailItem.changelog" :key="ch.version + ch.date" class="nt-profile-row">
+						<text class="nt-profile-k">v{{ ch.version }} · {{ ch.date }}{{ ch.breaking ? ' · 破坏性' : '' }}</text>
+						<text class="nt-profile-v">{{ ch.description }}</text>
+					</view>
+				</view>
+				<text class="nt-hint">档位在区域流配置的 payload_profile 中选择；破坏性变更会提升 payload_version，接入方应按版本兼容处理。</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="复制类型代码" @click="copyType(detailItem.type)"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 openStream.types.uts EventCatalogItem：type/description/
+	// schema_version/payload_version/change_policy/profiles(minimal|standard|full)，
+	// SchemaChangelogItem.changelog[]：payload_version/date/description/breaking；
+	// 类型与中文对照 OPEN_STREAM_EVENT_TYPE_CATALOG，regionId 为双模式演示归属
+	type Change = { version: number, date: string, description: string, breaking: boolean }
+	type CatalogItem = {
+		id: number, type: string, label: string, category: string, regionId: number,
+		description: string, schemaVersion: string, payloadVersion: number,
+		changePolicy: string, minimal: string, standard: string, full: string,
+		changelog: Change[]
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type SegOpt = { label: string, value: string }
+
+	const baseMinimal: string = 'event_id, type, occurred_at, region_id'
+	const list = ref<CatalogItem[]>([
+		{ id: 1, type: 'note.published', label: '笔记发布', category: 'note', regionId: 0, description: '用户发布新笔记时触发，机器人可直接转发 preview_text 文案', schemaVersion: '1.0', payloadVersion: 3, changePolicy: '只增字段不删字段，破坏性变更升大版本', minimal: baseMinimal, standard: baseMinimal + ', note_id, preview_text, author_id', full: baseMinimal + ', note_id, preview_text, author_id, title, cover_url, circle_id, tags', changelog: [{ version: 3, date: '2026-11-18', description: 'standard 档新增 preview_text', breaking: false }, { version: 2, date: '2026-09-02', description: 'note_id 由字符串改为数字', breaking: true }] },
+		{ id: 2, type: 'note.commented', label: '笔记评论', category: 'note', regionId: 1, description: '笔记收到新评论时触发，含评论摘要与评论者信息', schemaVersion: '1.0', payloadVersion: 2, changePolicy: '只增字段不删字段', minimal: baseMinimal, standard: baseMinimal + ', note_id, comment_id, preview_text', full: baseMinimal + ', note_id, comment_id, preview_text, author_id, parent_id', changelog: [{ version: 2, date: '2026-10-11', description: 'full 档新增 parent_id', breaking: false }] },
+		{ id: 3, type: 'comment.replied', label: '评论回复', category: 'note', regionId: 1, description: '评论被回复时触发，便于机器人做互动提醒', schemaVersion: '1.0', payloadVersion: 1, changePolicy: '只增字段不删字段', minimal: baseMinimal, standard: baseMinimal + ', note_id, comment_id, reply_id', full: baseMinimal + ', note_id, comment_id, reply_id, preview_text, author_id', changelog: [{ version: 1, date: '2026-08-20', description: '首版发布', breaking: false }] },
+		{ id: 4, type: 'circle.member.apply', label: '入圈申请', category: 'circle', regionId: 2, description: '用户申请加入圈子时触发，管理员机器人可及时审核提醒', schemaVersion: '1.0', payloadVersion: 2, changePolicy: '只增字段不删字段', minimal: baseMinimal, standard: baseMinimal + ', circle_id, user_id, apply_id', full: baseMinimal + ', circle_id, user_id, apply_id, reason, nickname', changelog: [{ version: 2, date: '2026-10-28', description: 'full 档新增申请理由 reason', breaking: false }] },
+		{ id: 5, type: 'circle.announcement.updated', label: '圈子公告', category: 'circle', regionId: 0, description: '圈子公告更新时触发，含公告标题摘要', schemaVersion: '1.0', payloadVersion: 1, changePolicy: '只增字段不删字段', minimal: baseMinimal, standard: baseMinimal + ', circle_id, preview_text', full: baseMinimal + ', circle_id, preview_text, title, updated_by', changelog: [{ version: 1, date: '2026-09-15', description: '首版发布', breaking: false }] },
+		{ id: 6, type: 'user.follow.created', label: '新增关注', category: 'user', regionId: 3, description: '用户被新增关注时触发，适合社交通知机器人', schemaVersion: '1.0', payloadVersion: 1, changePolicy: '只增字段不删字段', minimal: baseMinimal, standard: baseMinimal + ', user_id, follower_id', full: baseMinimal + ', user_id, follower_id, nickname, avatar_url', changelog: [{ version: 1, date: '2026-09-15', description: '首版发布', breaking: false }] },
+		{ id: 7, type: 'lottery.drawn', label: '抽奖开奖', category: 'lottery', regionId: 0, description: '抽奖开奖时触发，含中奖人数与活动标识', schemaVersion: '1.0', payloadVersion: 2, changePolicy: '破坏性变更提前公告', minimal: baseMinimal, standard: baseMinimal + ', lottery_id, winner_count', full: baseMinimal + ', lottery_id, winner_count, title, drawn_at', changelog: [{ version: 2, date: '2026-11-30', description: '移除 winners 明细，改为 winner_count', breaking: true }] },
+		{ id: 8, type: 'errand.order.created', label: '服务表单新订单', category: 'errand', regionId: 3, description: '自定义表单产生新订单时触发，接单机器人可抢单提醒', schemaVersion: '1.0', payloadVersion: 2, changePolicy: '只增字段不删字段', minimal: baseMinimal, standard: baseMinimal + ', order_id, form_id, amount', full: baseMinimal + ', order_id, form_id, amount, title, address_preview', changelog: [{ version: 2, date: '2026-12-05', description: 'standard 档新增 amount', breaking: false }] },
+		{ id: 9, type: 'takeaway.order.new', label: '外卖新订单', category: 'takeaway', regionId: 2, description: '外卖新订单时触发，含商家名与备注摘要（不含手机号）', schemaVersion: '1.0', payloadVersion: 3, changePolicy: '只增字段不删字段，破坏性变更升大版本', minimal: baseMinimal, standard: baseMinimal + ', order_id, merchant_name, amount', full: baseMinimal + ', order_id, merchant_name, amount, remark_preview, item_count', changelog: [{ version: 3, date: '2026-12-12', description: 'full 档新增 remark_preview', breaking: false }, { version: 2, date: '2026-10-03', description: 'amount 单位由元改为分', breaking: true }] },
+		{ id: 10, type: 'takeaway.rider.assigned', label: '外卖骑手派单', category: 'takeaway', regionId: 2, description: '外卖订单分配骑手时触发', schemaVersion: '1.0', payloadVersion: 1, changePolicy: '只增字段不删字段', minimal: baseMinimal, standard: baseMinimal + ', order_id, rider_id', full: baseMinimal + ', order_id, rider_id, merchant_name, assigned_at', changelog: [{ version: 1, date: '2026-09-26', description: '首版发布', breaking: false }] },
+		{ id: 11, type: 'store.order.paid', label: '商城订单已支付', category: 'store', regionId: 0, description: '商城订单支付成功时触发，适合订单同步与发货提醒', schemaVersion: '1.0', payloadVersion: 2, changePolicy: '只增字段不删字段', minimal: baseMinimal, standard: baseMinimal + ', order_id, amount, buyer_id', full: baseMinimal + ', order_id, amount, buyer_id, item_count, pay_channel', changelog: [{ version: 2, date: '2026-11-08', description: 'full 档新增 pay_channel', breaking: false }] },
+		{ id: 12, type: 'store.order.shipped', label: '商城订单已发货', category: 'store', regionId: 1, description: '商城订单发货时触发，含物流公司摘要', schemaVersion: '1.0', payloadVersion: 1, changePolicy: '只增字段不删字段', minimal: baseMinimal, standard: baseMinimal + ', order_id, logistics_company', full: baseMinimal + ', order_id, logistics_company, tracking_preview, shipped_at', changelog: [{ version: 1, date: '2026-10-19', description: '首版发布', breaking: false }] }
+	])
+	function findItem(id: number): CatalogItem | null {
+		for (let i: number = 0; i < list.value.length; i++) {
+			if (list.value[i].id == id) return list.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function categoryLabel(c: string): string {
+		if (c == 'note') return '笔记互动'
+		if (c == 'circle') return '圈子'
+		if (c == 'user') return '用户'
+		if (c == 'lottery') return '抽奖'
+		if (c == 'errand') return '服务表单'
+		if (c == 'takeaway') return '外卖'
+		if (c == 'store') return '商城'
+		return c
+	}
+	function hasBreaking(r: CatalogItem): boolean {
+		for (let i: number = 0; i < r.changelog.length; i++) {
+			if (r.changelog[i].breaking) return true
+		}
+		return false
+	}
+
+	const tab = ref('catalog')
+	const tabOptions: SegOpt[] = [
+		{ label: '事件目录', value: 'catalog' },
+		{ label: '版本变更', value: 'changelog' }
+	]
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const categoryFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, categoryFilter, regionFilter, tab], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索类型代码 / 含义 / 说明', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '分类', key: 'category', type: 'select', placeholder: '全部分类', value: categoryFilter.value, options: [
+			{ label: '全部分类', value: '' }, { label: '笔记互动', value: 'note' },
+			{ label: '圈子', value: 'circle' }, { label: '用户', value: 'user' },
+			{ label: '抽奖', value: 'lottery' }, { label: '服务表单', value: 'errand' },
+			{ label: '外卖', value: 'takeaway' }, { label: '商城', value: 'store' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'category') categoryFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		categoryFilter.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 种事件', icon: 'none' })
+	}
+	function onRefresh(): void {
+		uni.showToast({ title: '已刷新事件目录，共 ' + list.value.length.toString() + ' 种事件', icon: 'none' })
+	}
+	function copyType(type: string): void {
+		uni.setClipboardData({ data: type, showToast: false })
+		uni.showToast({ title: '已复制类型代码 ' + type, icon: 'none' })
+	}
+	function copyAllTypes(): void {
+		let text: string = ''
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			if (i > 0) text = text + ','
+			text = text + filtered.value[i].type
+		}
+		if (text.length == 0) {
+			uni.showToast({ title: '当前筛选下没有事件类型', icon: 'none' })
+			return
+		}
+		uni.setClipboardData({ data: text, showToast: false })
+		uni.showToast({ title: '已复制 ' + filtered.value.length.toString() + ' 个类型代码', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<CatalogItem[]>(() => {
+		const out: CatalogItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: CatalogItem = list.value[i]
+			if (kw.length > 0 && r.type.indexOf(kw) < 0 && r.label.indexOf(kw) < 0 &&
+				r.description.indexOf(kw) < 0) continue
+			if (categoryFilter.value.length > 0 && r.category != categoryFilter.value) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	// 统计随区域筛选重算
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let breaking: number = 0
+		let maxVersion: number = 0
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: CatalogItem = list.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			total = total + 1
+			if (hasBreaking(r)) breaking = breaking + 1
+			if (r.payloadVersion > maxVersion) maxVersion = r.payloadVersion
+		}
+		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
+		return [
+			{ key: 'total', label: '事件类型', value: total.toString(), sub: scope + ' · 共 ' + total.toString() + ' 种', icon: 'rss', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'version', label: '最高 payload 版本', value: 'v' + maxVersion.toString(), sub: '信封 schema 1.0', icon: 'layers', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'breaking', label: '含破坏性变更', value: breaking.toString(), sub: '接入方需按版本兼容', icon: 'alert', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.1)' }
+		]
+	})
+	const cols = computed<PtCol[]>(() => {
+		if (tab.value == 'changelog') {
+			return [
+				ptCol('type', '事件类型', 280), ptCol('label', '含义', 170), ptCol('version', '当前版本', 130),
+				ptCol('policy', '变更策略', 340), ptCol('latest', '最近变更', 420), ptCol('breaking', '破坏性', 120),
+				ptCol('ops', '操作', 130)
+			]
+		}
+		return [
+			ptCol('type', '事件类型', 280), ptCol('label', '含义', 170), ptCol('category', '分类', 130),
+			ptCol('region', '所属区域', 110), ptCol('version', '版本', 100), ptCol('desc', '说明', 420),
+			ptCol('profiles', '字段档位', 200), ptCol('ops', '操作', 130)
+		]
+	})
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: CatalogItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+				ptAct('copy', 'copy', '#0E9F6E', 'rgba(19, 185, 129, 0.12)')]
+			if (tab.value == 'changelog') {
+				const latest: Change = r.changelog[0]
+				out.push(ptRow(r.id, [
+					ptCell('type', 'mono', r.type),
+					ptPill('label', r.label, 'purple'),
+					ptCell('version', 'bold', 'v' + r.payloadVersion.toString()),
+					ptCell('policy', 'text', r.changePolicy),
+					ptCell('latest', 'text', 'v' + latest.version.toString() + ' · ' + latest.date + ' · ' + latest.description),
+					ptPill('breaking', hasBreaking(r) ? '有' : '无', hasBreaking(r) ? 'red' : 'green'),
+					ops
+				]))
+			} else {
+				out.push(ptRow(r.id, [
+					ptCell('type', 'mono', r.type),
+					ptPill('label', r.label, 'purple'),
+					ptPill('category', categoryLabel(r.category), 'blue'),
+					ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+					ptCell('version', 'bold', 'v' + r.payloadVersion.toString()),
+					ptCell('desc', 'text', r.description),
+					ptCell('profiles', 'text', 'minimal / standard / full'),
+					ops
+				]))
+			}
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<CatalogItem>(() => {
+		const r: CatalogItem | null = findItem(detailId.value)
+		return r != null ? r : list.value[0]
+	})
+	const detailTitle = computed<string>(() => '事件详情 · ' + detailItem.value.label)
+	function onRowAction(id: number, key: string): void {
+		const r: CatalogItem | null = findItem(id)
+		if (r == null) return
+		if (key == 'detail') { detailId.value = id; detailOpen.value = true }
+		else if (key == 'copy') copyType(r.type)
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 事件目录页内补充：统计卡、页签行、详情头/KV、档位行（其余复用 ct- 类） */
+	.nt-stats { margin-bottom: 8rpx; }
+	.nt-kpi { flex-direction: column; }
+	.nt-kpi-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; margin-bottom: 20rpx; }
+	.nt-kpi-val { font-size: 44rpx; line-height: 56rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.nt-kpi-label { margin-top: 8rpx; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.nt-kpi-sub { margin-top: 4rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.nt-seg-row { flex-direction: row; margin-bottom: 24rpx; }
+	.nt-head { flex-direction: row; align-items: center; margin-bottom: 28rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.nt-head-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); background-color: rgba(55, 125, 255, 0.12); align-items: center; justify-content: center; margin-right: 24rpx; flex-shrink: 0; }
+	.nt-head-body { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.nt-head-name { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.nt-head-meta { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.nt-tag { border-radius: 1998rpx; padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 24rpx; padding-right: 24rpx; margin-left: 20rpx; flex-shrink: 0; }
+	.nt-tag-blue { background-color: rgba(55, 125, 255, 0.12); }
+	.nt-tag-t { font-size: 24rpx; line-height: 34rpx; font-weight: 500; }
+	.nt-tag-t-blue { color: #377DFF; }
+	.nt-kv { flex-direction: row; align-items: flex-start; min-height: 56rpx; }
+	.nt-kv-k { width: 200rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.nt-kv-v { flex: 1; min-width: 0rpx; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.nt-sec-t { margin-top: 28rpx; margin-bottom: 16rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.nt-profile { flex-direction: column; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.nt-profile-row { flex-direction: row; align-items: flex-start; padding-top: 14rpx; padding-bottom: 14rpx; }
+	.nt-profile-k { width: 300rpx; flex-shrink: 0; font-size: 25rpx; line-height: 38rpx; font-weight: 600; color: var(--lm-text2, #606266); margin-right: 20rpx; }
+	.nt-profile-v { flex: 1; min-width: 0rpx; font-size: 25rpx; line-height: 38rpx; color: var(--lm-text, #303133); }
+	.nt-hint { margin-top: 16rpx; font-size: 24rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+</style>

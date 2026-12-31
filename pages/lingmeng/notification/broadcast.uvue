@@ -1,0 +1,488 @@
+<template>
+	<!-- 系统广播：复刻 lingmeng admin notification/broadcast.uvue 业务（标题/正文/跳转链接/封面图选图/
+	     过期时间/高级扩展JSON/发送范围全站·平台·区域/预览卡/确认发送、最近广播任务与广播链路弹窗、
+	     AI文案/链路追踪/通知记录入口），UI 用 Pro X 组件重构，模拟数据不对接接口，
+	     发送真实写入本地最近任务列表，链路弹窗按任务生成步骤 -->
+	<lm-shell title="系统广播" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/notification/broadcast">
+		<view class="ct-page">
+			<view class="ct-row fn-stats">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33">
+					<lm-card>
+						<view class="fn-kpi">
+							<view class="fn-kpi-ic" :style="'background-color:' + k.bg">
+								<lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon>
+							</view>
+							<text class="fn-kpi-val">{{ k.value }}</text>
+							<text class="fn-kpi-label">{{ k.label }}</text>
+							<text class="fn-kpi-sub">{{ k.sub }}</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 广播表单（对照源 form：title/content/deep_link/cover/expires_at/extra_json/region_id） -->
+			<lm-card>
+				<view class="nt-card-head">
+					<text class="nt-card-title">发送站内广播</text>
+					<view class="nt-head-acts">
+						<lm-btn text="AI 文案" @click="goAiAssist"></lm-btn>
+						<view class="nt-act-gap"><lm-btn text="链路追踪" @click="goDeliveryTraces"></lm-btn></view>
+						<view class="nt-act-gap"><lm-btn text="通知记录" @click="goNotificationList"></lm-btn></view>
+					</view>
+				</view>
+				<text class="nt-card-desc">向全站、平台用户或指定区域用户发送站内通知，任务异步分批下发</text>
+				<view class="ct-form">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>标题</text>
+								<view class="ct-ffield-ctl"><lm-input v-model="fTitle" placeholder="广播标题"></lm-input></view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>正文</text>
+								<view class="ct-ffield-ctl"><lm-textarea v-model="fContent" placeholder="广播内容" :rows="4"></lm-textarea></view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">跳转链接（可选）</text>
+								<view class="ct-ffield-ctl"><lm-input v-model="fDeepLink" placeholder="lingmeng://notes/123 或 H5 链接"></lm-input></view>
+							</view>
+							<text class="nt-hint">写入 extra.deep_link，用户点击通知时可跳转</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">过期时间（可选）</text>
+								<view class="ct-ffield-ctl"><lm-input v-model="fExpiresAt" placeholder="留空表示不过期，如 2026-06-30 23:59:59"></lm-input></view>
+							</view>
+							<text class="nt-hint">写入 extra.expires_at</text>
+						</view>
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">封面图（可选）</text>
+								<view class="ct-ffield-ctl">
+									<view class="nt-cover-row">
+										<view class="nt-cover-input"><lm-input v-model="fCoverUrl" placeholder="图片 URL"></lm-input></view>
+										<view class="nt-act-gap"><lm-btn text="选图" @click="coverPickerOpen = true"></lm-btn></view>
+									</view>
+								</view>
+							</view>
+							<text class="nt-hint">写入 extra.cover / extra.thumbnail，用于通知卡片展示</text>
+							<image v-if="fCoverUrl.length > 0" class="nt-cover-preview" :src="fCoverUrl" mode="aspectFill"></image>
+						</view>
+						<view class="ct-form-col ct-w100">
+							<view class="nt-toggle-row" @click="showAdvanced = !showAdvanced">
+								<text class="nt-toggle-label">高级扩展 JSON</text>
+								<text class="nt-toggle-act">{{ showAdvanced ? '收起' : '展开' }}</text>
+							</view>
+							<text class="nt-hint">与上方字段合并写入附加数据；系统字段不能被同名键覆盖</text>
+							<view v-if="showAdvanced" class="ct-ffield">
+								<view class="ct-ffield-ctl"><lm-textarea v-model="fExtraJson" :placeholder="extraPlaceholder" :rows="3"></lm-textarea></view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">发送范围</text>
+								<view class="ct-ffield-ctl"><lm-select v-model="fScope" :options="scopeOptions" placeholder="全站用户"></lm-select></view>
+							</view>
+							<text class="nt-hint">全站用户为所有用户；平台用户为未分区域用户；也可只发具体区域</text>
+						</view>
+					</view>
+					<view v-if="previewTitle.length > 0 || previewContent.length > 0" class="nt-preview">
+						<text class="nt-preview-label">预览</text>
+						<text class="nt-preview-title">{{ previewTitle.length > 0 ? previewTitle : '（无标题）' }}</text>
+						<text class="nt-preview-content">{{ previewContent.length > 0 ? previewContent : '（无正文）' }}</text>
+						<text v-if="fDeepLink.trim().length > 0" class="nt-preview-meta">跳转：{{ fDeepLink.trim() }}</text>
+						<text class="nt-preview-meta">范围：{{ scopeLabel }}</text>
+					</view>
+					<view class="nt-form-acts">
+						<lm-btn text="清空" @click="resetForm"></lm-btn>
+						<view class="ct-foot-act"><lm-btn cls="primary" text="发送广播" @click="confirmSubmit"></lm-btn></view>
+					</view>
+				</view>
+			</lm-card>
+
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 最近广播任务（对照源 delivery-traces source=notify_broadcast 派发完成记录） -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="最近广播任务" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无广播下发记录" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 选封面图（对照源 admin-file-picker images） -->
+		<lm-form-dialog v-model="coverPickerOpen" title="选择封面图" variant="legacy" :wide="true">
+			<view class="nt-cover-grid">
+				<view v-for="img in coverImages" :key="img" class="nt-cover-cell" @click="onCoverSelected(img)">
+					<image class="nt-cover-img" :src="img" mode="aspectFill"></image>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="coverPickerOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 广播链路（对照源 timeline：队列消费/批量下发/派发完成，含跳过与错误） -->
+		<lm-form-dialog v-model="timelineOpen" :title="timelineTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view v-for="step in timelineSteps" :key="step.id" class="nt-step">
+					<text class="nt-step-head">{{ stageLabel(step.stage) }} · {{ statusLabel(step.status) }}</text>
+					<text v-if="step.skipReason.length > 0" class="nt-step-warn">跳过：{{ step.skipReason }}</text>
+					<text v-if="step.detail.length > 0" class="nt-step-detail">{{ step.detail }}</text>
+					<text v-if="step.error.length > 0" class="nt-step-err">{{ step.error }}</text>
+					<text class="nt-step-time">{{ step.createdAt }}</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="timelineOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 notification/broadcast.uvue：form.title/content/deepLink/coverUrl/expiresAt/
+	// extraJson、regionId 发送范围（空=全站/0=平台/>0 区域）、最近任务 trace_id/title/
+	// user_count/created_at、链路步骤 stage/status/skip_reason/detail/error/created_at
+	type BroadcastTask = {
+		id: number, traceId: string, title: string, content: string, cover: string,
+		regionId: number, scopeText: string, userCount: number, status: string, createdAt: string
+	}
+	type TraceStep = { id: number, stage: string, status: string, skipReason: string, detail: string, error: string, createdAt: string }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type SelOpt = { label: string, value: string }
+
+	const tasks = ref<BroadcastTask[]>([
+		{ id: 1, traceId: 'bc-20270101-0600', title: '元旦活动开启', content: '元旦打卡活动已开启，完成 3 次笔记打卡可领取优惠券一张。', cover: '../../../static/mock/evidence-1.png', regionId: 0, scopeText: '全站用户', userCount: 12840, status: 'success', createdAt: '2027-01-01 06:00' },
+		{ id: 2, traceId: 'bc-20261231-2000', title: '跨年夜出行提醒', content: '跨年夜江汉路周边人流较大，建议错峰出行，注意保管随身物品。', cover: '../../../static/mock/evidence-2.png', regionId: 1, scopeText: '武汉区域', userCount: 5230, status: 'success', createdAt: '2026-12-31 20:00' },
+		{ id: 3, traceId: 'bc-20261231-1200', title: '商城年货节开场', content: '年货节今日开场，满 99 减 20，区域商家同享活动价。', cover: '../../../static/mock/evidence-3.png', regionId: 2, scopeText: '长沙区域', userCount: 4118, status: 'success', createdAt: '2026-12-31 12:00' },
+		{ id: 4, traceId: 'bc-20261230-1800', title: '系统维护通知', content: '今晚 23:30 至次日 00:30 进行例行维护，期间订单支付可能短暂延迟。', cover: '', regionId: 0, scopeText: '平台用户', userCount: 960, status: 'success', createdAt: '2026-12-30 18:00' },
+		{ id: 5, traceId: 'bc-20261230-0900', title: '郑州区域新商家入驻', content: '郑州区域新增 12 家本地商家，上线首周下单立减 5 元。', cover: '../../../static/mock/evidence-4.png', regionId: 3, scopeText: '郑州区域', userCount: 2875, status: 'success', createdAt: '2026-12-30 09:00' },
+		{ id: 6, traceId: 'bc-20261229-1600', title: '冬日暖心券包', content: '暖心券包已上架，外卖、商城、跑腿三券合一，限时 19.9 元。', cover: '../../../static/mock/evidence-5.png', regionId: 0, scopeText: '全站用户', userCount: 12602, status: 'success', createdAt: '2026-12-29 16:00' },
+		{ id: 7, traceId: 'bc-20261228-1000', title: '武汉圈子招新', content: '武汉夜跑团、江滩摄影社等 8 个圈子开放招新，快来找到同好。', cover: '../../../static/mock/evidence-6.png', regionId: 1, scopeText: '武汉区域', userCount: 5188, status: 'failed', createdAt: '2026-12-28 10:00' },
+		{ id: 8, traceId: 'bc-20261227-1400', title: '长沙美食地图更新', content: '长沙美食地图新增南门口、冬瓜山两条路线，收藏笔记可离线查看。', cover: '../../../static/mock/evidence-7.png', regionId: 2, scopeText: '长沙区域', userCount: 4026, status: 'success', createdAt: '2026-12-27 14:00' },
+		{ id: 9, traceId: 'bc-20261226-1100', title: '郑州地铁沿线优惠', content: '地铁 1 号线沿线商家联合优惠，出示乘车记录享 8 折。', cover: '../../../static/mock/evidence-8.png', regionId: 3, scopeText: '郑州区域', userCount: 2740, status: 'success', createdAt: '2026-12-26 11:00' }
+	])
+	function refresh(): void {
+		const list: BroadcastTask[] = []
+		for (let i: number = 0; i < tasks.value.length; i++) list.push(tasks.value[i])
+		tasks.value = list
+	}
+	function findTask(id: number): BroadcastTask | null {
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			if (tasks.value[i].id == id) return tasks.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function stageLabel(v: string): string {
+		if (v == 'queue_consume') return '队列消费'
+		if (v == 'batch_dispatch') return '批量下发'
+		if (v == 'dispatch_finish') return '派发完成'
+		return v
+	}
+	function statusLabel(s: string): string {
+		if (s == 'success') return '成功'
+		if (s == 'failed') return '失败'
+		if (s == 'skipped') return '跳过'
+		return s
+	}
+
+	// 表单（对照源 form + regionId）
+	const fTitle = ref('')
+	const fContent = ref('')
+	const fDeepLink = ref('')
+	const fCoverUrl = ref('')
+	const fExpiresAt = ref('')
+	const fExtraJson = ref('')
+	const fScope = ref('')
+	const showAdvanced = ref(false)
+	const coverPickerOpen = ref(false)
+	const extraPlaceholder = '如 {target_summary:{title:活动页,type:笔记,id:123}}'
+	const coverImages: string[] = [
+		'../../../static/mock/evidence-1.png', '../../../static/mock/evidence-2.png',
+		'../../../static/mock/evidence-3.png', '../../../static/mock/evidence-4.png',
+		'../../../static/mock/evidence-5.png', '../../../static/mock/evidence-6.png',
+		'../../../static/mock/evidence-7.png', '../../../static/mock/evidence-8.png'
+	] as string[]
+	const scopeOptions: SelOpt[] = [
+		{ label: '全站用户', value: '' }, { label: '平台用户', value: '0' },
+		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' },
+		{ label: '郑州区域', value: '3' }
+	] as SelOpt[]
+	const previewTitle = computed<string>(() => fTitle.value.trim())
+	const previewContent = computed<string>(() => fContent.value.trim())
+	const scopeLabel = computed<string>(() => {
+		if (fScope.value.length == 0) return '全站用户'
+		if (fScope.value == '0') return '平台用户'
+		return regionName(parseInt(fScope.value))
+	})
+	function scopeUserCount(): number {
+		if (fScope.value == '1') return 5230
+		if (fScope.value == '2') return 4118
+		if (fScope.value == '3') return 2875
+		if (fScope.value == '0') return 960
+		return 12840
+	}
+	function onCoverSelected(img: string): void {
+		fCoverUrl.value = img
+		coverPickerOpen.value = false
+	}
+	function resetForm(): void {
+		fTitle.value = ''
+		fContent.value = ''
+		fDeepLink.value = ''
+		fCoverUrl.value = ''
+		fExpiresAt.value = ''
+		fExtraJson.value = ''
+		fScope.value = ''
+		showAdvanced.value = false
+	}
+	// 高级扩展校验对照源 buildExtra：JSON 合法且不覆盖系统字段 deep_link/cover/thumbnail/expires_at
+	function extraError(): string {
+		const ej: string = fExtraJson.value.trim()
+		if (ej.length == 0) return ''
+		let parsed: any = null
+		try {
+			parsed = JSON.parse(ej)
+		} catch (e) {
+			return '扩展数据格式不正确'
+		}
+		if (parsed == null || typeof parsed != 'object') return '扩展数据格式不正确'
+		const sysKeys: string[] = ['deep_link', 'cover', 'thumbnail', 'expires_at'] as string[]
+		for (let i: number = 0; i < sysKeys.length; i++) {
+			if (parsed[sysKeys[i]] != null) return '扩展字段不能覆盖系统字段 ' + sysKeys[i] + '，请删掉冲突键或清空上方对应输入'
+		}
+		return ''
+	}
+	function confirmSubmit(): void {
+		const title: string = fTitle.value.trim()
+		const content: string = fContent.value.trim()
+		if (title.length == 0) {
+			uni.showToast({ title: '请填写标题', icon: 'none' })
+			return
+		}
+		if (content.length == 0) {
+			uni.showToast({ title: '请填写正文', icon: 'none' })
+			return
+		}
+		const err: string = extraError()
+		if (err.length > 0) {
+			uni.showToast({ title: err, icon: 'none' })
+			return
+		}
+		const summary: string = content.length > 80 ? content.substring(0, 80) + '…' : content
+		const link: string = fDeepLink.value.trim()
+		const linkLine: string = link.length > 0 ? '\n跳转：' + link : ''
+		uni.showModal({
+			title: '确认发送广播',
+			content: '范围：' + scopeLabel.value + '\n标题：' + title + '\n正文：' + summary + linkLine,
+			confirmText: '发送',
+			success: (res) => {
+				if (!res.confirm) return
+				let maxId: number = 0
+				for (let i: number = 0; i < tasks.value.length; i++) {
+					if (tasks.value[i].id > maxId) maxId = tasks.value[i].id
+				}
+				const task: BroadcastTask = {
+					id: maxId + 1, traceId: 'bc-20270101-' + (700 + maxId).toString(),
+					title: title, content: content, cover: fCoverUrl.value.trim(),
+					regionId: fScope.value.length > 0 ? parseInt(fScope.value) : 0,
+					scopeText: scopeLabel.value, userCount: scopeUserCount(),
+					status: 'success', createdAt: '2027-01-01 07:52'
+				}
+				const list: BroadcastTask[] = [task]
+				for (let i: number = 0; i < tasks.value.length; i++) list.push(tasks.value[i])
+				tasks.value = list
+				resetForm()
+				uni.showToast({ title: '广播已入队，覆盖 ' + task.userCount.toString() + ' 人', icon: 'none' })
+			}
+		})
+	}
+	function goAiAssist(): void { uni.showToast({ title: '前往 AI 文案生成广播文案', icon: 'none' }) }
+	function goDeliveryTraces(): void { uni.showToast({ title: '前往链路追踪查看投递明细', icon: 'none' }) }
+	function goNotificationList(): void { uni.showToast({ title: '前往通知记录查看系统广播', icon: 'none' }) }
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const statusFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, statusFilter, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索广播标题 / 正文', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '派发状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+			{ label: '全部状态', value: '' }, { label: '成功', value: 'success' }, { label: '失败', value: 'failed' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		statusFilter.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个广播任务', icon: 'none' })
+	}
+	function onRefresh(): void {
+		refresh()
+		uni.showToast({ title: '已刷新最近广播任务，共 ' + tasks.value.length.toString() + ' 个', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<BroadcastTask[]>(() => {
+		const out: BroadcastTask[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			const r: BroadcastTask = tasks.value[i]
+			if (kw.length > 0 && r.title.indexOf(kw) < 0 && r.content.indexOf(kw) < 0) continue
+			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let users: number = 0
+		let ok: number = 0
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			const r: BroadcastTask = tasks.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			total = total + 1
+			users = users + r.userCount
+			if (r.status == 'success') ok = ok + 1
+		}
+		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
+		return [
+			{ key: 'total', label: '广播任务', value: total.toString(), sub: scope, icon: 'send', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'users', label: '覆盖人数合计', value: users.toString(), sub: '按任务累计', icon: 'users', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'ok', label: '派发成功', value: ok.toString(), sub: '失败 ' + (total - ok).toString() + ' 个', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' }
+		]
+	})
+	const cols: PtCol[] = [
+		ptCol('title', '广播标题', 360), ptCol('region', '所属区域', 110), ptCol('scope', '发送范围', 140),
+		ptCol('users', '覆盖人数', 130), ptCol('status', '派发状态', 120), ptCol('time', '创建时间', 190),
+		ptCol('ops', '操作', 130)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: BroadcastTask = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptAct('trace', 'activity', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+				ptAct('reuse', 'copy', '#7C5CFF', 'rgba(124, 92, 255, 0.12)')
+			]
+			out.push(ptRow(r.id, [
+				ptMedia('title', r.title, '链路 ' + r.traceId, r.cover),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptCell('scope', 'text', r.scopeText),
+				ptCell('users', 'bold', r.userCount.toString() + ' 人'),
+				ptPill('status', statusLabel(r.status), r.status == 'success' ? 'green' : 'red'),
+				ptCell('time', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const timelineOpen = ref(false)
+	const timelineTaskId = ref(0)
+	const timelineTitle = computed<string>(() => {
+		const r: BroadcastTask | null = findTask(timelineTaskId.value)
+		return '广播链路 #' + (r != null ? r.traceId : '')
+	})
+	const timelineSteps = computed<TraceStep[]>(() => {
+		const r: BroadcastTask | null = findTask(timelineTaskId.value)
+		if (r == null) return [] as TraceStep[]
+		const failed: boolean = r.status == 'failed'
+		return [
+			{ id: 1, stage: 'queue_consume', status: 'success', skipReason: '', detail: '标题：' + r.title + ' · 范围：' + r.scopeText, error: '', createdAt: r.createdAt },
+			{ id: 2, stage: 'batch_dispatch', status: failed ? 'failed' : 'success', skipReason: '', detail: '覆盖 ' + r.userCount.toString() + ' 人 · ' + regionLabel(r.regionId), error: failed ? '批量写入超时，已自动重试 2 次' : '', createdAt: r.createdAt },
+			{ id: 3, stage: 'batch_dispatch', status: 'skipped', skipReason: '用户关闭站内通知', detail: '跳过已关闭通知偏好的用户', error: '', createdAt: r.createdAt },
+			{ id: 4, stage: 'dispatch_finish', status: failed ? 'failed' : 'success', skipReason: '', detail: failed ? '派发未完成，可在链路追踪中重试' : '全部批次派发完成', error: '', createdAt: r.createdAt }
+		] as TraceStep[]
+	})
+	function onRowAction(id: number, key: string): void {
+		const r: BroadcastTask | null = findTask(id)
+		if (r == null) return
+		if (key == 'trace') {
+			timelineTaskId.value = id
+			timelineOpen.value = true
+		} else if (key == 'reuse') {
+			fTitle.value = r.title
+			fContent.value = r.content
+			fCoverUrl.value = r.cover
+			fScope.value = r.scopeText == '全站用户' ? '' : r.regionId.toString()
+			uni.showToast({ title: '已复用该广播到表单，可修改后重新发送', icon: 'none' })
+		}
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 系统广播页内补充：统计卡、表单卡头、封面、预览、链路步骤（其余复用 ct- 类） */
+	.fn-stats { margin-bottom: 8rpx; }
+	.fn-kpi { flex-direction: column; }
+	.fn-kpi-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; margin-bottom: 20rpx; }
+	.fn-kpi-val { font-size: 44rpx; line-height: 56rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.fn-kpi-label { margin-top: 8rpx; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.fn-kpi-sub { margin-top: 4rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.nt-card-head { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+	.nt-card-title { font-size: 32rpx; line-height: 44rpx; font-weight: 700; color: var(--lm-text, #303133); margin-right: 24rpx; }
+	.nt-head-acts { flex-direction: row; align-items: center; flex-wrap: wrap; }
+	.nt-act-gap { margin-left: 16rpx; }
+	.nt-card-desc { margin-top: 8rpx; margin-bottom: 24rpx; font-size: 25rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.nt-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.nt-cover-row { flex-direction: row; align-items: center; }
+	.nt-cover-input { flex: 1; min-width: 0rpx; }
+	.nt-cover-preview { margin-top: 16rpx; width: 480rpx; height: 270rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.nt-toggle-row { flex-direction: row; align-items: center; justify-content: space-between; min-height: 56rpx; }
+	.nt-toggle-label { font-size: 27rpx; line-height: 38rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.nt-toggle-act { font-size: 25rpx; line-height: 36rpx; color: var(--lm-brand, #377DFF); }
+	.nt-preview { margin-top: 24rpx; padding-top: 24rpx; padding-bottom: 24rpx; padding-left: 28rpx; padding-right: 28rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); flex-direction: column; }
+	.nt-preview-label { font-size: 23rpx; line-height: 32rpx; color: var(--lm-text3, #909399); }
+	.nt-preview-title { margin-top: 8rpx; font-size: 30rpx; line-height: 42rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.nt-preview-content { margin-top: 8rpx; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text2, #606266); }
+	.nt-preview-meta { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.nt-form-acts { margin-top: 28rpx; flex-direction: row; align-items: center; justify-content: flex-end; }
+	.nt-cover-grid { flex-direction: row; flex-wrap: wrap; }
+	.nt-cover-cell { width: 25%; padding-right: 16rpx; padding-bottom: 16rpx; box-sizing: border-box; }
+	.nt-cover-img { width: 100%; height: 160rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.nt-step { flex-direction: column; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 16rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.nt-step-head { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.nt-step-warn { margin-top: 6rpx; font-size: 25rpx; line-height: 36rpx; color: #F59E0B; }
+	.nt-step-detail { margin-top: 6rpx; font-size: 25rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.nt-step-err { margin-top: 6rpx; font-size: 25rpx; line-height: 36rpx; color: #E5484D; }
+	.nt-step-time { margin-top: 6rpx; font-size: 23rpx; line-height: 32rpx; color: var(--lm-text3, #909399); }
+</style>

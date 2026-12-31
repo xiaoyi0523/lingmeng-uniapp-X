@@ -115,8 +115,56 @@
 				<view v-if="popLeaving" class="pt-pop-blocker" @click.stop="ptNoop"></view>
 			</view>
 
+		<!-- 移动端卡片模板：标题+状态在卡头，字段按数据长短自适应两列/整行，操作落底部 -->
+		<view v-if="cardMode" class="pt-cards">
+			<view v-if="selectable && displayRows.length > 0" class="pt-cards-head" @click="toggleAll">
+				<view :class="allChecked ? 'pt-check pt-check-on' : someChecked ? 'pt-check pt-check-on' : 'pt-check'">
+					<text v-if="allChecked" class="pt-check-t">✓</text>
+					<view v-if="!allChecked && someChecked" class="pt-check-half"></view>
+				</view>
+				<text class="pt-cards-head-t">全选</text>
+				<text class="pt-cards-head-n">已选 {{ checkedCount }} / {{ displayRows.length }}</text>
+			</view>
+			<view v-for="r in displayRows" :key="r.id" :class="cardCls(r)">
+				<view class="pt-card-head">
+					<view v-if="selectable" class="pt-card-check" @click="toggleRow(r)">
+						<view :class="r.checked ? 'pt-check pt-check-on' : 'pt-check'"><text v-if="r.checked" class="pt-check-t">✓</text></view>
+					</view>
+					<text v-if="cardIdxText(r).length > 0" class="pt-card-idx">{{ cardIdxText(r) }}</text>
+					<view class="pt-card-title">
+						<text v-if="cardTitleLabel.length > 0 && cellOf(r, cardTitleKey).kind != 'person' && cellOf(r, cardTitleKey).kind != 'file' && cellOf(r, cardTitleKey).kind != 'main'" class="pt-card-title-lab">{{ cardTitleLabel }}</text>
+						<lm-table-cell :cell="cellOf(r, cardTitleKey)" :row="r" @act="onCellAct" @switch="onCellSwitch" @tree="onCellTree"></lm-table-cell>
+					</view>
+					<view v-for="k in cardPillKeys" :key="k" class="pt-card-pill">
+						<lm-table-cell :cell="cellOf(r, k)" :row="r" @act="onCellAct" @switch="onCellSwitch" @tree="onCellTree"></lm-table-cell>
+					</view>
+				</view>
+				<view v-if="cardFields(r).length > 0" class="pt-card-fields">
+					<view v-for="f in cardFields(r)" :key="f.key" :class="f.span == 2 ? 'pt-card-field pt-card-field-full' : 'pt-card-field'">
+						<text class="pt-card-field-lab">{{ f.label }}</text>
+						<view class="pt-card-field-val">
+							<lm-table-cell :cell="cellOf(r, f.key)" :row="r" @act="onCellAct" @switch="onCellSwitch" @tree="onCellTree"></lm-table-cell>
+						</view>
+					</view>
+				</view>
+				<view v-if="expandable && isExpanded(r)" class="pt-card-expand">
+					<text class="pt-expand-t">{{ r.expandText }}</text>
+				</view>
+				<view v-if="cardActCols.length > 0 || expandable" class="pt-card-foot">
+					<view v-if="expandable" class="pt-card-exp-btn" @click="toggleExpand(r)">
+						<text class="pt-card-exp-t">{{ isExpanded(r) ? '收起' : '展开' }}</text>
+						<view :class="isExpanded(r) ? 'pt-exp-ic pt-exp-ic-on' : 'pt-exp-ic'"><lm-icon name="chevR" :size="13" color="#909399"></lm-icon></view>
+					</view>
+					<view class="pt-card-foot-sp"></view>
+					<view v-for="c in cardActCols" :key="c.key" class="pt-card-acts">
+						<lm-table-cell :cell="cellOf(r, c.key)" :row="r" @act="onCellAct" @switch="onCellSwitch" @tree="onCellTree"></lm-table-cell>
+					</view>
+				</view>
+			</view>
+		</view>
+
 		<!-- 表格分区：固定左 | 横滑中 | 固定右（操作列） -->
-		<view class="pt-zones">
+		<view v-if="!cardMode" class="pt-zones">
 			<view v-if="leftCols.length > 0 || selectable || expandable" :class="tier == 'phone' ? 'pt-zone pt-zone-l pt-zone-l-phone' : 'pt-zone pt-zone-l'" :style="'width:' + ((leftWidth) * 2) + 'rpx'">
 				<view :class="headerCls" :style="'height:96rpx'">
 					<view v-if="selectable" class="pt-cell pt-cell-check" style="width:88rpx" @click="toggleAll">
@@ -323,7 +371,9 @@
 	import type { PtAct, PtCell, PtRow, PtCol } from './types.uts'
 	import { escapeXml } from '../../utils/svg.uts'
 	import { useWindow } from '../../utils/use-window.uts'
+	import { mobileTableMode } from '../../utils/table-mode.uts'
 	type PtOutCol = { key: string, label: string, checked: boolean, width: number }
+	type PtCardField = { key: string, label: string, span: number }
 	type PtOpt = { key: string, label: string, on: boolean }
 	type PtDensity = { value: string, label: string }
 
@@ -582,6 +632,85 @@
 		let cls: string = 'pt-tr'
 		if (zebra.value && ri % 2 == 1) cls += ' pt-tr-zebra'
 		if (props.selectable && r.checked) cls += ' pt-tr-sel'
+		return cls
+	}
+	// ---- 移动端卡片模板（手机档 + 主题设置 mobileTableMode=card 时启用，默认卡片） ----
+	// 按表格数据自适应：标题列自动挑（person/file/main/bold/tree 优先）、状态 pill 提到卡头右侧、
+	// 操作列落卡片底部、序号做小徽标、空值字段不占位；其余字段标签+值排版，
+	// 短值两列并排、长值/长标签整行，列显隐（列设置）与筛选排序结果同样生效。
+	const cardMode = computed<boolean>(() => tier.value == 'phone' && mobileTableMode.value == 'card')
+	const checkedCount = computed<number>(() => {
+		const src = props.rows as PtRow[]
+		let n: number = 0
+		for (let i: number = 0; i < src.length; i++) if (src[i].checked) n += 1
+		return n
+	})
+	function isActCol(c: PtCol): boolean { return c.label == '操作' || c.key == 'ops' }
+	const cardTitleKey = computed<string>(() => {
+		const rows: PtRow[] = displayRows.value
+		let bestKey: string = ''
+		let bestScore: number = -2
+		for (let i: number = 0; i < visCols.value.length; i++) {
+			const c: PtCol = visCols.value[i]
+			if (c.key == 'idx' || isActCol(c)) continue
+			let score: number = 0
+			if (rows.length > 0) {
+				const kind: string = cellOf(rows[0], c.key).kind
+				if (kind == 'person' || kind == 'file' || kind == 'main') score = 3
+				else if (kind == 'bold' || kind == 'tree') score = 2
+				else if (kind == 'link') score = 1
+				else if (kind == 'pill' || kind == 'switch' || kind == 'actions') score = -1
+			}
+			if (score > bestScore) { bestScore = score; bestKey = c.key }
+		}
+		return bestKey
+	})
+	const cardTitleLabel = computed<string>(() => {
+		for (let i: number = 0; i < visCols.value.length; i++) {
+			if (visCols.value[i].key == cardTitleKey.value) return visCols.value[i].label
+		}
+		return ''
+	})
+	const cardPillKeys = computed<string[]>(() => {
+		const out: string[] = []
+		const rows: PtRow[] = displayRows.value
+		if (rows.length == 0) return out
+		for (let i: number = 0; i < visCols.value.length && out.length < 2; i++) {
+			const c: PtCol = visCols.value[i]
+			if (c.key == cardTitleKey.value || c.key == 'idx' || isActCol(c)) continue
+			if (cellOf(rows[0], c.key).kind == 'pill') out.push(c.key)
+		}
+		return out
+	})
+	const cardActCols = computed<PtCol[]>(() => visCols.value.filter((c: PtCol): boolean => isActCol(c)))
+	function cardIdxText(r: PtRow): string {
+		for (let i: number = 0; i < visCols.value.length; i++) {
+			if (visCols.value[i].key == 'idx') return cellOf(r, 'idx').text
+		}
+		return ''
+	}
+	function cardFields(r: PtRow): PtCardField[] {
+		const out: PtCardField[] = []
+		for (let i: number = 0; i < visCols.value.length; i++) {
+			const c: PtCol = visCols.value[i]
+			if (c.key == 'idx' || c.key == cardTitleKey.value || isActCol(c)) continue
+			if (cardPillKeys.value.indexOf(c.key) >= 0) continue
+			const cell: PtCell = cellOf(r, c.key)
+			if (cell.kind != 'switch' && cell.text.length == 0 && cell.sub.length == 0) continue
+			const label: string = c.label.length > 0 ? c.label : c.key
+			let span: number = 1
+			if (cell.kind == 'main' || cell.kind == 'person' || cell.kind == 'file' || cell.kind == 'tree') span = 2
+			else if (cell.text.length > 12 || cell.sub.length > 0 || label.length > 6) span = 2
+			out.push({ key: c.key, label: label, span: span } as PtCardField)
+		}
+		if (out.length == 1) out[0].span = 2
+		return out
+	}
+	function cardCls(r: PtRow): string {
+		let cls: string = 'pt-card'
+		if (density.value == 'compact') cls += ' pt-card-compact'
+		else if (density.value == 'loose') cls += ' pt-card-loose'
+		if (props.selectable && r.checked) cls += ' pt-card-sel'
 		return cls
 	}
 	function sortable(c: PtCol): boolean {

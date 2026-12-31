@@ -1,0 +1,275 @@
+<template>
+	<!-- 风险审核：复刻 lingmeng admin ai-platform/risk-reviews.uvue 业务（AI 语义风控
+	     记录：场景/风险等级/目标/摘要/用户/区域/时间，详情含结构化结果），UI 用
+	     Pro X 组件重构，模拟数据不对接接口，筛选与详情真实作用于本地数据 -->
+	<lm-shell title="风险审核" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/ai-risk-reviews">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧，手机卡片 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="风控复核列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无复核记录" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 风控详情（字段整行展示，含摘要与结构化结果） -->
+		<lm-form-dialog v-model="detailOpen" title="风控详情" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="rk-head">
+					<image class="rk-thumb" :src="detailItem.image" mode="aspectFill"></image>
+					<view class="rk-head-body">
+						<text class="rk-head-name">{{ detailItem.scenarioName }}</text>
+						<text class="rk-hint">{{ detailItem.scenario }}</text>
+					</view>
+					<lm-scope-tag :region-id="detailItem.regionId"></lm-scope-tag>
+				</view>
+				<view class="rk-tags">
+					<view :class="'rk-tag rk-tag-' + detailItem.riskLevel"><text :class="'rk-tag-t rk-tag-t-' + detailItem.riskLevel">{{ riskLabel(detailItem.riskLevel) }}风险</text></view>
+					<view class="rk-tag"><text class="rk-tag-t">{{ targetLabel(detailItem) }}</text></view>
+					<view class="rk-tag"><text class="rk-tag-t">{{ detailItem.createdAt }}</text></view>
+				</view>
+				<view class="rk-person">
+					<view class="rk-avatar-wrap"><lm-avatar :name="detailItem.userName" :size="40"></lm-avatar></view>
+					<view class="rk-person-body">
+						<text class="rk-person-name">{{ detailItem.userName }}</text>
+						<text class="rk-person-meta">用户 ID：{{ detailItem.userId }} · 区域 ID：{{ detailItem.regionId.toString() }}</text>
+					</view>
+				</view>
+				<view class="rk-block"><text class="rk-block-label">场景</text><text class="rk-block-value">{{ detailItem.scenarioName }}（{{ detailItem.scenario }}）</text></view>
+				<view class="rk-block"><text class="rk-block-label">风险等级</text><text class="rk-block-value">{{ riskLabel(detailItem.riskLevel) }}</text></view>
+				<view class="rk-block"><text class="rk-block-label">目标</text><text class="rk-block-value">{{ targetLabel(detailItem) }}</text></view>
+				<view class="rk-block"><text class="rk-block-label">时间</text><text class="rk-block-value">{{ detailItem.createdAt }}</text></view>
+				<view class="rk-block"><text class="rk-block-label">摘要</text><text class="rk-pre">{{ detailItem.summary }}</text></view>
+				<view class="rk-block"><text class="rk-block-label">结构化结果</text><text class="rk-pre rk-pre-json">{{ detailItem.jsonPayload }}</text></view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 risk-reviews.uvue：scenario/scenario_name/risk_level(critical/high/
+	// medium/low/safe)/target_type/target_id/summary/json_payload/user_id/region_id/
+	// created_at；源页只读列表 + 详情弹窗，无新增编辑删除
+	type RiskItem = {
+		id: number, scenario: string, scenarioName: string, riskLevel: string,
+		targetType: string, targetId: string, summary: string, jsonPayload: string,
+		userId: string, userName: string, regionId: number, image: string, createdAt: string
+	}
+	function riskLabel(level: string): string {
+		if (level == 'critical') return '严重'
+		if (level == 'high') return '高'
+		if (level == 'medium') return '中'
+		if (level == 'low') return '低'
+		if (level == 'safe') return '安全'
+		return level
+	}
+	function riskTone(level: string): string {
+		if (level == 'critical' || level == 'high') return 'red'
+		if (level == 'medium') return 'orange'
+		if (level == 'low' || level == 'safe') return 'green'
+		return 'gray'
+	}
+	function targetTypeLabel(t: string): string {
+		if (t == 'note') return '笔记'
+		if (t == 'comment') return '评论'
+		if (t == 'merchant') return '商家'
+		if (t == 'rider') return '接单员'
+		if (t == 'order') return '订单'
+		if (t == 'region') return '区域'
+		if (t == 'user') return '用户'
+		if (t == 'chat_message') return '聊天消息'
+		return t
+	}
+	function targetLabel(r: RiskItem): string {
+		const label: string = targetTypeLabel(r.targetType)
+		if (r.targetId.length == 0 || r.targetId == '0') return label
+		return label + ' #' + r.targetId
+	}
+	function regionTone(regionId: number): string {
+		if (regionId == 1) return 'blue'
+		if (regionId == 2) return 'green'
+		if (regionId == 3) return 'purple'
+		return 'gray'
+	}
+
+	const records = ref<RiskItem[]>([
+		{ id: 1, scenario: 'note_moderation', scenarioName: '笔记内容审核', riskLevel: 'critical', targetType: 'note', targetId: '88412', summary: '笔记正文含站外联系方式与疑似刷单引流话术，多处谐音规避检测', jsonPayload: '{\n  "reason": "站外引流与刷单",\n  "confidence": 0.97,\n  "suggestion": "下架并限制发布 7 天"\n}', userId: '100238', userName: '江边散步', regionId: 1, image: '../../static/mock/photo-1.png', createdAt: '2026-12-31 22:41' },
+		{ id: 2, scenario: 'comment_moderation', scenarioName: '评论内容审核', riskLevel: 'high', targetType: 'comment', targetId: '552301', summary: '评论区连续发布同类广告链接，疑似批量营销账号', jsonPayload: '{\n  "reason": "批量广告",\n  "confidence": 0.92,\n  "suggestion": "删除评论并禁言 24 小时"\n}', userId: '100346', userName: '阿哲', regionId: 1, image: '../../static/mock/photo-3.png', createdAt: '2026-12-31 21:18' },
+		{ id: 3, scenario: 'chat_safety', scenarioName: '聊天消息安全', riskLevel: 'high', targetType: 'chat_message', targetId: '991204', summary: '私聊中索要验证码并冒充平台客服，存在诈骗风险', jsonPayload: '{\n  "reason": "冒充客服索要验证码",\n  "confidence": 0.95,\n  "suggestion": "拦截消息并冻结私聊"\n}', userId: '200517', userName: '梅溪湖住户', regionId: 2, image: '../../static/mock/photo-5.png', createdAt: '2026-12-31 20:02' },
+		{ id: 4, scenario: 'merchant_review', scenarioName: '商家资质复核', riskLevel: 'medium', targetType: 'merchant', targetId: '3098', summary: '商家门头照片与营业执照经营地址不一致，需人工核对', jsonPayload: '{\n  "reason": "证照地址不一致",\n  "confidence": 0.74,\n  "suggestion": "转人工复核证照"\n}', userId: '300112', userName: '郑东小吃店', regionId: 3, image: '../../static/mock/photo-2.png', createdAt: '2026-12-31 18:37' },
+		{ id: 5, scenario: 'image_review', scenarioName: '图片内容审核', riskLevel: 'medium', targetType: 'note', targetId: '88390', summary: '配图含二维码水印，可能引导站外交易', jsonPayload: '{\n  "reason": "图片含二维码",\n  "confidence": 0.81,\n  "suggestion": "覆盖二维码后放行"\n}', userId: '100429', userName: '橙子汽水', regionId: 1, image: '../../static/mock/photo-4.png', createdAt: '2026-12-31 17:55' },
+		{ id: 6, scenario: 'order_risk', scenarioName: '订单异常识别', riskLevel: 'low', targetType: 'order', targetId: '663120', summary: '短时间多笔小额订单收货地址相同，暂未发现违规', jsonPayload: '{\n  "reason": "同地址多单",\n  "confidence": 0.42,\n  "suggestion": "持续观察"\n}', userId: '200688', userName: '岳麓山下', regionId: 2, image: '../../static/mock/photo-6.png', createdAt: '2026-12-31 16:20' },
+		{ id: 7, scenario: 'user_behavior', scenarioName: '用户行为风控', riskLevel: 'critical', targetType: 'user', targetId: '300901', summary: '账号异地登录后批量修改资料并发布招募信息，疑似被盗号', jsonPayload: '{\n  "reason": "疑似盗号批量发布",\n  "confidence": 0.96,\n  "suggestion": "强制下线并冻结账号"\n}', userId: '300901', userName: '龙子湖新生', regionId: 3, image: '../../static/mock/photo-7.png', createdAt: '2026-12-31 15:44' },
+		{ id: 8, scenario: 'note_moderation', scenarioName: '笔记内容审核', riskLevel: 'low', targetType: 'note', targetId: '88401', summary: '笔记含品牌提及但无购买引导，判定为正常分享', jsonPayload: '{\n  "reason": "正常品牌提及",\n  "confidence": 0.38,\n  "suggestion": "放行"\n}', userId: '100155', userName: '武汉伢', regionId: 1, image: '../../static/mock/photo-8.png', createdAt: '2026-12-31 14:09' },
+		{ id: 9, scenario: 'comment_moderation', scenarioName: '评论内容审核', riskLevel: 'medium', targetType: 'comment', targetId: '552118', summary: '评论语气激烈含人身攻击倾向，未达辱骂阈值', jsonPayload: '{\n  "reason": "攻击性言论倾向",\n  "confidence": 0.68,\n  "suggestion": "折叠评论"\n}', userId: '200402', userName: '芙蓉夜跑者', regionId: 2, image: '../../static/mock/photo-2.png', createdAt: '2026-12-31 12:31' },
+		{ id: 10, scenario: 'rider_review', scenarioName: '接单员行为复核', riskLevel: 'high', targetType: 'rider', targetId: '7712', summary: '接单后多次诱导用户取消平台订单改走线下付款', jsonPayload: '{\n  "reason": "诱导线下交易",\n  "confidence": 0.89,\n  "suggestion": "暂停接单并约谈"\n}', userId: '300733', userName: '高新骑手老徐', regionId: 3, image: '../../static/mock/photo-3.png', createdAt: '2026-12-31 11:06' },
+		{ id: 11, scenario: 'chat_safety', scenarioName: '聊天消息安全', riskLevel: 'safe', targetType: 'chat_message', targetId: '990877', summary: '正常约看闲置物品的沟通，无敏感内容', jsonPayload: '{\n  "reason": "正常沟通",\n  "confidence": 0.12,\n  "suggestion": "放行"\n}', userId: '0', userName: '平台巡检', regionId: 0, image: '../../static/mock/photo-1.png', createdAt: '2026-12-31 10:15' },
+		{ id: 12, scenario: 'region_content', scenarioName: '区域内容巡检', riskLevel: 'medium', targetType: 'region', targetId: '2', summary: '区域热门笔记中同质化探店内容占比升高，疑似矩阵号', jsonPayload: '{\n  "reason": "同质化内容占比升高",\n  "confidence": 0.71,\n  "suggestion": "降低同质内容推荐权重"\n}', userId: '0', userName: '平台巡检', regionId: 2, image: '../../static/mock/logo-region-3.png', createdAt: '2026-12-31 09:02' }
+	])
+	function findItem(id: number): RiskItem | null {
+		for (let i: number = 0; i < records.value.length; i++) {
+			if (records.value[i].id == id) return records.value[i]
+		}
+		return null
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const riskFilter = ref('')
+	const targetFilter = ref('')
+	const userIdFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, regionFilter, riskFilter, targetFilter, userIdFilter], () => {
+		page.value = 1
+	})
+	// lm-filter-card 字段（value 随原筛选状态，change 写回原 ref；所属区域由 scope-filter 注入）
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索场景名称、场景编码、摘要', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '风险等级', key: 'risk', type: 'select', placeholder: '全部等级', value: riskFilter.value, options: [
+			{ label: '全部等级', value: '' }, { label: '严重', value: 'critical' },
+			{ label: '高', value: 'high' }, { label: '中', value: 'medium' },
+			{ label: '低', value: 'low' }, { label: '安全', value: 'safe' }
+		] as FilterOption[] },
+		{ label: '目标类型', key: 'target', type: 'select', placeholder: '全部目标', value: targetFilter.value, options: [
+			{ label: '全部目标', value: '' }, { label: '笔记', value: 'note' },
+			{ label: '评论', value: 'comment' }, { label: '商家', value: 'merchant' },
+			{ label: '接单员', value: 'rider' }, { label: '订单', value: 'order' },
+			{ label: '区域', value: 'region' }, { label: '用户', value: 'user' },
+			{ label: '聊天消息', value: 'chat_message' }
+		] as FilterOption[] },
+		{ label: '用户ID', key: 'userId', type: '', placeholder: '用户 ID', value: userIdFilter.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'risk') riskFilter.value = value
+		else if (key == 'target') targetFilter.value = value
+		else if (key == 'userId') userIdFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		riskFilter.value = ''
+		targetFilter.value = ''
+		userIdFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onRefresh(): void {
+		const list: RiskItem[] = []
+		for (let i: number = 0; i < records.value.length; i++) list.push(records.value[i])
+		records.value = list
+		uni.showToast({ title: '已刷新风控复核记录', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<RiskItem[]>(() => {
+		const out: RiskItem[] = []
+		const kw: string = keyword.value.trim()
+		const uid: string = userIdFilter.value.trim()
+		for (let i: number = 0; i < records.value.length; i++) {
+			const r: RiskItem = records.value[i]
+			if (kw.length > 0 && r.scenarioName.indexOf(kw) < 0 && r.scenario.indexOf(kw) < 0 && r.summary.indexOf(kw) < 0) continue
+			// 双模式：当前查看范围收敛 + 列表内所属区域筛选
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (riskFilter.value.length > 0 && r.riskLevel != riskFilter.value) continue
+			if (targetFilter.value.length > 0 && r.targetType != targetFilter.value) continue
+			if (uid.length > 0 && r.userId.indexOf(uid) < 0) continue
+			out.push(r)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('scenario', '场景', 280), ptCol('risk', '风险', 90),
+		ptCol('target', '目标', 140), ptCol('summary', '摘要', 340), ptCol('user', '用户', 200),
+		ptCol('region', '所属区域', 110), ptCol('createdAt', '时间', 150), ptCol('ops', '操作', 90)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: RiskItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			out.push(ptRow(r.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 目标配图 + 场景名称 + 场景编码
+				ptMedia('scenario', r.scenarioName, r.scenario, r.image),
+				ptPill('risk', riskLabel(r.riskLevel), riskTone(r.riskLevel)),
+				ptCell('target', 'text', targetLabel(r)),
+				ptCell('summary', 'text', r.summary),
+				ptPerson('user', r.userName, 'UID ' + r.userId, ''),
+				ptPill('region', regionName(r.regionId), regionTone(r.regionId)),
+				ptCell('createdAt', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 风控详情弹窗
+	const detailOpen = ref(false)
+	const detailId = ref(1)
+	const detailItem = computed<RiskItem>(() => {
+		const r: RiskItem | null = findItem(detailId.value)
+		return r != null ? r : records.value[0]
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key != 'detail') return
+		detailId.value = id
+		detailOpen.value = true
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	/* 风险审核页内补充：详情头图/标签/人物行/整行字段块（其余复用 ct- 类） */
+	.rk-head { flex-direction: row; align-items: center; margin-bottom: 24rpx; }
+	.rk-thumb { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.rk-head-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; margin-right: 24rpx; flex-direction: column; }
+	.rk-head-name { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.rk-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.rk-tags { flex-direction: row; flex-wrap: wrap; margin-bottom: 12rpx; }
+	.rk-tag { border-radius: 1998rpx; padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 24rpx; padding-right: 24rpx; margin-right: 16rpx; margin-bottom: 16rpx; background-color: var(--lm-hover, #F5F7FA); }
+	.rk-tag-critical, .rk-tag-high { background-color: rgba(229, 72, 77, 0.1); }
+	.rk-tag-medium { background-color: rgba(245, 158, 11, 0.14); }
+	.rk-tag-low, .rk-tag-safe { background-color: rgba(19, 185, 129, 0.12); }
+	.rk-tag-t { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text2, #606266); }
+	.rk-tag-t-critical, .rk-tag-t-high { color: #E5484D; font-weight: 500; }
+	.rk-tag-t-medium { color: #D97706; font-weight: 500; }
+	.rk-tag-t-low, .rk-tag-t-safe { color: #0E9F6E; font-weight: 500; }
+	.rk-person { flex-direction: row; align-items: center; margin-bottom: 24rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.rk-avatar-wrap { margin-right: 24rpx; flex-shrink: 0; }
+	.rk-person-body { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.rk-person-name { font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.rk-person-meta { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.rk-block { flex-direction: column; margin-bottom: 24rpx; }
+	.rk-block-label { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-bottom: 8rpx; }
+	.rk-block-value { font-size: 28rpx; line-height: 42rpx; color: var(--lm-text, #303133); }
+	.rk-pre { font-size: 27rpx; line-height: 42rpx; color: var(--lm-text, #303133); background-color: var(--lm-hover, #F5F7FA); border-radius: var(--lm-r8, 24rpx); padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.rk-pre-json { font-size: 25rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+</style>

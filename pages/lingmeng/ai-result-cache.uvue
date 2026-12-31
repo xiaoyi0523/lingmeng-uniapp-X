@@ -1,0 +1,235 @@
+<template>
+	<!-- 结果缓存：复刻 lingmeng admin ai-platform/result-cache.uvue 业务（场景/用户/区域/
+	     目标/供应商模型/命中/过期/Token用量/输入摘要/内容/结构化JSON），
+	     UI 用 Pro X 组件重构，模拟数据不对接接口，筛选与详情均真实作用于本地数据 -->
+	<lm-shell title="结果缓存" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/ai-result-cache">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="结果缓存列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无缓存，AI 生成结果缓存后会在此展示" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 缓存详情（对照源详情弹窗全字段；弹窗字段手机整行） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="rc-sec"><text class="rc-sec-t">缓存概览</text></view>
+				<view v-if="detailItem.userId.length > 0" class="rc-person">
+					<view class="rc-avatar-wrap"><lm-avatar :name="detailItem.nickname" :src="detailItem.avatar" :size="40"></lm-avatar></view>
+					<view class="rc-person-body">
+						<text class="rc-person-name">{{ detailItem.nickname.length > 0 ? detailItem.nickname : '未设置昵称' }}</text>
+						<text class="rc-person-meta">UID {{ detailItem.userId }} · {{ detailItem.regionId == 0 ? '平台' : regionName(detailItem.regionId) }}</text>
+					</view>
+					<view :class="detailItem.expired ? 'rc-tag rc-tag-red' : 'rc-tag rc-tag-green'"><text :class="detailItem.expired ? 'rc-tag-t rc-tag-t-red' : 'rc-tag-t rc-tag-t-green'">{{ detailItem.expired ? '已过期' : '有效' }}</text></view>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50"><view class="rc-kv"><text class="rc-kv-k">场景</text><text class="rc-kv-v">{{ detailItem.scenarioName }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="rc-kv"><text class="rc-kv-k">场景编码</text><text class="rc-kv-v">{{ detailItem.scenario }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="rc-kv"><text class="rc-kv-k">用户 / 区域</text><text class="rc-kv-v">{{ detailItem.userId.length > 0 ? detailItem.nickname + '（' + detailItem.userId + '）' : '公共缓存' }} · {{ detailItem.regionId == 0 ? '平台' : regionName(detailItem.regionId) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="rc-kv"><text class="rc-kv-k">目标</text><text class="rc-kv-v">{{ detailItem.targetType }} #{{ detailItem.targetId }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="rc-kv"><text class="rc-kv-k">模型</text><text class="rc-kv-v">{{ detailItem.provider }} / {{ detailItem.model }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="rc-kv"><text class="rc-kv-k">命中 / 过期</text><text class="rc-kv-v">{{ detailItem.hitCount.toString() }} 次 · {{ detailItem.expiresAt }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="rc-kv"><text class="rc-kv-k">Token 用量</text><text class="rc-kv-v">{{ tokenDetail(detailItem) }}</text></view></view>
+					<view v-if="detailItem.inputHash.length > 0" class="ct-form-col ct-w100"><view class="rc-kv"><text class="rc-kv-k">输入摘要</text><text class="rc-kv-v">{{ detailItem.inputHash }}</text></view></view>
+				</view>
+				<view v-if="detailItem.content.length > 0">
+					<view class="rc-sec"><text class="rc-sec-t">内容</text></view>
+					<text class="rc-pre">{{ detailItem.content }}</text>
+				</view>
+				<view v-if="detailItem.jsonPayload.length > 0">
+					<view class="rc-sec"><text class="rc-sec-t">结构化 JSON</text></view>
+					<text class="rc-pre">{{ detailItem.jsonPayload }}</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 result-cache.uvue：scenario/scenario_name/user_id/user_nickname/
+	// user_avatar/region_id/target_type/target_id/provider_name/model/hit_count/
+	// expires_at，详情另含 prompt/cached/cache_creation/completion/total_tokens、
+	// input_hash、content、json_payload。userId 为空即公共缓存（照源口径）；
+	// expired 为演示层按过期时间派生的状态展示，源页未单列此列。
+	type CacheItem = {
+		id: number, scenario: string, scenarioName: string, logo: string,
+		userId: string, nickname: string, avatar: string, regionId: number,
+		targetType: string, targetId: string, provider: string, model: string,
+		hitCount: number, expiresAt: string, expired: boolean,
+		promptTokens: number, cachedTokens: number, cacheWriteTokens: number,
+		completionTokens: number, totalTokens: number,
+		inputHash: string, content: string, jsonPayload: string
+	}
+
+	const caches = ref<CacheItem[]>([
+		{ id: 1, scenario: 'content_moderation', scenarioName: '内容审核', logo: '../../static/mock/logo-circle-1.png', userId: '', nickname: '', avatar: '', regionId: 0, targetType: 'note', targetId: '88213', provider: 'DeepSeek', model: 'deepseek-flash', hitCount: 128, expiresAt: '2027-01-02 21:02', expired: false, promptTokens: 412, cachedTokens: 256, cacheWriteTokens: 0, completionTokens: 38, totalTokens: 450, inputHash: 'sha256:9f2c…a41b', content: '', jsonPayload: '{"verdict":"pass","category":"normal","score":0.02}' },
+		{ id: 2, scenario: 'smart_comment', scenarioName: '智能评论', logo: '../../static/mock/logo-circle-3.png', userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', regionId: 1, targetType: 'note', targetId: '88213', provider: 'DeepSeek', model: 'deepseek-flash', hitCount: 6, expiresAt: '2027-01-01 22:14', expired: false, promptTokens: 412, cachedTokens: 256, cacheWriteTokens: 0, completionTokens: 38, totalTokens: 450, inputHash: 'sha256:71bd…09e2', content: '这家热干面芝麻酱给得真足，周末去试了，排队也值', jsonPayload: '' },
+		{ id: 3, scenario: 'search_rewrite', scenarioName: '搜索改写', logo: '../../static/mock/logo-circle-7.png', userId: '100720', nickname: '黄河风', avatar: '../../static/mock/photo-6.png', regionId: 3, targetType: 'user', targetId: '100720', provider: '智谱', model: 'glm-4-flash', hitCount: 42, expiresAt: '2027-01-03 02:18', expired: false, promptTokens: 180, cachedTokens: 0, cacheWriteTokens: 96, completionTokens: 24, totalTokens: 204, inputHash: 'sha256:3aa0…77c1', content: '郑州夜跑 集合点 新手配速', jsonPayload: '' },
+		{ id: 4, scenario: 'note_summary', scenarioName: '笔记摘要', logo: '../../static/mock/logo-circle-5.png', userId: '', nickname: '', avatar: '', regionId: 0, targetType: 'note', targetId: '88401', provider: 'DeepSeek', model: 'deepseek-flash', hitCount: 89, expiresAt: '2027-01-05 04:12', expired: false, promptTokens: 1120, cachedTokens: 384, cacheWriteTokens: 0, completionTokens: 54, totalTokens: 1174, inputHash: 'sha256:c812…5d90', content: '考研资料整理：真题按年份归档，错题本每周复盘', jsonPayload: '' },
+		{ id: 5, scenario: 'chat_reply', scenarioName: '机器人回复', logo: '../../static/mock/logo-circle-6.png', userId: '100429', nickname: '橙子汽水', avatar: '../../static/mock/photo-4.png', regionId: 2, targetType: 'order', targetId: '663120', provider: '通义千问', model: 'qwen-plus', hitCount: 3, expiresAt: '2026-12-31 21:11', expired: true, promptTokens: 980, cachedTokens: 0, cacheWriteTokens: 640, completionTokens: 96, totalTokens: 1076, inputHash: 'sha256:08fe…b3a7', content: '可以在订单页查看骑手位置，预计 10 分钟内送达', jsonPayload: '' },
+		{ id: 6, scenario: 'risk_review', scenarioName: '风控复核', logo: '../../static/mock/logo-circle-8.png', userId: '', nickname: '', avatar: '', regionId: 3, targetType: 'comment', targetId: '5177', provider: '智谱', model: 'glm-4-flash', hitCount: 17, expiresAt: '2027-01-02 18:20', expired: false, promptTokens: 620, cachedTokens: 320, cacheWriteTokens: 0, completionTokens: 44, totalTokens: 664, inputHash: 'sha256:6d44…e108', content: '', jsonPayload: '{"risk":"low","reason":"语境为正常交易咨询"}' },
+		{ id: 7, scenario: 'title_generate', scenarioName: '标题生成', logo: '../../static/mock/logo-circle-9.png', userId: '100512', nickname: '过早达人', avatar: '../../static/mock/photo-2.png', regionId: 1, targetType: 'note', targetId: '88520', provider: 'DeepSeek', model: 'deepseek-flash', hitCount: 11, expiresAt: '2027-01-01 01:42', expired: true, promptTokens: 540, cachedTokens: 128, cacheWriteTokens: 0, completionTokens: 72, totalTokens: 612, inputHash: 'sha256:aa19…42f6', content: '武汉过早地图：这 5 家热干面值得排队', jsonPayload: '' },
+		{ id: 8, scenario: 'smart_comment', scenarioName: '智能评论', logo: '../../static/mock/logo-circle-3.png', userId: '100902', nickname: '铲屎官阿橘', avatar: '', regionId: 2, targetType: 'note', targetId: '88602', provider: '通义千问', model: 'qwen-plus', hitCount: 0, expiresAt: '2027-01-01 06:55', expired: false, promptTokens: 402, cachedTokens: 0, cacheWriteTokens: 0, completionTokens: 35, totalTokens: 437, inputHash: 'sha256:51c7…98d3', content: '橘猫这睡姿也太治愈了，求同款猫窝链接', jsonPayload: '' },
+		{ id: 9, scenario: 'content_moderation', scenarioName: '内容审核', logo: '../../static/mock/logo-circle-1.png', userId: '', nickname: '', avatar: '', regionId: 1, targetType: 'comment', targetId: '9021', provider: 'DeepSeek', model: 'deepseek-flash', hitCount: 64, expiresAt: '2027-01-04 03:30', expired: false, promptTokens: 470, cachedTokens: 256, cacheWriteTokens: 128, completionTokens: 36, totalTokens: 506, inputHash: 'sha256:de02…6b51', content: '', jsonPayload: '{"verdict":"block","category":"ad","score":0.93}' },
+		{ id: 10, scenario: 'chat_reply', scenarioName: '机器人回复', logo: '../../static/mock/logo-circle-6.png', userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', regionId: 2, targetType: 'chat_message', targetId: '77120', provider: '通义千问', model: 'qwen-plus', hitCount: 8, expiresAt: '2027-01-01 08:05', expired: false, promptTokens: 860, cachedTokens: 512, cacheWriteTokens: 0, completionTokens: 88, totalTokens: 948, inputHash: 'sha256:29b8…f704', content: '长沙夜市推荐冬瓜山和四方坪，避开饭点排队更少', jsonPayload: '' }
+	])
+	function findItem(id: number): CacheItem | null {
+		for (let i: number = 0; i < caches.value.length; i++) {
+			if (caches.value[i].id == id) return caches.value[i]
+		}
+		return null
+	}
+	function tokenDetail(r: CacheItem): string {
+		return '提示 ' + r.promptTokens.toString() + ' · 缓存命中 ' + r.cachedTokens.toString() +
+			' · 缓存写入 ' + r.cacheWriteTokens.toString() + ' · 输出 ' + r.completionTokens.toString() +
+			' · 合计 ' + r.totalTokens.toString()
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const scenarioFilter = ref('')
+	const userFilter = ref('')
+	const targetTypeFilter = ref('')
+	const targetIdFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([scenarioFilter, userFilter, targetTypeFilter, targetIdFilter, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '场景', key: 'scenario', type: '', placeholder: '场景 code', value: scenarioFilter.value, options: [] as FilterOption[] },
+		{ label: '用户 ID', key: 'userId', type: '', placeholder: '用户 ID，公共缓存无用户', value: userFilter.value, options: [] as FilterOption[] },
+		{ label: '目标类型', key: 'targetType', type: 'select', placeholder: '全部类型', value: targetTypeFilter.value, options: [
+			{ label: '全部类型', value: '' }, { label: '笔记（note）', value: 'note' },
+			{ label: '评论（comment）', value: 'comment' }, { label: '订单（order）', value: 'order' },
+			{ label: '用户（user）', value: 'user' }, { label: '聊天消息（chat_message）', value: 'chat_message' }
+		] as FilterOption[] },
+		{ label: '目标 ID', key: 'targetId', type: '', placeholder: '目标 ID', value: targetIdFilter.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'scenario') scenarioFilter.value = value
+		else if (key == 'userId') userFilter.value = value
+		else if (key == 'targetType') targetTypeFilter.value = value
+		else if (key == 'targetId') targetIdFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		scenarioFilter.value = ''
+		userFilter.value = ''
+		targetTypeFilter.value = ''
+		targetIdFilter.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条缓存', icon: 'none' })
+	}
+	function onRefresh(): void {
+		uni.showToast({ title: '已刷新结果缓存', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<CacheItem[]>(() => {
+		const out: CacheItem[] = []
+		const sc: string = scenarioFilter.value.trim()
+		const uid: string = userFilter.value.trim()
+		const tid: string = targetIdFilter.value.trim()
+		for (let i: number = 0; i < caches.value.length; i++) {
+			const r: CacheItem = caches.value[i]
+			if (sc.length > 0 && r.scenario.indexOf(sc) < 0 && r.scenarioName.indexOf(sc) < 0) continue
+			if (uid.length > 0 && r.userId != uid) continue
+			if (targetTypeFilter.value.length > 0 && r.targetType != targetTypeFilter.value) continue
+			if (tid.length > 0 && r.targetId != tid) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('scenario', '场景', 260), ptCol('user', '用户', 240),
+		ptCol('region', '所属区域', 110), ptCol('target', '目标', 200),
+		ptCol('model', '供应商 / 模型', 260), ptCol('hits', '命中', 110),
+		ptCol('expire', '过期', 190), ptCol('status', '状态', 100), ptCol('ops', '操作', 90)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: CacheItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			out.push(ptRow(r.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptMedia('scenario', r.scenarioName, r.scenario, r.logo),
+				r.userId.length > 0
+					? ptPerson('user', r.nickname.length > 0 ? r.nickname : '未设置昵称', 'UID ' + r.userId, r.avatar)
+					: ptPerson('user', '公共缓存', '无用户', ''),
+				ptPill('region', r.regionId == 0 ? '平台' : regionName(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptCell('target', 'mono', r.targetType + ' #' + r.targetId),
+				ptCell('model', 'text', r.provider + ' / ' + r.model),
+				ptCell('hits', 'text', r.hitCount.toString() + ' 次'),
+				ptCell('expire', 'text', r.expiresAt),
+				ptPill('status', r.expired ? '已过期' : '有效', r.expired ? 'red' : 'green'),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<CacheItem>(() => {
+		const r: CacheItem | null = findItem(detailId.value)
+		return r != null ? r : caches.value[0]
+	})
+	const detailTitle = computed<string>(() => '缓存详情 · ' + detailItem.value.scenarioName)
+	function onRowAction(id: number, key: string): void {
+		if (key != 'detail') return
+		detailId.value = id
+		detailOpen.value = true
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	/* 结果缓存页内补充：分区标题、详情人物行/KV/预格式化（其余复用 ct- 类） */
+	.rc-sec { flex-direction: column; margin-top: 24rpx; margin-bottom: 24rpx; padding-bottom: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.rc-sec-t { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.rc-person { flex-direction: row; align-items: center; margin-bottom: 28rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.rc-avatar-wrap { margin-right: 24rpx; flex-shrink: 0; }
+	.rc-person-body { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.rc-person-name { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.rc-person-meta { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.rc-tag { border-radius: 1998rpx; padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 24rpx; padding-right: 24rpx; margin-left: 20rpx; flex-shrink: 0; }
+	.rc-tag-green { background-color: rgba(19, 185, 129, 0.12); }
+	.rc-tag-red { background-color: rgba(229, 72, 77, 0.1); }
+	.rc-tag-t { font-size: 24rpx; line-height: 34rpx; font-weight: 500; }
+	.rc-tag-t-green { color: #0E9F6E; }
+	.rc-tag-t-red { color: #E5484D; }
+	.rc-kv { flex-direction: row; align-items: flex-start; min-height: 56rpx; }
+	.rc-kv-k { width: 180rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.rc-kv-v { flex: 1; min-width: 0rpx; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.rc-pre { font-size: 26rpx; line-height: 42rpx; color: var(--lm-text, #303133); background-color: var(--lm-hover, #F5F7FA); border-radius: var(--lm-r8, 24rpx); padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 16rpx; }
+</style>

@@ -1,0 +1,998 @@
+<template>
+	<!-- 链接解析：复刻 lingmeng admin media-parse/index.uvue 五页签业务（解析/管理/缓存/
+	     用量/激励广告，含电报配置与服务设置），UI 用 Pro X 组件重构，模拟数据不对接接口，
+	     解析、启停、安装、凭证、缓存增删与广告保存均真实作用于本地模拟状态 -->
+	<lm-shell title="链接解析" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/tools/media-parse">
+		<view class="ct-page">
+			<!-- 五页签切换（对照源 filter-tabs） -->
+			<view class="mp-tabs">
+				<lm-seg v-model="activeTab" :options="tabOptions"></lm-seg>
+			</view>
+
+			<!-- ===== 解析页签 ===== -->
+			<view v-if="activeTab == 'parse'" class="mp-pane">
+				<lm-card cls="mp-card">
+					<text class="mp-card-title">解析输入</text>
+					<text class="mp-hint">可粘贴纯链接，或平台应用复制的整段分享文案</text>
+					<lm-textarea v-model="inputURL" placeholder="粘贴分享链接或分享文案" :rows="4"></lm-textarea>
+					<view class="ct-form-row mp-switch-row">
+						<view class="ct-form-col ct-w50">
+							<view class="mp-switch-item"><lm-switch v-model="downloadEnabled" label="下载并转存"></lm-switch></view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="mp-switch-item"><lm-switch v-model="bypassCache" label="本次强制重新解析"></lm-switch></view>
+						</view>
+					</view>
+					<text class="mp-hint">开启转存后，会按系统存储配置上传到本机或对象存储，并返回可访问链接；关闭则只返回标题等信息。强制重新解析会跳过缓存</text>
+					<view class="mp-actions">
+						<lm-btn cls="primary" :text="parsing ? '解析中…' : '开始解析'" :disabled="parsing" :loading="parsing" @click="runParse"></lm-btn>
+						<lm-btn text="清空" @click="clearAll"></lm-btn>
+					</view>
+				</lm-card>
+
+				<lm-card v-if="hasResult" cls="mp-card">
+					<text class="mp-card-title">解析结果</text>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">平台</text><text class="mp-kv-v">{{ result.platform }}</text></view></view>
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">类型</text><text class="mp-kv-v">{{ result.typeLabel }}</text></view></view>
+						<view class="ct-form-col ct-w100"><view class="mp-kv"><text class="mp-kv-k">标题</text><text class="mp-kv-v">{{ result.title }}</text></view></view>
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">作者</text><text class="mp-kv-v">{{ result.author }}</text></view></view>
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">缓存</text><text class="mp-kv-v">{{ result.cacheLabel }}</text></view></view>
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">耗时</text><text class="mp-kv-v">{{ result.elapsedLabel }}</text></view></view>
+					</view>
+					<view v-if="result.warnings.length > 0" class="mp-banner">
+						<text v-for="(w, wi) in result.warnings" :key="'w-' + wi" class="mp-banner-t">{{ w }}</text>
+					</view>
+					<text class="mp-sec-title">媒体文件（{{ result.files.length }}）</text>
+					<text v-if="result.files.length == 0" class="mp-empty">本次没有返回可下载文件</text>
+					<view v-else class="ct-form-row">
+						<view v-for="(file, fi) in result.files" :key="'f-' + fi" class="ct-form-col ct-w33">
+							<view class="mp-tile">
+								<image class="mp-tile-img" :src="file.cover" mode="aspectFill" @click="previewCover(file.cover)"></image>
+								<view class="mp-tile-meta">
+									<text class="mp-tile-kind">{{ file.kindLabel }}</text>
+									<text class="mp-tile-size">{{ file.meta }}</text>
+								</view>
+								<view class="mp-tile-act">
+									<lm-btn text="复制地址" @click="copyURL(file.url)"></lm-btn>
+								</view>
+							</view>
+						</view>
+					</view>
+				</lm-card>
+			</view>
+
+			<!-- ===== 管理页签 ===== -->
+			<view v-if="activeTab == 'manage'" class="mp-pane">
+				<lm-card cls="mp-card">
+					<view class="mp-card-head">
+						<text class="mp-card-title mp-card-title-row">运行总览</text>
+						<lm-btn text="刷新" @click="refreshStatus"></lm-btn>
+					</view>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">运行状态</text><text class="mp-kv-v">{{ runtimeLabel }}</text></view></view>
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">启用开关</text><text class="mp-kv-v">{{ svcEnabled ? '已启用' : '已关闭' }}</text></view></view>
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">健康检查</text><text class="mp-kv-v">{{ svcHealthy ? '健康' : '未就绪' }}</text></view></view>
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">解析版本</text><text class="mp-kv-v">v2.4.1</text></view></view>
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">监听端口</text><text class="mp-kv-v">{{ svcPort }}</text></view></view>
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">进程编号</text><text class="mp-kv-v">{{ svcPid }}</text></view></view>
+						<view class="ct-form-col ct-w100"><view class="mp-kv"><text class="mp-kv-k">工作目录</text><text class="mp-kv-v">/data/lingmeng/media-parse</text></view></view>
+						<view v-if="lastError.length > 0" class="ct-form-col ct-w100"><view class="mp-kv"><text class="mp-kv-k">最近错误</text><text class="mp-kv-v mp-kv-warn">{{ lastError }}</text></view></view>
+					</view>
+					<view class="mp-actions">
+						<lm-btn cls="primary" :text="controlling ? '处理中…' : '启动服务'" :disabled="controlling || svcRunning" :loading="controlling" @click="onStart"></lm-btn>
+						<lm-btn text="停止服务" :disabled="controlling || !svcRunning" @click="onStopAsk"></lm-btn>
+					</view>
+				</lm-card>
+
+				<!-- 小白三步引导：按顺序点按钮即可，不必理解底层组件 -->
+				<lm-card cls="mp-card">
+					<text class="mp-card-title">新手三步（按顺序点）</text>
+					<text class="mp-hint">{{ setupGuideHint }}</text>
+					<view class="mp-steps"><lm-steps :steps="setupSteps" :current="setupCurrent"></lm-steps></view>
+					<text class="mp-hint">第一次安装要下载较大文件，可能需要几分钟到十几分钟，请保持页面打开直到进度到百分百。</text>
+				</lm-card>
+
+				<lm-card cls="mp-card">
+					<text class="mp-card-title">运行环境安装</text>
+					<text class="mp-hint">{{ depsReady ? '运行环境已就绪，解析组件与浏览器均可用' : '运行环境尚未装齐，请点下方按钮一键安装' }}</text>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">本机环境</text><text class="mp-kv-v">已检测到</text></view></view>
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">独立运行目录</text><text class="mp-kv-v">{{ depsReady ? '已创建' : '未创建' }}</text></view></view>
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">解析组件</text><text class="mp-kv-v">{{ depsReady ? '已安装' : '未安装' }}</text></view></view>
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">浏览器</text><text class="mp-kv-v">{{ depsReady ? '已安装' : '未安装' }}</text></view></view>
+					</view>
+					<view v-if="showInstallProgress" class="mp-progress-box">
+						<view class="mp-progress-head">
+							<text class="mp-progress-title">安装进度</text>
+							<text class="mp-progress-phase">{{ installPhaseLabel }}</text>
+						</view>
+						<lm-progress :value="installPercent" :show-text="true"></lm-progress>
+						<text class="mp-hint mp-progress-msg">{{ installMessage }}</text>
+						<text v-if="installOutput.length > 0" class="mp-log">{{ installOutput }}</text>
+					</view>
+					<text class="mp-hint">会自动装齐解析组件、浏览器和系统组件，无需再勾选其他选项。</text>
+					<view class="mp-actions">
+						<lm-btn cls="primary" :text="installButtonText" :disabled="installRunning" :loading="installRunning" @click="onInstallDeps"></lm-btn>
+					</view>
+				</lm-card>
+
+				<lm-card cls="mp-card">
+					<text class="mp-card-title">抖音访客凭证</text>
+					<text class="mp-hint">{{ cookieReady ? '凭证可用，抖音链接可正常解析' : '尚未生成凭证，解析抖音链接前需先完成这一步' }}</text>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">凭证状态</text><text class="mp-kv-v">{{ cookieReady ? '已生成' : '未生成' }}</text></view></view>
+						<view class="ct-form-col ct-w50"><view class="mp-kv"><text class="mp-kv-k">生成时间</text><text class="mp-kv-v">{{ cookieMintedAt }}</text></view></view>
+					</view>
+					<view v-if="mintRunning" class="mp-progress-box">
+						<view class="mp-progress-head">
+							<text class="mp-progress-title">生成进度</text>
+							<text class="mp-progress-phase">{{ mintPhaseLabel }}</text>
+						</view>
+						<lm-progress :value="mintPercent" :show-text="true"></lm-progress>
+						<text class="mp-hint mp-progress-msg">{{ mintMessage }}</text>
+					</view>
+					<text class="mp-hint">解析抖音链接前必须先完成这一步。若提示浏览器未就绪，先回去点「一键安装全部组件」。</text>
+					<view class="mp-actions">
+						<lm-btn cls="primary" :text="mintButtonText" :disabled="mintRunning || installRunning || !depsReady" :loading="mintRunning" @click="onMintCookie"></lm-btn>
+					</view>
+				</lm-card>
+
+				<lm-card cls="mp-card">
+					<text class="mp-card-title">电报配置</text>
+					<text class="mp-hint">{{ tgConfigured ? '应用配置已保存，登录会话有效' : '尚未配置电报应用，电报链接暂不可解析' }}</text>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">应用配置</text><text class="mp-kv-v">{{ tgConfigured ? '已配置' : '未配置' }}</text></view></view>
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">登录会话</text><text class="mp-kv-v">{{ tgConfigured ? '已登录' : '未登录' }}</text></view></view>
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">密钥</text><text class="mp-kv-v">{{ tgHashSaved ? '已保存' : '未保存' }}</text></view></view>
+					</view>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">应用编号</text><view class="ct-ffield-ctl"><lm-input v-model="tgApiID" type="number" placeholder="在电报开发者网站申请的数字编号"></lm-input></view></view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">应用密钥</text><view class="ct-ffield-ctl"><lm-input v-model="tgApiHash" :placeholder="tgHashSaved ? '已保存，留空不修改' : '填写应用密钥'"></lm-input></view></view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">登录手机号</text><view class="ct-ffield-ctl"><lm-input v-model="tgPhone" placeholder="含国际区号，如 +8613800138000"></lm-input></view></view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">清空密钥</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="tgClearHash" label="清空已保存的密钥"></lm-switch></view></view>
+						</view>
+					</view>
+					<text class="mp-hint">保存后若解析服务在运行会自动重启。登录会话需在服务器终端执行一次电报登录脚本（验证码不能走网页）</text>
+					<view class="mp-actions">
+						<lm-btn cls="primary" :text="savingTelegram ? '保存中…' : '保存电报配置'" :disabled="savingTelegram" :loading="savingTelegram" @click="saveTelegram"></lm-btn>
+					</view>
+				</lm-card>
+
+				<lm-card cls="mp-card">
+					<text class="mp-card-title">服务设置</text>
+					<text class="mp-hint">仅本机环回监听，修改端口后会自动重启解析服务</text>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">监听端口</text><view class="ct-ffield-ctl"><lm-input v-model="portInput" type="number" placeholder="例如 17345"></lm-input></view></view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">启用服务</text><view class="ct-ffield-ctl ct-switches"><lm-switch v-model="enabledInput" label="启用解析服务"></lm-switch></view></view>
+						</view>
+					</view>
+					<view class="mp-actions">
+						<lm-btn cls="primary" :text="savingSettings ? '保存中…' : '保存设置'" :disabled="savingSettings" :loading="savingSettings" @click="saveSettings"></lm-btn>
+					</view>
+				</lm-card>
+			</view>
+
+			<!-- ===== 缓存页签 ===== -->
+			<view v-if="activeTab == 'cache'" class="mp-pane">
+				<lm-card cls="mp-card">
+					<view class="mp-card-head">
+						<text class="mp-card-title mp-card-title-row">缓存设置</text>
+						<lm-btn text="刷新" @click="refreshCache"></lm-btn>
+					</view>
+					<text class="mp-hint">本站代理与解析服务共用同一过期时长；修改后若服务在运行会自动重启</text>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">本站缓存</text><text class="mp-kv-v">{{ proxyCacheCount }} 条</text></view></view>
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">落盘缓存</text><text class="mp-kv-v">{{ diskCacheCount }} 条</text></view></view>
+						<view class="ct-form-col ct-w33"><view class="mp-kv"><text class="mp-kv-k">当前时长</text><text class="mp-kv-v">{{ cacheTTLLabel }}</text></view></view>
+					</view>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">过期秒数</text><view class="ct-ffield-ctl"><lm-input v-model="cacheTTLInput" type="number" placeholder="例如 3600，最短 60"></lm-input></view></view>
+						</view>
+					</view>
+					<text class="mp-hint">建议 3600（1 小时）；最长 7 天（604800 秒）</text>
+					<view class="mp-actions">
+						<lm-btn cls="primary" :text="savingCacheTTL ? '保存中…' : '保存时长'" :disabled="savingCacheTTL" :loading="savingCacheTTL" @click="saveCacheTTL"></lm-btn>
+						<lm-btn text="清空全部缓存" :disabled="cacheItems.length == 0" @click="onClearCacheAsk"></lm-btn>
+					</view>
+				</lm-card>
+
+				<!-- 筛选卡（手机一列） -->
+				<lm-filter-card :fields="cacheFilterFields" :state="cacheFilterState" :expandable="false" @change="onCacheFilterChange" @reset="onCacheReset" @query="onCacheQuery"></lm-filter-card>
+
+				<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+				<lm-card cls="ct-table-card">
+					<lm-table title="缓存资源列表" :columns="cacheCols" :rows="cacheRows" :selectable="true" :has-search="true"
+						empty-text="暂无缓存资源，解析链接后会在此展示" :total="filteredCache.length" :page="cachePage" :size="cachePageSize"
+						@action="onCacheRowAction" @page="onCachePage" @size="onCacheSize">
+						<lm-btn text="刷新" @click="refreshCache"></lm-btn>
+					</lm-table>
+				</lm-card>
+			</view>
+
+			<!-- ===== 用量页签 ===== -->
+			<view v-if="activeTab == 'usage'" class="mp-pane">
+				<view class="mp-usage-head">
+					<lm-btn text="刷新" @click="refreshUsage"></lm-btn>
+				</view>
+				<view class="ct-row">
+					<view v-for="(s, si) in usageStatCards" :key="si" class="ct-col ct-w25">
+						<lm-stat-card variant="workflow" :label="s.label" :value="s.value" :sub="s.sub" :icon="s.icon" :color="s.color"></lm-stat-card>
+					</view>
+				</view>
+				<lm-card cls="mp-card">
+					<text class="mp-card-title">按平台分布（{{ usageItems.length }}）</text>
+					<text class="mp-hint">统计最近一段时间各平台的解析调用次数</text>
+					<text v-if="usageItems.length == 0" class="mp-empty">暂无用量数据</text>
+					<view v-for="(item, ui) in usageItems" :key="'u-' + ui" class="mp-usage-item">
+						<view class="mp-usage-line">
+							<text class="mp-usage-name">{{ item.platform }}</text>
+							<text class="mp-usage-val">共 {{ item.total }} 次 · 成功 {{ item.success }} · 失败 {{ item.failed }}</text>
+						</view>
+						<view class="mp-bar"><view class="mp-bar-fill" :style="{ width: usagePct(item.total) + '%' }"></view></view>
+					</view>
+				</lm-card>
+			</view>
+
+			<!-- ===== 激励广告页签 ===== -->
+			<view v-if="activeTab == 'ad'" class="mp-pane">
+				<lm-card cls="mp-card">
+					<view class="mp-card-head">
+						<text class="mp-card-title mp-card-title-row">激励视频门槛</text>
+						<lm-btn cls="primary" :text="adSaving ? '保存中…' : '保存配置'" :disabled="adSaving" :loading="adSaving" @click="onSaveAdConfig"></lm-btn>
+					</view>
+					<text class="mp-hint">仅微信小程序链接解析页生效；看够次数后获得若干天免广告。平台配置与区域配置完全独立，未配置区域为内置默认关。</text>
+					<view class="mp-scope-seg">
+						<lm-seg v-model="adScope" :options="adScopeOptions"></lm-seg>
+					</view>
+					<text class="mp-hint">{{ adScopeHint }}</text>
+					<view v-if="!adForm.configured" class="mp-banner">
+						<text class="mp-banner-t">{{ adScope == 'platform' ? '平台配置尚未配置' : '本区域尚未配置' }}，当前为内置默认关，不会使用{{ adScope == 'platform' ? '任何区域' : '平台' }}配置。填写后保存即生成本范围配置。</text>
+					</view>
+					<view class="ct-form-row mp-switch-row">
+						<view class="ct-form-col ct-w100">
+							<view class="mp-switch-item"><lm-switch v-model="adForm.enabled" label="开启激励广告门槛"></lm-switch></view>
+							<text class="mp-hint">关闭后小程序可直接解析，无需看广告</text>
+						</view>
+					</view>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield"><text class="ct-ffield-label">广告单元编号</text><view class="ct-ffield-ctl"><lm-input v-model="adForm.unitId" placeholder="微信流量主激励视频广告单元编号"></lm-input></view></view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">需观看次数</text><view class="ct-ffield-ctl"><lm-input v-model="adForm.requiredWatches" type="number" placeholder="至少 1 次"></lm-input></view></view>
+							<text class="mp-hint mp-field-hint">用户需完整看完这么多次才解锁</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">免广告天数</text><view class="ct-ffield-ctl"><lm-input v-model="adForm.freeDays" type="number" placeholder="1 表示当天结束前免广告"></lm-input></view></view>
+							<text class="mp-hint mp-field-hint">1 表示当天结束前；填 N 表示从今天起第 N 个自然日结束前免广告</text>
+						</view>
+					</view>
+				</lm-card>
+			</view>
+		</view>
+
+		<!-- 缓存详情（弹窗字段整行） -->
+		<lm-form-dialog v-model="cacheDetailOpen" :title="cacheDetailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="mp-detail-cover-wrap">
+					<image class="mp-detail-cover" :src="cacheDetailItem.cover" mode="aspectFill"></image>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100"><view class="mp-kv"><text class="mp-kv-k">标题</text><text class="mp-kv-v">{{ cacheDetailItem.title }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="mp-kv"><text class="mp-kv-k">平台</text><text class="mp-kv-v">{{ cacheDetailItem.platform }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="mp-kv"><text class="mp-kv-k">缓存来源</text><text class="mp-kv-v">{{ cacheDetailItem.sourceLabel }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="mp-kv"><text class="mp-kv-k">作者</text><text class="mp-kv-v">{{ cacheDetailItem.author }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="mp-kv"><text class="mp-kv-k">文件数</text><text class="mp-kv-v">{{ cacheDetailItem.fileCount }} 个</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="mp-kv"><text class="mp-kv-k">剩余时长</text><text class="mp-kv-v">{{ cacheDetailItem.remainingLabel }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="mp-kv"><text class="mp-kv-k">原始链接</text><text class="mp-kv-v">{{ cacheDetailItem.url }}</text></view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="复制链接" @click="copyURL(cacheDetailItem.url)"></lm-btn>
+				<lm-btn cls="primary" text="关闭" @click="cacheDetailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+
+	// 字段对照源 media-parse/index.uvue + helpers.uts：平台/类型/文件 kind/缓存来源/
+	// 安装阶段/凭证阶段的中文映射照 helpers 口径内联；状态、缓存、用量、广告配置均为
+	// 本地模拟数据，交互真实作用于本地状态，不对接接口。
+	type SegOpt = { label: string, value: string }
+	type MediaFile = { kindLabel: string, meta: string, cover: string, url: string }
+	type ParseResult = {
+		platform: string, typeLabel: string, title: string, author: string,
+		cacheLabel: string, elapsedLabel: string, warnings: string[], files: MediaFile[]
+	}
+	type CacheItem = {
+		id: number, platform: string, source: string, sourceLabel: string,
+		title: string, author: string, cover: string, url: string,
+		fileCount: number, remainingLabel: string
+	}
+	type UsageItem = { platform: string, total: number, success: number, failed: number }
+	type AdForm = { configured: boolean, enabled: boolean, unitId: string, requiredWatches: string, freeDays: string }
+	type StatCard = { label: string, value: string, sub: string, icon: string, color: string }
+	type StepItem = { title: string, desc: string }
+
+	const activeTab = ref('parse')
+	const tabOptions: SegOpt[] = [
+		{ label: '解析', value: 'parse' }, { label: '管理', value: 'manage' },
+		{ label: '缓存', value: 'cache' }, { label: '用量', value: 'usage' },
+		{ label: '激励广告', value: 'ad' }
+	]
+
+	function toast(title: string): void {
+		uni.showToast({ title: title, icon: 'none' })
+	}
+	function copyURL(url: string): void {
+		if (url.length == 0) return
+		uni.setClipboardData({
+			data: url,
+			success: () => { toast('地址已复制') }
+		})
+	}
+	function previewCover(src: string): void {
+		uni.previewImage({ urls: [src] })
+	}
+
+	// ===== 解析页签 =====
+	const inputURL = ref('')
+	const downloadEnabled = ref(true)
+	const bypassCache = ref(false)
+	const parsing = ref(false)
+	const hasResult = ref(false)
+	const result = ref<ParseResult>({ platform: '', typeLabel: '', title: '', author: '', cacheLabel: '', elapsedLabel: '', warnings: [] as string[], files: [] as MediaFile[] })
+
+	// 按链接/文案关键词识别平台（照 helpers 平台映射），其余字段为模拟结果
+	function detectPlatform(text: string): string {
+		const t: string = text.toLowerCase()
+		if (t.indexOf('douyin') >= 0 || t.indexOf('抖音') >= 0) return '抖音'
+		if (t.indexOf('xiaohongshu') >= 0 || t.indexOf('xhslink') >= 0 || t.indexOf('小红书') >= 0) return '小红书'
+		if (t.indexOf('kuaishou') >= 0 || t.indexOf('快手') >= 0) return '快手'
+		if (t.indexOf('bilibili') >= 0 || t.indexOf('b23.tv') >= 0 || t.indexOf('哔哩') >= 0) return '哔哩哔哩'
+		if (t.indexOf('youtube') >= 0 || t.indexOf('youtu.be') >= 0) return '油管'
+		if (t.indexOf('t.me') >= 0 || t.indexOf('telegram') >= 0) return '电报'
+		if (t.indexOf('weixin') >= 0 || t.indexOf('视频号') >= 0) return '视频号'
+		return '抖音'
+	}
+	function mockResult(platform: string): ParseResult {
+		const isNote: boolean = platform == '小红书'
+		const files: MediaFile[] = []
+		const warnings: string[] = []
+		if (downloadEnabled.value) {
+			if (isNote) {
+				files.push({ kindLabel: '图片', meta: '1080×1440 · 1.2 兆字节', cover: '../../../static/mock/photo-2.png', url: 'https://cdn.example.com/media-parse/xhs-01.jpg' })
+				files.push({ kindLabel: '图片', meta: '1080×1440 · 980 千字节', cover: '../../../static/mock/photo-3.png', url: 'https://cdn.example.com/media-parse/xhs-02.jpg' })
+				files.push({ kindLabel: '实况动图', meta: '720×960 · 2.4 兆字节', cover: '../../../static/mock/photo-4.png', url: 'https://cdn.example.com/media-parse/xhs-live.mp4' })
+			} else {
+				files.push({ kindLabel: '视频', meta: '1080×1920 · 18.6 兆字节', cover: '../../../static/mock/photo-1.png', url: 'https://cdn.example.com/media-parse/video-01.mp4' })
+				files.push({ kindLabel: '图片', meta: '封面图 · 240 千字节', cover: '../../../static/mock/photo-5.png', url: 'https://cdn.example.com/media-parse/cover-01.jpg' })
+			}
+		} else {
+			warnings.push('未开启下载转存，本次只返回标题等信息，不返回媒体文件')
+		}
+		return {
+			platform: platform,
+			typeLabel: isNote ? '图文' : '视频',
+			title: isNote ? '武汉过早地图：这 5 家热干面值得排队' : '江边晚风与城市灯火，延时摄影全记录',
+			author: isNote ? '过早达人' : '江边散步',
+			cacheLabel: bypassCache.value ? '新解析（强制重新解析）' : '本站缓存',
+			elapsedLabel: bypassCache.value ? '3.7 秒' : '0.4 秒',
+			warnings: warnings,
+			files: files
+		}
+	}
+	function runParse(): void {
+		if (parsing.value) return
+		if (inputURL.value.trim().length == 0) {
+			toast('请先粘贴分享链接或分享文案')
+			return
+		}
+		if (!svcRunning.value) {
+			toast('解析服务未运行，请先到管理页签启动服务')
+			return
+		}
+		parsing.value = true
+		const platform: string = detectPlatform(inputURL.value)
+		setTimeout(() => {
+			result.value = mockResult(platform)
+			hasResult.value = true
+			parsing.value = false
+			bumpUsage(platform, true)
+			toast('解析完成')
+		}, 900)
+	}
+	function clearAll(): void {
+		inputURL.value = ''
+		hasResult.value = false
+		bypassCache.value = false
+	}
+
+	// ===== 管理页签：运行总览 =====
+	const svcEnabled = ref(true)
+	const svcRunning = ref(true)
+	const svcHealthy = ref(true)
+	const svcPort = ref('17345')
+	const svcPid = ref('12864')
+	const lastError = ref('')
+	const controlling = ref(false)
+	const runtimeLabel = computed<string>(() => {
+		if (svcHealthy.value) return '运行中'
+		if (svcRunning.value) return '启动中'
+		if (svcEnabled.value) return '已启用未就绪'
+		return '已关闭'
+	})
+	function refreshStatus(): void {
+		toast('已刷新运行状态')
+	}
+	function onStart(): void {
+		if (controlling.value || svcRunning.value) return
+		controlling.value = true
+		setTimeout(() => {
+			svcRunning.value = true
+			svcHealthy.value = true
+			svcEnabled.value = true
+			svcPid.value = '12931'
+			lastError.value = ''
+			controlling.value = false
+			toast('解析服务已启动')
+		}, 800)
+	}
+	function doStop(): void {
+		controlling.value = true
+		setTimeout(() => {
+			svcRunning.value = false
+			svcHealthy.value = false
+			svcPid.value = '—'
+			controlling.value = false
+			toast('解析服务已停止')
+		}, 600)
+	}
+
+	// ===== 管理页签：新手三步 / 运行环境 / 抖音凭证 =====
+	const depsReady = ref(true)
+	const cookieReady = ref(true)
+	const cookieMintedAt = ref('2027-01-01 05:42')
+	const setupSteps: StepItem[] = [
+		{ title: '第一步：一键安装全部组件', desc: '装齐解析组件、浏览器和系统组件' },
+		{ title: '第二步：生成抖音凭证', desc: '获取抖音访客凭证' },
+		{ title: '第三步：启动解析服务', desc: '启动后即可解析链接' }
+	]
+	const setupCurrent = computed<number>(() => {
+		if (!depsReady.value) return 0
+		if (!cookieReady.value) return 1
+		if (!svcRunning.value) return 2
+		return 3
+	})
+	const setupGuideHint = computed<string>(() => {
+		if (!depsReady.value) return '还没装好运行环境，先点下方「一键安装全部组件」'
+		if (!cookieReady.value) return '运行环境已就绪，下一步生成抖音凭证'
+		if (!svcRunning.value) return '凭证已就绪，最后启动解析服务'
+		return '三步都完成了，可以去解析页签粘贴链接试试'
+	})
+
+	const installRunning = ref(false)
+	const installPercent = ref(100)
+	const installPhase = ref('done')
+	const installOutput = ref('')
+	const showInstallProgress = computed<boolean>(() => installRunning.value || !depsReady.value)
+	const installPhaseLabel = computed<string>(() => {
+		if (installPhase.value == 'prepare') return '准备中'
+		if (installPhase.value == 'venv') return '创建运行环境'
+		if (installPhase.value == 'pip') return '准备安装工具'
+		if (installPhase.value == 'requirements') return '安装解析组件'
+		if (installPhase.value == 'playwright') return '安装浏览器'
+		if (installPhase.value == 'done') return '已完成'
+		return '未开始'
+	})
+	const installMessage = computed<string>(() => {
+		if (installRunning.value) return '正在安装，请保持页面打开'
+		if (depsReady.value) return '全部组件已安装完成'
+		return '尚未安装，点击下方按钮开始'
+	})
+	const installButtonText = computed<string>(() => {
+		if (installRunning.value) return '安装中…'
+		return depsReady.value ? '重新安装全部组件' : '一键安装全部组件'
+	})
+	let installTimer: number = 0
+	function onInstallDeps(): void {
+		if (installRunning.value) return
+		installRunning.value = true
+		installPercent.value = 0
+		installPhase.value = 'prepare'
+		installOutput.value = '开始安装运行环境…'
+		installTimer = setInterval(() => {
+			installPercent.value = Math.min(100, installPercent.value + 10)
+			const p: number = installPercent.value
+			if (p < 20) installPhase.value = 'prepare'
+			else if (p < 40) installPhase.value = 'venv'
+			else if (p < 55) installPhase.value = 'pip'
+			else if (p < 85) installPhase.value = 'requirements'
+			else if (p < 100) installPhase.value = 'playwright'
+			else installPhase.value = 'done'
+			installOutput.value = installOutput.value + '\n' + installPhaseLabel.value + ' ' + p.toString() + '%'
+			if (p >= 100) {
+				clearInterval(installTimer)
+				installRunning.value = false
+				depsReady.value = true
+				toast('运行环境安装完成')
+			}
+		}, 350)
+	}
+
+	const mintRunning = ref(false)
+	const mintPercent = ref(0)
+	const mintPhase = ref('idle')
+	const mintPhaseLabel = computed<string>(() => {
+		if (mintPhase.value == 'prepare') return '准备中'
+		if (mintPhase.value == 'mint') return '获取访客凭证'
+		if (mintPhase.value == 'done') return '已完成'
+		return '未开始'
+	})
+	const mintMessage = computed<string>(() => mintRunning.value ? '正在通过浏览器获取访客凭证' : '凭证生成完成')
+	const mintButtonText = computed<string>(() => {
+		if (mintRunning.value) return '生成中…'
+		return cookieReady.value ? '重新生成抖音凭证' : '生成抖音凭证'
+	})
+	let mintTimer: number = 0
+	function onMintCookie(): void {
+		if (mintRunning.value || installRunning.value) return
+		if (!depsReady.value) {
+			toast('浏览器未就绪，先点「一键安装全部组件」')
+			return
+		}
+		mintRunning.value = true
+		mintPercent.value = 0
+		mintPhase.value = 'prepare'
+		mintTimer = setInterval(() => {
+			mintPercent.value = Math.min(100, mintPercent.value + 20)
+			mintPhase.value = mintPercent.value >= 100 ? 'done' : 'mint'
+			if (mintPercent.value >= 100) {
+				clearInterval(mintTimer)
+				mintRunning.value = false
+				cookieReady.value = true
+				cookieMintedAt.value = '刚刚'
+				toast('抖音访客凭证已生成')
+			}
+		}, 400)
+	}
+
+	// ===== 管理页签：电报配置 / 服务设置 =====
+	const tgConfigured = ref(true)
+	const tgHashSaved = ref(true)
+	const tgApiID = ref('28641057')
+	const tgApiHash = ref('')
+	const tgPhone = ref('')
+	const tgClearHash = ref(false)
+	const savingTelegram = ref(false)
+	function saveTelegram(): void {
+		if (savingTelegram.value) return
+		if (tgApiID.value.trim().length == 0) {
+			toast('请填写应用编号')
+			return
+		}
+		savingTelegram.value = true
+		setTimeout(() => {
+			if (tgClearHash.value) {
+				tgHashSaved.value = false
+				tgConfigured.value = false
+				tgClearHash.value = false
+			} else if (tgApiHash.value.trim().length > 0) {
+				tgHashSaved.value = true
+				tgConfigured.value = true
+				tgApiHash.value = ''
+			} else {
+				tgConfigured.value = tgHashSaved.value
+			}
+			savingTelegram.value = false
+			toast('电报配置已保存')
+		}, 600)
+	}
+	const portInput = ref('17345')
+	const enabledInput = ref(true)
+	const savingSettings = ref(false)
+	function saveSettings(): void {
+		if (savingSettings.value) return
+		const port: number = parseInt(portInput.value)
+		if (isNaN(port) || port < 1 || port > 65535) {
+			toast('监听端口需在 1–65535 之间')
+			return
+		}
+		savingSettings.value = true
+		setTimeout(() => {
+			svcPort.value = port.toString()
+			svcEnabled.value = enabledInput.value
+			if (!enabledInput.value) {
+				svcRunning.value = false
+				svcHealthy.value = false
+				svcPid.value = '—'
+			}
+			savingSettings.value = false
+			toast('服务设置已保存')
+		}, 600)
+	}
+
+	// ===== 缓存页签 =====
+	const cacheItems = ref<CacheItem[]>([
+		{ id: 1, platform: '抖音', source: 'proxy', sourceLabel: '本站缓存', title: '江边晚风与城市灯火，延时摄影全记录', author: '江边散步', cover: '../../../static/mock/photo-1.png', url: 'https://v.douyin.com/example01/', fileCount: 2, remainingLabel: '42 分钟后过期' },
+		{ id: 2, platform: '小红书', source: 'disk', sourceLabel: '解析服务缓存', title: '武汉过早地图：这 5 家热干面值得排队', author: '过早达人', cover: '../../../static/mock/photo-2.png', url: 'https://www.xiaohongshu.com/explore/example02', fileCount: 9, remainingLabel: '3 小时后过期' },
+		{ id: 3, platform: '快手', source: 'proxy', sourceLabel: '本站缓存', title: '夜市摊主的拿手绝活，颠勺功夫看呆了', author: '星城吃货', cover: '../../../static/mock/photo-3.png', url: 'https://v.kuaishou.com/example03', fileCount: 2, remainingLabel: '18 分钟后过期' },
+		{ id: 4, platform: '哔哩哔哩', source: 'disk', sourceLabel: '解析服务缓存', title: '长江大桥日出航拍，云海翻涌', author: '黄河风', cover: '../../../static/mock/photo-4.png', url: 'https://www.bilibili.com/video/example04', fileCount: 3, remainingLabel: '1 天后过期' },
+		{ id: 5, platform: '小红书', source: 'proxy', sourceLabel: '本站缓存', title: '橘猫的周末日常，睡姿大赏', author: '铲屎官阿橘', cover: '../../../static/mock/photo-5.png', url: 'https://www.xiaohongshu.com/explore/example05', fileCount: 6, remainingLabel: '55 分钟后过期' },
+		{ id: 6, platform: '抖音', source: 'disk', sourceLabel: '解析服务缓存', title: '东湖绿道骑行攻略，新手友好路线', author: '橙子汽水', cover: '../../../static/mock/photo-6.png', url: 'https://v.douyin.com/example06/', fileCount: 2, remainingLabel: '2 小时后过期' },
+		{ id: 7, platform: '视频号', source: 'proxy', sourceLabel: '本站缓存', title: '老武汉的清晨，码头边的烟火气', author: '江边散步', cover: '../../../static/mock/photo-7.png', url: 'https://channels.weixin.qq.com/example07', fileCount: 2, remainingLabel: '26 分钟后过期' },
+		{ id: 8, platform: '电报', source: 'disk', sourceLabel: '解析服务缓存', title: '频道精选：城市夜景合集', author: '频道管理员', cover: '../../../static/mock/photo-8.png', url: 'https://t.me/example/128', fileCount: 12, remainingLabel: '5 小时后过期' }
+	])
+	const proxyCacheCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < cacheItems.value.length; i++) {
+			if (cacheItems.value[i].source == 'proxy') n++
+		}
+		return n
+	})
+	const diskCacheCount = computed<number>(() => cacheItems.value.length - proxyCacheCount.value)
+	const cacheTTL = ref(3600)
+	const cacheTTLInput = ref('3600')
+	const savingCacheTTL = ref(false)
+	const cacheTTLLabel = computed<string>(() => {
+		const s: number = cacheTTL.value
+		if (s < 3600) return Math.round(s / 60).toString() + ' 分钟'
+		if (s < 86400) return Math.round(s / 3600).toString() + ' 小时'
+		return Math.round(s / 86400).toString() + ' 天'
+	})
+	function saveCacheTTL(): void {
+		if (savingCacheTTL.value) return
+		const v: number = parseInt(cacheTTLInput.value)
+		if (isNaN(v) || v < 60 || v > 604800) {
+			toast('过期时间需在 60–604800 秒之间')
+			return
+		}
+		savingCacheTTL.value = true
+		setTimeout(() => {
+			cacheTTL.value = v
+			savingCacheTTL.value = false
+			toast('缓存时长已保存')
+		}, 500)
+	}
+	function refreshCache(): void {
+		toast('已刷新缓存列表')
+	}
+
+	const cacheKeyword = ref('')
+	const cachePlatform = ref('')
+	const cacheSource = ref('')
+	const cachePage = ref(1)
+	const cachePageSize = ref(20)
+	watch([cacheKeyword, cachePlatform, cacheSource], () => {
+		cachePage.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const cacheFilterState = ref<UTSJSONObject>({})
+	const cacheFilterFields = computed<FilterField[]>(() => [
+		{ label: '关键词', key: 'keyword', type: '', placeholder: '标题 / 作者 / 链接', value: cacheKeyword.value, options: [] as FilterOption[] },
+		{ label: '平台', key: 'platform', type: 'select', placeholder: '全部平台', value: cachePlatform.value, options: [
+			{ label: '全部平台', value: '' }, { label: '抖音', value: '抖音' }, { label: '小红书', value: '小红书' },
+			{ label: '快手', value: '快手' }, { label: '哔哩哔哩', value: '哔哩哔哩' },
+			{ label: '视频号', value: '视频号' }, { label: '电报', value: '电报' }
+		] as FilterOption[] },
+		{ label: '缓存来源', key: 'source', type: 'select', placeholder: '全部来源', value: cacheSource.value, options: [
+			{ label: '全部来源', value: '' }, { label: '本站缓存', value: 'proxy' }, { label: '解析服务缓存', value: 'disk' }
+		] as FilterOption[] }
+	])
+	function onCacheFilterChange(key: string, value: string): void {
+		if (key == 'keyword') cacheKeyword.value = value
+		else if (key == 'platform') cachePlatform.value = value
+		else if (key == 'source') cacheSource.value = value
+	}
+	function onCacheReset(): void {
+		cacheFilterState.value = {}
+		cacheKeyword.value = ''
+		cachePlatform.value = ''
+		cacheSource.value = ''
+		cachePage.value = 1
+	}
+	function onCacheQuery(): void {
+		cachePage.value = 1
+		toast('查询完成，共 ' + filteredCache.value.length.toString() + ' 条缓存')
+	}
+	function onCachePage(p: number): void { cachePage.value = p }
+	function onCacheSize(s: number): void { cachePageSize.value = s }
+	const filteredCache = computed<CacheItem[]>(() => {
+		const out: CacheItem[] = []
+		const kw: string = cacheKeyword.value.trim()
+		for (let i: number = 0; i < cacheItems.value.length; i++) {
+			const r: CacheItem = cacheItems.value[i]
+			if (kw.length > 0 && r.title.indexOf(kw) < 0 && r.author.indexOf(kw) < 0 && r.url.indexOf(kw) < 0) continue
+			if (cachePlatform.value.length > 0 && r.platform != cachePlatform.value) continue
+			if (cacheSource.value.length > 0 && r.source != cacheSource.value) continue
+			out.push(r)
+		}
+		return out
+	})
+	const cacheCols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('title', '内容', 320), ptCol('platform', '平台', 110),
+		ptCol('source', '缓存来源', 150), ptCol('files', '文件数', 90),
+		ptCol('url', '原始链接', 300), ptCol('expire', '剩余时长', 150), ptCol('ops', '操作', 130)
+	]
+	const cacheRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (cachePage.value - 1) * cachePageSize.value
+		for (let i: number = start; i < filteredCache.value.length && i < start + cachePageSize.value; i++) {
+			const r: CacheItem = filteredCache.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')
+			]
+			out.push(ptRow(r.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptMedia('title', r.title, r.author, r.cover),
+				ptPill('platform', r.platform, 'blue'),
+				ptPill('source', r.sourceLabel, r.source == 'proxy' ? 'green' : 'orange'),
+				ptCell('files', 'text', r.fileCount.toString() + ' 个'),
+				ptCell('url', 'mono', r.url),
+				ptCell('expire', 'text', r.remainingLabel),
+				ops
+			]))
+		}
+		return out
+	})
+	function findCache(id: number): CacheItem | null {
+		for (let i: number = 0; i < cacheItems.value.length; i++) {
+			if (cacheItems.value[i].id == id) return cacheItems.value[i]
+		}
+		return null
+	}
+	const cacheDetailOpen = ref(false)
+	const cacheDetailId = ref(0)
+	const cacheDetailItem = computed<CacheItem>(() => {
+		const r: CacheItem | null = findCache(cacheDetailId.value)
+		if (r != null) return r
+		return cacheItems.value.length > 0 ? cacheItems.value[0] : {
+			id: 0, platform: '—', source: '', sourceLabel: '—', title: '—', author: '—',
+			cover: '../../../static/mock/photo-1.png', url: '', fileCount: 0, remainingLabel: '—'
+		}
+	})
+	const cacheDetailTitle = computed<string>(() => '缓存详情 · ' + cacheDetailItem.value.platform)
+
+	// ===== 用量页签 =====
+	const usageSinceLabel = ref('最近 24 小时')
+	const usageItems = ref<UsageItem[]>([
+		{ platform: '抖音', total: 486, success: 461, failed: 25 },
+		{ platform: '小红书', total: 352, success: 338, failed: 14 },
+		{ platform: '快手', total: 129, success: 118, failed: 11 },
+		{ platform: '哔哩哔哩', total: 87, success: 84, failed: 3 },
+		{ platform: '视频号', total: 64, success: 57, failed: 7 },
+		{ platform: '电报', total: 41, success: 39, failed: 2 },
+		{ platform: '油管', total: 23, success: 21, failed: 2 }
+	])
+	const usageTotal = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < usageItems.value.length; i++) n += usageItems.value[i].total
+		return n
+	})
+	const usageSuccess = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < usageItems.value.length; i++) n += usageItems.value[i].success
+		return n
+	})
+	const usageFailed = computed<number>(() => usageTotal.value - usageSuccess.value)
+	const usageStatCards = computed<StatCard[]>(() => [
+		{ label: '统计时长', value: usageSinceLabel.value, sub: '各平台解析调用', icon: 'activity', color: '#377DFF' },
+		{ label: '总次数', value: usageTotal.value.toString(), sub: '全部平台合计', icon: 'layers', color: '#7C5CD6' },
+		{ label: '成功', value: usageSuccess.value.toString(), sub: '解析成功返回', icon: 'database', color: '#0E9F6E' },
+		{ label: '失败', value: usageFailed.value.toString(), sub: '解析失败或超时', icon: 'percent', color: '#E5484D' }
+	])
+	function usagePct(total: number): string {
+		let max: number = 1
+		for (let i: number = 0; i < usageItems.value.length; i++) {
+			if (usageItems.value[i].total > max) max = usageItems.value[i].total
+		}
+		return Math.round(total * 100 / max).toString()
+	}
+	function bumpUsage(platform: string, ok: boolean): void {
+		for (let i: number = 0; i < usageItems.value.length; i++) {
+			if (usageItems.value[i].platform == platform) {
+				const next: UsageItem = {
+					platform: platform,
+					total: usageItems.value[i].total + 1,
+					success: usageItems.value[i].success + (ok ? 1 : 0),
+					failed: usageItems.value[i].failed + (ok ? 0 : 1)
+				}
+				usageItems.value.splice(i, 1, next)
+				return
+			}
+		}
+	}
+	function refreshUsage(): void {
+		toast('已刷新用量数据')
+	}
+
+	// ===== 激励广告页签（平台/区域配置完全独立，各范围独立保存） =====
+	const adScope = ref('platform')
+	const adScopeOptions: SegOpt[] = [
+		{ label: '平台配置', value: 'platform' }, { label: '武汉', value: 'wuhan' },
+		{ label: '长沙', value: 'changsha' }, { label: '郑州', value: 'zhengzhou' }
+	]
+	const adConfigs = ref<UTSJSONObject>({
+		platform: { configured: true, enabled: true, unitId: 'adunit-example0001', requiredWatches: '1', freeDays: '1' },
+		wuhan: { configured: true, enabled: false, unitId: '', requiredWatches: '2', freeDays: '3' },
+		changsha: { configured: false, enabled: false, unitId: '', requiredWatches: '1', freeDays: '1' },
+		zhengzhou: { configured: false, enabled: false, unitId: '', requiredWatches: '1', freeDays: '1' }
+	})
+	function cloneAdForm(scope: string): AdForm {
+		const raw: UTSJSONObject = adConfigs.value[scope] as UTSJSONObject
+		return {
+			configured: raw['configured'] as boolean,
+			enabled: raw['enabled'] as boolean,
+			unitId: raw['unitId'] as string,
+			requiredWatches: raw['requiredWatches'] as string,
+			freeDays: raw['freeDays'] as string
+		}
+	}
+	const adForm = ref<AdForm>(cloneAdForm('platform'))
+	watch(adScope, (scope: string) => {
+		adForm.value = cloneAdForm(scope)
+	})
+	const adScopeHint = computed<string>(() => {
+		if (!adForm.value.configured) return adScope.value == 'platform' ? '平台配置尚未配置，当前为内置默认关' : '本区域尚未配置，当前为内置默认关'
+		return adScope.value == 'platform' ? '平台配置' : '本区独立配置'
+	})
+	const adSaving = ref(false)
+	function onSaveAdConfig(): void {
+		if (adSaving.value) return
+		const watches: number = parseInt(adForm.value.requiredWatches)
+		const days: number = parseInt(adForm.value.freeDays)
+		if (adForm.value.enabled && adForm.value.unitId.trim().length == 0) {
+			toast('开启门槛时请填写广告单元编号')
+			return
+		}
+		if (isNaN(watches) || watches < 1) {
+			toast('需完整观看次数至少 1 次')
+			return
+		}
+		if (isNaN(days) || days < 1) {
+			toast('免广告天数至少 1 天')
+			return
+		}
+		adSaving.value = true
+		setTimeout(() => {
+			const saved: AdForm = {
+				configured: true, enabled: adForm.value.enabled,
+				unitId: adForm.value.unitId.trim(),
+				requiredWatches: watches.toString(), freeDays: days.toString()
+			}
+			const next: UTSJSONObject = {}
+			const scopes: string[] = ['platform', 'wuhan', 'changsha', 'zhengzhou']
+			for (let i: number = 0; i < scopes.length; i++) {
+				next[scopes[i]] = scopes[i] == adScope.value ? saved : adConfigs.value[scopes[i]]
+			}
+			adConfigs.value = next
+			adForm.value = saved
+			adSaving.value = false
+			toast('激励广告配置已保存')
+		}, 600)
+	}
+
+	// ===== 确认弹窗（停止服务 / 删除缓存 / 清空缓存） =====
+	const confirmOpen = ref(false)
+	const confirmKind = ref('')
+	const confirmId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'stop') {
+			return { title: '停止服务确认', desc: '确认停止解析服务吗？停止后链接解析将不可用，直到重新启动。', okText: '确定停止', primary: false }
+		}
+		if (confirmKind.value == 'clearCache') {
+			return { title: '清空缓存确认', desc: '确认清空全部 ' + cacheItems.value.length.toString() + ' 条缓存吗？清空后再次解析相同链接需重新抓取。', okText: '确定清空', primary: false }
+		}
+		const r: CacheItem | null = findCache(confirmId.value)
+		return { title: '删除缓存确认', desc: '确认删除缓存“' + (r != null ? r.title : '') + '”吗？删除后再次解析该链接需重新抓取。', okText: '确定删除', primary: false }
+	})
+	function onStopAsk(): void {
+		confirmKind.value = 'stop'
+		confirmOpen.value = true
+	}
+	function onClearCacheAsk(): void {
+		confirmKind.value = 'clearCache'
+		confirmOpen.value = true
+	}
+	function onCacheRowAction(id: number, key: string): void {
+		if (key == 'detail') {
+			cacheDetailId.value = id
+			cacheDetailOpen.value = true
+			return
+		}
+		if (key == 'delete') {
+			confirmKind.value = 'deleteCache'
+			confirmId.value = id
+			confirmOpen.value = true
+		}
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		if (confirmKind.value == 'stop') {
+			doStop()
+			return
+		}
+		if (confirmKind.value == 'clearCache') {
+			cacheItems.value = []
+			toast('全部缓存已清空')
+			return
+		}
+		if (confirmKind.value == 'deleteCache') {
+			const out: CacheItem[] = []
+			for (let i: number = 0; i < cacheItems.value.length; i++) {
+				if (cacheItems.value[i].id != confirmId.value) out.push(cacheItems.value[i])
+			}
+			cacheItems.value = out
+			toast('缓存已删除')
+		}
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 链接解析页内补充：页签/面板卡/开关行/媒体瓦片/KV/进度/用量条（其余复用 ct- 类） */
+	.mp-tabs { flex-direction: row; margin-bottom: 32rpx; }
+	.mp-pane { flex-direction: column; }
+	.mp-card { margin-bottom: 32rpx; padding-top: 36rpx; padding-bottom: 36rpx; padding-left: 40rpx; padding-right: 40rpx; }
+	.mp-card-head { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 24rpx; }
+	.mp-card-title { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); margin-bottom: 16rpx; }
+	.mp-card-title-row { margin-bottom: 0rpx; }
+	.mp-hint { font-size: 25rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-bottom: 24rpx; }
+	.mp-field-hint { margin-top: 12rpx; margin-bottom: 0rpx; }
+	.mp-switch-row { margin-top: 28rpx; }
+	.mp-switch-item { flex-direction: row; align-items: center; min-height: 72rpx; }
+	.mp-actions { flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 8rpx; }
+	.mp-sec-title { font-size: 29rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); margin-top: 28rpx; margin-bottom: 24rpx; }
+	.mp-empty { font-size: 26rpx; line-height: 40rpx; color: var(--lm-text3, #909399); padding-top: 24rpx; padding-bottom: 24rpx; }
+	.mp-banner { flex-direction: column; border-radius: var(--lm-r8, 24rpx); background-color: rgba(245, 158, 11, 0.12); padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 28rpx; }
+	.mp-banner-t { font-size: 26rpx; line-height: 40rpx; color: #D97706; }
+	.mp-kv { flex-direction: row; align-items: flex-start; min-height: 56rpx; }
+	.mp-kv-k { width: 180rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.mp-kv-v { flex: 1; min-width: 0rpx; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.mp-kv-warn { color: #E5484D; }
+	.mp-tile { flex-direction: column; border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #EBEEF5); border-radius: var(--lm-r8, 24rpx); overflow: hidden; background-color: var(--lm-box, #FFFFFF); }
+	.mp-tile-img { width: 100%; height: 320rpx; }
+	.mp-tile-meta { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 20rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.mp-tile-kind { font-size: 27rpx; line-height: 38rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.mp-tile-size { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-left: 16rpx; }
+	.mp-tile-act { flex-direction: row; padding-top: 20rpx; padding-bottom: 24rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.mp-steps { margin-top: 12rpx; margin-bottom: 28rpx; }
+	.mp-progress-box { flex-direction: column; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); padding-top: 24rpx; padding-bottom: 24rpx; padding-left: 28rpx; padding-right: 28rpx; margin-bottom: 28rpx; }
+	.mp-progress-head { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 20rpx; }
+	.mp-progress-title { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.mp-progress-phase { font-size: 25rpx; line-height: 36rpx; color: var(--lm-brand, #377DFF); }
+	.mp-progress-msg { margin-top: 16rpx; margin-bottom: 0rpx; }
+	.mp-log { font-size: 24rpx; line-height: 38rpx; color: var(--lm-text2, #606266); margin-top: 16rpx; }
+	.mp-usage-head { flex-direction: row; justify-content: flex-end; margin-bottom: 24rpx; }
+	.mp-usage-item { flex-direction: column; margin-bottom: 28rpx; }
+	.mp-usage-line { flex-direction: row; align-items: center; margin-bottom: 14rpx; }
+	.mp-usage-name { flex: 1; min-width: 0rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 500; color: var(--lm-text, #303133); }
+	.mp-usage-val { font-size: 25rpx; line-height: 36rpx; color: var(--lm-text3, #909399); flex-shrink: 0; margin-left: 24rpx; }
+	.mp-bar { height: 16rpx; border-radius: 1998rpx; background-color: var(--lm-hover, #F5F7FA); }
+	.mp-bar-fill { height: 16rpx; border-radius: 1998rpx; background-color: #377DFF; }
+	.mp-scope-seg { flex-direction: row; margin-bottom: 24rpx; }
+	.mp-detail-cover-wrap { flex-direction: column; margin-bottom: 32rpx; border-radius: var(--lm-r8, 24rpx); overflow: hidden; }
+	.mp-detail-cover { width: 100%; height: 420rpx; }
+</style>

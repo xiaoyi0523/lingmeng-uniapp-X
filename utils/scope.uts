@@ -1,0 +1,165 @@
+import { ref } from 'vue'
+import type { Ref } from 'vue'
+
+// 平台 + 多区域（多租户）演示层数据范围上下文。
+// 三个概念严格分开：身份范围（登录者是谁）/ 查看范围（平台当前看什么）/ 数据归属 regionId（0=平台，>0=区域）。
+// 演示层身份由登录页两个演示账号写入；接真接口时身份以 token 为准，viewScope 只作查看偏好传后端校验，
+// 数据隔离必须后端兜底，前端隐藏菜单只是体验。
+
+export type RegionInfo = {
+	id: number
+	name: string
+	code: string
+}
+
+export const DEMO_REGIONS: RegionInfo[] = [
+	{ id: 1, name: '武汉区域', code: 'WH' },
+	{ id: 2, name: '长沙区域', code: 'CS' },
+	{ id: 3, name: '郑州区域', code: 'ZZ' }
+] as RegionInfo[]
+
+// 平台专属页：区域身份菜单隐藏、搜索/收藏剔除、直达跳 403。
+export const PLATFORM_ONLY_PATHS: string[] = [
+	'/system/update', '/system/site-setting', '/system/menu', '/system/role',
+	'/monitor/server', '/monitor/cache', '/scheduler/task', '/scheduler/log',
+	'/mall/shop-ops/payment-channel', '/mall/shop-ops/payment-webhook'
+] as string[]
+
+function readStorage(key: string): string {
+	try {
+		const v = uni.getStorageSync(key) as string
+		return v == null ? '' : v
+	} catch (_e: any) { return '' }
+}
+
+// 单例响应式状态：壳子与各页 import 同一份 ref，切换后 computed 自动重算。
+export const scopeIdentity: Ref<string> = ref<string>(readStorage('lm_scope_identity') == 'region' ? 'region' : 'platform')
+export const scopeIdentityRegionId: Ref<number> = ref<number>(scopeIdentity.value == 'region' ? 1 : 0)
+export const scopeView: Ref<string> = ref<string>(initView())
+export const scopeUserName: Ref<string> = ref<string>(scopeIdentity.value == 'region' ? '武汉管理员' : 'Super')
+export const scopeRoleName: Ref<string> = ref<string>(scopeIdentity.value == 'region' ? '武汉区域管理员' : '超级管理员')
+export const scopeVersion: Ref<number> = ref<number>(0)
+
+function initView(): string {
+	if (readStorage('lm_scope_identity') == 'region') return 'region:1'
+	const v = readStorage('lm_scope_view')
+	if (v == 'all' || v == 'platform' || v == 'region:1' || v == 'region:2' || v == 'region:3') return v
+	return 'all'
+}
+
+function persist(): void {
+	try {
+		uni.setStorageSync('lm_scope_identity', scopeIdentity.value)
+		uni.setStorageSync('lm_scope_view', scopeView.value)
+	} catch (_e: any) {}
+	scopeVersion.value++
+}
+
+// 切范围清页签（用户定版）：只清存储，壳子 watch scopeVersion 后同步清内存页签并重挂当前页。
+function clearTabsStorage(): void {
+	try { uni.setStorageSync('lm_tabs', '') } catch (_e: any) {}
+}
+
+export function isPlatformIdentity(): boolean {
+	return scopeIdentity.value == 'platform'
+}
+
+// 登录演示账号：platform=平台管理员，region=武汉区域管理员。
+export function setDemoIdentity(kind: string): void {
+	clearTabsStorage()
+	if (kind == 'region') {
+		scopeIdentity.value = 'region'
+		scopeIdentityRegionId.value = 1
+		scopeView.value = 'region:1'
+		scopeUserName.value = '武汉管理员'
+		scopeRoleName.value = '武汉区域管理员'
+	} else {
+		scopeIdentity.value = 'platform'
+		scopeIdentityRegionId.value = 0
+		scopeView.value = 'all'
+		scopeUserName.value = 'Super'
+		scopeRoleName.value = '超级管理员'
+	}
+	persist()
+}
+
+// 平台切换查看范围：all=全部数据（平台+各区域混排）/ platform=仅平台 / region:<id>=指定区域（可直接改该区域数据）。
+export function setViewScope(view: string): void {
+	if (!isPlatformIdentity()) return
+	if (view == scopeView.value) return
+	clearTabsStorage()
+	scopeView.value = view
+	persist()
+}
+
+// 有效区域：-1=全部，0=仅平台，>0=指定区域；区域身份恒为自己区域。
+export function effectiveRegionId(): number {
+	if (!isPlatformIdentity()) return scopeIdentityRegionId.value
+	if (scopeView.value == 'all') return -1
+	if (scopeView.value == 'platform') return 0
+	return parseInt(scopeView.value.substring(7))
+}
+
+export function canSeeRegionId(regionId: number): boolean {
+	const eff = effectiveRegionId()
+	return eff < 0 || regionId == eff
+}
+
+export function regionName(regionId: number): string {
+	if (regionId == 0) return '平台'
+	for (let i = 0; i < DEMO_REGIONS.length; i++) {
+		if (DEMO_REGIONS[i].id == regionId) return DEMO_REGIONS[i].name
+	}
+	return '区域' + regionId.toString()
+}
+
+export function viewLabel(): string {
+	if (!isPlatformIdentity()) return regionName(scopeIdentityRegionId.value)
+	if (scopeView.value == 'all') return '全部数据'
+	if (scopeView.value == 'platform') return '仅平台'
+	return regionName(effectiveRegionId())
+}
+
+// 新增数据默认归属：区域身份锁定本区域；平台切到指定区域时归该区域；全部/仅平台档归平台。
+export function defaultRegionIdForNew(): number {
+	const eff = effectiveRegionId()
+	return eff > 0 ? eff : 0
+}
+
+// 演示数据归属分配：按种子稳定落到 平台/武汉/长沙/郑州，保证全部档混排、切档能筛出差异。
+export function demoRegionId(seed: number): number {
+	const n = Math.abs(seed) % 4
+	return n
+}
+
+export function isPlatformOnlyPath(path: string): boolean {
+	return PLATFORM_ONLY_PATHS.indexOf(path) >= 0
+}
+
+export function canAccessPath(path: string): boolean {
+	return isPlatformIdentity() || !isPlatformOnlyPath(path)
+}
+
+// 列表区域筛选选项（全部档混排可筛选）：value 为 ''/0/1/2/3 的字符串。
+export type ScopeFilterOption = { label: string, value: string }
+export function regionFilterOptions(): ScopeFilterOption[] {
+	return [
+		{ label: '全部区域', value: '' },
+		{ label: '平台', value: '0' },
+		{ label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' },
+		{ label: '郑州区域', value: '3' }
+	] as ScopeFilterOption[]
+}
+
+// 行是否命中当前范围 + 列表内区域筛选（filterValue 为空表示不筛）。
+export function rowInScope(regionId: number, filterValue: string): boolean {
+	if (!canSeeRegionId(regionId)) return false
+	if (filterValue.length == 0) return true
+	return regionId.toString() == filterValue
+}
+
+// 推广页通用行可见判断：演示行按 id 稳定分配归属，再套当前范围+区域筛选。
+export function scopeRowVisible(seed: number, filterValue: string): boolean {
+	return rowInScope(demoRegionId(seed), filterValue)
+}

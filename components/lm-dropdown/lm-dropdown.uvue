@@ -1,0 +1,195 @@
+<template>
+	<!-- 通用下拉菜单（操作菜单）：items [{label,value,icon,disabled,danger,group,divider,shortcut}]，
+	     group 相同相邻项自动出分组标题；trigger=click 点击 / hover 悬停（触屏点按同样开关）；
+	     placement=bottom-start/bottom-end/top-start/top-end；variant=button 按钮 / text 文字 / icon 仅图标；
+	     customTrigger 时默认插槽作触发器。点外部关闭（Teleport 遮罩，同 lm-select 口径）。 -->
+	<view :id="rootId" :class="open ? 'pdd-root pdd-root-open' : 'pdd-root'" @mouseenter="onHover(true)" @mouseleave="onHover(false)">
+		<view v-if="customTrigger" @click="onTriggerTap">
+			<slot></slot>
+		</view>
+		<view v-else-if="variant == 'icon'" :class="disabled ? 'pdd-icon-btn pdd-off' : 'pdd-icon-btn'" @click="onTriggerTap">
+			<lm-icon :name="icon.length > 0 ? icon : 'more'" :size="18" color="#606266"></lm-icon>
+		</view>
+		<view v-else-if="variant == 'text'" :class="disabled ? 'pdd-text-btn pdd-off' : 'pdd-text-btn'" @click="onTriggerTap">
+			<text class="pdd-text-t">{{ label }}</text>
+			<view :class="open ? 'pdd-arrow pdd-arrow-open' : 'pdd-arrow'">
+				<lm-icon name="chevD" :size="14" color="#377DFF"></lm-icon>
+			</view>
+		</view>
+		<view v-else :class="triggerCls" @click="onTriggerTap">
+			<lm-icon v-if="icon.length > 0" :name="icon" :size="15" color="#FFFFFF"></lm-icon>
+			<text class="pdd-btn-t">{{ label }}</text>
+			<view :class="open ? 'pdd-arrow pdd-arrow-open' : 'pdd-arrow'">
+				<lm-icon name="chevD" :size="14" color="#FFFFFF"></lm-icon>
+			</view>
+		</view>
+		<!-- H5 传送宿主 + fixed 实测定位：祖先 view 默认 overflow:hidden，absolute 菜单会被卡片裁掉 -->
+		<!-- #ifdef H5 -->
+		<Teleport to="#lm-teleport-host">
+		<!-- #endif -->
+		<view v-if="open && trigger == 'click'" class="pdd-mask" @click="close"></view>
+		<view v-if="open" :class="popCls" :style="popStyle" @mouseenter="onHover(true)" @mouseleave="onHover(false)">
+			<view v-for="(o, i) in opts" :key="o.value + '-' + i.toString()">
+				<text v-if="o.group.length > 0 && (i == 0 || opts[i - 1].group != o.group)" class="pdd-group">{{ o.group }}</text>
+				<view v-if="o.divider" class="pdd-divider"></view>
+				<view v-else :class="itemCls(o)" @click="onItem(o)">
+					<lm-icon v-if="o.icon.length > 0" :name="o.icon" :size="16" :color="itemIconColor(o)"></lm-icon>
+					<text :class="itemTextCls(o)">{{ o.label }}</text>
+					<text v-if="o.shortcut.length > 0" class="pdd-shortcut">{{ o.shortcut }}</text>
+				</view>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+
+	type LmDropItem = { label: string, value: string, icon: string, disabled: boolean, danger: boolean, group: string, divider: boolean, shortcut: string }
+	const props = defineProps({
+		label: { type: String, default: '更多操作' },
+		icon: { type: String, default: '' },
+		variant: { type: String, default: 'button' },
+		trigger: { type: String, default: 'click' },
+		placement: { type: String, default: 'bottom-start' },
+		items: { type: Array, default: (): LmDropItem[] => [] as LmDropItem[] },
+		disabled: { type: Boolean, default: false },
+		customTrigger: { type: Boolean, default: false },
+		menuWidth: { type: Number, default: 200 }
+	})
+	const emit = defineEmits(['command', 'select', 'open-change'])
+
+	const open = ref<boolean>(false)
+	const opts = computed<LmDropItem[]>(() => {
+		const raw = props.items as any[]
+		const out: LmDropItem[] = []
+		for (let i: number = 0; i < raw.length; i++) {
+			const obj = raw[i] as UTSJSONObject
+			const label: string = obj['label'] != null ? obj['label'] as string : ''
+			out.push({
+				label: label,
+				value: obj['value'] != null ? obj['value'].toString() : label,
+				icon: obj['icon'] != null ? obj['icon'] as string : '',
+				disabled: obj['disabled'] == true,
+				danger: obj['danger'] == true,
+				group: obj['group'] != null ? obj['group'] as string : '',
+				divider: obj['divider'] == true,
+				shortcut: obj['shortcut'] != null ? obj['shortcut'] as string : ''
+			})
+		}
+		return out
+	})
+	const triggerCls = computed<string>(() => {
+		let c = 'pdd-btn'
+		if (open.value) c += ' pdd-btn-open'
+		if (props.disabled) c += ' pdd-off'
+		return c
+	})
+	const popCls = computed<string>(() => {
+		let c = 'pdd-pop'
+		if (props.placement.indexOf('end') >= 0) c += ' pdd-pop-end'
+		if (props.placement.indexOf('top') >= 0) c += ' pdd-pop-top'
+		return c
+	})
+	const rootId = 'lm-dd-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const popStyle = ref<string>('width:' + (props.menuWidth * 2).toString() + 'rpx;')
+	let hoverTimer: number = 0
+	function measurePop(): void {
+		popStyle.value = 'width:' + (props.menuWidth * 2).toString() + 'rpx;'
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(rootId)
+			if (el == null) return
+			const r: any = el.getBoundingClientRect()
+			const zoom = parseFloat(document.documentElement.style.zoom) || 1
+			const gap = 8
+			const vw: number = window.innerWidth / zoom
+			let left: number = props.placement.indexOf('end') >= 0 ? r.right / zoom - props.menuWidth : r.left / zoom
+			if (left > vw - props.menuWidth - 8) left = vw - props.menuWidth - 8
+			if (left < 8) left = 8
+			let st = 'position:fixed;left:' + left.toString() + 'px;right:auto;width:' + props.menuWidth.toString() + 'px;'
+			if (props.placement.indexOf('top') >= 0) st += 'top:auto;bottom:' + (window.innerHeight / zoom - r.top / zoom + gap).toString() + 'px;'
+			else st += 'top:' + (r.bottom / zoom + gap).toString() + 'px;bottom:auto;'
+			popStyle.value = st
+		} catch (e) {}
+		// #endif
+	}
+	function itemCls(o: LmDropItem): string {
+		let c = 'pdd-item'
+		if (o.disabled) c += ' pdd-item-off'
+		if (o.danger && !o.disabled) c += ' pdd-item-danger'
+		return c
+	}
+	function itemTextCls(o: LmDropItem): string {
+		let c = 'pdd-item-t'
+		if (o.icon.length > 0) c += ' pdd-item-t-gap'
+		if (o.danger && !o.disabled) c += ' pdd-item-t-danger'
+		if (o.disabled) c += ' pdd-item-t-off'
+		return c
+	}
+	function itemIconColor(o: LmDropItem): string {
+		if (o.disabled) return '#C0C4CC'
+		return o.danger ? '#F2604C' : '#4D5875'
+	}
+	function setOpen(v: boolean): void {
+		if (open.value == v) return
+		if (v) measurePop()
+		open.value = v
+		emit('open-change', v)
+	}
+	function close(): void { setOpen(false) }
+	function onTriggerTap(): void {
+		if (props.disabled) return
+		// hover 模式触屏无悬停：点按开关兜底；桌面 hover 已开时点按关闭
+		setOpen(!open.value)
+	}
+	function onHover(enter: boolean): void {
+		if (props.trigger != 'hover' || props.disabled) return
+		// 菜单传送到宿主后与触发器之间有间隙，离开延迟 180ms 关闭防闪断
+		if (hoverTimer != 0) { clearTimeout(hoverTimer); hoverTimer = 0 }
+		if (enter) setOpen(true)
+		else hoverTimer = setTimeout((): void => { hoverTimer = 0; setOpen(false) }, 180)
+	}
+	function onItem(o: LmDropItem): void {
+		if (o.disabled) return
+		setOpen(false)
+		emit('command', o.value)
+		emit('select', o.value)
+	}
+</script>
+
+<style>
+	.pdd-root { position: relative; overflow: visible; align-self: flex-start; max-width: 100%; }
+	.pdd-root-open { z-index: 400; }
+	.pdd-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 399; }
+	.pdd-btn { flex-direction: row; align-items: center; height: 72rpx; padding-left: 32rpx; padding-right: 24rpx; border-radius: var(--lm-r5, 16rpx); background-color: var(--lm-brand, #377DFF); transition: background-color 0.15s; }
+	.pdd-btn:hover { background-color: var(--lm-brand-hover, #4A8AFF); }
+	.pdd-btn-open { background-color: var(--lm-brand-hover, #4A8AFF); }
+	.pdd-btn-t { font-size: 28rpx; font-weight: 500; color: #FFFFFF; margin-left: 8rpx; margin-right: 10rpx; lines: 1; }
+	.pdd-text-btn { flex-direction: row; align-items: center; height: 56rpx; padding-left: 12rpx; padding-right: 8rpx; }
+	.pdd-text-t { font-size: 28rpx; color: var(--lm-brand, #377DFF); margin-right: 6rpx; lines: 1; }
+	.pdd-icon-btn { width: 64rpx; height: 64rpx; border-radius: var(--lm-r5, 16rpx); align-items: center; justify-content: center; transition: background-color 0.15s; }
+	.pdd-icon-btn:hover { background-color: var(--lm-soft, #EEF4FF); }
+	.pdd-arrow { flex-direction: row; align-items: center; transition: transform 0.2s; }
+	.pdd-arrow-open { transform: rotate(180deg); }
+	.pdd-off { opacity: 0.45; }
+	.pdd-pop { position: absolute; left: 0rpx; top: 84rpx; z-index: 400; max-width: 88vw; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); box-shadow: 0rpx 16rpx 48rpx rgba(0, 0, 0, 0.12); padding: 12rpx; animation: pdd-pop-in 0.16s ease; }
+	.pdd-pop-end { left: auto; right: 0rpx; }
+	.pdd-pop-top { top: auto; bottom: 84rpx; animation: pdd-pop-in-up 0.16s ease; }
+	@keyframes pdd-pop-in { from { opacity: 0; transform: translateY(-8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
+	@keyframes pdd-pop-in-up { from { opacity: 0; transform: translateY(8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
+	.pdd-group { font-size: 24rpx; font-weight: 600; color: var(--lm-text3, #909399); padding-left: 20rpx; padding-top: 16rpx; padding-bottom: 8rpx; }
+	.pdd-divider { height: 2rpx; background-color: var(--lm-border-soft, #EEF0F3); margin-top: 10rpx; margin-bottom: 10rpx; margin-left: 12rpx; margin-right: 12rpx; }
+	.pdd-item { flex-direction: row; align-items: center; height: 76rpx; padding-left: 20rpx; padding-right: 20rpx; border-radius: var(--lm-r5, 16rpx); transition: background-color 0.12s; }
+	.pdd-item:hover { background-color: var(--lm-soft, #F2F6FF); }
+	.pdd-item-danger:hover { background-color: rgba(242, 96, 76, 0.08); }
+	.pdd-item-off { opacity: 0.45; }
+	.pdd-item-t { flex: 1; min-width: 0rpx; font-size: 28rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.pdd-item-t-gap { margin-left: 18rpx; }
+	.pdd-item-t-danger { color: #F2604C; }
+	.pdd-item-t-off { color: var(--lm-text3, #A8ABB2); }
+	.pdd-shortcut { font-size: 24rpx; color: var(--lm-text3, #A8ABB2); margin-left: 24rpx; lines: 1; }
+</style>

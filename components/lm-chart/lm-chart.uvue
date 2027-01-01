@@ -86,6 +86,12 @@
 	const windowState = useWindow(1200)
 	const winW = windowState.winW
 	const effHeight = computed<number>(() => winW.value < 768 ? Math.min(props.height, 170) : props.height)
+	// 桌面绘图区撑满：line/area/bar 按窗口宽放大 viewBox（原固定600x252+aspectFit宽卡居中留白、标签挤压）
+	const chartW = computed<number>(() => {
+		if (props.type != 'line' && props.type != 'area' && props.type != 'bar') return 600
+		if (winW.value < 768) return 600
+		return Math.min(1500, Math.max(600, Math.round(winW.value * 0.85)))
+	})
 	const rootStyle = computed<string>(() => 'height:' + (effHeight.value * 2).toString() + 'rpx;')
 	const nums = computed<number[]>(() => props.data as number[])
 	const nums2 = computed<number[]>(() => props.data2 as number[])
@@ -129,7 +135,7 @@
 	}
 	// SVG 属性全用单引号，只需转义 # < >（空格不编码，浏览器 URL 解析自动处理）
 	function svgOf(body: string, defs: string): string {
-		return encodeSvgDataUriLoose("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 252'>" + defs + body + '</svg>')
+		return encodeSvgDataUriLoose("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 " + chartW.value.toString() + " 252'>" + defs + body + '</svg>')
 	}
 	const GRAD_DEFS: string = "<defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'>"
 		+ "<stop offset='0%' stop-opacity='0.32'/><stop offset='100%' stop-opacity='0.02'/></linearGradient></defs>"
@@ -153,23 +159,28 @@
 	function pointsOf(arr: number[], max: number): number[][] {
 		const out: number[][] = []
 		for (let i: number = 0; i < arr.length; i++) {
-			out.push([46 + i * (520 / Math.max(1, arr.length - 1)), 216 - (arr[i] / max) * 186])
+			out.push([46 + i * ((chartW.value - 80) / Math.max(1, arr.length - 1)), 216 - (arr[i] / max) * 186])
 		}
 		return out
 	}
 	function barCX(i: number, n: number): number {
-		return 56 + i * (500 / n) + 500 / n / 2
+		const span: number = chartW.value - 100
+		return 56 + i * (span / n) + span / n / 2
 	}
 	function gridPath(): string {
 		let d: string = ''
-		for (let i: number = 0; i < 4; i++) d += 'M46 ' + (216 - i * 62).toString() + 'H576'
+		for (let i: number = 0; i < 4; i++) d += 'M46 ' + (216 - i * 62).toString() + 'H' + (chartW.value - 24).toString()
 		return "<path d='" + d + "' stroke='" + props.gridColor + "' stroke-dasharray='4 4' fill='none'/>"
 	}
 	function xLabels(centers: number[]): string {
 		if (labs.value.length == 0) return ''
+		const slot: number = centers.length > 1 ? centers[1] - centers[0] : chartW.value
+		const maxChars: number = Math.max(2, Math.floor(slot / 12))
 		let s: string = "<g font-size='11.5' fill='" + props.subColor + "' text-anchor='middle'>"
 		for (let i: number = 0; i < labs.value.length && i < centers.length; i++) {
-			s += "<text x='" + fmtCoord1(centers[i]) + "' y='240'>" + escapeXmlText(labs.value[i]) + '</text>'
+			let lab: string = labs.value[i]
+			if (lab.length > maxChars) lab = lab.substring(0, maxChars - 1) + '…'
+			s += "<text x='" + fmtCoord1(centers[i]) + "' y='240'>" + escapeXmlText(lab) + '</text>'
 		}
 		return s + '</g>'
 	}
@@ -215,7 +226,7 @@
 	// ---- 分层构建（memo：props 内容未变不重生成，父级传新数组引用也不重算） ----
 	const layerKey = computed<string>(() =>
 		props.type + '|' + nums.value.join(',') + '|' + nums2.value.join(',') + '|' + labs.value.join('~')
-		+ '|' + cols.value.join(',') + '|' + props.textColor + props.subColor + props.gridColor
+		+ '|' + cols.value.join(',') + '|' + chartW.value.toString() + '|' + props.textColor + props.subColor + props.gridColor
 		+ props.boxColor + props.trackColor + '|' + props.donutLabel + '|' + (props.animate ? '1' : '0'))
 	let memoKey: string = ''
 	let memoLayers: Layer[] = []
@@ -272,13 +283,13 @@
 			for (let i: number = 0; i < data.length; i++) centers.push(barCX(i, data.length))
 			out.push(layer(svgOf(stat + xLabels(centers), ''), 'pch-a-fade', -1, 0, '50% 50%', false))
 			const n: number = data.length
-			const w: number = Math.min(34, (440 / Math.max(1, n)) * 0.55)
+			const w: number = Math.min(64, ((chartW.value - 100) / Math.max(1, n)) * 0.55)
 			for (let i: number = 0; i < n; i++) {
 				const cx: number = barCX(i, n)
 				const h: number = (data[i] / max) * 186
 				const rect: string = "<rect x='" + fmtCoord1(cx - w / 2) + "' y='" + fmtCoord1(216 - h) + "' width='" + fmtCoord1(w)
 					+ "' height='" + fmtCoord1(h) + "' rx='5' fill='" + col(0) + "' opacity='" + (i == n - 1 ? '1' : '0.78') + "'/>"
-				out.push(layer(svgOf(rect, ''), 'pch-a-bar', i, Math.min(i * 45, 380), fmtCoord1(cx / 6) + '% 85.7%', true))
+				out.push(layer(svgOf(rect, ''), 'pch-a-bar', i, Math.min(i * 45, 380), fmtCoord1(cx / (chartW.value / 100)) + '% 85.7%', true))
 			}
 		} else if (props.type == 'donut') {
 			let total: number = 0
@@ -432,8 +443,8 @@
 			}
 			for (let i: number = 0; i < centers.length; i++) {
 				const left: number = i == 0 ? 40 : (centers[i - 1] + centers[i]) / 2
-				const right: number = i == centers.length - 1 ? 582 : (centers[i] + centers[i + 1]) / 2
-				out.push({ idx: i, style: 'left:' + fmtCoord1(left / 6) + '%;width:' + fmtCoord1((right - left) / 6) + '%;top:0%;height:100%;' })
+				const right: number = i == centers.length - 1 ? chartW.value - 18 : (centers[i] + centers[i + 1]) / 2
+				out.push({ idx: i, style: 'left:' + fmtCoord1(left / (chartW.value / 100)) + '%;width:' + fmtCoord1((right - left) / (chartW.value / 100)) + '%;top:0%;height:100%;' })
 			}
 		} else if (props.type == 'funnel') {
 			for (let i: number = 0; i < data.length; i++) {
@@ -471,9 +482,9 @@
 		const data: number[] = nums.value
 		if (props.type == 'line' || props.type == 'area') {
 			const pts: number[][] = pointsOf(data, maxVal())
-			if (i >= 0 && i < pts.length) return [pts[i][0] / 6, pts[i][1] / 2.52]
+			if (i >= 0 && i < pts.length) return [pts[i][0] / (chartW.value / 100), pts[i][1] / 2.52]
 		} else if (props.type == 'bar' && i >= 0 && i < data.length) {
-			return [barCX(i, data.length) / 6, (216 - (data[i] / maxVal()) * 186) / 2.52]
+			return [barCX(i, data.length) / (chartW.value / 100), (216 - (data[i] / maxVal()) * 186) / 2.52]
 		} else if (props.type == 'donut' && i >= 0 && i < data.length) {
 			let total: number = 0
 			for (let j: number = 0; j < data.length; j++) total += data[j]

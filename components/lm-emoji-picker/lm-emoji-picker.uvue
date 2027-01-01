@@ -1,0 +1,292 @@
+<template>
+	<!-- 表情选择器：分类页签 + 关键词搜索 + 最近使用（本地存储），
+	     选中 emit select（插入）并回填 v-model；trigger=false 时只渲染表情按钮触发器。
+	     浮层走 Teleport 宿主 fixed 定位 -->
+	<view :id="rootId" :class="open ? 'pep-root pep-root-open' : 'pep-root'" :style="rootStyle">
+		<view v-if="trigger" :class="triggerCls" @click="toggle">
+			<text v-if="modelValue.length > 0" class="pep-trigger-emoji">{{ modelValue }}</text>
+			<lm-icon v-else name="smile" :size="20" color="#909399"></lm-icon>
+			<text :class="modelValue.length > 0 ? 'pep-value' : 'pep-placeholder'">{{ modelValue.length > 0 ? '已选表情' : placeholder }}</text>
+			<view v-if="clearable && modelValue.length > 0 && !disabled" class="pep-clear" @click.stop="onClear">
+				<lm-icon name="x" :size="12" color="#FFFFFF"></lm-icon>
+			</view>
+			<view :class="open ? 'pep-arrow pep-arrow-open' : 'pep-arrow'">
+				<lm-icon name="chevD" :size="15" color="#909399"></lm-icon>
+			</view>
+		</view>
+		<view v-else :class="disabled ? 'pep-btn pep-btn-disabled' : 'pep-btn'" @click="toggle">
+			<lm-icon name="smile" :size="22" color="#606266"></lm-icon>
+		</view>
+		<!-- #ifdef H5 -->
+		<Teleport to="#lm-teleport-host">
+		<!-- #endif -->
+		<view v-if="open" class="pep-mask" @click="close"></view>
+		<view v-if="open" class="pep-pop" :style="popStyle">
+			<view class="pep-head">
+				<view class="pep-search">
+					<lm-input v-model="kw" placeholder="搜索表情，如 开心、爱心" prefix-icon="search" :clearable="true"></lm-input>
+				</view>
+			</view>
+			<scroll-view class="pep-tabs" :scroll-x="true" :show-scrollbar="false">
+				<view class="pep-tabs-in">
+					<view v-for="c in categories" :key="c.key" :class="activeCat == c.key ? 'pep-tab pep-tab-on' : 'pep-tab'" @click="activeCat = c.key">
+						<text class="pep-tab-emoji">{{ c.icon }}</text>
+						<text :class="activeCat == c.key ? 'pep-tab-t pep-tab-t-on' : 'pep-tab-t'">{{ c.label }}</text>
+					</view>
+				</view>
+			</scroll-view>
+			<scroll-view class="pep-scroll" :style="scrollStyle" :scroll-y="true" :show-scrollbar="false">
+				<view class="pep-pad">
+					<view v-if="showRecent && kw.trim().length == 0" class="pep-section">
+						<view class="pep-section-head">
+							<text class="pep-section-t">最近使用</text>
+							<text class="pep-section-clear" @click="clearRecent">清空</text>
+						</view>
+						<view class="pep-grid">
+							<view v-for="(e, i) in recentList" :key="'r' + i.toString() + e" class="pep-cell" @click="pick(e)">
+								<text class="pep-emoji">{{ e }}</text>
+							</view>
+						</view>
+					</view>
+					<view v-if="visibleList.length > 0" class="pep-grid">
+						<view v-for="(item, i) in visibleList" :key="'e' + i.toString() + item.emoji" :class="modelValue == item.emoji ? 'pep-cell pep-cell-on' : 'pep-cell'" @click="pick(item.emoji)">
+							<text class="pep-emoji">{{ item.emoji }}</text>
+						</view>
+					</view>
+					<view v-else class="pep-empty">
+						<lm-icon name="smile" :size="28" color="#A8ABB2"></lm-icon>
+						<text class="pep-empty-t">{{ kw.trim().length > 0 ? '没有匹配「' + kw + '」的表情' : '暂无表情' }}</text>
+					</view>
+				</view>
+			</scroll-view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+
+	type EmojiItem = { emoji: string, name: string, cat: string }
+	type Category = { key: string, label: string, icon: string }
+
+	const props = defineProps({
+		modelValue: { type: String, default: '' },
+		placeholder: { type: String, default: '请选择表情' },
+		trigger: { type: Boolean, default: true },
+		clearable: { type: Boolean, default: true },
+		disabled: { type: Boolean, default: false },
+		width: { type: String, default: '' }
+	})
+	const emit = defineEmits(['update:modelValue', 'select', 'change', 'clear'])
+
+	const categories: Category[] = [
+		{ key: 'face', label: '笑脸', icon: '😀' },
+		{ key: 'gesture', label: '手势', icon: '👍' },
+		{ key: 'heart', label: '爱心', icon: '❤️' },
+		{ key: 'animal', label: '动物', icon: '🐱' },
+		{ key: 'food', label: '食物', icon: '🍎' },
+		{ key: 'activity', label: '活动', icon: '⚽' },
+		{ key: 'object', label: '物品', icon: '💡' },
+		{ key: 'symbol', label: '符号', icon: '⭐' }
+	]
+	// 表情库：emoji + 中文名（搜索关键词），按分类组织
+	const EMOJIS: EmojiItem[] = [
+		{ emoji: '😀', name: '开心 笑脸 高兴', cat: 'face' }, { emoji: '😁', name: '呲牙 开心', cat: 'face' },
+		{ emoji: '😂', name: '笑哭 大笑', cat: 'face' }, { emoji: '🤣', name: '笑翻', cat: 'face' },
+		{ emoji: '😊', name: '微笑 害羞', cat: 'face' }, { emoji: '😍', name: '喜欢 爱慕 花痴', cat: 'face' },
+		{ emoji: '😘', name: '飞吻 亲亲', cat: 'face' }, { emoji: '😎', name: '酷 墨镜 得意', cat: 'face' },
+		{ emoji: '🤔', name: '思考 想一想', cat: 'face' }, { emoji: '😐', name: '无语 平静', cat: 'face' },
+		{ emoji: '😴', name: '睡觉 困', cat: 'face' }, { emoji: '😭', name: '大哭 伤心 难过', cat: 'face' },
+		{ emoji: '😡', name: '生气 愤怒', cat: 'face' }, { emoji: '🥺', name: '委屈 可怜 拜托', cat: 'face' },
+		{ emoji: '😱', name: '惊吓 害怕 尖叫', cat: 'face' }, { emoji: '🤯', name: '爆炸 头大 震惊', cat: 'face' },
+		{ emoji: '🥳', name: '派对 庆祝 生日', cat: 'face' }, { emoji: '😏', name: '坏笑 得意', cat: 'face' },
+		{ emoji: '🙄', name: '翻白眼 无奈', cat: 'face' }, { emoji: '😷', name: '口罩 生病', cat: 'face' },
+		{ emoji: '👍', name: '点赞 赞 好', cat: 'gesture' }, { emoji: '👎', name: '踩 不好', cat: 'gesture' },
+		{ emoji: '👏', name: '鼓掌 掌声', cat: 'gesture' }, { emoji: '🙏', name: '拜托 祈祷 谢谢', cat: 'gesture' },
+		{ emoji: '💪', name: '加油 力量 肌肉', cat: 'gesture' }, { emoji: '✌️', name: '胜利 耶', cat: 'gesture' },
+		{ emoji: '🤝', name: '握手 合作', cat: 'gesture' }, { emoji: '👌', name: '好的 OK', cat: 'gesture' },
+		{ emoji: '✋', name: '举手 停', cat: 'gesture' }, { emoji: '👋', name: '挥手 再见 你好', cat: 'gesture' },
+		{ emoji: '🤙', name: '打电话 联系', cat: 'gesture' }, { emoji: '🫶', name: '比心 爱', cat: 'gesture' },
+		{ emoji: '❤️', name: '爱心 红心 爱', cat: 'heart' }, { emoji: '🧡', name: '橙心', cat: 'heart' },
+		{ emoji: '💛', name: '黄心', cat: 'heart' }, { emoji: '💚', name: '绿心', cat: 'heart' },
+		{ emoji: '💙', name: '蓝心', cat: 'heart' }, { emoji: '💜', name: '紫心', cat: 'heart' },
+		{ emoji: '🖤', name: '黑心', cat: 'heart' }, { emoji: '💔', name: '心碎 伤心', cat: 'heart' },
+		{ emoji: '💕', name: '双心 喜欢', cat: 'heart' }, { emoji: '💖', name: '闪心', cat: 'heart' },
+		{ emoji: '💘', name: '丘比特 一见钟情', cat: 'heart' }, { emoji: '💝', name: '礼物心', cat: 'heart' },
+		{ emoji: '🐱', name: '猫 猫咪', cat: 'animal' }, { emoji: '🐶', name: '狗 小狗', cat: 'animal' },
+		{ emoji: '🐰', name: '兔子', cat: 'animal' }, { emoji: '🐼', name: '熊猫', cat: 'animal' },
+		{ emoji: '🦊', name: '狐狸', cat: 'animal' }, { emoji: '🐷', name: '猪', cat: 'animal' },
+		{ emoji: '🐸', name: '青蛙', cat: 'animal' }, { emoji: '🦁', name: '狮子', cat: 'animal' },
+		{ emoji: '🐯', name: '老虎', cat: 'animal' }, { emoji: '🐵', name: '猴子', cat: 'animal' },
+		{ emoji: '🦄', name: '独角兽', cat: 'animal' }, { emoji: '🐳', name: '鲸鱼', cat: 'animal' },
+		{ emoji: '🍎', name: '苹果', cat: 'food' }, { emoji: '🍌', name: '香蕉', cat: 'food' },
+		{ emoji: '🍇', name: '葡萄', cat: 'food' }, { emoji: '🍓', name: '草莓', cat: 'food' },
+		{ emoji: '🍉', name: '西瓜', cat: 'food' }, { emoji: '🍑', name: '桃子', cat: 'food' },
+		{ emoji: '🍔', name: '汉堡', cat: 'food' }, { emoji: '🍕', name: '披萨', cat: 'food' },
+		{ emoji: '🍜', name: '面条 拉面', cat: 'food' }, { emoji: '🍚', name: '米饭', cat: 'food' },
+		{ emoji: '🍰', name: '蛋糕 甜点', cat: 'food' }, { emoji: '☕', name: '咖啡', cat: 'food' },
+		{ emoji: '🧋', name: '奶茶', cat: 'food' }, { emoji: '🍺', name: '啤酒 干杯', cat: 'food' },
+		{ emoji: '⚽', name: '足球', cat: 'activity' }, { emoji: '🏀', name: '篮球', cat: 'activity' },
+		{ emoji: '🎮', name: '游戏 手柄', cat: 'activity' }, { emoji: '🎵', name: '音乐 音符', cat: 'activity' },
+		{ emoji: '🎬', name: '电影', cat: 'activity' }, { emoji: '📷', name: '相机 拍照', cat: 'activity' },
+		{ emoji: '✈️', name: '飞机 旅行', cat: 'activity' }, { emoji: '🚗', name: '汽车', cat: 'activity' },
+		{ emoji: '🏆', name: '奖杯 冠军', cat: 'activity' }, { emoji: '🎁', name: '礼物', cat: 'activity' },
+		{ emoji: '🎉', name: '庆祝 派对', cat: 'activity' }, { emoji: '🎂', name: '生日蛋糕', cat: 'activity' },
+		{ emoji: '💡', name: '灯泡 想法 灵感', cat: 'object' }, { emoji: '📱', name: '手机', cat: 'object' },
+		{ emoji: '💻', name: '电脑 笔记本', cat: 'object' }, { emoji: '📚', name: '书 学习', cat: 'object' },
+		{ emoji: '✏️', name: '铅笔 写', cat: 'object' }, { emoji: '🔑', name: '钥匙', cat: 'object' },
+		{ emoji: '💰', name: '钱 钱袋', cat: 'object' }, { emoji: '💎', name: '钻石 宝石', cat: 'object' },
+		{ emoji: '⏰', name: '闹钟 时间', cat: 'object' }, { emoji: '🌧️', name: '下雨 雨', cat: 'object' },
+		{ emoji: '☀️', name: '太阳 晴天', cat: 'object' }, { emoji: '🌙', name: '月亮 夜晚', cat: 'object' },
+		{ emoji: '⭐', name: '星星 收藏', cat: 'symbol' }, { emoji: '🌟', name: '闪星', cat: 'symbol' },
+		{ emoji: '🔥', name: '火 热门 火花', cat: 'symbol' }, { emoji: '✨', name: '闪光 闪亮', cat: 'symbol' },
+		{ emoji: '💯', name: '满分 一百分', cat: 'symbol' }, { emoji: '✅', name: '完成 对勾', cat: 'symbol' },
+		{ emoji: '❌', name: '错误 叉', cat: 'symbol' }, { emoji: '⚠️', name: '警告 注意', cat: 'symbol' },
+		{ emoji: '❓', name: '问号 疑问', cat: 'symbol' }, { emoji: '❗', name: '感叹号 重要', cat: 'symbol' },
+		{ emoji: '💤', name: '睡觉 困意', cat: 'symbol' }, { emoji: '🎯', name: '目标 靶心', cat: 'symbol' }
+	]
+
+	const kw = ref<string>('')
+	const activeCat = ref<string>('face')
+	const visibleList = computed<EmojiItem[]>(() => {
+		const k = kw.value.trim()
+		const out: EmojiItem[] = []
+		for (let i: number = 0; i < EMOJIS.length; i++) {
+			const item = EMOJIS[i]
+			if (k.length > 0) {
+				if (item.name.indexOf(k) >= 0 || item.emoji == k) out.push(item)
+			} else if (item.cat == activeCat.value) {
+				out.push(item)
+			}
+		}
+		return out
+	})
+
+	// 最近使用（本地存储，最多 16 个）
+	const recentList = ref<string[]>([])
+	const showRecent = computed<boolean>(() => recentList.value.length > 0)
+	function loadRecent(): void {
+		try {
+			const raw = uni.getStorageSync('lm_emoji_recent') as string
+			if (raw != null && raw.length > 0) recentList.value = raw.split('|')
+		} catch (e) {}
+	}
+	function pushRecent(emoji: string): void {
+		const out: string[] = [emoji]
+		for (let i: number = 0; i < recentList.value.length; i++) {
+			if (recentList.value[i] != emoji && out.length < 16) out.push(recentList.value[i])
+		}
+		recentList.value = out
+		try { uni.setStorageSync('lm_emoji_recent', out.join('|')) } catch (e) {}
+	}
+	function clearRecent(): void {
+		recentList.value = []
+		try { uni.removeStorageSync('lm_emoji_recent') } catch (e) {}
+	}
+	loadRecent()
+
+	const open = ref<boolean>(false)
+	const rootId = 'lm-ep-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const popStyle = ref<string>('')
+	const scrollStyle = ref<string>('')
+	const rootStyle = computed<string>(() => {
+		if (!props.trigger) return ''
+		return (props.width.length > 0 ? 'width:' + props.width + ';' : 'width:100%;') + 'max-width:100%;'
+	})
+	const triggerCls = computed<string>(() => {
+		let c = open.value ? 'pep-trigger pep-trigger-open' : 'pep-trigger'
+		if (props.disabled) c += ' pep-trigger-disabled'
+		return c
+	})
+	function measurePop(): void {
+		scrollStyle.value = ''
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(rootId)
+			if (el == null) return
+			const r: any = el.getBoundingClientRect()
+			const zoom = parseFloat(document.documentElement.style.zoom) || 1
+			const gap = 8
+			const popW = Math.min(420, window.innerWidth / zoom - 24)
+			let left = r.left / zoom
+			if (left + popW > window.innerWidth / zoom - 12) left = window.innerWidth / zoom - 12 - popW
+			if (left < 12) left = 12
+			const popH = 480
+			const spaceBelow = window.innerHeight / zoom - r.bottom / zoom - gap
+			const spaceAbove = r.top / zoom - gap
+			const up = popH > spaceBelow && spaceAbove > spaceBelow
+			const avail = up ? spaceAbove : spaceBelow
+			scrollStyle.value = 'max-height:' + Math.max(Math.min(avail, popH) - 140, 160).toString() + 'px;'
+			let s = 'position:fixed;left:' + left.toString() + 'px;width:' + popW.toString() + 'px;right:auto;'
+			if (up) s += 'top:auto;bottom:' + ((window.innerHeight - r.top + gap) / zoom).toString() + 'px;'
+			else s += 'top:' + ((r.bottom + gap) / zoom).toString() + 'px;'
+			popStyle.value = s
+		} catch (e) {}
+		// #endif
+	}
+	function toggle(): void {
+		if (props.disabled) return
+		if (open.value) close()
+		else { loadRecent(); measurePop(); open.value = true }
+	}
+	function close(): void { open.value = false }
+	function pick(emoji: string): void {
+		pushRecent(emoji)
+		emit('update:modelValue', emoji)
+		emit('select', emoji)
+		emit('change', emoji)
+		close()
+	}
+	function onClear(): void {
+		emit('update:modelValue', '')
+		emit('change', '')
+		emit('clear')
+		close()
+	}
+</script>
+
+<style>
+	.pep-root { position: relative; overflow: visible; }
+	.pep-root-open { z-index: 400; }
+	.pep-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 399; }
+	.pep-trigger { height: 72rpx; flex-direction: row; align-items: center; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-box, #FFFFFF); padding-left: 20rpx; padding-right: 20rpx; transition: border-color 0.15s; cursor: pointer; }
+	.pep-trigger:hover { border-color: #C0C4CC; }
+	.pep-trigger-open { border-color: var(--lm-brand, #377DFF); }
+	.pep-trigger-disabled { opacity: 0.55; }
+	.pep-trigger-emoji { font-size: 40rpx; margin-right: 16rpx; flex-shrink: 0; }
+	.pep-value { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.pep-placeholder { flex: 1; min-width: 0rpx; margin-left: 16rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-placeholder, #A8ABB2); lines: 1; text-overflow: ellipsis; }
+	.pep-clear { width: 32rpx; height: 32rpx; border-radius: 1998rpx; background-color: #C0C4CC; flex-direction: row; align-items: center; justify-content: center; margin-left: 12rpx; flex-shrink: 0; }
+	.pep-arrow { flex-direction: row; align-items: center; flex-shrink: 0; margin-left: 12rpx; transition: transform 0.2s; }
+	.pep-arrow-open { transform: rotate(180deg); }
+	.pep-btn { width: 80rpx; height: 80rpx; border-radius: var(--lm-r5, 16rpx); background-color: var(--lm-gray200, #F2F4F5); align-items: center; justify-content: center; cursor: pointer; transition: opacity 0.15s; }
+	.pep-btn:hover { opacity: 0.8; }
+	.pep-btn-disabled { opacity: 0.55; }
+	.pep-pop { position: absolute; left: 0rpx; top: 88rpx; width: 840rpx; max-width: 100%; z-index: 400; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); box-shadow: 0rpx 16rpx 48rpx rgba(0, 0, 0, 0.10); animation: pep-pop-in 0.16s ease; }
+	@keyframes pep-pop-in { from { opacity: 0; transform: translateY(-8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
+	.pep-head { padding-left: 24rpx; padding-right: 24rpx; padding-top: 24rpx; }
+	.pep-search { flex: 1; min-width: 0rpx; }
+	.pep-tabs { margin-top: 20rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.pep-tabs-in { flex-direction: row; }
+	.pep-tab { height: 60rpx; padding-left: 22rpx; padding-right: 22rpx; margin-right: 16rpx; border-radius: 1998rpx; background-color: var(--lm-gray200, #F2F4F5); flex-direction: row; align-items: center; flex-shrink: 0; cursor: pointer; transition: background-color 0.15s; }
+	.pep-tab-on { background-color: var(--lm-soft, #EEF4FF); }
+	.pep-tab-emoji { font-size: 30rpx; margin-right: 10rpx; }
+	.pep-tab-t { font-size: 26rpx; color: var(--lm-text2, #606266); white-space: nowrap; }
+	.pep-tab-t-on { color: var(--lm-brand, #377DFF); font-weight: 600; }
+	.pep-scroll { max-height: 680rpx; margin-top: 8rpx; }
+	.pep-pad { padding-left: 24rpx; padding-right: 24rpx; padding-bottom: 24rpx; }
+	.pep-section { margin-bottom: 20rpx; }
+	.pep-section-head { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 16rpx; margin-bottom: 12rpx; }
+	.pep-section-t { font-size: 26rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.pep-section-clear { font-size: 24rpx; color: var(--lm-text3, #909399); cursor: pointer; }
+	.pep-grid { flex-direction: row; flex-wrap: wrap; margin-top: 16rpx; }
+	.pep-cell { width: 12.5%; min-width: 84rpx; height: 92rpx; align-items: center; justify-content: center; border-radius: var(--lm-r5, 16rpx); cursor: pointer; transition: background-color 0.15s, transform 0.15s; }
+	.pep-cell:hover { background-color: var(--lm-hover, #F5F7FA); transform: scale(1.12); }
+	.pep-cell-on { background-color: var(--lm-soft, #EEF4FF); }
+	.pep-emoji { font-size: 44rpx; line-height: 56rpx; }
+	.pep-empty { align-items: center; padding-top: 64rpx; padding-bottom: 64rpx; }
+	.pep-empty-t { margin-top: 20rpx; font-size: 26rpx; color: var(--lm-text3, #909399); }
+</style>

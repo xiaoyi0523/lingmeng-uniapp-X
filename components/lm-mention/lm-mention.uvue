@@ -1,0 +1,334 @@
+<template>
+	<!-- @提及输入：输入 @ 触发候选浮层（Teleport 宿主），搜索过滤、键盘上下/回车/Esc（H5）、
+	     点击插入提及、已提及名单回显、字数统计。options 为 {value,label,desc?} 数组，
+	     v-model 为文本，mentions 事件回传当前文本中命中的提及名单 -->
+	<view :id="rootId" :class="open ? 'pme-root pme-root-open' : 'pme-root'">
+		<view :class="wrapCls">
+			<textarea
+				:id="inputId"
+				class="pme-input"
+				:style="inputStyle"
+				:value="modelValue"
+				:placeholder="placeholder"
+				placeholder-class="pme-ph"
+				:disabled="disabled"
+				:maxlength="maxlength"
+				@input="onInput"
+				@focus="onFocus"
+				@blur="onBlur" />
+			<view class="pme-bar">
+				<view class="pme-bar-left">
+					<view v-if="mentioned.length > 0" class="pme-mentioned">
+						<lm-icon name="users" :size="14" color="#377DFF"></lm-icon>
+						<text class="pme-mentioned-t">已提及 {{ mentionedNames }}</text>
+					</view>
+					<text v-else class="pme-hint">输入 @ 提及成员</text>
+				</view>
+				<text v-if="showCount" :class="overCount ? 'pme-count pme-count-over' : 'pme-count'">{{ modelValue.length }}{{ maxlength > 0 ? '/' + maxlength.toString() : '' }}</text>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		<Teleport to="#lm-teleport-host">
+		<!-- #endif -->
+		<view v-if="open" class="pme-mask" @click="close"></view>
+		<view v-if="open" class="pme-pop" :style="popStyle">
+			<scroll-view class="pme-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
+				<view v-for="(item, i) in candidates" :key="item.value" :class="i == activeIdx ? 'pme-item pme-item-active' : 'pme-item'" @click="pick(item)">
+					<view class="pme-avatar"><text class="pme-avatar-t">{{ item.label.substring(0, 1) }}</text></view>
+					<view class="pme-item-main">
+						<text class="pme-item-name">{{ item.label }}</text>
+						<text v-if="item.desc.length > 0" class="pme-item-desc">{{ item.desc }}</text>
+					</view>
+					<text class="pme-item-at">@{{ item.value }}</text>
+				</view>
+				<view v-if="candidates.length == 0" class="pme-empty">
+					<text class="pme-empty-t">没有匹配「{{ query }}」的成员</text>
+				</view>
+			</scroll-view>
+			<view class="pme-foot">
+				<text class="pme-foot-t">↑↓ 选择 · 回车插入 · Esc 关闭</text>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, onMounted, onUnmounted } from 'vue'
+
+	type MentionItem = { value: string, label: string, desc: string }
+
+	const props = defineProps({
+		modelValue: { type: String, default: '' },
+		options: { type: Array, default: (): MentionItem[] => [] as MentionItem[] },
+		placeholder: { type: String, default: '输入内容，使用 @ 提及成员' },
+		rows: { type: Number, default: 4 },
+		maxlength: { type: Number, default: -1 },
+		showCount: { type: Boolean, default: true },
+		disabled: { type: Boolean, default: false }
+	})
+	const emit = defineEmits(['update:modelValue', 'input', 'mentions', 'focus', 'blur'])
+
+	const items = computed<MentionItem[]>(() => {
+		const raw = props.options as any[]
+		const out: MentionItem[] = []
+		for (let i: number = 0; i < raw.length; i++) {
+			const obj = raw[i] as UTSJSONObject
+			out.push({
+				value: obj['value'] != null ? obj['value'].toString() : '',
+				label: obj['label'] != null ? obj['label'] as string : '',
+				desc: obj['desc'] != null ? obj['desc'] as string : ''
+			})
+		}
+		return out
+	})
+
+	const focused = ref<boolean>(false)
+	const open = ref<boolean>(false)
+	const query = ref<string>('')
+	const activeIdx = ref<number>(0)
+	// 当前 @ 片段在文本中的起止（插入时替换）
+	let segStart: number = -1
+	let segEnd: number = -1
+
+	const rootId = 'lm-me-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const inputId = rootId + '-input'
+	const popStyle = ref<string>('')
+	const listStyle = ref<string>('')
+	const wrapCls = computed<string>(() => {
+		let c = 'pme-wrap'
+		if (focused.value || open.value) c += ' pme-wrap-focus'
+		if (props.disabled) c += ' pme-wrap-disabled'
+		return c
+	})
+	const inputStyle = computed<string>(() => 'height:' + ((props.rows * 24 + 20) * 2).toString() + 'rpx;')
+	const overCount = computed<boolean>(() => props.maxlength > 0 && props.modelValue.length >= props.maxlength)
+
+	const candidates = computed<MentionItem[]>(() => {
+		const q = query.value.trim().toLowerCase()
+		const out: MentionItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			const item = items.value[i]
+			if (q.length == 0 || item.label.toLowerCase().indexOf(q) >= 0 || item.value.toLowerCase().indexOf(q) >= 0 || item.desc.toLowerCase().indexOf(q) >= 0) {
+				out.push(item)
+			}
+		}
+		return out
+	})
+	// 文本中已命中的提及（@label 后跟空格/标点/结尾）
+	const mentioned = computed<MentionItem[]>(() => {
+		const text = props.modelValue
+		const out: MentionItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			const item = items.value[i]
+			if (text.indexOf('@' + item.label) >= 0) out.push(item)
+		}
+		return out
+	})
+	const mentionedNames = computed<string>(() => {
+		const names: string[] = []
+		for (let i: number = 0; i < mentioned.value.length; i++) names.push(mentioned.value[i].label)
+		return names.join('、')
+	})
+
+	function isSegChar(ch: string): boolean {
+		// @ 后片段允许中英文数字下划线，空格/标点结束片段
+		if (ch.length == 0) return false
+		const code = ch.charCodeAt(0)
+		if (code >= 0x4e00 && code <= 0x9fa5) return true
+		if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) return true
+		return ch == '_' || ch == '-'
+	}
+	// 从光标位置向前找未结束的 @ 片段；cursor<0 时以文本末尾为光标（App 端兜底）
+	function detectSegment(text: string, cursor: number): boolean {
+		const end = cursor >= 0 && cursor <= text.length ? cursor : text.length
+		let i = end - 1
+		while (i >= 0) {
+			const ch = text.charAt(i)
+			if (ch == '@') {
+				// @ 前须是行首/空白/标点，避免邮箱之类误触发
+				if (i == 0 || !isSegChar(text.charAt(i - 1))) {
+					segStart = i
+					segEnd = end
+					query.value = text.substring(i + 1, end)
+					return true
+				}
+				return false
+			}
+			if (!isSegChar(ch)) return false
+			i--
+		}
+		return false
+	}
+	function cursorPos(): number {
+		let pos: number = -1
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(inputId)
+			if (el != null) {
+				const ta: any = el.tagName != null && (el.tagName as string).toLowerCase() == 'textarea' ? el : el.querySelector('textarea')
+				if (ta != null && ta.selectionStart != null) pos = ta.selectionStart as number
+			}
+		} catch (e) {}
+		// #endif
+		return pos
+	}
+	function measurePop(): void {
+		listStyle.value = ''
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(rootId)
+			if (el == null) return
+			const r: any = el.getBoundingClientRect()
+			const zoom = parseFloat(document.documentElement.style.zoom) || 1
+			const gap = 8
+			const popW = Math.min(Math.max(r.width / zoom, 320), window.innerWidth / zoom - 24)
+			let left = r.left / zoom
+			if (left + popW > window.innerWidth / zoom - 12) left = window.innerWidth / zoom - 12 - popW
+			if (left < 12) left = 12
+			const popH = 380
+			const spaceBelow = window.innerHeight / zoom - r.bottom / zoom - gap
+			const spaceAbove = r.top / zoom - gap
+			const up = popH > spaceBelow && spaceAbove > spaceBelow
+			const avail = up ? spaceAbove : spaceBelow
+			listStyle.value = 'max-height:' + Math.max(Math.min(avail, popH) - 44, 140).toString() + 'px;'
+			let s = 'position:fixed;left:' + left.toString() + 'px;width:' + popW.toString() + 'px;right:auto;'
+			if (up) s += 'top:auto;bottom:' + ((window.innerHeight - r.top + gap) / zoom).toString() + 'px;'
+			else s += 'top:' + ((r.bottom + gap) / zoom).toString() + 'px;'
+			popStyle.value = s
+		} catch (e) {}
+		// #endif
+	}
+	function openPop(): void {
+		activeIdx.value = 0
+		measurePop()
+		open.value = true
+	}
+	function close(): void { open.value = false }
+
+	function onInput(e: any): void {
+		const v = e.detail.value as string
+		emit('update:modelValue', v)
+		emit('input', v)
+		emitMentions(v)
+		if (props.disabled) return
+		if (detectSegment(v, cursorPos())) {
+			if (!open.value) openPop()
+			else activeIdx.value = 0
+		} else {
+			close()
+		}
+	}
+	function emitMentions(text: string): void {
+		const out: MentionItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (text.indexOf('@' + items.value[i].label) >= 0) out.push(items.value[i])
+		}
+		emit('mentions', out)
+	}
+	function pick(item: MentionItem): void {
+		const text = props.modelValue
+		const start = segStart >= 0 ? segStart : text.length
+		const end = segEnd >= start ? segEnd : text.length
+		const inserted = '@' + item.label + ' '
+		let next = text.substring(0, start) + inserted + text.substring(end)
+		if (props.maxlength > 0 && next.length > props.maxlength) next = next.substring(0, props.maxlength)
+		emit('update:modelValue', next)
+		emit('input', next)
+		emitMentions(next)
+		close()
+		// 插入后把光标放回提及之后并保持聚焦（H5）
+		// #ifdef H5
+		try {
+			setTimeout((): void => {
+				const el: any = document.getElementById(inputId)
+				if (el == null) return
+				const ta: any = el.tagName != null && (el.tagName as string).toLowerCase() == 'textarea' ? el : el.querySelector('textarea')
+				if (ta != null) {
+					ta.focus()
+					const pos = start + inserted.length
+					if (ta.setSelectionRange != null) ta.setSelectionRange(pos, pos)
+				}
+			}, 30)
+		} catch (e) {}
+		// #endif
+	}
+	function onFocus(): void {
+		focused.value = true
+		emit('focus')
+	}
+	function onBlur(): void {
+		focused.value = false
+		emit('blur')
+		// 点击候选会先触发 blur，延时关闭让 click 先落
+		setTimeout((): void => { if (!focused.value) close() }, 180)
+	}
+
+	// 键盘：上下移动、回车插入、Esc 关闭（H5，捕获阶段拦截避免换行）
+	function onKeydown(e: any): void {
+		if (!open.value) return
+		const key = e.key as string
+		if (key == 'ArrowDown') {
+			e.preventDefault()
+			if (candidates.value.length > 0) activeIdx.value = (activeIdx.value + 1) % candidates.value.length
+		} else if (key == 'ArrowUp') {
+			e.preventDefault()
+			if (candidates.value.length > 0) activeIdx.value = (activeIdx.value - 1 + candidates.value.length) % candidates.value.length
+		} else if (key == 'Enter') {
+			if (candidates.value.length > 0) {
+				e.preventDefault()
+				pick(candidates.value[Math.min(activeIdx.value, candidates.value.length - 1)])
+			}
+		} else if (key == 'Escape') {
+			e.preventDefault()
+			close()
+		}
+	}
+	onMounted((): void => {
+		// #ifdef H5
+		try { document.addEventListener('keydown', onKeydown, true) } catch (e) {}
+		// #endif
+	})
+	onUnmounted((): void => {
+		// #ifdef H5
+		try { document.removeEventListener('keydown', onKeydown, true) } catch (e) {}
+		// #endif
+	})
+</script>
+
+<style>
+	.pme-root { position: relative; overflow: visible; width: 100%; }
+	.pme-root-open { z-index: 400; }
+	.pme-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 399; }
+	.pme-wrap { border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r5, 16rpx); background-color: var(--lm-box, #FFFFFF); padding-left: 24rpx; padding-right: 24rpx; padding-top: 16rpx; padding-bottom: 12rpx; transition: border-color 0.15s; }
+	.pme-wrap:hover { border-color: #C0C4CC; }
+	.pme-wrap-focus { border-color: var(--lm-brand, #377DFF); }
+	.pme-wrap-disabled { background-color: var(--lm-soft, #F2F4F5); opacity: 0.7; }
+	.pme-input { width: 100%; font-size: 28rpx; line-height: 44rpx; color: var(--lm-text, #303133); background-color: transparent; }
+	.pme-ph { font-size: 28rpx; color: #A8ABB2; }
+	.pme-bar { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 12rpx; }
+	.pme-bar-left { flex: 1; min-width: 0rpx; flex-direction: row; align-items: center; }
+	.pme-hint { font-size: 24rpx; color: var(--lm-text3, #909399); }
+	.pme-mentioned { flex-direction: row; align-items: center; max-width: 100%; }
+	.pme-mentioned-t { margin-left: 10rpx; font-size: 24rpx; color: var(--lm-brand, #377DFF); lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.pme-count { margin-left: 20rpx; font-size: 24rpx; color: var(--lm-text3, #909399); flex-shrink: 0; }
+	.pme-count-over { color: #E5484D; font-weight: 600; }
+	.pme-pop { position: absolute; left: 0rpx; top: 100%; width: 640rpx; max-width: 100%; z-index: 400; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); box-shadow: 0rpx 16rpx 48rpx rgba(0, 0, 0, 0.10); animation: pme-pop-in 0.16s ease; }
+	@keyframes pme-pop-in { from { opacity: 0; transform: translateY(-8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
+	.pme-list { max-height: 672rpx; padding: 12rpx; }
+	.pme-item { flex-direction: row; align-items: center; min-height: 88rpx; padding-left: 20rpx; padding-right: 20rpx; padding-top: 10rpx; padding-bottom: 10rpx; border-radius: var(--lm-r5, 14rpx); cursor: pointer; transition: background-color 0.15s; }
+	.pme-item:hover { background-color: var(--lm-hover, #F5F7FA); }
+	.pme-item-active { background-color: var(--lm-soft, #EEF4FF); }
+	.pme-avatar { width: 64rpx; height: 64rpx; border-radius: 32rpx; background-color: var(--lm-soft, #EEF4FF); align-items: center; justify-content: center; flex-shrink: 0; margin-right: 20rpx; }
+	.pme-avatar-t { font-size: 28rpx; font-weight: 600; color: var(--lm-brand, #377DFF); }
+	.pme-item-main { flex: 1; min-width: 0rpx; }
+	.pme-item-name { font-size: 28rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.pme-item-desc { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.pme-item-at { margin-left: 20rpx; font-size: 24rpx; color: var(--lm-text3, #909399); flex-shrink: 0; }
+	.pme-empty { align-items: center; padding-top: 48rpx; padding-bottom: 48rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.pme-empty-t { font-size: 26rpx; color: var(--lm-text3, #909399); text-align: center; }
+	.pme-foot { padding-left: 24rpx; padding-right: 24rpx; padding-top: 16rpx; padding-bottom: 20rpx; border-top-width: 2rpx; border-top-style: solid; border-top-color: var(--lm-border-soft, #EEF0F3); }
+	.pme-foot-t { font-size: 24rpx; color: var(--lm-text3, #909399); }
+</style>

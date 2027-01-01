@@ -1,0 +1,258 @@
+<template>
+	<!-- 穿梭框：左右列表 + 搜索 + 全选/半选 + 禁用项 + 计数 + 双向/单向移动，
+	     v-model 为右侧已选 key 数组；data 为 {key,label,disabled?,desc?} 数组。
+	     窄屏自动上下堆叠（媒体查询方向由 flex-wrap + 最小宽实现） -->
+	<view :class="rootCls">
+		<view class="ptr-panel">
+			<view class="ptr-head">
+				<lm-check :model-value="leftAllChecked" :half="leftHalf" :label="titles[0]" @update:model-value="toggleAllLeft"></lm-check>
+				<text class="ptr-count">{{ leftChecked.length }}/{{ leftList.length }}</text>
+			</view>
+			<view v-if="filterable" class="ptr-search">
+				<lm-input v-model="leftKw" placeholder="搜索" prefix-icon="search" :clearable="true" :disabled="disabled"></lm-input>
+			</view>
+			<scroll-view class="ptr-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
+				<view v-for="item in leftFiltered" :key="item.key" :class="rowCls(item, leftChecked)" @click="toggleLeft(item)">
+					<view :class="boxCls(item, leftChecked)">
+						<lm-icon v-if="leftChecked.indexOf(item.key) >= 0" name="check" :size="11" color="#FFFFFF"></lm-icon>
+					</view>
+					<view class="ptr-row-main">
+						<text :class="item.disabled ? 'ptr-label ptr-label-disabled' : 'ptr-label'">{{ item.label }}</text>
+						<text v-if="item.desc.length > 0" class="ptr-desc">{{ item.desc }}</text>
+					</view>
+				</view>
+				<view v-if="leftFiltered.length == 0" class="ptr-empty">
+					<text class="ptr-empty-t">{{ leftKw.trim().length > 0 ? '没有匹配「' + leftKw + '」的项' : '暂无数据' }}</text>
+				</view>
+			</scroll-view>
+		</view>
+		<view class="ptr-mid">
+			<view :class="canToRight ? 'ptr-move ptr-move-on' : 'ptr-move'" @click="moveToRight">
+				<lm-icon name="chevR" :size="18" :color="canToRight ? '#FFFFFF' : '#A8ABB2'"></lm-icon>
+			</view>
+			<view v-if="!oneWay" :class="canToLeft ? 'ptr-move ptr-move-on' : 'ptr-move'" @click="moveToLeft">
+				<lm-icon name="chevL" :size="18" :color="canToLeft ? '#FFFFFF' : '#A8ABB2'"></lm-icon>
+			</view>
+		</view>
+		<view class="ptr-panel">
+			<view class="ptr-head">
+				<lm-check :model-value="rightAllChecked" :half="rightHalf" :label="titles[1]" @update:model-value="toggleAllRight"></lm-check>
+				<text class="ptr-count">{{ rightChecked.length }}/{{ rightList.length }}</text>
+			</view>
+			<view v-if="filterable" class="ptr-search">
+				<lm-input v-model="rightKw" placeholder="搜索" prefix-icon="search" :clearable="true" :disabled="disabled"></lm-input>
+			</view>
+			<scroll-view class="ptr-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
+				<view v-for="item in rightFiltered" :key="item.key" :class="rowCls(item, rightChecked)" @click="toggleRight(item)">
+					<view :class="boxCls(item, rightChecked)">
+						<lm-icon v-if="rightChecked.indexOf(item.key) >= 0" name="check" :size="11" color="#FFFFFF"></lm-icon>
+					</view>
+					<view class="ptr-row-main">
+						<text :class="item.disabled ? 'ptr-label ptr-label-disabled' : 'ptr-label'">{{ item.label }}</text>
+						<text v-if="item.desc.length > 0" class="ptr-desc">{{ item.desc }}</text>
+					</view>
+				</view>
+				<view v-if="rightFiltered.length == 0" class="ptr-empty">
+					<text class="ptr-empty-t">{{ rightKw.trim().length > 0 ? '没有匹配「' + rightKw + '」的项' : '暂无已选项' }}</text>
+				</view>
+			</scroll-view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+	import { useWindow } from '../../utils/use-window.uts'
+
+	type TransferItem = { key: string, label: string, desc: string, disabled: boolean }
+
+	const props = defineProps({
+		modelValue: { type: Array, default: (): string[] => [] as string[] },
+		data: { type: Array, default: (): TransferItem[] => [] as TransferItem[] },
+		titles: { type: Array, default: (): string[] => ['待选', '已选'] as string[] },
+		filterable: { type: Boolean, default: true },
+		oneWay: { type: Boolean, default: false },
+		height: { type: Number, default: 560 },
+		disabled: { type: Boolean, default: false }
+	})
+	const emit = defineEmits(['update:modelValue', 'change'])
+	// 窄屏上下堆叠、移动按钮横排居中（ucss 无 @media，靠窗口宽度切 class）
+	const win = useWindow(1200)
+	const rootCls = computed<string>(() => {
+		let c = win.isPhone.value ? 'ptr-root ptr-root-narrow' : 'ptr-root'
+		if (props.disabled) c += ' ptr-disabled'
+		return c
+	})
+
+	const titles = computed<string[]>(() => {
+		const raw = props.titles as any[]
+		return [raw.length > 0 ? raw[0] as string : '待选', raw.length > 1 ? raw[1] as string : '已选']
+	})
+	const items = computed<TransferItem[]>(() => {
+		const raw = props.data as any[]
+		const out: TransferItem[] = []
+		for (let i: number = 0; i < raw.length; i++) {
+			const obj = raw[i] as UTSJSONObject
+			out.push({
+				key: obj['key'] != null ? obj['key'].toString() : i.toString(),
+				label: obj['label'] != null ? obj['label'] as string : '',
+				desc: obj['desc'] != null ? obj['desc'] as string : '',
+				disabled: obj['disabled'] == true
+			})
+		}
+		return out
+	})
+	const selectedKeys = computed<string[]>(() => {
+		const raw = props.modelValue as any[]
+		const out: string[] = []
+		for (let i: number = 0; i < raw.length; i++) out.push(raw[i].toString())
+		return out
+	})
+	const leftList = computed<TransferItem[]>(() => {
+		const out: TransferItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (selectedKeys.value.indexOf(items.value[i].key) < 0) out.push(items.value[i])
+		}
+		return out
+	})
+	const rightList = computed<TransferItem[]>(() => {
+		// 右侧按 v-model 顺序回显（移动顺序即展示顺序）
+		const out: TransferItem[] = []
+		for (let i: number = 0; i < selectedKeys.value.length; i++) {
+			for (let j: number = 0; j < items.value.length; j++) {
+				if (items.value[j].key == selectedKeys.value[i]) out.push(items.value[j])
+			}
+		}
+		return out
+	})
+
+	const leftKw = ref<string>('')
+	const rightKw = ref<string>('')
+	function filtered(list: TransferItem[], kw: string): TransferItem[] {
+		const k = kw.trim().toLowerCase()
+		if (k.length == 0) return list
+		const out: TransferItem[] = []
+		for (let i: number = 0; i < list.length; i++) {
+			if (list[i].label.toLowerCase().indexOf(k) >= 0 || list[i].desc.toLowerCase().indexOf(k) >= 0) out.push(list[i])
+		}
+		return out
+	}
+	const leftFiltered = computed<TransferItem[]>(() => filtered(leftList.value, leftKw.value))
+	const rightFiltered = computed<TransferItem[]>(() => filtered(rightList.value, rightKw.value))
+
+	const leftChecked = ref<string[]>([])
+	const rightChecked = ref<string[]>([])
+	function enabledKeys(list: TransferItem[]): string[] {
+		const out: string[] = []
+		for (let i: number = 0; i < list.length; i++) {
+			if (!list[i].disabled) out.push(list[i].key)
+		}
+		return out
+	}
+	const leftAllChecked = computed<boolean>(() => {
+		const en = enabledKeys(leftFiltered.value)
+		return en.length > 0 && leftChecked.value.length >= en.length
+	})
+	const leftHalf = computed<boolean>(() => leftChecked.value.length > 0 && !leftAllChecked.value)
+	const rightAllChecked = computed<boolean>(() => {
+		const en = enabledKeys(rightFiltered.value)
+		return en.length > 0 && rightChecked.value.length >= en.length
+	})
+	const rightHalf = computed<boolean>(() => rightChecked.value.length > 0 && !rightAllChecked.value)
+	const canToRight = computed<boolean>(() => !props.disabled && leftChecked.value.length > 0)
+	const canToLeft = computed<boolean>(() => !props.disabled && rightChecked.value.length > 0)
+	const listStyle = computed<string>(() => 'height:' + props.height.toString() + 'rpx;')
+
+	function rowCls(item: TransferItem, checked: string[]): string {
+		let c = 'ptr-row'
+		if (checked.indexOf(item.key) >= 0) c += ' ptr-row-on'
+		if (item.disabled || props.disabled) c += ' ptr-row-disabled'
+		return c
+	}
+	function boxCls(item: TransferItem, checked: string[]): string {
+		let c = 'ptr-box'
+		if (checked.indexOf(item.key) >= 0) c += ' ptr-box-on'
+		if (item.disabled) c += ' ptr-box-disabled'
+		return c
+	}
+	function toggleIn(list: string[], key: string): string[] {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < list.length; i++) {
+			if (list[i] == key) found = true
+			else out.push(list[i])
+		}
+		if (!found) out.push(key)
+		return out
+	}
+	function toggleLeft(item: TransferItem): void {
+		if (props.disabled || item.disabled) return
+		leftChecked.value = toggleIn(leftChecked.value, item.key)
+	}
+	function toggleRight(item: TransferItem): void {
+		if (props.disabled || item.disabled) return
+		rightChecked.value = toggleIn(rightChecked.value, item.key)
+	}
+	function toggleAllLeft(v: any): void {
+		if (props.disabled) return
+		leftChecked.value = (v as boolean) ? enabledKeys(leftFiltered.value) : []
+	}
+	function toggleAllRight(v: any): void {
+		if (props.disabled) return
+		rightChecked.value = (v as boolean) ? enabledKeys(rightFiltered.value) : []
+	}
+	function moveToRight(): void {
+		if (!canToRight.value) return
+		const next: string[] = []
+		for (let i: number = 0; i < selectedKeys.value.length; i++) next.push(selectedKeys.value[i])
+		// 按左侧原始顺序追加，保持可预期
+		for (let i: number = 0; i < leftList.value.length; i++) {
+			const k = leftList.value[i].key
+			if (leftChecked.value.indexOf(k) >= 0 && next.indexOf(k) < 0) next.push(k)
+		}
+		leftChecked.value = []
+		emit('update:modelValue', next)
+		emit('change', next, 'right')
+	}
+	function moveToLeft(): void {
+		if (!canToLeft.value) return
+		const next: string[] = []
+		for (let i: number = 0; i < selectedKeys.value.length; i++) {
+			if (rightChecked.value.indexOf(selectedKeys.value[i]) < 0) next.push(selectedKeys.value[i])
+		}
+		rightChecked.value = []
+		emit('update:modelValue', next)
+		emit('change', next, 'left')
+	}
+</script>
+
+<style>
+	.ptr-root { flex-direction: row; flex-wrap: wrap; align-items: stretch; width: 100%; }
+	.ptr-disabled { opacity: 0.65; }
+	.ptr-root-narrow { flex-direction: column; flex-wrap: nowrap; }
+	.ptr-root-narrow .ptr-panel { flex: none; width: 100%; }
+	.ptr-root-narrow .ptr-mid { flex-direction: row; justify-content: center; padding-left: 0rpx; padding-right: 0rpx; padding-top: 20rpx; padding-bottom: 20rpx; column-gap: 20rpx; }
+	.ptr-root-narrow .ptr-move { transform: rotate(90deg); }
+	.ptr-panel { flex: 1; min-width: 0rpx; flex-basis: 520rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-box, #FFFFFF); overflow: hidden; }
+	.ptr-head { flex-direction: row; align-items: center; justify-content: space-between; padding-left: 24rpx; padding-right: 24rpx; padding-top: 8rpx; padding-bottom: 8rpx; background-color: var(--lm-soft, #F9FAFB); border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #EEF0F3); }
+	.ptr-count { font-size: 24rpx; color: var(--lm-text3, #909399); flex-shrink: 0; margin-left: 20rpx; }
+	.ptr-search { padding-left: 24rpx; padding-right: 24rpx; padding-top: 20rpx; }
+	.ptr-list { margin-top: 12rpx; }
+	.ptr-row { flex-direction: row; align-items: center; min-height: 76rpx; padding-left: 24rpx; padding-right: 24rpx; padding-top: 10rpx; padding-bottom: 10rpx; cursor: pointer; transition: background-color 0.15s; }
+	.ptr-row:hover { background-color: var(--lm-hover, #F5F7FA); }
+	.ptr-row-on { background-color: var(--lm-soft, #EEF4FF); }
+	.ptr-row-disabled { cursor: default; }
+	.ptr-box { width: 32rpx; height: 32rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: 8rpx; background-color: var(--lm-box, #FFFFFF); align-items: center; justify-content: center; flex-shrink: 0; margin-right: 20rpx; transition: all 0.15s; }
+	.ptr-box-on { background-color: var(--lm-brand, #377DFF); border-color: var(--lm-brand, #377DFF); }
+	.ptr-box-disabled { background-color: var(--lm-gray200, #F2F4F5); }
+	.ptr-row-main { flex: 1; min-width: 0rpx; }
+	.ptr-label { font-size: 28rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.ptr-label-disabled { color: var(--lm-placeholder, #A8ABB2); }
+	.ptr-desc { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.ptr-empty { align-items: center; padding-top: 72rpx; padding-bottom: 72rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.ptr-empty-t { font-size: 26rpx; color: var(--lm-text3, #909399); text-align: center; }
+	.ptr-mid { flex-direction: column; align-items: center; justify-content: center; padding-left: 20rpx; padding-right: 20rpx; row-gap: 20rpx; }
+	.ptr-move { width: 72rpx; height: 72rpx; border-radius: var(--lm-r5, 16rpx); border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); background-color: var(--lm-box, #FFFFFF); align-items: center; justify-content: center; cursor: pointer; transition: all 0.15s; }
+	.ptr-move-on { background-color: var(--lm-brand, #377DFF); border-color: var(--lm-brand, #377DFF); }
+	.ptr-move-on:hover { background-color: var(--lm-brand-hover, #4A8AFF); }
+</style>

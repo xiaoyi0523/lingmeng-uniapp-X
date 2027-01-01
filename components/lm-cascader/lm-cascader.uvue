@@ -1,0 +1,507 @@
+<template>
+	<!-- 级联选择：多级分栏（点父级展开下一栏）+ 搜索（全路径匹配）+ 单选/多选
+	     （多选带半选、父子联动 checkStrictly 可关）+ 清空 + 禁用 + 路径回显。
+	     options 为 {value,label,children?,disabled?} 树；单选 v-model 为路径 value 数组，
+	     多选 v-model 为已选叶子路径数组的数组。浮层走 Teleport 宿主 -->
+	<view :id="rootId" :class="open ? 'pca-root pca-root-open' : 'pca-root'" :style="rootStyle">
+		<view :class="triggerCls" @click="toggle">
+			<view v-if="multiple && displayTags.length > 0" class="pca-tags">
+				<view v-for="(t, i) in displayTags" :key="'t' + i.toString()" class="pca-tag">
+					<text class="pca-tag-t">{{ t }}</text>
+					<view v-if="!disabled" class="pca-tag-x" @click.stop="removeTag(i)">
+						<lm-icon name="x" :size="11" color="#377DFF"></lm-icon>
+					</view>
+				</view>
+			</view>
+			<text v-else :class="displayText.length > 0 ? 'pca-value' : 'pca-placeholder'">{{ displayText.length > 0 ? displayText : placeholder }}</text>
+			<view v-if="clearable && hasValue && !disabled" class="pca-clear" @click.stop="onClear">
+				<lm-icon name="x" :size="12" color="#FFFFFF"></lm-icon>
+			</view>
+			<view :class="open ? 'pca-arrow pca-arrow-open' : 'pca-arrow'">
+				<lm-icon name="chevD" :size="15" color="#909399"></lm-icon>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		<Teleport to="#lm-teleport-host">
+		<!-- #endif -->
+		<view v-if="open" class="pca-mask" @click="close"></view>
+		<view v-if="open" class="pca-pop" :style="popStyle">
+			<view v-if="filterable" class="pca-head">
+				<view class="pca-search">
+					<lm-input v-model="kw" placeholder="搜索，如 武昌 / 朝阳" prefix-icon="search" :clearable="true"></lm-input>
+				</view>
+			</view>
+			<scroll-view v-if="kw.trim().length > 0" class="pca-search-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
+				<view v-for="(hit, i) in searchHits" :key="'s' + i.toString()" :class="hitCls(hit)" @click="pickSearch(hit)">
+					<view v-if="multiple" :class="boxCls(hit.checked, hit.half)">
+						<lm-icon v-if="hit.checked && !hit.half" name="check" :size="11" color="#FFFFFF"></lm-icon>
+						<view v-if="hit.half" class="pca-box-half"></view>
+					</view>
+					<text :class="hit.disabled ? 'pca-item-t pca-item-t-disabled' : 'pca-item-t'">{{ hit.pathLabel }}</text>
+					<lm-icon v-if="!multiple && hit.checked" name="check" :size="16" color="#377DFF"></lm-icon>
+				</view>
+				<view v-if="searchHits.length == 0" class="pca-empty">
+					<text class="pca-empty-t">没有匹配「{{ kw }}」的选项</text>
+				</view>
+			</scroll-view>
+			<scroll-view v-else class="pca-cols" :scroll-x="true" :show-scrollbar="false">
+				<view class="pca-cols-in">
+					<view v-for="(col, ci) in columns" :key="'c' + ci.toString()" class="pca-col">
+						<scroll-view class="pca-col-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
+							<view v-for="node in col" :key="node.value" :class="nodeCls(node, ci)" @click="onNode(node, ci)">
+								<view v-if="multiple" :class="boxCls(nodeChecked(node), nodeHalf(node))" @click.stop="toggleCheck(node)">
+									<lm-icon v-if="nodeChecked(node) && !nodeHalf(node)" name="check" :size="11" color="#FFFFFF"></lm-icon>
+									<view v-if="nodeHalf(node)" class="pca-box-half"></view>
+								</view>
+								<text :class="node.disabled ? 'pca-item-t pca-item-t-disabled' : 'pca-item-t'">{{ node.label }}</text>
+								<lm-icon v-if="node.children.length > 0" name="chevR" :size="14" color="#A8ABB2"></lm-icon>
+								<lm-icon v-else-if="!multiple && isLeafPicked(node, ci)" name="check" :size="16" color="#377DFF"></lm-icon>
+							</view>
+							<view v-if="col.length == 0" class="pca-empty">
+								<text class="pca-empty-t">暂无选项</text>
+							</view>
+						</scroll-view>
+					</view>
+				</view>
+			</scroll-view>
+			<view v-if="multiple" class="pca-foot">
+				<text class="pca-foot-t">已选 {{ leafPaths.length }} 项</text>
+				<view class="pca-foot-btns">
+					<lm-btn cls="plain sm" text="清空" @click="onClear"></lm-btn>
+					<lm-btn cls="primary sm" text="确定" @click="close"></lm-btn>
+				</view>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+
+	type Node = { value: string, label: string, disabled: boolean, children: Node[] }
+	type Hit = { path: string[], pathLabel: string, disabled: boolean, checked: boolean, half: boolean }
+
+	const props = defineProps({
+		modelValue: { type: Array, default: (): string[] => [] as string[] },
+		options: { type: Array, default: (): Node[] => [] as Node[] },
+		placeholder: { type: String, default: '请选择' },
+		multiple: { type: Boolean, default: false },
+		checkStrictly: { type: Boolean, default: false },
+		filterable: { type: Boolean, default: true },
+		clearable: { type: Boolean, default: true },
+		disabled: { type: Boolean, default: false },
+		width: { type: String, default: '' }
+	})
+	const emit = defineEmits(['update:modelValue', 'change', 'clear'])
+
+	function toNode(raw: any): Node {
+		const obj = raw as UTSJSONObject
+		const kidsRaw = obj['children'] as any[] | null
+		const kids: Node[] = []
+		if (kidsRaw != null) {
+			for (let i: number = 0; i < kidsRaw.length; i++) kids.push(toNode(kidsRaw[i]))
+		}
+		return {
+			value: obj['value'] != null ? obj['value'].toString() : '',
+			label: obj['label'] != null ? obj['label'] as string : '',
+			disabled: obj['disabled'] == true,
+			children: kids
+		}
+	}
+	const tree = computed<Node[]>(() => {
+		const raw = props.options as any[]
+		const out: Node[] = []
+		for (let i: number = 0; i < raw.length; i++) out.push(toNode(raw[i]))
+		return out
+	})
+
+	// 已选叶子路径集合（多选真值；单选时为一条路径）
+	const leafPaths = ref<string[][]>([])
+	function syncFromModel(): void {
+		const raw = props.modelValue as any[]
+		const out: string[][] = []
+		if (props.multiple) {
+			for (let i: number = 0; i < raw.length; i++) {
+				const p = raw[i] as any[]
+				const path: string[] = []
+				if (p != null) for (let j: number = 0; j < p.length; j++) path.push(p[j].toString())
+				if (path.length > 0) out.push(path)
+			}
+		} else if (raw.length > 0) {
+			const path: string[] = []
+			for (let i: number = 0; i < raw.length; i++) path.push(raw[i].toString())
+			out.push(path)
+		}
+		leafPaths.value = out
+	}
+	syncFromModel()
+	watch((): string => JSON.stringify(props.modelValue), (): void => { syncFromModel() })
+
+	function pathKey(path: string[]): string { return path.join('/') }
+	function findNode(path: string[]): Node | null {
+		let list = tree.value
+		let node: Node | null = null
+		for (let i: number = 0; i < path.length; i++) {
+			node = null
+			for (let j: number = 0; j < list.length; j++) {
+				if (list[j].value == path[i]) { node = list[j]; break }
+			}
+			if (node == null) return null
+			list = node.children
+		}
+		return node
+	}
+	function labelsOf(path: string[]): string[] {
+		const out: string[] = []
+		let list = tree.value
+		for (let i: number = 0; i < path.length; i++) {
+			let hit: Node | null = null
+			for (let j: number = 0; j < list.length; j++) {
+				if (list[j].value == path[i]) { hit = list[j]; break }
+			}
+			if (hit == null) { out.push(path[i]); break }
+			out.push(hit.label)
+			list = hit.children
+		}
+		return out
+	}
+	// 某节点下全部叶子路径（禁用叶子不计入可选）
+	function leavesUnder(node: Node, prefix: string[]): string[][] {
+		const path: string[] = []
+		for (let i: number = 0; i < prefix.length; i++) path.push(prefix[i])
+		path.push(node.value)
+		if (node.children.length == 0) return [path]
+		const out: string[][] = []
+		for (let i: number = 0; i < node.children.length; i++) {
+			const sub = leavesUnder(node.children[i], path)
+			for (let j: number = 0; j < sub.length; j++) out.push(sub[j])
+		}
+		return out
+	}
+	function prefixOf(node: Node): string[] {
+		// 在树中找节点路径（value 全局唯一为前提，演示数据满足）
+		const stack: string[][] = []
+		for (let i: number = 0; i < tree.value.length; i++) stack.push([tree.value[i].value])
+		while (stack.length > 0) {
+			const path = stack.pop() as string[]
+			const n = findNode(path)
+			if (n != null && n.value == node.value) {
+				const out: string[] = []
+				for (let i: number = 0; i < path.length - 1; i++) out.push(path[i])
+				return out
+			}
+			if (n != null) {
+				for (let i: number = 0; i < n.children.length; i++) {
+					const p: string[] = []
+					for (let j: number = 0; j < path.length; j++) p.push(path[j])
+					p.push(n.children[i].value)
+					stack.push(p)
+				}
+			}
+		}
+		return []
+	}
+	function checkedLeafKeys(): Map<string, boolean> {
+		const map = new Map<string, boolean>()
+		for (let i: number = 0; i < leafPaths.value.length; i++) map.set(pathKey(leafPaths.value[i]), true)
+		return map
+	}
+	function nodeState(node: Node): string {
+		// 'all' 全选 / 'half' 半选 / 'none'
+		const leaves = leavesUnder(node, prefixOf(node))
+		const map = checkedLeafKeys()
+		let hit = 0
+		for (let i: number = 0; i < leaves.length; i++) {
+			if (map.get(pathKey(leaves[i])) == true) hit++
+		}
+		if (hit == 0) return 'none'
+		if (hit >= leaves.length) return 'all'
+		return 'half'
+	}
+	function nodeChecked(node: Node): boolean { return nodeState(node) != 'none' }
+	function nodeHalf(node: Node): boolean { return nodeState(node) == 'half' }
+
+	const hasValue = computed<boolean>(() => leafPaths.value.length > 0)
+	const displayText = computed<string>(() => {
+		if (leafPaths.value.length == 0) return ''
+		if (props.multiple) return '已选 ' + leafPaths.value.length.toString() + ' 项'
+		return labelsOf(leafPaths.value[0]).join(' / ')
+	})
+	const displayTags = computed<string[]>(() => {
+		if (!props.multiple) return [] as string[]
+		const out: string[] = []
+		for (let i: number = 0; i < leafPaths.value.length && i < 3; i++) {
+			out.push(labelsOf(leafPaths.value[i]).join(' / '))
+		}
+		if (leafPaths.value.length > 3) out.push('+' + (leafPaths.value.length - 3).toString())
+		return out
+	})
+
+	// 当前展开路径（分栏）
+	const activePath = ref<string[]>([])
+	const columns = computed<Node[][]>(() => {
+		const cols: Node[][] = [tree.value]
+		let list = tree.value
+		for (let i: number = 0; i < activePath.value.length; i++) {
+			let hit: Node | null = null
+			for (let j: number = 0; j < list.length; j++) {
+				if (list[j].value == activePath.value[i]) { hit = list[j]; break }
+			}
+			if (hit == null || hit.children.length == 0) break
+			cols.push(hit.children)
+			list = hit.children
+		}
+		return cols
+	})
+	function nodeCls(node: Node, ci: number): string {
+		let c = 'pca-item'
+		if (activePath.value.length > ci && activePath.value[ci] == node.value) c += ' pca-item-active'
+		if (node.disabled) c += ' pca-item-disabled'
+		return c
+	}
+	function isLeafPicked(node: Node, ci: number): boolean {
+		if (leafPaths.value.length == 0) return false
+		const p = leafPaths.value[0]
+		return p.length == ci + 1 && p[ci] == node.value
+	}
+	function boxCls(checked: boolean, half: boolean): string {
+		return checked || half ? 'pca-box pca-box-on' : 'pca-box'
+	}
+
+	function emitValue(): void {
+		if (props.multiple) {
+			emit('update:modelValue', leafPaths.value)
+			emit('change', leafPaths.value)
+		} else {
+			const p = leafPaths.value.length > 0 ? leafPaths.value[0] : [] as string[]
+			emit('update:modelValue', p)
+			emit('change', p)
+		}
+	}
+	function onNode(node: Node, ci: number): void {
+		if (node.disabled) return
+		const path: string[] = []
+		for (let i: number = 0; i < ci; i++) path.push(activePath.value[i])
+		path.push(node.value)
+		activePath.value = path
+		if (node.children.length == 0) {
+			if (props.multiple) {
+				if (props.checkStrictly) toggleLeaf(path)
+				else toggleCheck(node)
+			} else {
+				leafPaths.value = [path]
+				emitValue()
+				close()
+			}
+		} else if (!props.multiple && props.checkStrictly) {
+			// 严格模式单选可选任意层级
+			leafPaths.value = [path]
+			emitValue()
+			close()
+		}
+	}
+	function toggleLeaf(path: string[]): void {
+		const key = pathKey(path)
+		const out: string[][] = []
+		let found = false
+		for (let i: number = 0; i < leafPaths.value.length; i++) {
+			if (pathKey(leafPaths.value[i]) == key) found = true
+			else out.push(leafPaths.value[i])
+		}
+		if (!found) out.push(path)
+		leafPaths.value = out
+		emitValue()
+	}
+	function toggleCheck(node: Node): void {
+		if (node.disabled || props.disabled) return
+		if (props.checkStrictly) {
+			const path = prefixOf(node)
+			path.push(node.value)
+			toggleLeaf(path)
+			return
+		}
+		// 父子联动：全选则取消其全部叶子，否则补齐全部叶子
+		const leaves = leavesUnder(node, prefixOf(node))
+		const state = nodeState(node)
+		const leafKeySet = new Map<string, boolean>()
+		for (let i: number = 0; i < leaves.length; i++) leafKeySet.set(pathKey(leaves[i]), true)
+		const out: string[][] = []
+		for (let i: number = 0; i < leafPaths.value.length; i++) {
+			if (leafKeySet.get(pathKey(leafPaths.value[i])) != true) out.push(leafPaths.value[i])
+		}
+		if (state != 'all') {
+			for (let i: number = 0; i < leaves.length; i++) {
+				const leafNode = findNode(leaves[i])
+				if (leafNode != null && !leafNode.disabled) out.push(leaves[i])
+			}
+		}
+		leafPaths.value = out
+		emitValue()
+	}
+	function removeTag(i: number): void {
+		if (i >= 3 && leafPaths.value.length > 3) {
+			// +N 标签点击展开选择器查看全部
+			if (!open.value) toggle()
+			return
+		}
+		const out: string[][] = []
+		for (let j: number = 0; j < leafPaths.value.length; j++) {
+			if (j != i) out.push(leafPaths.value[j])
+		}
+		leafPaths.value = out
+		emitValue()
+	}
+	function onClear(): void {
+		leafPaths.value = []
+		emitValue()
+		emit('clear')
+		if (!props.multiple) close()
+	}
+
+	// 搜索：全路径匹配叶子（多选）/ 任意层级（严格单选含父级）
+	const kw = ref<string>('')
+	const searchHits = computed<Hit[]>(() => {
+		const k = kw.value.trim().toLowerCase()
+		if (k.length == 0) return [] as Hit[]
+		const out: Hit[] = []
+		const walk = (nodes: Node[], prefix: string[], labelPrefix: string[]): void => {
+			for (let i: number = 0; i < nodes.length; i++) {
+				const node = nodes[i]
+				const path: string[] = []
+				for (let j: number = 0; j < prefix.length; j++) path.push(prefix[j])
+				path.push(node.value)
+				const labels: string[] = []
+				for (let j: number = 0; j < labelPrefix.length; j++) labels.push(labelPrefix[j])
+				labels.push(node.label)
+				const isLeaf = node.children.length == 0
+				if (isLeaf || props.checkStrictly) {
+					const pathLabel = labels.join(' / ')
+					if (pathLabel.toLowerCase().indexOf(k) >= 0 && out.length < 50) {
+						const state = props.multiple ? nodeState(node) : (leafPaths.value.length > 0 && pathKey(leafPaths.value[0]) == pathKey(path) ? 'all' : 'none')
+						out.push({ path: path, pathLabel: pathLabel, disabled: node.disabled, checked: state != 'none', half: state == 'half' })
+					}
+				}
+				if (!isLeaf) walk(node.children, path, labels)
+			}
+		}
+		walk(tree.value, [], [])
+		return out
+	})
+	function hitCls(hit: Hit): string {
+		let c = 'pca-item'
+		if (hit.checked) c += ' pca-item-active'
+		if (hit.disabled) c += ' pca-item-disabled'
+		return c
+	}
+	function pickSearch(hit: Hit): void {
+		if (hit.disabled) return
+		if (props.multiple) {
+			const node = findNode(hit.path)
+			if (node != null) {
+				if (props.checkStrictly) toggleLeaf(hit.path)
+				else toggleCheck(node)
+			}
+		} else {
+			leafPaths.value = [hit.path]
+			activePath.value = hit.path
+			emitValue()
+			kw.value = ''
+			close()
+		}
+	}
+
+	const open = ref<boolean>(false)
+	const rootId = 'lm-ca-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const popStyle = ref<string>('')
+	const listStyle = ref<string>('')
+	const rootStyle = computed<string>(() => (props.width.length > 0 ? 'width:' + props.width + ';' : 'width:100%;') + 'max-width:100%;')
+	const triggerCls = computed<string>(() => {
+		let c = open.value ? 'pca-trigger pca-trigger-open' : 'pca-trigger'
+		if (props.multiple && displayTags.value.length > 0) c += ' pca-trigger-tags'
+		if (props.disabled) c += ' pca-trigger-disabled'
+		return c
+	})
+	function measurePop(): void {
+		listStyle.value = ''
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(rootId)
+			if (el == null) return
+			const r: any = el.getBoundingClientRect()
+			const zoom = parseFloat(document.documentElement.style.zoom) || 1
+			const gap = 8
+			const popW = Math.min(Math.max(r.width / zoom, 420), window.innerWidth / zoom - 24)
+			let left = r.left / zoom
+			if (left + popW > window.innerWidth / zoom - 12) left = window.innerWidth / zoom - 12 - popW
+			if (left < 12) left = 12
+			const popH = 460
+			const spaceBelow = window.innerHeight / zoom - r.bottom / zoom - gap
+			const spaceAbove = r.top / zoom - gap
+			const up = popH > spaceBelow && spaceAbove > spaceBelow
+			const avail = up ? spaceAbove : spaceBelow
+			listStyle.value = 'max-height:' + Math.max(Math.min(avail, popH) - 130, 160).toString() + 'px;'
+			let s = 'position:fixed;left:' + left.toString() + 'px;width:' + popW.toString() + 'px;right:auto;'
+			if (up) s += 'top:auto;bottom:' + ((window.innerHeight - r.top + gap) / zoom).toString() + 'px;'
+			else s += 'top:' + ((r.bottom + gap) / zoom).toString() + 'px;'
+			popStyle.value = s
+		} catch (e) {}
+		// #endif
+	}
+	function toggle(): void {
+		if (props.disabled) return
+		if (open.value) close()
+		else {
+			// 打开时展开到已选路径
+			if (!props.multiple && leafPaths.value.length > 0) activePath.value = leafPaths.value[0]
+			measurePop()
+			open.value = true
+		}
+	}
+	function close(): void { open.value = false }
+</script>
+
+<style>
+	.pca-root { position: relative; overflow: visible; }
+	.pca-root-open { z-index: 400; }
+	.pca-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 399; }
+	.pca-trigger { min-height: 72rpx; flex-direction: row; align-items: center; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-box, #FFFFFF); padding-left: 24rpx; padding-right: 20rpx; padding-top: 8rpx; padding-bottom: 8rpx; transition: border-color 0.15s; cursor: pointer; }
+	.pca-trigger:hover { border-color: #C0C4CC; }
+	.pca-trigger-open { border-color: var(--lm-brand, #377DFF); }
+	.pca-trigger-disabled { opacity: 0.55; }
+	.pca-value { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.pca-placeholder { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-placeholder, #A8ABB2); lines: 1; text-overflow: ellipsis; }
+	.pca-tags { flex: 1; min-width: 0rpx; flex-direction: row; flex-wrap: wrap; }
+	.pca-tag { flex-direction: row; align-items: center; height: 52rpx; padding-left: 18rpx; padding-right: 12rpx; margin-right: 12rpx; margin-top: 6rpx; margin-bottom: 6rpx; border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-soft, #EEF4FF); max-width: 100%; }
+	.pca-tag-t { font-size: 25rpx; color: var(--lm-brand, #377DFF); lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.pca-tag-x { margin-left: 10rpx; flex-direction: row; align-items: center; flex-shrink: 0; }
+	.pca-clear { width: 32rpx; height: 32rpx; border-radius: 1998rpx; background-color: #C0C4CC; flex-direction: row; align-items: center; justify-content: center; margin-left: 12rpx; flex-shrink: 0; }
+	.pca-arrow { flex-direction: row; align-items: center; flex-shrink: 0; margin-left: 12rpx; transition: transform 0.2s; }
+	.pca-arrow-open { transform: rotate(180deg); }
+	.pca-pop { position: absolute; left: 0rpx; top: 88rpx; width: 840rpx; max-width: 100%; z-index: 400; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); box-shadow: 0rpx 16rpx 48rpx rgba(0, 0, 0, 0.10); animation: pca-pop-in 0.16s ease; }
+	@keyframes pca-pop-in { from { opacity: 0; transform: translateY(-8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
+	.pca-head { padding-left: 24rpx; padding-right: 24rpx; padding-top: 24rpx; padding-bottom: 16rpx; }
+	.pca-search { flex: 1; min-width: 0rpx; }
+	.pca-cols { width: 100%; }
+	.pca-cols-in { flex-direction: row; }
+	.pca-col { width: 33.33%; min-width: 260rpx; border-right-width: 2rpx; border-right-style: solid; border-right-color: var(--lm-border-soft, #EEF0F3); }
+	.pca-col-list { max-height: 660rpx; padding: 12rpx; }
+	.pca-search-list { max-height: 660rpx; padding: 12rpx; }
+	.pca-item { flex-direction: row; align-items: center; min-height: 76rpx; padding-left: 20rpx; padding-right: 20rpx; border-radius: var(--lm-r5, 14rpx); cursor: pointer; transition: background-color 0.15s; }
+	.pca-item:hover { background-color: var(--lm-hover, #F5F7FA); }
+	.pca-item-active { background-color: var(--lm-soft, #EEF4FF); }
+	.pca-item-disabled { cursor: default; opacity: 0.6; }
+	.pca-item-t { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text2, #606266); lines: 1; text-overflow: ellipsis; }
+	.pca-item-active .pca-item-t { color: var(--lm-brand, #377DFF); font-weight: 600; }
+	.pca-item-t-disabled { color: var(--lm-placeholder, #A8ABB2); }
+	.pca-box { position: relative; width: 32rpx; height: 32rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: 8rpx; background-color: var(--lm-box, #FFFFFF); align-items: center; justify-content: center; flex-shrink: 0; margin-right: 18rpx; transition: all 0.15s; }
+	.pca-box-on { background-color: var(--lm-brand, #377DFF); border-color: var(--lm-brand, #377DFF); }
+	.pca-box-half { width: 16rpx; height: 4rpx; border-radius: 4rpx; background-color: #FFFFFF; }
+	.pca-empty { align-items: center; padding-top: 56rpx; padding-bottom: 56rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.pca-empty-t { font-size: 26rpx; color: var(--lm-text3, #909399); text-align: center; }
+	.pca-foot { flex-direction: row; align-items: center; justify-content: space-between; padding-left: 24rpx; padding-right: 24rpx; padding-top: 20rpx; padding-bottom: 24rpx; border-top-width: 2rpx; border-top-style: solid; border-top-color: var(--lm-border-soft, #EEF0F3); }
+	.pca-foot-t { font-size: 26rpx; color: var(--lm-text2, #606266); }
+	.pca-foot-btns { flex-direction: row; align-items: center; column-gap: 20rpx; }
+</style>

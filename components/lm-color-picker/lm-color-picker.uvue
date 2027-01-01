@@ -1,0 +1,474 @@
+<template>
+	<!-- 颜色选择器：预设色板 + HSV 取色面（横饱和度/纵明度，色相条）+ RGB 滑杆 +
+	     透明度 + HEX/RGB 输入 + 历史颜色（本地存储）+ 清除/禁用，v-model 为颜色字符串。
+	     浮层走 Teleport 宿主 fixed 定位，与 lm-select 同口径 -->
+	<view :id="rootId" :class="open ? 'pcp-root pcp-root-open' : 'pcp-root'" :style="rootStyle">
+		<view :class="triggerCls" @click="toggle">
+			<view class="pcp-swatch" :style="swatchStyle">
+				<text v-if="modelValue.length == 0" class="pcp-swatch-empty">无</text>
+			</view>
+			<text :class="modelValue.length > 0 ? 'pcp-value' : 'pcp-placeholder'">{{ modelValue.length > 0 ? displayValue : placeholder }}</text>
+			<view v-if="clearable && modelValue.length > 0 && !disabled" class="pcp-clear" @click.stop="onClear">
+				<lm-icon name="x" :size="12" color="#FFFFFF"></lm-icon>
+			</view>
+			<view :class="open ? 'pcp-arrow pcp-arrow-open' : 'pcp-arrow'">
+				<lm-icon name="chevD" :size="15" color="#909399"></lm-icon>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		<Teleport to="#lm-teleport-host">
+		<!-- #endif -->
+		<view v-if="open" class="pcp-mask" @click="close"></view>
+		<view v-if="open" class="pcp-pop" :style="popStyle">
+			<scroll-view class="pcp-scroll" :style="scrollStyle" :scroll-y="true" :show-scrollbar="false">
+				<view class="pcp-pad">
+					<text class="pcp-sec-t">预设颜色</text>
+					<view class="pcp-presets">
+						<view v-for="c in presetList" :key="c" :class="isCurrent(c) ? 'pcp-preset pcp-preset-on' : 'pcp-preset'" :style="'background-color:' + c + ';'" @click="pickPreset(c)">
+							<lm-icon v-if="isCurrent(c)" name="check" :size="14" color="#FFFFFF"></lm-icon>
+						</view>
+					</view>
+					<text class="pcp-sec-t">自定义取色</text>
+					<view :id="svId" class="pcp-sv" :style="svStyle"
+						@touchstart.stop.prevent="onSvStart($event)" @touchmove.stop.prevent="onSvMove($event)" @touchend.stop="onSvEnd"
+						@mousedown.stop="onSvStart($event)" @mousemove.stop="onSvMove($event)" @mouseup.stop="onSvEnd">
+						<view class="pcp-sv-white"></view>
+						<view class="pcp-sv-black"></view>
+						<view class="pcp-sv-dot" :style="svDotStyle"></view>
+					</view>
+					<view :id="hueId" class="pcp-bar pcp-hue"
+						@touchstart.stop.prevent="onHueStart($event)" @touchmove.stop.prevent="onHueMove($event)" @touchend.stop="onBarEnd"
+						@mousedown.stop="onHueStart($event)" @mousemove.stop="onHueMove($event)" @mouseup.stop="onBarEnd">
+						<view class="pcp-bar-thumb" :style="hueThumbStyle"></view>
+					</view>
+					<view v-if="showAlpha" :id="alphaId" class="pcp-bar pcp-alpha" :style="alphaStyle"
+						@touchstart.stop.prevent="onAlphaStart($event)" @touchmove.stop.prevent="onAlphaMove($event)" @touchend.stop="onBarEnd"
+						@mousedown.stop="onAlphaStart($event)" @mousemove.stop="onAlphaMove($event)" @mouseup.stop="onBarEnd">
+						<view class="pcp-bar-thumb" :style="alphaThumbStyle"></view>
+					</view>
+					<view class="pcp-rgb">
+						<view class="pcp-rgb-row">
+							<text class="pcp-rgb-lab">R</text>
+							<view class="pcp-rgb-main"><lm-slider :model-value="rVal" :min="0" :max="255" :step="1" @update:model-value="onRgb('r', $event)"></lm-slider></view>
+							<text class="pcp-rgb-num">{{ rVal }}</text>
+						</view>
+						<view class="pcp-rgb-row">
+							<text class="pcp-rgb-lab">G</text>
+							<view class="pcp-rgb-main"><lm-slider :model-value="gVal" :min="0" :max="255" :step="1" @update:model-value="onRgb('g', $event)"></lm-slider></view>
+							<text class="pcp-rgb-num">{{ gVal }}</text>
+						</view>
+						<view class="pcp-rgb-row pcp-rgb-last">
+							<text class="pcp-rgb-lab">B</text>
+							<view class="pcp-rgb-main"><lm-slider :model-value="bVal" :min="0" :max="255" :step="1" @update:model-value="onRgb('b', $event)"></lm-slider></view>
+							<text class="pcp-rgb-num">{{ bVal }}</text>
+						</view>
+					</view>
+					<view class="pcp-input-row">
+						<view class="pcp-preview" :style="previewStyle"></view>
+						<view class="pcp-hex-wrap">
+							<input class="pcp-hex" :value="hexText" placeholder="#377DFF" @input="onHexInput" @blur="onHexBlur" @confirm="onHexBlur" />
+						</view>
+						<text v-if="showAlpha" class="pcp-alpha-num">{{ alphaPct }}%</text>
+					</view>
+					<text v-if="hexError" class="pcp-error">颜色格式不正确，请输入如 #377DFF 或 rgba(55,125,255,0.8)</text>
+					<view v-if="historyList.length > 0" class="pcp-history">
+						<view class="pcp-history-head">
+							<text class="pcp-sec-t pcp-sec-t-inline">历史颜色</text>
+							<text class="pcp-history-clear" @click="clearHistory">清空历史</text>
+						</view>
+						<view class="pcp-presets">
+							<view v-for="(c, i) in historyList" :key="'h' + i.toString() + c" :class="isCurrent(c) ? 'pcp-preset pcp-preset-on' : 'pcp-preset'" :style="'background-color:' + c + ';'" @click="pickPreset(c)"></view>
+						</view>
+					</view>
+					<view class="pcp-actions">
+						<lm-btn cls="plain sm" text="清除" @click="onClear"></lm-btn>
+						<lm-btn cls="primary sm" text="确定" @click="confirm"></lm-btn>
+					</view>
+				</view>
+			</scroll-view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+
+	const props = defineProps({
+		modelValue: { type: String, default: '' },
+		placeholder: { type: String, default: '请选择颜色' },
+		presets: { type: Array, default: (): string[] => [] as string[] },
+		showAlpha: { type: Boolean, default: true },
+		clearable: { type: Boolean, default: true },
+		disabled: { type: Boolean, default: false },
+		width: { type: String, default: '' }
+	})
+	const emit = defineEmits(['update:modelValue', 'change', 'clear'])
+
+	const DEFAULT_PRESETS: string[] = [
+		'#377DFF', '#22C3E6', '#2DD4BF', '#13DEB9', '#12B76A', '#84CC16',
+		'#F59E0B', '#FFAE1F', '#F2604C', '#FF4D4F', '#EC6FA5', '#F472B6',
+		'#8B7CF6', '#6366F1', '#0EA5B7', '#64748B', '#303133', '#000000',
+		'#FFFFFF', '#F5F7FA', '#E3EEFF', '#FFF4E0', '#E7F8F0', '#FEF0F0'
+	]
+	const presetList = computed<string[]>(() => {
+		const raw = props.presets as any[]
+		if (raw.length == 0) return DEFAULT_PRESETS
+		const out: string[] = []
+		for (let i: number = 0; i < raw.length; i++) out.push(raw[i] as string)
+		return out
+	})
+
+	// ---- 颜色换算（HSV 为内部真值，RGB/HEX 派生） ----
+	const hue = ref<number>(217)
+	const sat = ref<number>(0.78)
+	const val = ref<number>(1)
+	const alpha = ref<number>(1)
+
+	function clamp01(n: number): number { return n < 0 ? 0 : (n > 1 ? 1 : n) }
+	function hsvToRgb(h: number, s: number, v: number): number[] {
+		const hh = ((h % 360) + 360) % 360 / 60
+		const c = v * s
+		const x = c * (1 - Math.abs(hh % 2 - 1))
+		const m = v - c
+		let r = 0; let g = 0; let b = 0
+		if (hh < 1) { r = c; g = x } else if (hh < 2) { r = x; g = c }
+		else if (hh < 3) { g = c; b = x } else if (hh < 4) { g = x; b = c }
+		else if (hh < 5) { r = x; b = c } else { r = c; b = x }
+		return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)]
+	}
+	function rgbToHsv(r: number, g: number, b: number): number[] {
+		const rn = r / 255; const gn = g / 255; const bn = b / 255
+		const mx = Math.max(rn, Math.max(gn, bn))
+		const mn = Math.min(rn, Math.min(gn, bn))
+		const d = mx - mn
+		let h = 0
+		if (d > 0) {
+			if (mx == rn) h = 60 * (((gn - bn) / d) % 6)
+			else if (mx == gn) h = 60 * ((bn - rn) / d + 2)
+			else h = 60 * ((rn - gn) / d + 4)
+		}
+		if (h < 0) h += 360
+		return [h, mx == 0 ? 0 : d / mx, mx]
+	}
+	function hex2(n: number): string {
+		const s = Math.max(0, Math.min(255, Math.round(n))).toString(16).toUpperCase()
+		return s.length == 1 ? '0' + s : s
+	}
+	const rgb = computed<number[]>(() => hsvToRgb(hue.value, sat.value, val.value))
+	const rVal = computed<number>(() => rgb.value[0])
+	const gVal = computed<number>(() => rgb.value[1])
+	const bVal = computed<number>(() => rgb.value[2])
+	const hexValue = computed<string>(() => '#' + hex2(rVal.value) + hex2(gVal.value) + hex2(bVal.value))
+	const alphaPct = computed<number>(() => Math.round(alpha.value * 100))
+	const colorValue = computed<string>(() => {
+		if (props.showAlpha && alpha.value < 1) {
+			return 'rgba(' + rVal.value.toString() + ',' + gVal.value.toString() + ',' + bVal.value.toString() + ',' + (Math.round(alpha.value * 100) / 100).toString() + ')'
+		}
+		return hexValue.value
+	})
+
+	// 解析外部颜色字符串：#RGB/#RRGGBB/#RRGGBBAA、rgb()/rgba()；失败返回 false
+	function parseColor(text: string): boolean {
+		const t = text.trim()
+		if (t.length == 0) return false
+		if (t.charAt(0) == '#') {
+			let body = t.substring(1)
+			if (body.length == 3) body = body.charAt(0) + body.charAt(0) + body.charAt(1) + body.charAt(1) + body.charAt(2) + body.charAt(2)
+			if (body.length != 6 && body.length != 8) return false
+			const r = parseInt(body.substring(0, 2), 16)
+			const g = parseInt(body.substring(2, 4), 16)
+			const b = parseInt(body.substring(4, 6), 16)
+			if (isNaN(r) || isNaN(g) || isNaN(b)) return false
+			const hsv = rgbToHsv(r, g, b)
+			hue.value = hsv[0]; sat.value = hsv[1]; val.value = hsv[2]
+			alpha.value = body.length == 8 ? parseInt(body.substring(6, 8), 16) / 255 : 1
+			return true
+		}
+		const m = t.toLowerCase()
+		if (m.indexOf('rgb') == 0) {
+			const inner = t.substring(t.indexOf('(') + 1, t.lastIndexOf(')'))
+			const parts = inner.split(',')
+			if (parts.length < 3) return false
+			const r = parseFloat(parts[0]); const g = parseFloat(parts[1]); const b = parseFloat(parts[2])
+			if (isNaN(r) || isNaN(g) || isNaN(b)) return false
+			const hsv = rgbToHsv(Math.max(0, Math.min(255, r)), Math.max(0, Math.min(255, g)), Math.max(0, Math.min(255, b)))
+			hue.value = hsv[0]; sat.value = hsv[1]; val.value = hsv[2]
+			alpha.value = parts.length > 3 ? clamp01(parseFloat(parts[3])) : 1
+			return true
+		}
+		return false
+	}
+	function syncFromModel(): void {
+		if (props.modelValue.length > 0) parseColor(props.modelValue)
+		hexText.value = props.modelValue.length > 0 ? colorValue.value : ''
+	}
+	const hexText = ref<string>('')
+	const hexError = ref<boolean>(false)
+	syncFromModel()
+	watch((): string => props.modelValue, (v: string): void => {
+		if (v.length > 0 && v != colorValue.value) parseColor(v)
+		if (!open.value) hexText.value = v
+	})
+
+	const displayValue = computed<string>(() => props.modelValue.toUpperCase())
+	const swatchStyle = computed<string>(() => props.modelValue.length > 0 ? 'background-color:' + props.modelValue + ';' : '')
+	const previewStyle = computed<string>(() => 'background-color:' + colorValue.value + ';')
+	const rootStyle = computed<string>(() => (props.width.length > 0 ? 'width:' + props.width + ';' : 'width:100%;') + 'max-width:100%;')
+	const triggerCls = computed<string>(() => {
+		let c = open.value ? 'pcp-trigger pcp-trigger-open' : 'pcp-trigger'
+		if (props.disabled) c += ' pcp-trigger-disabled'
+		return c
+	})
+	function isCurrent(c: string): boolean {
+		return props.modelValue.toUpperCase() == c.toUpperCase() || colorValue.value.toUpperCase() == c.toUpperCase()
+	}
+
+	// ---- 历史颜色（本地存储，最多 12 个） ----
+	const historyList = ref<string[]>([])
+	function loadHistory(): void {
+		try {
+			const raw = uni.getStorageSync('lm_color_history') as string
+			if (raw != null && raw.length > 0) historyList.value = raw.split('|')
+		} catch (e) {}
+	}
+	function pushHistory(c: string): void {
+		if (c.length == 0) return
+		const out: string[] = [c]
+		for (let i: number = 0; i < historyList.value.length; i++) {
+			if (historyList.value[i].toUpperCase() != c.toUpperCase() && out.length < 12) out.push(historyList.value[i])
+		}
+		historyList.value = out
+		try { uni.setStorageSync('lm_color_history', out.join('|')) } catch (e) {}
+	}
+	function clearHistory(): void {
+		historyList.value = []
+		try { uni.removeStorageSync('lm_color_history') } catch (e) {}
+	}
+	loadHistory()
+
+	// ---- 浮层开关与定位（同 lm-select） ----
+	const open = ref<boolean>(false)
+	const rootId = 'lm-cp-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const svId = rootId + '-sv'
+	const hueId = rootId + '-hue'
+	const alphaId = rootId + '-alpha'
+	const popStyle = ref<string>('')
+	const scrollStyle = ref<string>('')
+	function measurePop(): void {
+		scrollStyle.value = ''
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(rootId)
+			if (el == null) return
+			const r: any = el.getBoundingClientRect()
+			const zoom = parseFloat(document.documentElement.style.zoom) || 1
+			const gap = 8
+			const popW = Math.min(340, window.innerWidth / zoom - 24)
+			let left = r.left / zoom
+			if (left + popW > window.innerWidth / zoom - 12) left = window.innerWidth / zoom - 12 - popW
+			if (left < 12) left = 12
+			const popH = 560
+			const spaceBelow = window.innerHeight / zoom - r.bottom / zoom - gap
+			const spaceAbove = r.top / zoom - gap
+			const up = popH > spaceBelow && spaceAbove > spaceBelow
+			const avail = up ? spaceAbove : spaceBelow
+			if (popH > avail) scrollStyle.value = 'max-height:' + Math.max(avail, 220).toString() + 'px;'
+			let s = 'position:fixed;left:' + left.toString() + 'px;width:' + popW.toString() + 'px;right:auto;'
+			if (up) s += 'top:auto;bottom:' + ((window.innerHeight - r.top + gap) / zoom).toString() + 'px;'
+			else s += 'top:' + ((r.bottom + gap) / zoom).toString() + 'px;'
+			popStyle.value = s
+		} catch (e) {}
+		// #endif
+	}
+	function toggle(): void {
+		if (props.disabled) return
+		if (open.value) close()
+		else {
+			syncFromModel()
+			hexError.value = false
+			loadHistory()
+			measurePop()
+			open.value = true
+		}
+	}
+	function close(): void { open.value = false }
+	function emitColor(): void {
+		hexText.value = colorValue.value
+		emit('update:modelValue', colorValue.value)
+	}
+	function pickPreset(c: string): void {
+		if (parseColor(c)) {
+			hexError.value = false
+			emitColor()
+			pushHistory(colorValue.value)
+			emit('change', colorValue.value)
+		}
+	}
+	function confirm(): void {
+		emitColor()
+		pushHistory(colorValue.value)
+		emit('change', colorValue.value)
+		close()
+	}
+	function onClear(): void {
+		emit('update:modelValue', '')
+		emit('change', '')
+		emit('clear')
+		close()
+	}
+	function onRgb(ch: string, v: any): void {
+		const n = v as number
+		const cur = rgb.value
+		const next = ch == 'r' ? [n, cur[1], cur[2]] : (ch == 'g' ? [cur[0], n, cur[2]] : [cur[0], cur[1], n])
+		const hsv = rgbToHsv(next[0], next[1], next[2])
+		// 灰阶时色相无意义，保留原色相避免取色面底色跳变
+		if (hsv[1] > 0) hue.value = hsv[0]
+		sat.value = hsv[1]
+		val.value = hsv[2]
+		emitColor()
+	}
+	function onHexInput(e: any): void {
+		const t = e.detail.value as string
+		hexText.value = t
+		if (parseColor(t)) {
+			hexError.value = false
+			emit('update:modelValue', colorValue.value)
+		} else {
+			hexError.value = t.trim().length > 0
+		}
+	}
+	function onHexBlur(): void {
+		if (hexError.value) {
+			hexText.value = colorValue.value
+			hexError.value = false
+		} else {
+			hexText.value = colorValue.value
+		}
+	}
+
+	// ---- 取色面 / 色相条 / 透明度条拖动 ----
+	const svStyle = computed<string>(() => 'background-color:hsl(' + Math.round(hue.value).toString() + ',100%,50%);')
+	const svDotStyle = computed<string>(() => 'left:calc(' + (sat.value * 100).toString() + '% - 14rpx);top:calc(' + ((1 - val.value) * 100).toString() + '% - 14rpx);background-color:' + hexValue.value + ';')
+	const hueThumbStyle = computed<string>(() => 'left:calc(' + (hue.value / 360 * 100).toString() + '% - 16rpx);background-color:hsl(' + Math.round(hue.value).toString() + ',100%,50%);')
+	const alphaStyle = computed<string>(() => 'background:linear-gradient(to right, rgba(' + rVal.value.toString() + ',' + gVal.value.toString() + ',' + bVal.value.toString() + ',0), ' + hexValue.value + ');')
+	const alphaThumbStyle = computed<string>(() => 'left:calc(' + (alpha.value * 100).toString() + '% - 16rpx);background-color:' + colorValue.value + ';')
+
+	let dragKind: string = ''
+	function rectOf(id: string): number[] {
+		let out: number[] = [0, 0, 0, 0]
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(id)
+			if (el != null) {
+				const r: any = el.getBoundingClientRect()
+				const zoom = parseFloat(document.documentElement.style.zoom) || 1
+				out = [r.left / zoom, r.top / zoom, r.width / zoom, r.height / zoom]
+			}
+		} catch (e) {}
+		// #endif
+		return out
+	}
+	function eventXY(e: any): number[] {
+		const ev = e as UTSJSONObject
+		const touches = ev['touches'] as any[] | null
+		if (touches != null && touches.length > 0) {
+			const t = touches[0] as UTSJSONObject
+			return [t['clientX'] as number, t['clientY'] as number]
+		}
+		return [ev['clientX'] != null ? ev['clientX'] as number : 0, ev['clientY'] != null ? ev['clientY'] as number : 0]
+	}
+	function zoomFactor(): number {
+		let z: number = 1
+		// #ifdef H5
+		try {
+			const v = parseFloat(document.documentElement.style.zoom) || 1
+			if (v > 0) z = v
+		} catch (e) {}
+		// #endif
+		return z
+	}
+	function ratioIn(id: string, e: any): number[] {
+		const rect = rectOf(id)
+		const xy = eventXY(e)
+		const z = zoomFactor()
+		const rx = rect[2] > 0 ? (xy[0] / z - rect[0]) / rect[2] : 0
+		const ry = rect[3] > 0 ? (xy[1] / z - rect[1]) / rect[3] : 0
+		return [clamp01(rx), clamp01(ry)]
+	}
+	function applySv(e: any): void {
+		const r = ratioIn(svId, e)
+		sat.value = r[0]
+		val.value = 1 - r[1]
+		emitColor()
+	}
+	function onSvStart(e: any): void { dragKind = 'sv'; applySv(e) }
+	function onSvMove(e: any): void { if (dragKind == 'sv') applySv(e) }
+	function onSvEnd(): void { dragKind = ''; emit('change', colorValue.value) }
+	function applyHue(e: any): void {
+		hue.value = ratioIn(hueId, e)[0] * 360
+		emitColor()
+	}
+	function onHueStart(e: any): void { dragKind = 'hue'; applyHue(e) }
+	function onHueMove(e: any): void { if (dragKind == 'hue') applyHue(e) }
+	function applyAlpha(e: any): void {
+		alpha.value = Math.round(ratioIn(alphaId, e)[0] * 100) / 100
+		emitColor()
+	}
+	function onAlphaStart(e: any): void { dragKind = 'alpha'; applyAlpha(e) }
+	function onAlphaMove(e: any): void { if (dragKind == 'alpha') applyAlpha(e) }
+	function onBarEnd(): void { dragKind = ''; emit('change', colorValue.value) }
+</script>
+
+<style>
+	.pcp-root { position: relative; overflow: visible; }
+	.pcp-root-open { z-index: 400; }
+	.pcp-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 399; }
+	.pcp-trigger { height: 72rpx; flex-direction: row; align-items: center; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-box, #FFFFFF); padding-left: 16rpx; padding-right: 20rpx; transition: border-color 0.15s; cursor: pointer; }
+	.pcp-trigger:hover { border-color: #C0C4CC; }
+	.pcp-trigger-open { border-color: var(--lm-brand, #377DFF); }
+	.pcp-trigger-disabled { opacity: 0.55; }
+	.pcp-swatch { width: 44rpx; height: 44rpx; border-radius: var(--lm-r4, 12rpx); border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); background-color: var(--lm-gray200, #F2F4F5); align-items: center; justify-content: center; flex-shrink: 0; margin-right: 16rpx; }
+	.pcp-swatch-empty { font-size: 22rpx; color: var(--lm-text3, #909399); }
+	.pcp-value { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.pcp-placeholder { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-placeholder, #A8ABB2); lines: 1; text-overflow: ellipsis; }
+	.pcp-clear { width: 32rpx; height: 32rpx; border-radius: 1998rpx; background-color: #C0C4CC; flex-direction: row; align-items: center; justify-content: center; margin-left: 12rpx; flex-shrink: 0; }
+	.pcp-arrow { flex-direction: row; align-items: center; flex-shrink: 0; margin-left: 12rpx; transition: transform 0.2s; }
+	.pcp-arrow-open { transform: rotate(180deg); }
+	.pcp-pop { position: absolute; left: 0rpx; top: 88rpx; width: 680rpx; max-width: 100%; z-index: 400; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); box-shadow: 0rpx 16rpx 48rpx rgba(0, 0, 0, 0.10); animation: pcp-pop-in 0.16s ease; }
+	@keyframes pcp-pop-in { from { opacity: 0; transform: translateY(-8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
+	.pcp-scroll { max-height: 1120rpx; }
+	.pcp-pad { padding: 28rpx; }
+	.pcp-sec-t { font-size: 26rpx; font-weight: 600; color: var(--lm-text, #303133); margin-bottom: 16rpx; margin-top: 8rpx; }
+	.pcp-sec-t-inline { margin-bottom: 0rpx; margin-top: 0rpx; }
+	.pcp-presets { flex-direction: row; flex-wrap: wrap; margin-bottom: 16rpx; }
+	.pcp-preset { width: 64rpx; height: 64rpx; border-radius: var(--lm-r5, 16rpx); border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); margin-right: 16rpx; margin-bottom: 16rpx; align-items: center; justify-content: center; cursor: pointer; transition: transform 0.15s; }
+	.pcp-preset:hover { transform: scale(1.1); }
+	.pcp-preset-on { border-color: var(--lm-brand, #377DFF); border-width: 4rpx; }
+	.pcp-sv { position: relative; height: 320rpx; border-radius: var(--lm-r5, 16rpx); overflow: hidden; touch-action: none; cursor: crosshair; margin-bottom: 24rpx; }
+	.pcp-sv-white { position: absolute; left: 0rpx; right: 0rpx; top: 0rpx; bottom: 0rpx; background: linear-gradient(to right, #FFFFFF, rgba(255, 255, 255, 0)); }
+	.pcp-sv-black { position: absolute; left: 0rpx; right: 0rpx; top: 0rpx; bottom: 0rpx; background: linear-gradient(to top, #000000, rgba(0, 0, 0, 0)); }
+	.pcp-sv-dot { position: absolute; width: 28rpx; height: 28rpx; border-radius: 14rpx; border-width: 4rpx; border-style: solid; border-color: #FFFFFF; box-shadow: 0rpx 2rpx 8rpx rgba(0, 0, 0, 0.35); }
+	.pcp-bar { position: relative; height: 36rpx; border-radius: 18rpx; touch-action: none; cursor: pointer; margin-bottom: 24rpx; }
+	.pcp-hue { background: linear-gradient(to right, #FF0000, #FFFF00, #00FF00, #00FFFF, #0000FF, #FF00FF, #FF0000); }
+	.pcp-alpha { border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); }
+	.pcp-bar-thumb { position: absolute; top: 50%; width: 32rpx; height: 32rpx; margin-top: -16rpx; border-radius: 16rpx; border-width: 4rpx; border-style: solid; border-color: #FFFFFF; box-shadow: 0rpx 2rpx 8rpx rgba(0, 0, 0, 0.3); }
+	.pcp-rgb { margin-bottom: 8rpx; }
+	.pcp-rgb-row { flex-direction: row; align-items: center; margin-bottom: 8rpx; }
+	.pcp-rgb-last { margin-bottom: 0rpx; }
+	.pcp-rgb-lab { width: 40rpx; font-size: 26rpx; font-weight: 600; color: var(--lm-text2, #606266); flex-shrink: 0; }
+	.pcp-rgb-main { flex: 1; min-width: 0rpx; }
+	.pcp-rgb-num { width: 72rpx; text-align: right; font-size: 26rpx; color: var(--lm-text2, #606266); flex-shrink: 0; }
+	.pcp-input-row { flex-direction: row; align-items: center; margin-top: 16rpx; }
+	.pcp-preview { width: 72rpx; height: 72rpx; border-radius: var(--lm-r5, 16rpx); border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); flex-shrink: 0; margin-right: 20rpx; }
+	.pcp-hex-wrap { flex: 1; min-width: 0rpx; height: 72rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-box, #FFFFFF); padding-left: 20rpx; padding-right: 20rpx; flex-direction: row; align-items: center; }
+	.pcp-hex { flex: 1; min-width: 0rpx; height: 72rpx; font-size: 28rpx; color: var(--lm-text, #303133); background-color: transparent; }
+	.pcp-alpha-num { margin-left: 20rpx; font-size: 26rpx; color: var(--lm-text2, #606266); flex-shrink: 0; }
+	.pcp-error { margin-top: 12rpx; font-size: 24rpx; line-height: 34rpx; color: #E5484D; }
+	.pcp-history { margin-top: 20rpx; }
+	.pcp-history-head { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 16rpx; }
+	.pcp-history-clear { font-size: 24rpx; color: var(--lm-text3, #909399); cursor: pointer; }
+	.pcp-actions { flex-direction: row; align-items: center; justify-content: flex-end; column-gap: 20rpx; margin-top: 24rpx; }
+</style>

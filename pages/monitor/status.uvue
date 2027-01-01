@@ -1,0 +1,258 @@
+<template>
+	<!-- 系统状态：运行概况 + 启动模式/基础设施容器/子应用/容器日志/组件生命周期 + 资源/环境/进程内存（源 monitor/status，模拟数据） -->
+	<lm-shell title="系统状态" crumb="监控" active-module="monitor" active-page="/monitor/status">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="系统状态" desc="服务器运行状况实时概览：运行状态、数据库、基础设施容器与资源使用。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">最近检查 {{ lastCheck }}</text></view>
+					<view class="mon-act"><lm-btn cls="primary" text="刷新" @click="refreshNow"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<view class="mon-row">
+				<view class="mon-col mon-w62">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="启动模式" head-style="padding:0rpx">
+							<lm-status-pill variant="mon" text="完整模式" color="green"></lm-status-pill>
+						</lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">启动模式</text><text class="mon-block-v">完整模式</text></view></view>
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">版本</text><text class="mon-block-v">2.1.7</text></view></view>
+						</view>
+					</lm-section-card>
+
+					<lm-section-card cls="lm-pad-card" style="margin-top: 32rpx">
+						<lm-card-head title="基础设施容器" sub="开关基础设施需「系统配置」写权限。" head-style="padding:0rpx">
+							<lm-status-pill variant="mon" :text="stackOn ? '运行中' : '已停止'" :color="stackOn ? 'green' : 'gray'"></lm-status-pill>
+						</lm-card-head>
+						<view class="mon-list">
+							<view class="mon-muted mon-ns">
+								<view class="mon-ns-left">
+									<lm-person-cell variant="info" title="基础设施容器栈" :sub="'编排：已就绪 · 容器：' + (stackOn ? '运行中' : '已停止')" icon="box" :color="cPrimary"></lm-person-cell>
+								</view>
+								<lm-switch :model-value="stackOn" perm="monitor:status:toggle" @update:model-value="onToggleStack"></lm-switch>
+							</view>
+						</view>
+						<lm-card-head :title="'子应用（' + apps.length + ' 个）'" head-style="padding:40rpx 0rpx 0rpx"></lm-card-head>
+						<view class="mon-list" style="margin-top: 24rpx">
+							<view v-for="a in apps" :key="a.key" class="mon-muted mon-ns lm-mb24">
+								<view class="mon-ns-left">
+									<lm-person-cell variant="info" :title="a.label" :sub="'配置：' + (a.on ? '已启用' : '已关闭') + ' · 容器：' + (a.on ? '运行中' : '已停止') + ' · 连接：' + (a.on ? '正常' : '不可用')" :icon="a.icon" :color="a.color"></lm-person-cell>
+									<text v-if="a.message.length > 0" class="mon-ns-keys">{{ a.message }}</text>
+								</view>
+								<lm-switch :model-value="a.on" perm="monitor:status:toggle" @update:model-value="onToggleApp(a)"></lm-switch>
+							</view>
+						</view>
+					</lm-section-card>
+
+					<lm-section-card cls="lm-pad-card" style="margin-top: 32rpx">
+						<lm-card-head title="容器运行日志" :sub="logLabel" head-style="padding:0rpx"></lm-card-head>
+						<view class="lm-wrap-row" style="margin-top: 32rpx">
+							<lm-seg variant="chips" :options="logTabs" :current="logKey" @select="onLogTab"></lm-seg>
+						</view>
+						<view class="lm-btn-row lm-btn-row--rg20" style="margin-top: 24rpx; flex-wrap: wrap">
+							<lm-btn text="复制" perm="monitor:status:log" @click="copyLog"></lm-btn>
+							<lm-btn text="下载" perm="monitor:status:log" @click="downloadLog"></lm-btn>
+							<lm-btn cls="primary" :text="logRefreshing ? '拉取中...' : '刷新运行日志'" perm="monitor:status:log" @click="refreshLog"></lm-btn>
+						</view>
+						<view style="margin-top: 24rpx"><lm-code-block :text="logText"></lm-code-block></view>
+					</lm-section-card>
+
+					<lm-section-card cls="lm-pad-card" style="margin-top: 32rpx">
+						<lm-card-head title="组件生命周期" :sub="components.length + ' 个组件'" head-style="padding:0rpx"></lm-card-head>
+						<view class="mon-list">
+							<view v-for="c in components" :key="c.name" class="mon-muted mon-recent-row lm-mb24">
+								<view class="mon-recent-top">
+									<text class="mon-recent-t">{{ c.name }}</text>
+									<lm-status-pill variant="mon" :text="c.status" :color="c.color"></lm-status-pill>
+								</view>
+								<view class="mon-recent-tags">
+									<text class="mon-dual-l">{{ c.category }}</text>
+									<text v-if="c.required" class="mon-recent-tag-t">必需</text>
+									<text v-if="!c.enabled" class="mon-recent-tag-t">未启用</text>
+								</view>
+								<text v-if="c.message.length > 0" class="mon-recent-sub">{{ c.message }}</text>
+							</view>
+						</view>
+					</lm-section-card>
+				</view>
+
+				<view class="mon-col mon-w38">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="资源使用" sub="处理器、内存、交换分区与磁盘。" head-style="padding:0rpx"></lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx">
+							<view v-for="r in resources" :key="r.label" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+								<lm-progress-card variant="monitor-res" :title="r.label" :value="r.pct" :color="r.color" :sub="r.sub"></lm-progress-card>
+							</view>
+						</view>
+						<view class="mon-tip">
+							<text class="mon-tip-t">交换分区未开启。内存紧张时可减少进程被系统强制结束的风险。</text>
+						</view>
+						<view style="margin-top: 24rpx">
+							<lm-btn cls="primary block" :text="swapEnabling ? '开启中...' : '一键开启交换分区'" perm="monitor:status:swap" @click="confirmSwap"></lm-btn>
+						</view>
+					</lm-section-card>
+
+					<lm-section-card cls="lm-pad-card" style="margin-top: 32rpx">
+						<lm-card-head title="环境信息" head-style="padding:0rpx"></lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">版本栈</text><text class="mon-block-v">Go 1.27 · MySQL 8.4</text></view></view>
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">最近检查</text><text class="mon-block-v">{{ lastCheck }}</text></view></view>
+						</view>
+					</lm-section-card>
+
+					<lm-section-card cls="lm-pad-card" style="margin-top: 32rpx">
+						<lm-card-head title="进程内存" head-style="padding:0rpx"></lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">堆分配量（存活对象占用）</text><text class="mon-block-v">486 MB</text></view></view>
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">系统申请量（含回收保留）</text><text class="mon-block-v">912 MB</text></view></view>
+						</view>
+					</lm-section-card>
+				</view>
+			</view>
+		</view>
+		<lm-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 系统状态：源 monitor/status。整栈/子应用开关与开启交换分区走确认弹窗（源确认文案），
+	// 日志页签整栈+各子应用，复制/下载/刷新为演示动作。
+	import { ref, computed } from 'vue'
+	import { MonMetric, MonBar, C_PRIMARY, C_SUCCESS, C_WARNING, C_INFO, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_INFO, cpuAt, memAt, DISK_PCT, nowText } from './data.uts'
+	import type { ConfirmInfo } from '../../utils/types.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type InfraApp = { key: string, label: string, icon: string, color: string, on: boolean, message: string }
+	type LifeComp = { name: string, category: string, status: string, color: string, required: boolean, enabled: boolean, message: string }
+
+	const cPrimary: string = C_PRIMARY
+	const tick = ref(0)
+	const stackOn = ref(true)
+	const swapEnabling = ref(false)
+	const logKey = ref('stack')
+	const logRefreshing = ref(false)
+	const confirmState = useConfirm()
+	const confirmTitle = confirmState.title
+	const confirmDesc = confirmState.desc
+	const closeConfirm = confirmState.close
+	const confirmKind = ref('')
+	const confirmAppKey = ref('')
+	const confirmInfo = computed((): ConfirmInfo => ({ title: confirmTitle.value, desc: confirmDesc.value, okText: '确认', primary: true }))
+	const lastCheck = computed<string>(() => nowText(tick.value))
+
+	const apps = ref<InfraApp[]>([
+		{ key: 'meilisearch', label: 'Meilisearch 搜索', icon: 'search', color: C_PRIMARY, on: true, message: '' },
+		{ key: 'recommend', label: '推荐服务', icon: 'target', color: C_SUCCESS, on: true, message: '' },
+		{ key: 'image', label: '图库服务', icon: 'image', color: C_WARNING, on: false, message: '容器已停止，相关能力降级' },
+		{ key: 'queue', label: '消息队列', icon: 'layers', color: C_INFO, on: true, message: '' },
+	])
+	const components: LifeComp[] = [
+		{ name: 'MySQL 数据库', category: '基础设施', status: '运行中', color: 'green', required: true, enabled: true, message: '' },
+		{ name: 'Redis 缓存', category: '基础设施', status: '运行中', color: 'green', required: true, enabled: true, message: '' },
+		{ name: '分布式追踪', category: '启动初始化', status: '已跳过', color: 'gray', required: false, enabled: false, message: '未配置追踪后端' },
+		{ name: '可观测性刷盘', category: '后台任务', status: '运行中', color: 'green', required: false, enabled: true, message: '' },
+		{ name: 'Meilisearch 搜索', category: '基础设施', status: '运行中', color: 'green', required: false, enabled: true, message: '' },
+		{ name: '公共包桥接', category: '启动初始化', status: '已启动', color: 'green', required: true, enabled: true, message: '' },
+		{ name: '通知引擎', category: '后台任务', status: '运行中', color: 'green', required: false, enabled: true, message: '' },
+		{ name: 'API 文档', category: '启动初始化', status: '已启动', color: 'green', required: false, enabled: true, message: '' },
+		{ name: '定时任务', category: '后台任务', status: '运行中', color: 'green', required: true, enabled: true, message: '' },
+		{ name: 'WebSocket', category: '实时连接', status: '运行中', color: 'green', required: false, enabled: true, message: '' },
+		{ name: '消息队列', category: '后台任务', status: '运行中', color: 'green', required: false, enabled: true, message: '' },
+		{ name: '缓存失效广播', category: '实时连接', status: '运行中', color: 'green', required: false, enabled: true, message: '' },
+		{ name: '授权状态', category: '启动初始化', status: '已启动', color: 'green', required: false, enabled: true, message: '' },
+	]
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '运行状态', value: '服务运行中', badge: '正常' },
+		{ label: '数据库', value: 'MySQL 连接正常', badge: '已连接' },
+		{ label: '基础设施', value: stackOn.value ? '容器栈运行中' : '容器栈已停止', badge: stackOn.value ? '运行中' : '已停止' },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '运行状态', value: '正常', unit: '', icon: 'activity', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '状态', footLv: '服务运行中', footR: '启动模式', footRv: '完整模式', overview: false, big: false },
+		{ label: '数据库', value: '连接正常', unit: '', icon: 'database', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '类型', footLv: 'MySQL', footR: '状态', footRv: '已连接', overview: false, big: false },
+		{ label: '运行时长', value: '6 天 4 小时', unit: '', icon: 'clock', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '口径', footLv: '自启动以来', footR: '最近检查', footRv: lastCheck.value, overview: false, big: false },
+		{ label: '版本', value: '2.1.7', unit: '', icon: 'box', color: C_INFO, soft: SOFT_INFO, pct: 100, footL: '启动模式', footLv: '完整模式', footR: '版本栈', footRv: 'Go 1.27', overview: false, big: false },
+	])
+	const resources = computed((): MonBar[] => [
+		{ label: '处理器', right: cpuAt(tick.value) + '%', pct: cpuAt(tick.value), color: C_PRIMARY, sub: '4 核 · ' + cpuAt(tick.value) + '%' },
+		{ label: '内存', right: memAt(tick.value) + '%', pct: memAt(tick.value), color: C_SUCCESS, sub: '2.2 GB / 3.6 GB' },
+		{ label: '交换分区', right: '未开启', pct: 0, color: C_WARNING, sub: '未开启' },
+		{ label: '磁盘', right: DISK_PCT + '%', pct: DISK_PCT, color: C_INFO, sub: '21.2 GB 可用' },
+	])
+	const logTabs = computed<SegOpt[]>(() => {
+		const out: SegOpt[] = [{ label: '整栈', value: 'stack' }]
+		for (let i: number = 0; i < apps.value.length; i++) out.push({ label: apps.value[i].label, value: apps.value[i].key })
+		return out
+	})
+	const logLabel = computed<string>(() => {
+		if (logKey.value == 'stack') return '基础设施容器栈'
+		for (let i: number = 0; i < apps.value.length; i++) { if (apps.value[i].key == logKey.value) return apps.value[i].label }
+		return '暂无'
+	})
+	const logText = computed<string>(() => {
+		const name: string = logLabel.value
+		return '[19:02:11] ' + name + ' 容器已就绪\n[19:02:14] 健康检查通过，连接正常\n[19:03:02] 镜像拉取完成，无待更新层\n[19:05:47] 例行巡检完成，状态运行中'
+	})
+
+	function refreshNow(): void { tick.value++; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }
+	function onLogTab(v: string): void { logKey.value = v }
+	function copyLog(): void { uni.setClipboardData({ data: logText.value, showToast: false }); uni.showToast({ title: '日志已复制', icon: 'none' }) }
+	function downloadLog(): void { uni.showToast({ title: '日志已开始下载（演示）', icon: 'none' }) }
+	function refreshLog(): void {
+		logRefreshing.value = true
+		setTimeout(() => { logRefreshing.value = false; uni.showToast({ title: '运行日志已刷新', icon: 'none' }) }, 600)
+	}
+	function onToggleStack(v: boolean): void {
+		confirmKind.value = 'stack'
+		confirmTitle.value = v ? '启动基础设施容器栈' : '停止基础设施容器栈'
+		confirmDesc.value = v
+			? '将在后台启动全部基础设施容器（搜索、推荐、图库等）。首次拉取镜像可能需要数分钟，提交后可在本页查看进度。'
+			: '将在后台停止全部基础设施容器，不会删除数据。'
+	}
+	function onToggleApp(a: InfraApp): void {
+		confirmKind.value = 'app'
+		confirmAppKey.value = a.key
+		confirmTitle.value = (a.on ? '关闭' : '开启') + a.label
+		confirmDesc.value = a.on
+			? '将写入配置并在后台停止对应容器，相关能力会降级。'
+			: '将写入配置并在后台启动对应容器。首次拉取镜像可能需要数分钟，提交后可在本页查看进度。'
+	}
+	function confirmSwap(): void {
+		confirmKind.value = 'swap'
+		confirmTitle.value = '开启交换分区'
+		confirmDesc.value = '将在服务器创建约 4 吉字节交换文件，并设置开机自动挂载。内存紧张时可减少进程被系统强制结束的风险，但磁盘读写会变慢。确认继续？'
+	}
+	function doConfirm(): void {
+		if (confirmKind.value == 'stack') {
+			stackOn.value = !stackOn.value
+			uni.showToast({ title: stackOn.value ? '容器栈已启动' : '容器栈已停止', icon: 'none' })
+		} else if (confirmKind.value == 'app') {
+			for (let i: number = 0; i < apps.value.length; i++) {
+				if (apps.value[i].key == confirmAppKey.value) {
+					apps.value[i].on = !apps.value[i].on
+					apps.value[i].message = apps.value[i].on ? '' : '容器已停止，相关能力降级'
+				}
+			}
+			uni.showToast({ title: '后台仍在处理，请稍后查看下方运行日志', icon: 'none' })
+		} else if (confirmKind.value == 'swap') {
+			swapEnabling.value = true
+			setTimeout(() => { swapEnabling.value = false; uni.showToast({ title: '开启成功（演示）', icon: 'none' }) }, 800)
+		}
+		closeConfirm()
+	}
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

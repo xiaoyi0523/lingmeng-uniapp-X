@@ -1,0 +1,247 @@
+<template>
+	<!-- 数据统计：小程序运营概况 + 访问趋势/热门页面 + 留存/性能 + 访问分布/用户画像（源 stats/index 全字段，模拟数据） -->
+	<lm-shell title="数据统计" crumb="监控" active-module="monitor" active-page="/monitor/stats">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="数据统计" desc="小程序运营数据：访问概况、趋势、留存、性能、热门页面、访问分布与用户画像。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-act"><lm-seg variant="chips" :options="dateTabs" :current="dateTab" @select="onDateTab"></lm-seg></view>
+					<view class="mon-act"><lm-btn cls="primary" text="导出数据" perm="monitor:stats:export" @click="exportData"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<!-- 数据概况 KPI -->
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+			<view class="mon-row">
+				<view v-for="t in tiles" :key="t.l" class="mon-col mon-w25" style="padding-bottom: 32rpx">
+					<view class="mon-block"><text class="mon-block-l">{{ t.l }}</text><text class="mon-block-v">{{ t.v }}</text></view>
+				</view>
+			</view>
+
+			<!-- 访问趋势 + 热门页面 -->
+			<view class="mon-row">
+				<view class="mon-col mon-w62">
+					<lm-chart-card variant="monitor" title="访问趋势" sub="按日 / 周 / 月查看浏览量走势。" type="bar" :data="trendData" :labels="trendLabels" :height="230">
+						<template v-slot:extra>
+							<lm-seg variant="chips" :options="trendTabs" :current="trendTab" @select="onTrendTab"></lm-seg>
+						</template>
+					</lm-chart-card>
+					<view class="mon-row" style="margin-top: 32rpx">
+						<view class="mon-col mon-w33"><lm-stat-card variant="akpi" label="总浏览量" :value="'' + trendTotal" foot="当前趋势区间合计"></lm-stat-card></view>
+						<view class="mon-col mon-w33"><lm-stat-card variant="akpi" label="均值" :value="'' + trendAvg" foot="每段平均浏览量"></lm-stat-card></view>
+						<view class="mon-col mon-w33"><lm-stat-card variant="akpi" label="峰值" :value="'' + trendMax" foot="单段最高浏览量"></lm-stat-card></view>
+					</view>
+				</view>
+				<view class="mon-col mon-w38">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="热门页面" :sub="'前 ' + topPages.length + ' 名'" head-style="padding:0rpx"></lm-card-head>
+						<view class="mon-list">
+							<view v-for="(pg, i) in topPages" :key="pg.path" class="mon-muted mon-recent-row lm-mb24">
+								<view class="mon-recent-top">
+									<text class="mon-recent-t">{{ i + 1 }}. {{ pg.path }}</text>
+									<lm-status-pill variant="mon" :text="'浏览 ' + pg.pv" :color="i < 3 ? 'blue' : 'gray'"></lm-status-pill>
+								</view>
+								<text class="mon-recent-sub">访客 {{ pg.uv }} · 停留 {{ pg.stay }} 秒 · 分享 {{ pg.share }}</text>
+								<view class="mon-level-bar"><lm-progress :value="pg.pct" :color="cPrimary"></lm-progress></view>
+							</view>
+						</view>
+					</lm-section-card>
+				</view>
+			</view>
+
+			<!-- 用户留存 + 性能数据 -->
+			<view class="mon-row">
+				<view class="mon-col mon-w62">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="用户留存" sub="新用户与活跃用户的留存率。" head-style="padding:0rpx">
+							<lm-seg variant="chips" :options="retainTabs" :current="retainTab" @select="onRetainTab"></lm-seg>
+						</lm-card-head>
+						<view class="mon-list">
+							<view v-for="r in retainRows" :key="r.label" class="mon-muted mon-day lm-mb24">
+								<view class="mon-day-head">
+									<text class="mon-day-date">{{ r.label }}</text>
+									<text class="mon-day-total">新用户 {{ r.newUv }} · 活跃用户 {{ r.activeUv }} · 留存率 {{ r.rate }}%</text>
+								</view>
+								<lm-progress :value="r.rate" :color="cSuccess"></lm-progress>
+							</view>
+						</view>
+					</lm-section-card>
+				</view>
+				<view class="mon-col mon-w38">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="性能数据" sub="小程序性能采样指标。" head-style="padding:0rpx"></lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+							<view v-for="p in perfData" :key="p.name" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+								<view class="mon-block"><text class="mon-block-l">{{ p.name }}</text><text class="mon-block-v">{{ p.value }}</text></view>
+							</view>
+						</view>
+					</lm-section-card>
+				</view>
+			</view>
+
+			<!-- 访问分布 + 用户画像 -->
+			<view class="mon-row">
+				<view class="mon-col mon-w38">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="访问分布" sub="访问来源与场景分布。" head-style="padding:0rpx">
+							<lm-seg variant="chips" :options="distTabs" :current="distTab" @select="onDistTab"></lm-seg>
+						</lm-card-head>
+						<view class="mon-list">
+							<view v-for="(d, i) in distItems" :key="d.name" class="mon-level-row">
+								<view class="mon-dual-hd"><text class="mon-level-ct">{{ i + 1 }}. {{ d.name }}</text><text class="mon-dual-v">{{ d.value }}</text></view>
+								<view class="mon-level-bar"><lm-progress :value="d.percent" :color="cPrimary"></lm-progress></view>
+							</view>
+						</view>
+					</lm-section-card>
+				</view>
+				<view class="mon-col mon-w62">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="用户画像" sub="性别、年龄、平台与省份分布。" head-style="padding:0rpx"></lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -32rpx">
+							<view v-for="g in portraitGroups" :key="g.title" class="mon-col mon-w50">
+								<lm-card cls="mon-innerbox" style="margin-top: 0rpx">
+									<lm-card-head :title="g.title" head-style="padding:0rpx 0rpx 24rpx"></lm-card-head>
+									<view v-for="it in g.items" :key="it.name" class="lm-mb24">
+										<view class="mon-dual-hd"><text class="mon-dual-l">{{ it.name }}</text><text class="mon-dual-v">{{ it.percent }}%</text></view>
+										<lm-progress :value="it.percent" :color="g.color"></lm-progress>
+									</view>
+								</lm-card>
+							</view>
+						</view>
+					</lm-section-card>
+				</view>
+			</view>
+		</view>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 数据统计：源 stats/index（小程序运营）。日期档昨日/近7天/近30天按倍率重算概况与瓦片，
+	// 趋势/留存日周月页签切换模拟序列，分布来源/场景切换，导出为演示提示。
+	import { ref, computed } from 'vue'
+	import { MonMetric, MonBlock, C_PRIMARY, C_SUCCESS, C_WARNING, C_INFO, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_INFO } from './data.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type PageRow = { path: string, pv: number, uv: number, stay: string, share: number, pct: number }
+	type RetainRow = { label: string, newUv: number, activeUv: number, rate: number }
+	type DistItem = { name: string, value: number, percent: number }
+	type PortraitItem = { name: string, percent: number }
+	type PortraitGroup = { title: string, color: string, items: PortraitItem[] }
+
+	const cPrimary: string = C_PRIMARY
+	const cSuccess: string = C_SUCCESS
+	const dateTab = ref('yesterday')
+	const trendTab = ref('daily')
+	const retainTab = ref('daily')
+	const distTab = ref('source')
+	const dateTabs: SegOpt[] = [{ label: '昨日', value: 'yesterday' }, { label: '近7天', value: 'week' }, { label: '近30天', value: 'month' }]
+	const trendTabs: SegOpt[] = [{ label: '日', value: 'daily' }, { label: '周', value: 'weekly' }, { label: '月', value: 'monthly' }]
+	const retainTabs: SegOpt[] = [{ label: '日', value: 'daily' }, { label: '周', value: 'weekly' }, { label: '月', value: 'monthly' }]
+	const distTabs: SegOpt[] = [{ label: '访问来源', value: 'source' }, { label: '场景分布', value: 'scene' }]
+
+	const factor = computed<number>(() => dateTab.value == 'week' ? 6.4 : dateTab.value == 'month' ? 24.8 : 1)
+	const dateRangeText = computed<string>(() => dateTab.value == 'week' ? '近7天' : dateTab.value == 'month' ? '近30天' : '昨日')
+	const sessionCnt = computed<number>(() => Math.round(12846 * factor.value))
+	const visitUv = computed<number>(() => Math.round(9231 * factor.value))
+	const visitUvNew = computed<number>(() => Math.round(1187 * factor.value))
+	const visitPv = computed<number>(() => Math.round(45620 * factor.value))
+
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '统计范围', value: '小程序运营 · ' + dateRangeText.value, badge: dateRangeText.value },
+		{ label: '访问人数', value: fmtInt(visitUv.value) + ' 人', badge: '新用户 ' + fmtInt(visitUvNew.value) },
+		{ label: '浏览量', value: fmtInt(visitPv.value), badge: '访问 ' + fmtInt(sessionCnt.value) + ' 次' },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '访问次数', value: fmtInt(sessionCnt.value), unit: '次', icon: 'activity', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '范围', footLv: dateRangeText.value, footR: '次均浏览', footRv: '3.6 页', overview: false, big: false },
+		{ label: '访问人数', value: fmtInt(visitUv.value), unit: '人', icon: 'users', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '新用户', footLv: fmtInt(visitUvNew.value) + ' 人', footR: '新用户占比', footRv: '12.9%', overview: false, big: false },
+		{ label: '新用户', value: fmtInt(visitUvNew.value), unit: '人', icon: 'smile', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '范围', footLv: dateRangeText.value, footR: '占比', footRv: '12.9%', overview: false, big: false },
+		{ label: '浏览量', value: fmtInt(visitPv.value), unit: '', icon: 'chart', color: C_INFO, soft: SOFT_INFO, pct: 100, footL: '人均浏览', footLv: '4.9 页', footR: '范围', footRv: dateRangeText.value, overview: false, big: false },
+	])
+	const tiles = computed((): MonBlock[] => [
+		{ l: '人均停留', v: '186.4 秒' }, { l: '次均停留', v: '132.8 秒' },
+		{ l: '访问深度', v: '3.6 页' }, { l: '分享次数', v: fmtInt(Math.round(842 * factor.value)) },
+	])
+
+	const trendData = computed<number[]>(() => {
+		if (trendTab.value == 'weekly') return [182400, 196800, 174200, 213600, 228900, 205400, 241300, 256800]
+		if (trendTab.value == 'monthly') return [812400, 864200, 798600, 923400, 968200, 1015400]
+		return [38420, 41260, 39840, 45620, 48930, 52310, 47280]
+	})
+	const trendLabels = computed<string[]>(() => {
+		if (trendTab.value == 'weekly') return ['第1周', '第2周', '第3周', '第4周', '第5周', '第6周', '第7周', '第8周']
+		if (trendTab.value == 'monthly') return ['8月', '9月', '10月', '11月', '12月', '1月']
+		return ['12-26', '12-27', '12-28', '12-29', '12-30', '12-31', '01-01']
+	})
+	const trendTotal = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < trendData.value.length; i++) n += trendData.value[i]; return n })
+	const trendAvg = computed<number>(() => trendData.value.length > 0 ? Math.round(trendTotal.value / trendData.value.length) : 0)
+	const trendMax = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < trendData.value.length; i++) { if (trendData.value[i] > n) n = trendData.value[i] } return n })
+
+	const topPages: PageRow[] = [
+		{ path: 'pages/index/index', pv: 12846, uv: 9231, stay: '96.2', share: 312, pct: 100 },
+		{ path: 'pages/note/detail', pv: 8932, uv: 6418, stay: '148.6', share: 486, pct: 70 },
+		{ path: 'pages/circle/index', pv: 6248, uv: 4102, stay: '121.4', share: 198, pct: 49 },
+		{ path: 'pages/mall/index', pv: 4865, uv: 3284, stay: '88.9', share: 126, pct: 38 },
+		{ path: 'pages/message/index', pv: 3924, uv: 2816, stay: '64.3', share: 42, pct: 31 },
+	]
+	const retainRows = computed<RetainRow[]>(() => {
+		if (retainTab.value == 'weekly') return [
+			{ label: '当周', newUv: 6842, activeUv: 41286, rate: 100 },
+			{ label: '1周后', newUv: 6842, activeUv: 2894, rate: 42 },
+			{ label: '2周后', newUv: 6842, activeUv: 2186, rate: 32 },
+			{ label: '3周后', newUv: 6842, activeUv: 1712, rate: 25 },
+		]
+		if (retainTab.value == 'monthly') return [
+			{ label: '当月', newUv: 28416, activeUv: 168420, rate: 100 },
+			{ label: '1月后', newUv: 28416, activeUv: 10248, rate: 36 },
+			{ label: '2月后', newUv: 28416, activeUv: 7946, rate: 28 },
+		]
+		return [
+			{ label: '当日', newUv: 1187, activeUv: 9231, rate: 100 },
+			{ label: '1天后', newUv: 1187, activeUv: 642, rate: 54 },
+			{ label: '3天后', newUv: 1187, activeUv: 463, rate: 39 },
+			{ label: '7天后', newUv: 1187, activeUv: 356, rate: 30 },
+			{ label: '30天后', newUv: 1187, activeUv: 214, rate: 18 },
+		]
+	})
+	const perfData: MonBlock[] = [
+		{ l: '启动耗时', v: '842 毫秒' }, { l: '首屏渲染', v: '1.24 秒' },
+		{ l: '接口平均耗时', v: '186 毫秒' }, { l: '图片加载耗时', v: '428 毫秒' },
+		{ l: '内存占用', v: '96 MB' }, { l: '卡顿率', v: '0.8%' },
+	]
+	const distItems = computed<DistItem[]>(() => {
+		if (distTab.value == 'scene') return [
+			{ name: '会话', value: 3842, percent: 100 }, { name: '搜索', value: 2916, percent: 76 },
+			{ name: '朋友圈', value: 1846, percent: 48 }, { name: '公众号菜单', value: 1214, percent: 32 },
+			{ name: '二维码', value: 846, percent: 22 }, { name: '任务栏', value: 612, percent: 16 },
+		]
+		return [
+			{ name: '搜索', value: 4218, percent: 100 }, { name: '分享', value: 2864, percent: 68 },
+			{ name: '公众号文章', value: 1642, percent: 39 }, { name: '其他小程序回流', value: 986, percent: 23 },
+			{ name: '微信卡包', value: 428, percent: 10 }, { name: '其他', value: 316, percent: 7 },
+		]
+	})
+	const portraitGroups: PortraitGroup[] = [
+		{ title: '性别分布', color: C_PRIMARY, items: [{ name: '男', percent: 54 }, { name: '女', percent: 43 }, { name: '未知', percent: 3 }] },
+		{ title: '年龄分布', color: C_SUCCESS, items: [{ name: '18-24岁', percent: 38 }, { name: '25-34岁', percent: 34 }, { name: '35-44岁', percent: 18 }, { name: '45岁以上', percent: 10 }] },
+		{ title: '平台分布', color: C_WARNING, items: [{ name: '安卓', percent: 58 }, { name: '苹果手机', percent: 36 }, { name: '鸿蒙', percent: 4 }, { name: '平板', percent: 2 }] },
+		{ title: '省份前十', color: C_INFO, items: [{ name: '湖北', percent: 32 }, { name: '广东', percent: 14 }, { name: '湖南', percent: 11 }, { name: '河南', percent: 9 }, { name: '四川', percent: 7 }] },
+	]
+
+	function onDateTab(v: string): void { dateTab.value = v }
+	function onTrendTab(v: string): void { trendTab.value = v }
+	function onRetainTab(v: string): void { retainTab.value = v }
+	function onDistTab(v: string): void { distTab.value = v }
+	function exportData(): void { uni.showToast({ title: '导出已开始（演示）', icon: 'none' }) }
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

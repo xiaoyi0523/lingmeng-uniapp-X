@@ -1,0 +1,211 @@
+<template>
+	<!-- 数据库性能：聚合统计表 + 最近执行记录（状态/条数筛选，源 monitor/db-perf，模拟数据） -->
+	<lm-shell title="数据库性能" crumb="监控" active-module="monitor" active-page="/monitor/db-perf">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="数据库性能" desc="操作耗时聚合统计与最近执行记录，按快 / 正常 / 慢 / 错误分级。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">聚合 {{ statsRows.length }} 条 · 最近 {{ filteredRecent.length }} 条</text></view>
+					<view class="mon-act"><lm-btn cls="primary" text="刷新" @click="refreshNow"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<lm-card cls="mon-table-card">
+				<view class="mon-table-head">
+					<lm-card-head title="聚合统计" :sub="'表 / 操作耗时聚合，共 ' + statsRows.length + ' 条'" head-style="padding:0rpx"></lm-card-head>
+				</view>
+				<lm-table title="聚合统计" :columns="statsCols" :rows="statsTableRows" :selectable="false" :has-search="true"
+					empty-text="暂无聚合统计" :total="statsRows.length" :page="statsPageNo" :size="statsPageSize"
+					@action="onStatsAction" @page="goStatsPage" @size="setStatsSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="mon" :text="'当前页 ' + pagedStats.length + ' 条'" color="gray"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+
+			<lm-section-card cls="lm-pad-card">
+				<lm-card-head title="最近执行记录" :sub="'共 ' + filteredRecent.length + ' 条'" head-style="padding:0rpx"></lm-card-head>
+				<view class="lm-wrap-row" style="margin-top: 32rpx">
+					<lm-seg variant="chips" :options="statusTabs" :current="statusFilter" @select="onStatusFilter"></lm-seg>
+				</view>
+				<view class="lm-wrap-row" style="margin-top: 20rpx">
+					<lm-seg variant="chips" :options="limitTabs" :current="limitText" @select="onLimit"></lm-seg>
+				</view>
+				<view class="mon-list">
+					<lm-empty v-if="filteredRecent.length == 0" text="暂无执行记录，尝试调整筛选条件或刷新数据"></lm-empty>
+					<view v-for="r in filteredRecent" :key="r.id" class="mon-muted mon-recent-row lm-mb24">
+						<view class="mon-recent-top">
+							<text class="mon-recent-t">{{ r.operation }} · {{ r.table }}</text>
+							<lm-status-pill variant="mon" :text="r.statusLabel + ' ' + r.duration + ' 毫秒'" :color="r.color"></lm-status-pill>
+						</view>
+						<text class="mon-recent-sub">{{ r.at }}</text>
+					</view>
+				</view>
+			</lm-section-card>
+		</view>
+		<lm-drawer-form :model-value="detailOpen" title="聚合统计详情" :wide="true" :show-footer="false" @close="onDetailClosed">
+			<lm-kv :pairs="detailPairs"></lm-kv>
+		</lm-drawer-form>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 数据库性能：源 monitor/db-perf。聚合表字段表/操作/总次数/平均毫秒/峰值毫秒/快/正常/慢/错误，
+	// 分级阈值同源（平均 ≥500 红、≥100 黄；峰值 ≥1000 红；单条 ≥500 错误色、≥100 警告色），
+	// 最近记录状态页签全部/快/正常/慢/错误 + 最近 50/100/200 条。
+	import { ref, computed } from 'vue'
+	import { MonMetric, C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_DANGER } from './data.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/lm-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
+	type StatsRow = { id: number, table: string, operation: string, total: number, avg: number, max: number, fast: number, normal: number, slow: number, error: number }
+	type RecentRow = { id: number, operation: string, table: string, status: string, statusLabel: string, color: string, duration: number, at: string }
+
+	const tick = ref(0)
+	const statusFilter = ref('')
+	const limit = ref(50)
+	const detail = ref<StatsRow | null>(null)
+	const detailOpen = ref(false)
+	const searchBarOn = ref(true)
+	const statsPagination = usePagination(10, 1)
+	const statsPageNo = statsPagination.pageNo
+	const statsPageSize = statsPagination.pageSize
+	const goStatsPage = statsPagination.goPageNo
+	const setStatsSize = statsPagination.setPageSize
+	const statusTabs: SegOpt[] = [
+		{ label: '全部', value: '' }, { label: '快', value: 'fast' }, { label: '正常', value: 'normal' },
+		{ label: '慢', value: 'slow' }, { label: '错误', value: 'error' },
+	]
+	const limitTabs: SegOpt[] = [
+		{ label: '最近 50 条', value: '50' }, { label: '最近 100 条', value: '100' }, { label: '最近 200 条', value: '200' },
+	]
+	const limitText = computed<string>(() => '' + limit.value)
+
+	const statsRows = ref<StatsRow[]>([
+		{ id: 1, table: 'notes', operation: 'SELECT', total: 284620, avg: 12, max: 486, fast: 268420, normal: 14846, slow: 1284, error: 70 },
+		{ id: 2, table: 'users', operation: 'SELECT', total: 128460, avg: 8, max: 214, fast: 124816, normal: 3286, slow: 342, error: 16 },
+		{ id: 3, table: 'orders', operation: 'INSERT', total: 64218, avg: 46, max: 842, fast: 48620, normal: 12846, slow: 2486, error: 266 },
+		{ id: 4, table: 'mall_products', operation: 'SELECT', total: 98642, avg: 18, max: 386, fast: 92418, normal: 5628, slow: 568, error: 28 },
+		{ id: 5, table: 'note_comments', operation: 'INSERT', total: 48620, avg: 24, max: 512, fast: 42186, normal: 5628, slow: 762, error: 44 },
+		{ id: 6, table: 'payments', operation: 'UPDATE', total: 32486, avg: 128, max: 1846, fast: 18462, normal: 10846, slow: 2846, error: 332 },
+		{ id: 7, table: 'circles', operation: 'SELECT', total: 28416, avg: 10, max: 186, fast: 27184, normal: 1128, slow: 96, error: 8 },
+		{ id: 8, table: 'takeaway_orders', operation: 'UPDATE', total: 21486, avg: 86, max: 1248, fast: 12846, normal: 6428, slow: 1986, error: 226 },
+		{ id: 9, table: 'coupons', operation: 'UPDATE', total: 12846, avg: 142, max: 2146, fast: 6842, normal: 3846, slow: 1846, error: 312 },
+		{ id: 10, table: 'files', operation: 'INSERT', total: 8426, avg: 32, max: 684, fast: 6842, normal: 1286, slow: 268, error: 30 },
+		{ id: 11, table: 'messages', operation: 'INSERT', total: 6842, avg: 14, max: 248, fast: 6428, normal: 386, slow: 26, error: 2 },
+		{ id: 12, table: 'audit_logs', operation: 'INSERT', total: 4826, avg: 526, max: 3246, fast: 1286, normal: 1846, slow: 1428, error: 266 },
+	])
+	const recentAll: RecentRow[] = [
+		{ id: 1, operation: 'SELECT', table: 'notes', status: 'fast', statusLabel: '快', color: 'green', duration: 12, at: '01-01 19:12:48' },
+		{ id: 2, operation: 'UPDATE', table: 'payments', status: 'slow', statusLabel: '慢', color: 'orange', duration: 486, at: '01-01 19:12:31' },
+		{ id: 3, operation: 'INSERT', table: 'orders', status: 'normal', statusLabel: '正常', color: 'blue', duration: 64, at: '01-01 19:12:14' },
+		{ id: 4, operation: 'SELECT', table: 'users', status: 'fast', statusLabel: '快', color: 'green', duration: 8, at: '01-01 19:11:58' },
+		{ id: 5, operation: 'INSERT', table: 'audit_logs', status: 'error', statusLabel: '错误', color: 'red', duration: 1248, at: '01-01 19:11:42' },
+		{ id: 6, operation: 'UPDATE', table: 'coupons', status: 'slow', statusLabel: '慢', color: 'orange', duration: 286, at: '01-01 19:11:26' },
+		{ id: 7, operation: 'SELECT', table: 'mall_products', status: 'normal', statusLabel: '正常', color: 'blue', duration: 42, at: '01-01 19:11:09' },
+		{ id: 8, operation: 'INSERT', table: 'note_comments', status: 'fast', statusLabel: '快', color: 'green', duration: 18, at: '01-01 19:10:52' },
+		{ id: 9, operation: 'UPDATE', table: 'takeaway_orders', status: 'normal', statusLabel: '正常', color: 'blue', duration: 96, at: '01-01 19:10:35' },
+		{ id: 10, operation: 'INSERT', table: 'files', status: 'fast', statusLabel: '快', color: 'green', duration: 24, at: '01-01 19:10:18' },
+	]
+	const filteredRecent = computed<RecentRow[]>(() => {
+		const out: RecentRow[] = []
+		for (let i: number = 0; i < recentAll.length && out.length < limit.value; i++) {
+			if (statusFilter.value.length == 0 || recentAll[i].status == statusFilter.value) out.push(recentAll[i])
+		}
+		return out
+	})
+	const sumOf = (pick: string): number => {
+		let n: number = 0
+		for (let i: number = 0; i < statsRows.value.length; i++) {
+			const r: StatsRow = statsRows.value[i]
+			if (pick == 'total') n += r.total
+			else if (pick == 'fast') n += r.fast
+			else if (pick == 'slow') n += r.slow
+			else if (pick == 'error') n += r.error
+		}
+		return n
+	}
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '聚合统计', value: statsRows.value.length + ' 条表 / 操作', badge: '聚合' },
+		{ label: '慢操作', value: fmtInt(sumOf('slow')) + ' 次', badge: '慢' },
+		{ label: '错误', value: fmtInt(sumOf('error')) + ' 次', badge: '错误' },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '总次数', value: fmtInt(sumOf('total')), unit: '次', icon: 'database', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '聚合', footLv: statsRows.value.length + ' 条', footR: '最近', footRv: filteredRecent.value.length + ' 条', overview: false, big: false },
+		{ label: '快', value: fmtInt(sumOf('fast')), unit: '次', icon: 'zap', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '占比', footLv: Math.round(sumOf('fast') / sumOf('total') * 100) + '%', footR: '口径', footRv: '聚合统计', overview: false, big: false },
+		{ label: '慢', value: fmtInt(sumOf('slow')), unit: '次', icon: 'clock', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '占比', footLv: Math.round(sumOf('slow') / sumOf('total') * 100) + '%', footR: '口径', footRv: '聚合统计', overview: false, big: false },
+		{ label: '错误', value: fmtInt(sumOf('error')), unit: '次', icon: 'alert', color: C_DANGER, soft: SOFT_DANGER, pct: 100, footL: '占比', footLv: Math.round(sumOf('error') / sumOf('total') * 100) + '%', footR: '口径', footRv: '聚合统计', overview: false, big: false },
+	])
+	const pagedStats = computed<StatsRow[]>(() => {
+		const out: StatsRow[] = []
+		const start: number = (statsPageNo.value - 1) * statsPageSize.value
+		for (let i: number = start; i < statsRows.value.length && out.length < statsPageSize.value; i++) out.push(statsRows.value[i])
+		return out
+	})
+	const statsTotalPages = computed<number>(() => Math.max(1, Math.ceil(statsRows.value.length / statsPageSize.value)))
+	bindPaginationTotal(statsPagination, (): number => statsTotalPages.value)
+	function avgColor(ms: number): string { return ms >= 500 ? 'red' : ms >= 100 ? 'orange' : 'green' }
+
+	const statsCols = computed((): PtCol[] => [
+		ptCol('name', '表 / 操作', 220), ptCol('total', '总次数', 130), ptCol('avg', '平均毫秒', 120),
+		ptCol('max', '峰值毫秒', 120), ptCol('fast', '快', 110), ptCol('normal', '正常', 110),
+		ptCol('slow', '慢', 110), ptCol('error', '错误', 110), ptCol('ops', '操作', 90),
+	])
+	const statsTableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedStats.value.length; i++) {
+			const r: StatsRow = pagedStats.value[i]
+			const name: PtCell = ptCell('name', 'main', r.table)
+			name.sub = r.operation
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)')]
+			out.push(ptRow(r.id, [
+				name, ptCell('total', 'text', fmtInt(r.total)),
+				ptPill('avg', '' + r.avg, avgColor(r.avg)),
+				ptPill('max', '' + r.max, r.max >= 1000 ? 'red' : 'gray'),
+				ptCell('fast', 'text', fmtInt(r.fast)), ptCell('normal', 'text', fmtInt(r.normal)),
+				ptPill('slow', fmtInt(r.slow), r.slow > 0 ? 'orange' : 'gray'),
+				ptPill('error', fmtInt(r.error), r.error > 0 ? 'red' : 'gray'), ops,
+			]))
+		}
+		return out
+	})
+	const detailPairs = computed<KvPair[]>(() => {
+		const r: StatsRow | null = detail.value
+		if (r == null) return []
+		return [
+			{ label: '表', value: r.table, pill: '', color: '', mono: '' },
+			{ label: '操作', value: r.operation, pill: '', color: '', mono: '' },
+			{ label: '总次数', value: fmtInt(r.total), pill: '', color: '', mono: '' },
+			{ label: '平均毫秒', value: '' + r.avg, pill: '', color: '', mono: '' },
+			{ label: '峰值毫秒', value: '' + r.max, pill: '', color: '', mono: '' },
+			{ label: '快 / 正常 / 慢 / 错误', value: fmtInt(r.fast) + ' / ' + fmtInt(r.normal) + ' / ' + fmtInt(r.slow) + ' / ' + fmtInt(r.error), pill: '', color: '', mono: '' },
+		]
+	})
+	function onStatsAction(id: number, actKey: string): void {
+		if (actKey != 'view') return
+		for (let i: number = 0; i < statsRows.value.length; i++) {
+			if (statsRows.value[i].id == id) { detail.value = statsRows.value[i]; detailOpen.value = true }
+		}
+	}
+	function onDetailClosed(): void { detailOpen.value = false; detail.value = null }
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function onStatusFilter(v: string): void { statusFilter.value = v }
+	function onLimit(v: string): void { limit.value = parseInt(v) }
+	function refreshNow(): void { tick.value++; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

@@ -1,11 +1,12 @@
 <template>
-	<!-- 在线用户：Hero 计数 + 4 指标 + 会话态势/处置建议 + 筛选 + 会话表格分页 + 详情抽屉 -->
+	<!-- 在线用户：Hero 计数 + 4 指标 + 会话态势/处置建议 + 筛选 + 会话表格分页 + 详情抽屉（源 monitor/online-users 字段合并） -->
 	<lm-shell title="在线用户" crumb="监控" active-module="monitor" active-page="/monitor/online-user">
 		<view class="mon-page">
 			<!-- Hero 页头（lm-page-header monitor，计数进 blocks） -->
-			<lm-page-header variant="monitor" title="在线用户" desc="统一查看当前在线会话、设备指纹、最近活跃时间与账号归属，支持按会话粒度强制下线，满足后台运营前的安全巡检需求。" :blocks="heroBlocks">
+			<lm-page-header variant="monitor" title="在线用户" desc="当前在线用户：统一查看在线会话、用户类型、设备指纹与最近活跃时间，支持按会话粒度强制下线。" :blocks="heroBlocks">
 				<template v-slot:actions>
-					<lm-btn cls="plain" text="刷新会话" @click="refreshNow"></lm-btn>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">当前在线用户（共 {{ sessions.length }} 人）</text></view>
+					<view class="mon-act"><lm-btn cls="plain" :text="loading ? '刷新中...' : '刷新'" @click="refreshNow"></lm-btn></view>
 				</template>
 			</lm-page-header>
 
@@ -86,7 +87,7 @@
 			</view>
 
 			<!-- 筛选卡（lm-filter-card 自动渲染，change 写回原筛选状态） -->
-			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></lm-filter-card>
+			<lm-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></lm-filter-card>
 
 			<!-- 在线会话列表 -->
 			<lm-card cls="mon-table-card">
@@ -94,10 +95,10 @@
 					<lm-card-head title="在线会话列表" sub="逐条查看账号、角色、来源、设备和活跃时间，必要时按会话强制下线。" head-style="padding:0rpx"></lm-card-head>
 				</view>
 				<lm-table title="在线会话列表" :columns="tableCols" :rows="tableRows" :selectable="true" :has-search="true"
-					empty-text="暂无符合条件的在线会话" :total="filtered.length" :page="pageNo" :size="pageSize"
+					empty-text="当前没有在线用户" :total="filtered.length" :page="pageNo" :size="pageSize"
 					@action="onTableAction" @toggle="toggleSel" @toggle-all="onToggleAll" @page="goPageNo" @size="setPageSize"
 					@search-toggle="onSearchToggle">
-					<lm-btn cls="danger" text="强制下线" :disabled="selCount == 0" @click="confirmBatchOffline"></lm-btn>
+					<lm-btn cls="danger" text="强制下线" perm="monitor:online:kick" :disabled="selCount == 0" @click="confirmBatchOffline"></lm-btn>
 					<view style="margin-left: 24rpx"><lm-status-pill variant="mon" :text="'当前页 ' + pagedList.length + ' 条'" color="gray"></lm-status-pill></view>
 					<view v-if="selCount > 0" style="margin-left: 16rpx"><lm-status-pill variant="mon" :text="'已选 ' + selCount + ' 项'" color="blue"></lm-status-pill></view>
 				</lm-table>
@@ -115,8 +116,11 @@
 </template>
 
 <script setup lang="uts">
-	// 在线用户：筛选实时生效（同复刻版 computed），查询/重置给 toast 并回第一页；
-	// 强制下线走确认弹窗后从本地会话列表移除，指标与态势随之重算。
+	// 在线用户：保留现有设计模板，合并源 monitor/online-users 字段——头像+昵称+编号、
+	// 用户类型（5 超级管理员/4 平台管理员/3 区域管理员/2 运营/其余普通用户）、状态「在线」、
+	// 总人数与刷新。源无区域筛选/范围标识，故移除 scope-filter 双模式元素；
+	// 源无踢下线操作，保留模板的强制下线（perm monitor:online:kick）。
+	// 筛选实时生效，强制下线走确认弹窗后从本地列表移除，指标与态势随之重算。
 	import { ref, computed } from 'vue'
 	import {
 		MonMetric, MonAdvice, MonBrowser, MonDevice, MonField, MonSession,
@@ -125,14 +129,14 @@
 		createSessions,
 		pagedSessions, pageCount
 	} from './data.uts'
-	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/lm-table/types.uts'
-	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct, ptPerson } from '../../components/lm-table/types.uts'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
-	import { scopeRowVisible } from '../../utils/scope.uts'
 	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
 	import { useConfirm } from '../../utils/use-confirm.uts'
 
 	const sessions = ref(createSessions())
+	const loading = ref(false)
 	const kw = ref('')
 	const f1 = ref('')
 	const f2 = ref('')
@@ -160,6 +164,14 @@
 	function foot(label: string, value: string): Foot {
 		return { label: label, value: value }
 	}
+	// 源 userTypeLabel：5 超级管理员 / 4 平台管理员 / 3 区域管理员 / 2 运营 / 其余普通用户；
+	// 模板会话以 roleCode 承载，按角色编码映射到源用户类型。
+	function userTypeOf(s: MonSession): string {
+		if (s.roleCode == 'R_SUPER') return '超级管理员'
+		if (s.roleCode == 'R_ADMIN') return '平台管理员'
+		if (s.roleCode == 'R_GUEST') return '普通用户'
+		return '运营'
+	}
 	// lm-page-header monitor 统计块 / lm-kv 键值对 / lm-confirm-dialog 确认信息
 	type HeadBlock = { label: string, value: string, badge: string }
 	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
@@ -167,19 +179,20 @@
 	// lm-filter-card 字段模型（同 login-log 页口径）
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
-	const fRegion = ref('')
 	const filterFields = computed((): FilterField[] => [
-		{ label: '关键词', key: 'kw', type: '', placeholder: '用户名 / 姓名 / IP / 部门', value: kw.value, options: [] as FilterOption[] },
+		{ label: '关键词', key: 'kw', type: '', placeholder: '昵称 / 编号 / 账号 / IP', value: kw.value, options: [] as FilterOption[] },
 		{ label: '会话状态', key: 'f1', type: 'select', placeholder: '请选择会话状态', value: f1.value, options: [
 			{ label: '全部状态', value: '' }, { label: '活跃', value: '活跃' }, { label: '空闲', value: '空闲' }
 		] as FilterOption[] },
 		{ label: '设备类型', key: 'f2', type: 'select', placeholder: '请选择设备类型', value: f2.value, options: [
 			{ label: '全部设备', value: '' }, { label: 'PC', value: 'PC' }, { label: 'Mobile', value: 'Mobile' }
 		] as FilterOption[] },
-		{ label: '角色编码', key: 'f3', type: '', placeholder: '例如：R_SUPER', value: f3.value, options: [] as FilterOption[] }
+		{ label: '用户类型', key: 'f3', type: 'select', placeholder: '请选择用户类型', value: f3.value, options: [
+			{ label: '全部类型', value: '' }, { label: '超级管理员', value: '超级管理员' }, { label: '平台管理员', value: '平台管理员' },
+			{ label: '区域管理员', value: '区域管理员' }, { label: '运营', value: '运营' }, { label: '普通用户', value: '普通用户' }
+		] as FilterOption[] }
 	])
 	function onFilterChange(key: string, value: string): void {
-		if (key == 'region') { fRegion.value = value; return }
 		if (key == 'kw') kw.value = value
 		else if (key == 'f1') f1.value = value
 		else if (key == 'f2') f2.value = value
@@ -312,18 +325,17 @@
 		{ icon: 'database', color: C_PRIMARY, soft: SOFT_PRIMARY, title: '联动缓存监控', pill: '扩展能力', pillCls: 'gray', desc: 'Redis 接入后可继续串联会话续签、热点 Key 和命中率，排查异常来源会更直接。' },
 	])
 
-	// 筛选：关键词（姓名/账号/IP/部门）+ 状态 + 设备 + 角色编码包含
+	// 筛选：关键词（昵称/编号/账号/IP）+ 会话状态 + 设备 + 用户类型（源字段）
 	const filtered = computed((): MonSession[] => {
 		const k: string = kw.value.trim()
-		const roleKw: string = f3.value.trim().toUpperCase()
 		const out: MonSession[] = []
 		for (let i: number = 0; i < sessions.value.length; i++) {
 			const s: MonSession = sessions.value[i]
-			const hitKw: boolean = k.length == 0 || s.name.indexOf(k) >= 0 || s.account.indexOf(k) >= 0 || s.ip.indexOf(k) >= 0 || s.dept.indexOf(k) >= 0
+			const hitKw: boolean = k.length == 0 || s.name.indexOf(k) >= 0 || ('' + s.id) == k || s.account.indexOf(k) >= 0 || s.ip.indexOf(k) >= 0
 			const hitF1: boolean = f1.value.length == 0 || s.status == f1.value
 			const hitF2: boolean = f2.value.length == 0 || s.dtype == f2.value
-			const hitF3: boolean = roleKw.length == 0 || s.roleCode.indexOf(roleKw) >= 0
-			if (hitKw && hitF1 && hitF2 && hitF3 && scopeRowVisible(s.id, fRegion.value)) out.push(s)
+			const hitF3: boolean = f3.value.length == 0 || userTypeOf(s) == f3.value
+			if (hitKw && hitF1 && hitF2 && hitF3) out.push(s)
 		}
 		return out
 	})
@@ -339,9 +351,11 @@
 		return true
 	})
 	const tableCols = computed((): PtCol[] => [
-		ptCol('account', '账号', 150), ptCol('dept', '部门 / 岗位', 170), ptCol('role', '角色', 120),
+		// 源三列（用户/用户类型/状态）打头，模板会话字段随后；操作列固定右侧
+		ptCol('user', '用户', 200), ptCol('userType', '用户类型', 130), ptCol('status', '状态', 90),
+		ptCol('dept', '部门 / 岗位', 170), ptCol('role', '角色', 120),
 		ptCol('ip', 'IP', 130), ptCol('dtype', '设备', 80), ptCol('browser', '浏览器', 130),
-		ptCol('status', '状态', 84), ptCol('lastAt', '最后活跃', 150), ptCol('online', '在线时长', 120),
+		ptCol('activity', '会话活跃度', 100), ptCol('lastAt', '最后活跃', 150), ptCol('online', '在线时长', 120),
 		// 操作列预留两个图标按钮的横向空间，避免表格固定列中按钮自动折到两行。
 		ptCol('ops', '操作', 120)
 	])
@@ -349,14 +363,17 @@
 		const out: PtRow[] = []
 		for (let i: number = 0; i < pagedList.value.length; i++) {
 			const sess: MonSession = pagedList.value[i]
-			const acct: PtCell = ptCell('account', 'main', sess.name)
-			acct.sub = sess.account
+			// 源用户格：头像（无图占位）+ 昵称 + 编号；账号并入副文本保留模板信息
+			const userCell: PtCell = ptPerson('user', sess.name.length > 0 ? sess.name : '用户 ' + sess.id, '编号 ' + sess.id + ' · ' + sess.account, '')
 			const ops: PtCell = ptCell('ops', 'actions', '')
-			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)'), ptAct('offline', 'x', '#FF4D4F', 'rgba(245,108,108,0.12)')]
+			const kickAct: PtAct = ptAct('offline', 'x', '#FF4D4F', 'rgba(245,108,108,0.12)')
+			kickAct.perm = 'monitor:online:kick'
+			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)'), kickAct]
 			const r: PtRow = ptRow(sess.id, [
-				acct, ptCell('dept', 'text', sess.dept + ' / ' + sess.post), ptCell('role', 'text', sess.role),
+				userCell, ptCell('userType', 'text', userTypeOf(sess)), ptPill('status', '在线', 'green'),
+				ptCell('dept', 'text', sess.dept + ' / ' + sess.post), ptCell('role', 'text', sess.role),
 				ptCell('ip', 'text', sess.ip), ptCell('dtype', 'text', sess.dtype), ptCell('browser', 'text', sess.browser),
-				ptPill('status', sess.status, sess.status == '活跃' ? 'green' : 'orange'),
+				ptPill('activity', sess.status, sess.status == '活跃' ? 'green' : 'orange'),
 				ptCell('lastAt', 'text', sess.lastAt), ptCell('online', 'text', sess.online), ops
 			])
 			r.checked = isSel(sess.id)
@@ -402,12 +419,15 @@
 		const s: MonSession | null = detail.value
 		if (s == null) return []
 		return [
+			{ l: '编号', v: '' + s.id, span: false },
+			{ l: '昵称', v: s.name.length > 0 ? s.name : '用户 ' + s.id, span: false },
+			{ l: '用户类型', v: userTypeOf(s), span: false },
+			{ l: '状态', v: '在线', span: false },
 			{ l: '用户名', v: s.account, span: false },
-			{ l: '姓名', v: s.name, span: false },
 			{ l: '所属部门', v: s.dept, span: false },
 			{ l: '岗位', v: s.post, span: false },
 			{ l: '角色', v: s.role, span: false },
-			{ l: '会话状态', v: s.status, span: false },
+			{ l: '会话活跃度', v: s.status, span: false },
 			{ l: '是否当前会话', v: s.current ? '是' : '否', span: false },
 			{ l: 'IP 地址', v: s.ip, span: false },
 			{ l: '设备类型', v: s.dtype, span: false },
@@ -430,10 +450,10 @@
 	})
 
 	function refreshNow(): void {
-		uni.showToast({ title: '会话已刷新，监控数据已更新', icon: 'none' })
+		loading.value = true
+		setTimeout(() => { loading.value = false; uni.showToast({ title: '已刷新，当前在线 ' + sessions.value.length + ' 人', icon: 'none' }) }, 400)
 	}
 	function resetFilter(): void {
-		fRegion.value = ''
 		filterState.value = {}
 		kw.value = ''
 		f1.value = ''

@@ -1,0 +1,757 @@
+<template>
+	<!-- 联动中心：事件队列/模块/能力/订单订阅/缺口/关系/直连/事件/订阅/关系图十页签（源 monitor/linkhub 全字段，模拟数据） -->
+	<lm-shell title="联动中心" crumb="监控" active-module="monitor" active-page="/monitor/linkhub">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="联动中心" desc="模块联动治理：事件队列、模块与能力目录、订单订阅矩阵、治理缺口与关系图。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">{{ tabCountText }}</text></view>
+					<view class="mon-act"><lm-btn cls="primary" :text="loading ? '刷新中...' : '刷新'" @click="refreshNow"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<view class="mon-seg-wrap mon-tabbar">
+				<lm-seg variant="chips" :options="mainTabs" :current="activeTab" @select="switchTab"></lm-seg>
+			</view>
+
+			<!-- 事件队列：概况瓦片 + 状态页签 + 事件类型筛选 -->
+			<view v-if="activeTab == 'outbox'">
+				<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+					<lm-card-head title="事件队列概况" sub="按状态汇总当前事件队列。" head-style="padding:0rpx"></lm-card-head>
+					<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+						<view v-for="t in outboxTiles" :key="t.l" class="mon-col mon-w25" style="padding-bottom: 24rpx">
+							<view class="mon-block"><text class="mon-block-l">{{ t.l }}</text><text class="mon-block-v">{{ t.v }}</text></view>
+						</view>
+					</view>
+				</lm-section-card>
+				<view class="mon-seg-wrap mon-tabbar">
+					<lm-seg variant="chips" :options="outboxStatusOptions" :current="outboxStatus" @select="setOutboxStatus"></lm-seg>
+				</view>
+				<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+					<lm-card-head title="筛选" sub="按事件类型精确匹配队列记录。" head-style="padding:0rpx"></lm-card-head>
+					<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+						<view class="mon-col mon-filter-col" style="padding-bottom: 24rpx">
+							<lm-field label="事件类型"><lm-input v-model="outboxEventType" placeholder="事件类型"></lm-input></lm-field>
+						</view>
+					</view>
+					<view class="lm-btn-row lm-btn-row--rg20" style="margin-top: 8rpx">
+						<view class="mon-btn-gap"><lm-btn cls="primary" text="筛选" @click="queryOutbox"></lm-btn></view>
+						<view class="mon-btn-gap"><lm-btn text="重置" @click="resetOutbox"></lm-btn></view>
+					</view>
+				</lm-section-card>
+			</view>
+
+			<!-- 能力矩阵筛选 -->
+			<view v-if="activeTab == 'capabilities'" class="mon-seg-wrap mon-tabbar">
+				<lm-seg variant="chips" :options="capFilterOptions" :current="capFilter" @select="setCapFilter"></lm-seg>
+			</view>
+
+			<!-- 治理缺口：概况瓦片 + 分组清单 -->
+			<view v-if="activeTab == 'gaps'">
+				<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+					<lm-card-head title="缺口概况" :sub="'生成于 ' + gapGeneratedAt" head-style="padding:0rpx">
+						<lm-status-pill variant="mon" :text="gapActionCount > 0 ? '待处理 ' + gapActionCount + ' 项' : '暂无待处理项'" :color="gapActionCount > 0 ? 'orange' : 'green'"></lm-status-pill>
+					</lm-card-head>
+					<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+						<view v-for="t in gapTiles" :key="t.l" class="mon-col mon-w25" style="padding-bottom: 24rpx">
+							<view class="mon-block"><text class="mon-block-l">{{ t.l }}</text><text class="mon-block-v">{{ t.v }}</text></view>
+						</view>
+					</view>
+					<text class="lm-hint lm-hint--mt16">{{ gapActionCount > 0 ? '待处理 ' + gapActionCount + ' 项 · ' : '暂无待处理项 · ' }}预留/已知 {{ gapInfoCount }} 项</text>
+				</lm-section-card>
+				<lm-section-card cls="lm-pad-card">
+					<lm-card-head title="治理缺口" sub="能力声明与目录接线不一致的分组清单。" head-style="padding:0rpx"></lm-card-head>
+					<view class="mon-list">
+						<view v-for="section in visibleGapSections" :key="section.key">
+							<text class="mon-gap-sec">{{ section.label }}（{{ section.items.length }}）</text>
+							<view v-for="(gap, gi) in section.items" :key="section.key + gi" class="mon-muted mon-recent-row lm-mb24">
+								<view class="mon-recent-top">
+									<text class="mon-recent-t">{{ gap.title }}</text>
+									<lm-status-pill v-if="gap.severity.length > 0" variant="mon" :text="severityLabel(gap.severity)" :color="severityColor(gap.severity)"></lm-status-pill>
+								</view>
+								<text class="mon-recent-sub">{{ gap.reason }}</text>
+							</view>
+						</view>
+						<lm-empty v-if="visibleGapSections.length == 0" text="未发现治理缺口，能力声明与目录接线一致"></lm-empty>
+					</view>
+				</lm-section-card>
+			</view>
+
+			<!-- 其余页签统一表格（操作列固定右侧） -->
+			<lm-card v-if="activeTab != 'gaps'" cls="mon-table-card">
+				<view class="mon-table-head">
+					<lm-card-head :title="tableTitle" :sub="tableSub" head-style="padding:0rpx"></lm-card-head>
+				</view>
+				<lm-table :title="tableTitle" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					:empty-text="emptyText" :total="currentTotal" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="mon" :text="'当前页 ' + tableRows.length + ' 条'" color="gray"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 事件详情抽屉 -->
+		<lm-drawer-form :model-value="detailOpen" title="事件详情" :wide="true" :show-footer="false" @close="onDetailClosed">
+			<lm-kv :pairs="detailPairs"></lm-kv>
+			<text v-if="detailReason.length > 0" class="mon-pre-title">{{ detailReasonTitle }}</text>
+			<view v-if="detailReason.length > 0" class="mon-pre"><text class="mon-pre-t">{{ detailReason }}</text></view>
+			<text class="mon-pre-title">事件内容</text>
+			<view class="mon-pre"><text class="mon-pre-t">{{ detailPayload }}</text></view>
+			<text class="mon-pre-title">订阅方处理记录</text>
+			<view v-if="detailDeliveries.length == 0" class="mon-pre"><text class="mon-pre-t">暂无订阅方处理记录</text></view>
+			<view v-for="d in detailDeliveries" :key="d.subscriberId" class="mon-muted mon-recent-row lm-mb24">
+				<view class="mon-recent-top">
+					<text class="mon-recent-t">{{ d.subscriberId }}</text>
+					<lm-status-pill variant="mon" :text="deliveryLabel(d.status)" :color="deliveryColor(d.status)"></lm-status-pill>
+				</view>
+				<text class="mon-recent-sub">尝试 {{ d.attemptCount }} 次 · 更新 {{ d.updatedAt }}</text>
+				<text v-if="d.lastError.length > 0" class="mon-recent-sub">{{ d.lastError }}</text>
+			</view>
+		</lm-drawer-form>
+
+		<!-- 模块能力详情抽屉 -->
+		<lm-drawer-form :model-value="capOpen" title="模块能力详情" :wide="true" :show-footer="false" @close="onCapClosed">
+			<lm-kv :pairs="capPairs"></lm-kv>
+			<text class="mon-pre-title">能力声明</text>
+			<view class="mon-seg-wrap">
+				<view v-for="b in capBadges" :key="b.label" class="mon-btn-gap">
+					<lm-status-pill variant="mon" :text="b.label" :color="b.on ? 'green' : 'gray'"></lm-status-pill>
+				</view>
+			</view>
+		</lm-drawer-form>
+
+		<lm-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 联动中心：源 monitor/linkhub。十页签字段/枚举文案同源（事件状态、订阅处理状态、
+	// 订单订阅状态、缺口严重程度）；重试/回放/归档仅 failed/dead/pending 可操作，
+	// 确认文案同源，写操作回写本地模拟队列。源无区域筛选，仅事件详情含 region_id 字段，
+	// 故页面为平台级不加范围切换，详情保留「区域」行。
+	import { ref, computed } from 'vue'
+	import { MonMetric, MonBlock, C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_DANGER } from './data.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptLabelAct } from '../../components/lm-table/types.uts'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
+	type Delivery = { subscriberId: string, status: string, attemptCount: number, lastError: string, updatedAt: string }
+	type OutboxRow = {
+		id: number, eventType: string, aggregateType: string, aggregateId: string, userId: string, regionId: string,
+		status: string, retryCount: number, createdAt: string, subscribers: string[], lastError: string,
+		producer: string, catalogDesc: string, payload: string, deliveries: Delivery[]
+	}
+	type ModuleRow = { name: string, code: string, owner: string, risk: string, desc: string, tables: string[] }
+	type CapRow = {
+		name: string, code: string, status: string, desc: string,
+		linkable: boolean, searchable: boolean, rateable: boolean, orderable: boolean,
+		notifiable: boolean, taskable: boolean, dashboardable: boolean,
+		objectTypes: string[], bizTypes: string[], producedEvents: string[], sourceTypes: string[], targetTypes: string[]
+	}
+	type OrderSubRow = { eventType: string, sideEffect: string, status: string, consumer: string, phase: string, desc: string, entry: string }
+	type RelationRow = { source: string, target: string, mode: string, relationType: string, migration: string, desc: string, entry: string, failurePolicy: string }
+	type DirectRow = { source: string, target: string, priority: string, risk: string, directType: string, migration: string, desc: string, governance: string, compensation: string }
+	type EventRow = { eventType: string, replayable: boolean, aggregateType: string, producer: string, desc: string, subscribers: string[] }
+	type SubRow = { name: string, code: string, status: string, mode: string, desc: string, eventTypes: string[] }
+	type EdgeRow = { source: string, target: string, mode: string, label: string, migration: string, risk: string }
+	type GapItem = { title: string, reason: string, severity: string }
+	type GapSection = { key: string, label: string, items: GapItem[] }
+	type Badge = { label: string, on: boolean }
+
+	const loading = ref(false)
+	const searchBarOn = ref(true)
+	const activeTab = ref('outbox')
+	const outboxStatus = ref('')
+	const outboxEventType = ref('')
+	const capFilter = ref('')
+	const pagination = usePagination(10, 1)
+	const pageNo = pagination.pageNo
+	const pageSize = pagination.pageSize
+	const goPageNo = pagination.goPageNo
+	const setPageSize = pagination.setPageSize
+	const confirmState = useConfirm()
+	const confirmTitle = confirmState.title
+	const confirmInfo = confirmState.info
+	const closeConfirm = confirmState.close
+	const confirmKind = ref('')
+	const confirmId = ref(0)
+	const detail = ref<OutboxRow | null>(null)
+	const detailOpen = ref(false)
+	const capDetail = ref<CapRow | null>(null)
+	const capOpen = ref(false)
+	const gapGeneratedAt = ref('2027-01-01 19:30')
+
+	const mainTabs = computed<SegOpt[]>(() => [
+		{ label: '事件队列', value: 'outbox' }, { label: '模块', value: 'modules' },
+		{ label: '能力', value: 'capabilities' }, { label: '订单订阅', value: 'order_subs' },
+		{ label: gapActionCount.value > 0 ? '缺口 ' + gapActionCount.value : '缺口', value: 'gaps' },
+		{ label: '关系', value: 'relations' }, { label: '直连', value: 'direct' },
+		{ label: '事件', value: 'events' }, { label: '订阅', value: 'subscriptions' },
+		{ label: '关系图', value: 'graph' },
+	])
+	const outboxStatusOptions: SegOpt[] = [
+		{ label: '全部', value: '' }, { label: '待消费', value: 'pending' }, { label: '处理中', value: 'running' },
+		{ label: '成功', value: 'success' }, { label: '失败', value: 'failed' }, { label: '死信', value: 'dead' },
+		{ label: '已忽略', value: 'ignored' },
+	]
+	const capFilterOptions: SegOpt[] = [
+		{ label: '全部', value: '' }, { label: '有业务能力', value: 'business' }, { label: '可搜索', value: 'searchable' },
+		{ label: '可下单', value: 'orderable' }, { label: '可挂载', value: 'linkable' }, { label: '基础设施', value: 'infra' },
+	]
+
+	const outbox = ref<OutboxRow[]>([
+		{ id: 884210601, eventType: 'order.paid', aggregateType: 'unified_order', aggregateId: '19283746501', userId: '10241', regionId: '武汉', status: 'success', retryCount: 0, createdAt: '2027-01-01 19:18', subscribers: ['search_index', 'notify_center', 'commission'], lastError: '', producer: 'payment', catalogDesc: '统一订单支付成功后广播，供搜索、通知与分润消费。', payload: '{"order_id":"19283746501","amount_fen":12800}', deliveries: [
+			{ subscriberId: 'search_index', status: 'success', attemptCount: 1, lastError: '', updatedAt: '2027-01-01 19:18' },
+			{ subscriberId: 'notify_center', status: 'success', attemptCount: 1, lastError: '', updatedAt: '2027-01-01 19:18' },
+			{ subscriberId: 'commission', status: 'success', attemptCount: 2, lastError: '', updatedAt: '2027-01-01 19:19' },
+		] },
+		{ id: 884210598, eventType: 'note.published', aggregateType: 'note', aggregateId: '773920101', userId: '8842', regionId: '武汉', status: 'failed', retryCount: 3, createdAt: '2027-01-01 19:12', subscribers: ['search_index', 'smart_heat'], lastError: '搜索索引写入超时（meilisearch 3s 未响应）', producer: 'content', catalogDesc: '笔记发布后同步搜索索引并触发智能热度评估。', payload: '{"note_id":"773920101"}', deliveries: [
+			{ subscriberId: 'search_index', status: 'failed', attemptCount: 3, lastError: '索引写入超时', updatedAt: '2027-01-01 19:16' },
+			{ subscriberId: 'smart_heat', status: 'success', attemptCount: 1, lastError: '', updatedAt: '2027-01-01 19:12' },
+		] },
+		{ id: 884210590, eventType: 'coupon.redeemed', aggregateType: 'coupon', aggregateId: '662104801', userId: '10241', regionId: '长沙', status: 'dead', retryCount: 8, createdAt: '2027-01-01 18:41', subscribers: ['fund_ledger'], lastError: '资金总账写入冲突，重试 8 次后进入死信', producer: 'coupon', catalogDesc: '优惠券核销后写入资金总账。', payload: '{"coupon_id":"662104801","amount_fen":500}', deliveries: [
+			{ subscriberId: 'fund_ledger', status: 'dead', attemptCount: 8, lastError: '总账唯一键冲突', updatedAt: '2027-01-01 19:02' },
+		] },
+		{ id: 884210612, eventType: 'user.login', aggregateType: 'user', aggregateId: '10241', userId: '10241', regionId: '武汉', status: 'ignored', retryCount: 0, createdAt: '2027-01-01 19:24', subscribers: [], lastError: '无固定处理器且未命中任务规则', producer: 'identity', catalogDesc: '用户登录事件，仅任务规则消费。', payload: '{"user_id":"10241"}', deliveries: [] },
+		{ id: 884210615, eventType: 'takeaway.completed', aggregateType: 'takeaway_order', aggregateId: '551208401', userId: '6210', regionId: '武汉', status: 'pending', retryCount: 0, createdAt: '2027-01-01 19:29', subscribers: ['merchant_settle', 'rider_earning'], lastError: '', producer: 'takeout', catalogDesc: '外卖完成触发商家结算与骑手收益。', payload: '{"order_id":"551208401"}', deliveries: [
+			{ subscriberId: 'merchant_settle', status: 'pending', attemptCount: 0, lastError: '', updatedAt: '2027-01-01 19:29' },
+		] },
+		{ id: 884210616, eventType: 'mall.shipped', aggregateType: 'mall_order', aggregateId: '330918201', userId: '8842', regionId: '郑州', status: 'running', retryCount: 1, createdAt: '2027-01-01 19:30', subscribers: ['notify_center', 'logistics_sync'], lastError: '', producer: 'store', catalogDesc: '商城发货后通知买家并同步物流。', payload: '{"order_id":"330918201"}', deliveries: [
+			{ subscriberId: 'notify_center', status: 'running', attemptCount: 1, lastError: '', updatedAt: '2027-01-01 19:30' },
+		] },
+		{ id: 884210580, eventType: 'circle.member_joined', aggregateType: 'circle', aggregateId: '221047601', userId: '3917', regionId: '武汉', status: 'success', retryCount: 0, createdAt: '2027-01-01 18:02', subscribers: ['notify_center', 'search_index'], lastError: '', producer: 'circle', catalogDesc: '用户加入圈子后通知圈主并更新成员索引。', payload: '{"circle_id":"221047601"}', deliveries: [] },
+		{ id: 884210572, eventType: 'withdraw.approved', aggregateType: 'withdraw', aggregateId: '110293801', userId: '6210', regionId: '长沙', status: 'failed', retryCount: 2, createdAt: '2027-01-01 17:36', subscribers: ['fund_ledger', 'notify_center'], lastError: '微信分账接口返回签名错误', producer: 'fund', catalogDesc: '提现审核通过后发起打款并通知用户。', payload: '{"withdraw_id":"110293801","amount_fen":50000}', deliveries: [
+			{ subscriberId: 'fund_ledger', status: 'failed', attemptCount: 2, lastError: '签名错误', updatedAt: '2027-01-01 17:44' },
+		] },
+	])
+	const modules: ModuleRow[] = [
+		{ name: '统一订单', code: 'unified_order', owner: 'internal/order', risk: 'critical', desc: '平台订单聚合根，支付、退款与履约状态统一收口。', tables: ['unified_orders', 'order_items'] },
+		{ name: '内容笔记', code: 'content', owner: 'internal/content', risk: 'high', desc: '笔记、评论与内容审核，产出发布/下架事件。', tables: ['notes', 'comments'] },
+		{ name: '商城', code: 'store', owner: 'internal/store', risk: 'high', desc: '商品、库存、履约与虚拟权益发放。', tables: ['mall_products', 'mall_orders'] },
+		{ name: '资金', code: 'fund', owner: 'internal/fund', risk: 'critical', desc: '余额、积分与资金总账，所有资金动作的账本。', tables: ['fund_transactions', 'balance_logs'] },
+		{ name: '搜索', code: 'search', owner: 'internal/search', risk: 'medium', desc: 'Meilisearch 索引同步与全文检索。', tables: ['search_index_jobs'] },
+		{ name: '通知', code: 'notification', owner: 'internal/notification', risk: 'medium', desc: '站内信、订阅消息与机器人通知投递。', tables: ['notifications'] },
+		{ name: '智能热度', code: 'smart_heat', owner: 'internal/smartheat', risk: 'low', desc: 'AI 笔记与评论的运营热度计划。', tables: ['smart_heat_plans'] },
+		{ name: '身份账号', code: 'identity', owner: 'internal/identity', risk: 'high', desc: '注册登录、会话与权限主体。', tables: ['users', 'sessions'] },
+	]
+	const capabilities: CapRow[] = [
+		{ name: '内容笔记', code: 'content', status: 'active', desc: '笔记可挂载圈子/商品，可搜索可评分。', linkable: true, searchable: true, rateable: true, orderable: false, notifiable: true, taskable: true, dashboardable: true, objectTypes: ['note', 'comment'], bizTypes: ['note'], producedEvents: ['note.published', 'note.removed'], sourceTypes: ['circle'], targetTypes: ['store'] },
+		{ name: '商城', code: 'store', status: 'active', desc: '商品可下单、可挂载到笔记带货。', linkable: true, searchable: true, rateable: true, orderable: true, notifiable: true, taskable: false, dashboardable: true, objectTypes: ['mall_product'], bizTypes: ['mall_order'], producedEvents: ['mall.shipped'], sourceTypes: ['content'], targetTypes: ['unified_order'] },
+		{ name: '外卖', code: 'takeout', status: 'active', desc: '商家商品可下单，履约走配送。', linkable: false, searchable: true, rateable: true, orderable: true, notifiable: true, taskable: true, dashboardable: true, objectTypes: ['takeaway_shop'], bizTypes: ['takeaway_order'], producedEvents: ['takeaway.completed'], sourceTypes: [], targetTypes: ['unified_order'] },
+		{ name: '圈子', code: 'circle', status: 'active', desc: '圈子可挂载笔记与活动。', linkable: true, searchable: true, rateable: false, orderable: false, notifiable: true, taskable: false, dashboardable: true, objectTypes: ['circle'], bizTypes: [], producedEvents: ['circle.member_joined'], sourceTypes: [], targetTypes: ['content'] },
+		{ name: '优惠券', code: 'coupon', status: 'active', desc: '券可下单购买与核销。', linkable: false, searchable: false, rateable: false, orderable: true, notifiable: true, taskable: true, dashboardable: true, objectTypes: ['coupon'], bizTypes: ['coupon_order'], producedEvents: ['coupon.redeemed'], sourceTypes: [], targetTypes: ['fund'] },
+		{ name: '缓存基础设施', code: 'cache_infra', status: 'infra', desc: 'Redis 缓存命名空间与失效广播，无业务能力。', linkable: false, searchable: false, rateable: false, orderable: false, notifiable: false, taskable: false, dashboardable: false, objectTypes: [], bizTypes: [], producedEvents: [], sourceTypes: [], targetTypes: [] },
+		{ name: '文件存储', code: 'files', status: 'infra', desc: '上传与媒体资产存储，无业务能力。', linkable: false, searchable: false, rateable: false, orderable: false, notifiable: false, taskable: false, dashboardable: false, objectTypes: [], bizTypes: [], producedEvents: [], sourceTypes: [], targetTypes: [] },
+	]
+	const orderSubs: OrderSubRow[] = [
+		{ eventType: 'order.paid', sideEffect: '发券/发货回调', status: 'active', consumer: '业务回调', phase: '1', desc: '支付成功后通知具体业务完成发券、发货。', entry: 'payment.NotifyBiz' },
+		{ eventType: 'order.paid', sideEffect: '推广分润', status: 'active', consumer: 'commission', phase: '2', desc: '按推广关系生成分润结算。', entry: 'commission.OnOrderPaid' },
+		{ eventType: 'order.refunded', sideEffect: '分润扣回', status: 'active', consumer: 'commission', phase: '2', desc: '退款后扣回已结算分润。', entry: 'commission.OnOrderRefunded' },
+		{ eventType: 'order.paid', sideEffect: '积分发放', status: 'planned', consumer: 'points', phase: '3', desc: '消费积分待接入事件订阅，现走主流程直连。', entry: '' },
+		{ eventType: 'order.completed', sideEffect: '评价邀请', status: 'main_flow_only', consumer: 'review', phase: '', desc: '仅主流程同步触发，不走事件队列。', entry: 'review.Invite' },
+		{ eventType: 'order.cancelled', sideEffect: '库存回滚', status: 'main_flow_locked', consumer: 'store', phase: '', desc: '库存回滚必须与取消同事务，主流程锁定。', entry: 'store.RollbackStock' },
+		{ eventType: 'order.paid', sideEffect: '发票开具', status: 'n/a', consumer: 'invoice', phase: '', desc: '发票由用户主动申请，不订阅支付事件。', entry: '' },
+	]
+	const relations: RelationRow[] = [
+		{ source: 'content', target: 'search', mode: 'event', relationType: '索引同步', migration: 'done', desc: '笔记发布/下架事件同步搜索索引。', entry: 'search.OnNotePublished', failurePolicy: '重试 5 次后死信，人工回放' },
+		{ source: 'payment', target: 'unified_order', mode: 'sync', relationType: '状态推进', migration: 'done', desc: '支付回调推进订单状态，同事务。', entry: 'order.MarkPaid', failurePolicy: '事务回滚，回调重试' },
+		{ source: 'unified_order', target: 'commission', mode: 'event', relationType: '分润结算', migration: 'done', desc: '订单支付事件触发分润。', entry: 'commission.OnOrderPaid', failurePolicy: '死信后对账中心兜底' },
+		{ source: 'store', target: 'notification', mode: 'event', relationType: '发货通知', migration: 'partial', desc: '发货事件通知买家，物流同步仍直连。', entry: 'notify.OnMallShipped', failurePolicy: '失败重试，不阻塞发货' },
+		{ source: 'content', target: 'smart_heat', mode: 'event', relationType: '热度评估', migration: 'done', desc: '新笔记触发智能热度计划评估。', entry: 'smartheat.OnNotePublished', failurePolicy: '忽略失败，下轮巡检补齐' },
+	]
+	const directLinks: DirectRow[] = [
+		{ source: 'takeout', target: 'fund', priority: 'P1', risk: 'high', directType: '跨模块写表', migration: 'pending', desc: '外卖结算直接写余额流水，未走资金事件。', governance: '迁移到 fund 事件订阅', compensation: '对账中心资金专项' },
+		{ source: 'coupon', target: 'fund', priority: 'P1', risk: 'critical', directType: '跨模块写表', migration: 'pending', desc: '核销直接写资金总账，死信已出现冲突。', governance: '总账写入改幂等键', compensation: '死信人工回放' },
+		{ source: 'content', target: 'identity', priority: 'P3', risk: 'low', directType: '跨模块读表', migration: 'accepted', desc: '笔记列表直读用户昵称头像。', governance: '保留只读直连，登记备案', compensation: '' },
+		{ source: 'store', target: 'logistics', priority: 'P2', risk: 'medium', directType: '同步调用', migration: 'partial', desc: '物流轨迹同步拉取第三方接口。', governance: '改异步同步任务', compensation: '定时任务补拉' },
+	]
+	const events: EventRow[] = [
+		{ eventType: 'order.paid', replayable: true, aggregateType: 'unified_order', producer: 'payment', desc: '统一订单支付成功。', subscribers: ['search_index', 'notify_center', 'commission'] },
+		{ eventType: 'note.published', replayable: true, aggregateType: 'note', producer: 'content', desc: '笔记发布。', subscribers: ['search_index', 'smart_heat'] },
+		{ eventType: 'user.login', replayable: false, aggregateType: 'user', producer: 'identity', desc: '用户登录，仅任务规则消费。', subscribers: [] },
+		{ eventType: 'takeaway.completed', replayable: true, aggregateType: 'takeaway_order', producer: 'takeout', desc: '外卖订单完成。', subscribers: ['merchant_settle', 'rider_earning'] },
+		{ eventType: 'withdraw.approved', replayable: false, aggregateType: 'withdraw', producer: 'fund', desc: '提现审核通过，打款不可重复回放。', subscribers: ['fund_ledger', 'notify_center'] },
+	]
+	const subscriptions: SubRow[] = [
+		{ name: '搜索索引', code: 'search_index', status: 'active', mode: 'event', desc: '消费内容与订单事件维护全文索引。', eventTypes: ['note.published', 'order.paid'] },
+		{ name: '通知中心', code: 'notify_center', status: 'active', mode: 'event', desc: '站内信与订阅消息投递。', eventTypes: ['order.paid', 'mall.shipped', 'withdraw.approved'] },
+		{ name: '推广分润', code: 'commission', status: 'active', mode: 'event', desc: '订单支付/退款的分润结算与扣回。', eventTypes: ['order.paid', 'order.refunded'] },
+		{ name: '资金总账', code: 'fund_ledger', status: 'active', mode: 'event', desc: '券核销与提现的总账写入。', eventTypes: ['coupon.redeemed', 'withdraw.approved'] },
+		{ name: '智能热度', code: 'smart_heat', status: 'active', mode: 'event', desc: '新笔记热度评估。', eventTypes: ['note.published'] },
+	]
+	const graphNodes: string[] = ['content', 'search', 'payment', 'unified_order', 'commission', 'store', 'notification', 'smart_heat', 'takeout', 'fund']
+	const graphEdges: EdgeRow[] = [
+		{ source: 'content', target: 'search', mode: 'event', label: '索引同步', migration: 'done', risk: 'medium' },
+		{ source: 'payment', target: 'unified_order', mode: 'sync', label: '状态推进', migration: 'done', risk: 'critical' },
+		{ source: 'unified_order', target: 'commission', mode: 'event', label: '分润结算', migration: 'done', risk: 'high' },
+		{ source: 'store', target: 'notification', mode: 'event', label: '发货通知', migration: 'partial', risk: 'medium' },
+		{ source: 'takeout', target: 'fund', mode: 'direct', label: '结算直连', migration: 'pending', risk: 'high' },
+		{ source: 'content', target: 'smart_heat', mode: 'event', label: '热度评估', migration: 'done', risk: 'low' },
+	]
+	const gapSections: GapSection[] = [
+		{ key: 'critical', label: '严重 / 关键', items: [
+			{ title: 'coupon', reason: '声明可下单但资金总账订阅未幂等，死信冲突未治理', severity: 'critical' },
+		] },
+		{ key: 'high', label: '高', items: [
+			{ title: 'user.login', reason: '事件无固定订阅方，仅靠任务规则消费', severity: 'high' },
+			{ title: 'takeaway.completed', reason: '订单完成事件的骑手收益订阅未登记能力', severity: 'high' },
+		] },
+		{ key: 'medium', label: '中', items: [
+			{ title: 'order.paid · 积分发放', reason: '订单订阅待补：积分发放仍走主流程直连', severity: 'medium' },
+			{ title: 'store', reason: '声明可评分但评价入口未接线到商城商品', severity: 'medium' },
+		] },
+		{ key: 'planned', label: '预留 / 已知待接入', items: [
+			{ title: 'groupbuy', reason: '能力预留，拼团事件目录待登记', severity: 'planned' },
+			{ title: 'invoice', reason: '发票事件预留，暂不订阅支付事件', severity: 'planned' },
+		] },
+		{ key: 'links', label: '单向挂载（已知）', items: [
+			{ title: 'note → mall_product', reason: '笔记带货单向挂载商品，商品侧无反向声明', severity: 'planned' },
+		] },
+		{ key: 'events', label: '事件无订阅', items: [
+			{ title: 'user.login', reason: '无固定处理器且未命中任务规则时被忽略', severity: 'high' },
+		] },
+		{ key: 'order_subs', label: '订单订阅待补', items: [
+			{ title: 'order.paid · 积分发放', reason: 'Phase 3 待开发', severity: 'medium' },
+		] },
+		{ key: 'tasks', label: '订单无任务事件', items: [
+			{ title: 'errand_order', reason: '自定义表单订单未产出任务事件', severity: 'high' },
+		] },
+		{ key: 'missing_cap', label: '未登记能力', items: [
+			{ title: 'timetable', reason: 'Modules() 存在但 Capabilities() 未登记', severity: '' },
+		] },
+	]
+
+	function joinArr(arr: string[]): string { return arr.length == 0 ? '—' : arr.join(' · ') }
+	function statusLabel(status: string): string {
+		if (status == 'pending') return '待消费'
+		if (status == 'running') return '处理中'
+		if (status == 'success') return '成功'
+		if (status == 'failed') return '失败'
+		if (status == 'dead') return '死信'
+		if (status == 'ignored') return '已忽略'
+		return status.length > 0 ? status : '—'
+	}
+	function statusColor(status: string): string {
+		if (status == 'success') return 'green'
+		if (status == 'failed' || status == 'dead') return 'red'
+		if (status == 'pending' || status == 'running') return 'orange'
+		return 'gray'
+	}
+	function deliveryLabel(status: string): string {
+		if (status == 'pending') return '待处理'
+		if (status == 'running') return '处理中'
+		if (status == 'success') return '已完成'
+		if (status == 'ignored') return '已跳过'
+		if (status == 'failed') return '失败待重试'
+		if (status == 'dead') return '已进入死信'
+		return '未知状态'
+	}
+	function deliveryColor(status: string): string { return statusColor(status) }
+	function riskColor(risk: string): string {
+		if (risk == 'critical') return 'red'
+		if (risk == 'high') return 'orange'
+		return 'gray'
+	}
+	function severityLabel(sev: string): string {
+		if (sev == 'critical') return '严重'
+		if (sev == 'high') return '高'
+		if (sev == 'medium') return '中'
+		if (sev == 'low') return '低'
+		if (sev == 'planned') return '预留'
+		return sev
+	}
+	function severityColor(sev: string): string {
+		if (sev == 'critical') return 'red'
+		if (sev == 'high') return 'orange'
+		if (sev == 'planned') return 'green'
+		return 'blue'
+	}
+	function orderSubLabel(status: string): string {
+		if (status == 'active') return '已接入'
+		if (status == 'main_flow_only') return '主流程'
+		if (status == 'main_flow_locked') return '主流程锁定'
+		if (status == 'planned') return '待开发'
+		if (status == 'n/a') return '不适用'
+		return status.length > 0 ? status : '—'
+	}
+	function orderSubColor(status: string): string {
+		if (status == 'active') return 'green'
+		if (status == 'planned') return 'orange'
+		return 'gray'
+	}
+	function reasonText(item: OutboxRow): string {
+		if (item.lastError.length == 0) return ''
+		if (item.status == 'ignored' && (item.lastError == '未注册对应事件处理器' || item.lastError == '无固定处理器且未命中任务规则')) {
+			return '已忽略：无固定处理器，且当前区域未配置匹配的任务规则（常见于登录/签到/分享等仅任务规则消费的事件）'
+		}
+		return item.lastError
+	}
+	function countStatus(status: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < outbox.value.length; i++) if (outbox.value[i].status == status) n++
+		return n
+	}
+	const gapActionCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < gapSections.length; i++) {
+			const k: string = gapSections[i].key
+			if (k == 'critical' || k == 'high' || k == 'medium') n += gapSections[i].items.length
+		}
+		return n
+	})
+	const gapInfoCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < gapSections.length; i++) {
+			if (gapSections[i].key == 'planned' || gapSections[i].key == 'links') n += gapSections[i].items.length
+		}
+		return n
+	})
+	const visibleGapSections = computed<GapSection[]>(() => {
+		const out: GapSection[] = []
+		for (let i: number = 0; i < gapSections.length; i++) if (gapSections[i].items.length > 0) out.push(gapSections[i])
+		return out
+	})
+	const outboxTiles = computed<MonBlock[]>(() => [
+		{ l: '事件总计', v: '' + outbox.value.length },
+		{ l: '待消费', v: '' + countStatus('pending') },
+		{ l: '处理中', v: '' + countStatus('running') },
+		{ l: '成功', v: '' + countStatus('success') },
+		{ l: '失败', v: '' + countStatus('failed') },
+		{ l: '死信', v: '' + countStatus('dead') },
+		{ l: '已忽略', v: '' + countStatus('ignored') },
+		{ l: '可操作', v: '' + (countStatus('failed') + countStatus('dead') + countStatus('pending')) },
+	])
+	const gapTiles = computed<MonBlock[]>(() => [
+		{ l: '待处理', v: '' + gapActionCount.value },
+		{ l: 'Critical', v: '1' },
+		{ l: 'High', v: '2' },
+		{ l: '预留', v: '2' },
+		{ l: '单向挂载', v: '1' },
+		{ l: '事件无订阅', v: '1' },
+		{ l: '订单订阅待补', v: '1' },
+		{ l: '未登记能力', v: '1' },
+	])
+	const heroBlocks = computed<HeadBlock[]>(() => [
+		{ label: '事件队列', value: '共 ' + outbox.value.length + ' 条 · 失败 ' + countStatus('failed') + ' · 死信 ' + countStatus('dead'), badge: countStatus('dead') > 0 ? '有死信' : '正常' },
+		{ label: '模块目录', value: modules.length + ' 个模块 · ' + capabilities.length + ' 项能力登记', badge: '关系边 ' + graphEdges.length },
+		{ label: '治理缺口', value: '待处理 ' + gapActionCount.value + ' 项 · 预留/已知 ' + gapInfoCount.value + ' 项', badge: gapActionCount.value > 0 ? '待处理' : '无缺口' },
+	])
+	const metrics = computed<MonMetric[]>(() => [
+		{ label: '事件总计', value: '' + outbox.value.length, unit: '条', icon: 'activity', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '待消费', footLv: countStatus('pending') + ' 条', footR: '处理中', footRv: countStatus('running') + ' 条', overview: false, big: false },
+		{ label: '失败 / 死信', value: '' + (countStatus('failed') + countStatus('dead')), unit: '条', icon: 'alert', color: C_DANGER, soft: SOFT_DANGER, pct: 100, footL: '失败', footLv: countStatus('failed') + ' 条', footR: '死信', footRv: countStatus('dead') + ' 条', overview: false, big: false },
+		{ label: '模块 / 能力', value: '' + modules.length, unit: '个', icon: 'grid', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '能力登记', footLv: capabilities.length + ' 项', footR: '订阅方', footRv: subscriptions.length + ' 个', overview: false, big: false },
+		{ label: '治理缺口', value: '' + gapActionCount.value, unit: '项', icon: 'shield', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '待处理', footLv: gapActionCount.value + ' 项', footR: '预留/已知', footRv: gapInfoCount.value + ' 项', overview: false, big: false },
+	])
+
+	const filteredOutbox = computed<OutboxRow[]>(() => {
+		const kw: string = outboxEventType.value.trim()
+		const out: OutboxRow[] = []
+		for (let i: number = 0; i < outbox.value.length; i++) {
+			const r: OutboxRow = outbox.value[i]
+			if (outboxStatus.value.length > 0 && r.status != outboxStatus.value) continue
+			if (kw.length > 0 && r.eventType.indexOf(kw) < 0) continue
+			out.push(r)
+		}
+		return out
+	})
+	function hasBusiness(c: CapRow): boolean {
+		return c.linkable || c.searchable || c.rateable || c.orderable || c.notifiable || c.taskable || c.dashboardable
+	}
+	const filteredCaps = computed<CapRow[]>(() => {
+		const out: CapRow[] = []
+		for (let i: number = 0; i < capabilities.length; i++) {
+			const c: CapRow = capabilities[i]
+			const f: string = capFilter.value
+			if (f.length == 0) out.push(c)
+			else if (f == 'business' && hasBusiness(c)) out.push(c)
+			else if (f == 'infra' && !hasBusiness(c)) out.push(c)
+			else if (f == 'searchable' && c.searchable) out.push(c)
+			else if (f == 'orderable' && c.orderable) out.push(c)
+			else if (f == 'linkable' && c.linkable) out.push(c)
+		}
+		return out
+	})
+	const currentTotal = computed<number>(() => {
+		if (activeTab.value == 'outbox') return filteredOutbox.value.length
+		if (activeTab.value == 'modules') return modules.length
+		if (activeTab.value == 'capabilities') return filteredCaps.value.length
+		if (activeTab.value == 'order_subs') return orderSubs.length
+		if (activeTab.value == 'relations') return relations.length
+		if (activeTab.value == 'direct') return directLinks.length
+		if (activeTab.value == 'events') return events.length
+		if (activeTab.value == 'subscriptions') return subscriptions.length
+		if (activeTab.value == 'graph') return graphEdges.length
+		return 0
+	})
+	bindPaginationTotal(pagination, (): number => Math.max(1, Math.ceil(currentTotal.value / pageSize.value)))
+	const tabCountText = computed<string>(() => {
+		if (activeTab.value == 'graph') return '节点 ' + graphNodes.length + ' · 边 ' + graphEdges.length
+		if (activeTab.value == 'order_subs') return '共 ' + orderSubs.length + ' 条订阅副作用'
+		if (activeTab.value == 'capabilities') return '共 ' + filteredCaps.value.length + ' / ' + capabilities.length + ' 个模块'
+		return '共 ' + currentTotal.value + ' 条'
+	})
+	const tableTitle = computed<string>(() => {
+		if (activeTab.value == 'outbox') return '事件队列'
+		if (activeTab.value == 'modules') return '模块目录'
+		if (activeTab.value == 'capabilities') return '能力矩阵'
+		if (activeTab.value == 'order_subs') return '订单订阅矩阵'
+		if (activeTab.value == 'relations') return '关系矩阵'
+		if (activeTab.value == 'direct') return '历史直连'
+		if (activeTab.value == 'events') return '事件目录'
+		if (activeTab.value == 'subscriptions') return '订阅方'
+		return '关系图'
+	})
+	const tableSub = computed<string>(() => {
+		if (activeTab.value == 'outbox') return '共 ' + filteredOutbox.value.length + ' 条，失败/死信/待消费可重试、回放、归档'
+		if (activeTab.value == 'graph') return '节点 ' + graphNodes.length + ' · 边 ' + graphEdges.length
+		if (activeTab.value == 'order_subs') return '共 ' + orderSubs.length + ' 条订阅副作用'
+		if (activeTab.value == 'capabilities') return '共 ' + filteredCaps.value.length + ' / ' + capabilities.length + ' 个模块，点击查看能力详情'
+		return '共 ' + currentTotal.value + ' 条'
+	})
+	const emptyText = computed<string>(() => {
+		if (activeTab.value == 'outbox') return '暂无事件记录，业务事件写入后将在此展示'
+		if (activeTab.value == 'modules') return '暂无模块，模块目录加载后将在此展示'
+		if (activeTab.value == 'capabilities') return capabilities.length == 0 ? '暂无能力登记' : '无匹配模块，切换筛选条件试试'
+		if (activeTab.value == 'order_subs') return '暂无订阅矩阵'
+		if (activeTab.value == 'relations') return '暂无关系，模块关系矩阵为空'
+		if (activeTab.value == 'direct') return '暂无直连记录，历史跨模块直连将在此展示'
+		if (activeTab.value == 'events') return '暂无事件，业务事件目录为空'
+		if (activeTab.value == 'subscriptions') return '暂无订阅方，固定订阅方目录为空'
+		return '暂无关系边，当前筛选下没有可展示的模块关系'
+	})
+
+	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
+		const a: PtAct = ptLabelAct(key, label, color)
+		a.perm = perm
+		return a
+	}
+	function capBadgeText(c: CapRow): string {
+		const parts: string[] = []
+		if (c.linkable) parts.push('挂载')
+		if (c.searchable) parts.push('搜索')
+		if (c.rateable) parts.push('评分')
+		if (c.orderable) parts.push('订单')
+		if (c.notifiable) parts.push('通知')
+		if (c.taskable) parts.push('任务')
+		if (c.dashboardable) parts.push('看板')
+		return parts.length > 0 ? parts.join(' · ') : '无业务能力'
+	}
+	const tableCols = computed<PtCol[]>(() => {
+		if (activeTab.value == 'outbox') return [ptCol('event', '事件', 300), ptCol('status', '状态', 110), ptCol('meta', '编号 / 重试 / 时间', 260), ptCol('subs', '订阅', 220), ptCol('reason', '原因', 280), ptCol('ops', '操作', 300)]
+		if (activeTab.value == 'modules') return [ptCol('module', '模块', 280), ptCol('risk', '风险', 110), ptCol('desc', '说明', 380), ptCol('tables', '数据表', 280), ptCol('ops', '操作', 100)]
+		if (activeTab.value == 'capabilities') return [ptCol('module', '模块', 260), ptCol('status', '状态', 110), ptCol('badges', '能力', 320), ptCol('objects', '对象 / Biz', 300), ptCol('desc', '说明', 320), ptCol('ops', '操作', 110)]
+		if (activeTab.value == 'order_subs') return [ptCol('sub', '事件 · 副作用', 340), ptCol('status', '状态', 130), ptCol('consumer', '消费方 / Phase', 220), ptCol('desc', '说明', 380), ptCol('entry', '入口', 240), ptCol('ops', '操作', 100)]
+		if (activeTab.value == 'relations') return [ptCol('rel', '来源 → 目标', 280), ptCol('mode', '模式', 110), ptCol('type', '类型 / 迁移', 220), ptCol('desc', '说明', 360), ptCol('entry', '入口 / 失败策略', 340), ptCol('ops', '操作', 100)]
+		if (activeTab.value == 'direct') return [ptCol('rel', '来源 → 目标', 280), ptCol('priority', '优先级', 110), ptCol('type', '类型 / 迁移', 220), ptCol('desc', '说明', 360), ptCol('gov', '治理 / 补偿', 340), ptCol('ops', '操作', 100)]
+		if (activeTab.value == 'events') return [ptCol('event', '事件', 280), ptCol('replay', '回放', 110), ptCol('agg', '聚合 / 生产者', 260), ptCol('desc', '说明', 380), ptCol('subs', '订阅', 300), ptCol('ops', '操作', 100)]
+		if (activeTab.value == 'subscriptions') return [ptCol('sub', '订阅方', 280), ptCol('status', '状态', 110), ptCol('code', '编码 / 模式', 260), ptCol('desc', '说明', 380), ptCol('events', '事件', 340), ptCol('ops', '操作', 100)]
+		return [ptCol('edge', '来源 → 目标', 300), ptCol('mode', '模式', 110), ptCol('label', '关系 / 迁移', 280), ptCol('risk', '风险', 110), ptCol('ops', '操作', 100)]
+	})
+	function pageStart(): number { return (pageNo.value - 1) * pageSize.value }
+	function pageEnd(total: number): number { const e: number = pageStart() + pageSize.value; return e < total ? e : total }
+	const tableRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const tab: string = activeTab.value
+		if (tab == 'outbox') {
+			for (let i: number = pageStart(); i < pageEnd(filteredOutbox.value.length); i++) {
+			const r: OutboxRow = filteredOutbox.value[i]
+				const ev: PtCell = ptCell('event', 'main', r.eventType)
+				ev.sub = r.aggregateType + ' #' + r.aggregateId + ' · UID ' + r.userId
+				const ops: PtCell = ptCell('ops', 'actions', '')
+				const acts: PtAct[] = [labelAct('view', '详情', '#606266', '')]
+				if (r.status == 'failed' || r.status == 'dead' || r.status == 'pending') {
+					acts.push(labelAct('retry', '重试', '#377DFF', 'monitor:linkhub:retry'))
+					acts.push(labelAct('replay', '回放', '#13B981', 'monitor:linkhub:replay'))
+					acts.push(labelAct('archive', '归档', '#FF4D4F', 'monitor:linkhub:archive'))
+				}
+				ops.acts = acts
+				out.push(ptRow(r.id, [ev, ptPill('status', statusLabel(r.status), statusColor(r.status)),
+					ptCell('meta', 'text', '#' + r.id + ' · 重试 ' + r.retryCount + ' · ' + r.createdAt),
+					ptCell('subs', 'text', r.subscribers.length > 0 ? '订阅：' + joinArr(r.subscribers) : '—'),
+					ptCell('reason', 'text', reasonText(r).length > 0 ? reasonText(r) : '—'), ops]))
+			}
+		} else if (tab == 'modules') {
+			for (let i: number = pageStart(); i < pageEnd(modules.length); i++) {
+			const r: ModuleRow = modules[i]
+				const main: PtCell = ptCell('module', 'main', r.name)
+				main.sub = r.code + ' · ' + r.owner
+				out.push(ptRow(i + 1, [main, ptPill('risk', r.risk, riskColor(r.risk)),
+					ptCell('desc', 'text', r.desc), ptCell('tables', 'text', r.tables.length > 0 ? '表：' + joinArr(r.tables) : '—'),
+					ptCell('ops', 'actions', '')]))
+			}
+		} else if (tab == 'capabilities') {
+			for (let i: number = pageStart(); i < pageEnd(filteredCaps.value.length); i++) {
+			const r: CapRow = filteredCaps.value[i]
+				const main: PtCell = ptCell('module', 'main', r.name)
+				main.sub = r.code
+				const ops: PtCell = ptCell('ops', 'actions', '')
+				ops.acts = [labelAct('capView', '详情', '#377DFF', '')]
+				out.push(ptRow(capabilities.indexOf(r) + 1, [main, ptPill('status', r.status, 'gray'),
+					ptCell('badges', 'text', capBadgeText(r)),
+					ptCell('objects', 'text', (r.objectTypes.length > 0 ? '对象：' + joinArr(r.objectTypes) : '对象：—') + (r.bizTypes.length > 0 ? ' · Biz：' + joinArr(r.bizTypes) : '')),
+					ptCell('desc', 'text', r.desc), ops]))
+			}
+		} else if (tab == 'order_subs') {
+			for (let i: number = pageStart(); i < pageEnd(orderSubs.length); i++) {
+			const r: OrderSubRow = orderSubs[i]
+				out.push(ptRow(i + 1, [ptCell('sub', 'main', r.eventType + ' · ' + r.sideEffect),
+					ptPill('status', orderSubLabel(r.status), orderSubColor(r.status)),
+					ptCell('consumer', 'text', r.consumer + ' · Phase ' + (r.phase.length > 0 ? r.phase : '—')),
+					ptCell('desc', 'text', r.desc), ptCell('entry', 'text', r.entry.length > 0 ? r.entry : '—'),
+					ptCell('ops', 'actions', '')]))
+			}
+		} else if (tab == 'relations') {
+			for (let i: number = pageStart(); i < pageEnd(relations.length); i++) {
+			const r: RelationRow = relations[i]
+				out.push(ptRow(i + 1, [ptCell('rel', 'main', r.source + ' → ' + r.target), ptPill('mode', r.mode, 'gray'),
+					ptCell('type', 'text', r.relationType + ' · ' + r.migration), ptCell('desc', 'text', r.desc),
+					ptCell('entry', 'text', '入口：' + r.entry + ' · 失败策略：' + r.failurePolicy), ptCell('ops', 'actions', '')]))
+			}
+		} else if (tab == 'direct') {
+			for (let i: number = pageStart(); i < pageEnd(directLinks.length); i++) {
+			const r: DirectRow = directLinks[i]
+				out.push(ptRow(i + 1, [ptCell('rel', 'main', r.source + ' → ' + r.target), ptPill('priority', r.priority, riskColor(r.risk)),
+					ptCell('type', 'text', r.directType + ' · ' + r.migration), ptCell('desc', 'text', r.desc),
+					ptCell('gov', 'text', '治理：' + r.governance + (r.compensation.length > 0 ? ' · 补偿：' + r.compensation : '')),
+					ptCell('ops', 'actions', '')]))
+			}
+		} else if (tab == 'events') {
+			for (let i: number = pageStart(); i < pageEnd(events.length); i++) {
+			const r: EventRow = events[i]
+				out.push(ptRow(i + 1, [ptCell('event', 'main', r.eventType),
+					ptPill('replay', r.replayable ? '可回放' : '不可回放', r.replayable ? 'green' : 'orange'),
+					ptCell('agg', 'text', r.aggregateType + ' · ' + r.producer), ptCell('desc', 'text', r.desc),
+					ptCell('subs', 'text', r.subscribers.length > 0 ? '订阅：' + joinArr(r.subscribers) : '—'),
+					ptCell('ops', 'actions', '')]))
+			}
+		} else if (tab == 'subscriptions') {
+			for (let i: number = pageStart(); i < pageEnd(subscriptions.length); i++) {
+			const r: SubRow = subscriptions[i]
+				out.push(ptRow(i + 1, [ptCell('sub', 'main', r.name), ptPill('status', r.status, 'gray'),
+					ptCell('code', 'text', r.code + ' · ' + r.mode), ptCell('desc', 'text', r.desc),
+					ptCell('events', 'text', r.eventTypes.length > 0 ? '事件：' + joinArr(r.eventTypes) : '—'),
+					ptCell('ops', 'actions', '')]))
+			}
+		} else if (tab == 'graph') {
+			for (let i: number = pageStart(); i < pageEnd(graphEdges.length); i++) {
+			const r: EdgeRow = graphEdges[i]
+				out.push(ptRow(i + 1, [ptCell('edge', 'main', r.source + ' → ' + r.target), ptPill('mode', r.mode, 'gray'),
+					ptCell('label', 'text', r.label + ' · ' + r.migration), ptPill('risk', r.risk, riskColor(r.risk)),
+					ptCell('ops', 'actions', '')]))
+			}
+		}
+		return out
+	})
+
+	const detailPairs = computed<KvPair[]>(() => {
+		const r: OutboxRow | null = detail.value
+		if (r == null) return []
+		const pairs: KvPair[] = [
+			{ label: 'ID', value: '#' + r.id, pill: '', color: '', mono: '' },
+			{ label: '事件', value: r.eventType, pill: '', color: '', mono: '' },
+			{ label: '聚合', value: r.aggregateType + ' #' + r.aggregateId, pill: '', color: '', mono: '' },
+			{ label: '状态', value: statusLabel(r.status), pill: '', color: '', mono: '' },
+			{ label: '用户', value: 'UID ' + r.userId + ' · 区域 ' + r.regionId, pill: '', color: '', mono: '' },
+			{ label: '重试', value: r.retryCount + ' 次', pill: '', color: '', mono: '' },
+			{ label: '时间', value: r.createdAt, pill: '', color: '', mono: '' },
+		]
+		if (r.producer.length > 0) pairs.push({ label: '来源模块', value: r.producer, pill: '', color: '', mono: '' })
+		if (r.catalogDesc.length > 0) pairs.push({ label: '说明', value: r.catalogDesc, pill: '', color: '', mono: '' })
+		return pairs
+	})
+	const detailReason = computed<string>(() => detail.value != null ? reasonText(detail.value) : '')
+	const detailReasonTitle = computed<string>(() => detail.value != null && detail.value.status == 'ignored' ? '忽略原因' : '错误')
+	const detailPayload = computed<string>(() => detail.value != null ? detail.value.payload : '')
+	const detailDeliveries = computed<Delivery[]>(() => detail.value != null ? detail.value.deliveries : [])
+	const capPairs = computed<KvPair[]>(() => {
+		const r: CapRow | null = capDetail.value
+		if (r == null) return []
+		const pairs: KvPair[] = [
+			{ label: '模块', value: r.name, pill: '', color: '', mono: '' },
+			{ label: '编码', value: r.code, pill: '', color: '', mono: '' },
+			{ label: '状态', value: r.status, pill: '', color: '', mono: '' },
+			{ label: '说明', value: r.desc, pill: '', color: '', mono: '' },
+		]
+		if (r.objectTypes.length > 0) pairs.push({ label: '对象类型', value: joinArr(r.objectTypes), pill: '', color: '', mono: '' })
+		if (r.bizTypes.length > 0) pairs.push({ label: '业务类型', value: joinArr(r.bizTypes), pill: '', color: '', mono: '' })
+		if (r.producedEvents.length > 0) pairs.push({ label: '产出事件', value: joinArr(r.producedEvents), pill: '', color: '', mono: '' })
+		if (r.sourceTypes.length > 0) pairs.push({ label: '来源类型', value: joinArr(r.sourceTypes), pill: '', color: '', mono: '' })
+		if (r.targetTypes.length > 0) pairs.push({ label: '目标类型', value: joinArr(r.targetTypes), pill: '', color: '', mono: '' })
+		return pairs
+	})
+	const capBadges = computed<Badge[]>(() => {
+		const r: CapRow | null = capDetail.value
+		if (r == null) return []
+		return [
+			{ label: '挂载', on: r.linkable }, { label: '搜索', on: r.searchable }, { label: '评分', on: r.rateable },
+			{ label: '订单', on: r.orderable }, { label: '通知', on: r.notifiable }, { label: '任务', on: r.taskable },
+			{ label: '看板', on: r.dashboardable },
+		]
+	})
+
+	function switchTab(v: string): void { activeTab.value = v; pageNo.value = 1 }
+	function setOutboxStatus(v: string): void { outboxStatus.value = v; pageNo.value = 1 }
+	function setCapFilter(v: string): void { capFilter.value = v; pageNo.value = 1 }
+	function queryOutbox(): void { pageNo.value = 1; uni.showToast({ title: '筛选完成，共 ' + filteredOutbox.value.length + ' 条', icon: 'none' }) }
+	function resetOutbox(): void { outboxStatus.value = ''; outboxEventType.value = ''; pageNo.value = 1; uni.showToast({ title: '筛选已重置', icon: 'none' }) }
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function refreshNow(): void {
+		loading.value = true
+		setTimeout(() => { loading.value = false; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }, 400)
+	}
+	function findOutbox(id: number): OutboxRow | null {
+		for (let i: number = 0; i < outbox.value.length; i++) if (outbox.value[i].id == id) return outbox.value[i]
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		if (actKey == 'capView') {
+			if (id >= 1 && id <= capabilities.length) { capDetail.value = capabilities[id - 1]; capOpen.value = true }
+			return
+		}
+		const r: OutboxRow | null = findOutbox(id)
+		if (r == null) return
+		if (actKey == 'view') { detail.value = r; detailOpen.value = true; return }
+		confirmKind.value = actKey
+		confirmId.value = id
+		if (actKey == 'retry') confirmState.open('重试事件', '将 #' + r.id + ' 重新加入待消费队列？', '重试', true)
+		if (actKey == 'replay') confirmState.open('回放事件', '复制 #' + r.id + ' 为新的待消费事件？', '回放', true)
+		if (actKey == 'archive') confirmState.open('归档事件', '将 #' + r.id + ' 标记为已忽略？', '归档', false)
+	}
+	function doConfirm(): void {
+		const kind: string = confirmKind.value
+		const r: OutboxRow | null = findOutbox(confirmId.value)
+		closeConfirm()
+		if (r == null) return
+		if (kind == 'retry') { r.status = 'pending'; r.lastError = ''; uni.showToast({ title: '已重试', icon: 'none' }) }
+		if (kind == 'replay') {
+			const copy: OutboxRow = {
+				id: r.id + 100, eventType: r.eventType, aggregateType: r.aggregateType, aggregateId: r.aggregateId,
+				userId: r.userId, regionId: r.regionId, status: 'pending', retryCount: 0, createdAt: '2027-01-01 19:34',
+				subscribers: r.subscribers, lastError: '', producer: r.producer, catalogDesc: r.catalogDesc,
+				payload: r.payload, deliveries: [],
+			}
+			outbox.value = [copy].concat(outbox.value)
+			uni.showToast({ title: '已回放', icon: 'none' })
+		}
+		if (kind == 'archive') { r.status = 'ignored'; uni.showToast({ title: '已归档', icon: 'none' }) }
+	}
+	function onDetailClosed(): void { detailOpen.value = false; detail.value = null }
+	function onCapClosed(): void { capOpen.value = false; capDetail.value = null }
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

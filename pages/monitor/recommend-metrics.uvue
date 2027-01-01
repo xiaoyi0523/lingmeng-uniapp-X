@@ -1,0 +1,185 @@
+<template>
+	<!-- 相关推荐评估：效果概况 + 分组对比 + 人工抽测（源 monitor/recommend-metrics 全字段，模拟数据） -->
+	<lm-shell title="相关推荐评估" crumb="监控" active-module="monitor" active-page="/monitor/recommend-metrics">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="相关推荐评估" desc="点击效果、分组对比与人工抽测，评估相关推荐的质量与收益。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">更新于 01-01 19:20</text></view>
+					<view class="mon-act"><lm-btn cls="primary" :text="loading ? '刷新中...' : '刷新'" @click="refreshNow"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<lm-alert v-if="!enabled" warn title="推荐效果评估未启用" text="请在服务配置中打开后再查看"></lm-alert>
+
+			<view v-if="enabled" class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<view class="mon-row">
+				<!-- 分组对比（AB 开启时展示，源 ab_enabled） -->
+				<view class="mon-col mon-w38">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="分组对比" sub="近 7 天对照与实验分组效果。" head-style="padding:0rpx">
+							<lm-status-pill variant="mon" text="近 7 天" color="blue"></lm-status-pill>
+						</lm-card-head>
+						<view class="mon-list">
+							<view v-for="b in buckets" :key="b.variant" class="mon-muted mon-recent-row lm-mb24">
+								<view class="mon-recent-top">
+									<text class="mon-recent-t">{{ b.label }}</text>
+									<lm-status-pill variant="mon" :text="'点击率 ' + b.ctrText" :color="b.variant == 'treatment' ? 'green' : 'gray'"></lm-status-pill>
+								</view>
+								<text class="mon-recent-sub">曝光 {{ fmtNum(b.impressions) }} · 点击率 {{ b.ctrText }}</text>
+								<text class="mon-recent-sub">有效点击率 {{ b.effectiveText }} · 重复曝光率 {{ b.repeatText }}</text>
+								<view class="mon-level-bar"><lm-progress :value="b.ctrPct" :color="b.variant == 'treatment' ? cSuccess : cPrimary"></lm-progress></view>
+							</view>
+						</view>
+						<view class="mon-advice-box">
+							<text class="mon-advice-box-t">实验组有效点击率高于对照组，重复曝光率更低，可继续扩大实验流量观察人工无关率。</text>
+						</view>
+					</lm-section-card>
+				</view>
+
+				<!-- 人工抽测 -->
+				<view class="mon-col mon-w62">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="人工抽测" :sub="'已加载 ' + visibleSamples.length + ' 条，标注推荐与源笔记是否相关'" head-style="padding:0rpx"></lm-card-head>
+						<view class="mon-seg-wrap" style="margin-top: 32rpx">
+							<lm-seg variant="chips" :options="statusTabs" :current="sampleStatus" @select="switchSampleStatus"></lm-seg>
+						</view>
+						<view class="mon-list">
+							<lm-empty v-if="visibleSamples.length == 0" text="暂无待抽测样本"></lm-empty>
+							<view v-for="item in visibleSamples" :key="item.id" class="mon-muted mon-recent-row lm-mb24">
+								<text class="mon-recent-t">源笔记：{{ item.seedTitle }}</text>
+								<text class="mon-recent-t" style="margin-top: 12rpx">推荐：{{ item.relatedTitle }}</text>
+								<view class="mon-recent-tags">
+									<lm-status-pill variant="mon" :text="'位置 ' + item.position" color="blue"></lm-status-pill>
+									<text class="mon-recent-tag-t">分组 {{ item.variantLabel }}</text>
+									<text class="mon-recent-tag-t">源 #{{ item.seedId }} · 推荐 #{{ item.relatedId }}</text>
+								</view>
+								<view v-if="!item.reviewed" class="lm-btn-row lm-btn-row--rg20" style="margin-top: 24rpx">
+									<view class="mon-btn-gap"><lm-btn cls="primary" text="相关" perm="monitor:recommendMetrics:review" @click="submitReview(item, true)"></lm-btn></view>
+									<view class="mon-btn-gap"><lm-btn text="不相关" perm="monitor:recommendMetrics:review" @click="submitReview(item, false)"></lm-btn></view>
+								</view>
+								<view v-else style="margin-top: 24rpx">
+									<lm-status-pill variant="mon" :text="'已完成标注 · ' + (item.relevant ? '相关' : '不相关')" :color="item.relevant ? 'green' : 'red'"></lm-status-pill>
+								</view>
+							</view>
+						</view>
+						<view v-if="hasMore" class="lm-btn-row lm-btn-row--rg20" style="justify-content: center">
+							<lm-btn :text="samplesLoading ? '加载中...' : '加载更多'" @click="loadMore"></lm-btn>
+						</view>
+						<text v-else-if="visibleSamples.length > 0" class="lm-hint" style="text-align: center">没有更多样本</text>
+					</lm-section-card>
+				</view>
+			</view>
+		</view>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 相关推荐评估：源 monitor/recommend-metrics。概况四卡（点击率/有效点击率/首条点击率/人工无关率）、
+	// AB 分组对比、人工抽测三页签（待标注/已标注/全部）与加载更多；标注回写本地模拟样本并重算无关率。
+	import { ref, computed } from 'vue'
+	import { MonMetric, C_PRIMARY, C_SUCCESS, C_WARNING, C_INFO, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_INFO } from './data.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type Bucket = { variant: string, label: string, impressions: number, ctrText: string, effectiveText: string, repeatText: string, ctrPct: number }
+	type Sample = { id: number, seedId: string, seedTitle: string, relatedId: string, relatedTitle: string, position: number, variantLabel: string, reviewed: boolean, relevant: boolean }
+
+	const cPrimary: string = C_PRIMARY
+	const cSuccess: string = C_SUCCESS
+	const loading = ref(false)
+	const samplesLoading = ref(false)
+	const enabled = ref(true)
+	const sampleStatus = ref('pending')
+	const loadedCount = ref(5)
+	const totalReviews = ref(486)
+	const irrelevantCount = ref(58)
+	const statusTabs: SegOpt[] = [{ label: '待标注', value: 'pending' }, { label: '已标注', value: 'reviewed' }, { label: '全部', value: 'all' }]
+
+	const buckets: Bucket[] = [
+		{ variant: 'control', label: '对照', impressions: 284620, ctrText: '8.6%', effectiveText: '5.9%', repeatText: '12.4%', ctrPct: 86 },
+		{ variant: 'treatment', label: '实验', impressions: 279384, ctrText: '10.2%', effectiveText: '7.4%', repeatText: '9.1%', ctrPct: 100 },
+	]
+	const samples = ref<Sample[]>([
+		{ id: 1, seedId: '19283746501', seedTitle: '武昌江滩夜跑路线', relatedId: '19283746488', relatedTitle: '江滩绿道骑行攻略', position: 1, variantLabel: '实验', reviewed: false, relevant: false },
+		{ id: 2, seedId: '19283746501', seedTitle: '武昌江滩夜跑路线', relatedId: '19283746310', relatedTitle: '夜跑装备清单', position: 2, variantLabel: '实验', reviewed: false, relevant: false },
+		{ id: 3, seedId: '19283746220', seedTitle: '粮道街过早地图', relatedId: '19283746184', relatedTitle: '武汉热干面老店合集', position: 1, variantLabel: '对照', reviewed: false, relevant: false },
+		{ id: 4, seedId: '19283746220', seedTitle: '粮道街过早地图', relatedId: '19283746092', relatedTitle: '东湖绿道半日游', position: 3, variantLabel: '对照', reviewed: false, relevant: false },
+		{ id: 5, seedId: '19283745980', seedTitle: '小象超市夜班分拣日常', relatedId: '19283745912', relatedTitle: '夜班作息调整经验', position: 1, variantLabel: '实验', reviewed: false, relevant: false },
+		{ id: 6, seedId: '19283745864', seedTitle: '黄鹤楼夜景机位', relatedId: '19283745801', relatedTitle: '长江大桥日落拍摄', position: 2, variantLabel: '实验', reviewed: false, relevant: false },
+		{ id: 7, seedId: '19283745720', seedTitle: '武汉地铁沿线美食', relatedId: '19283745666', relatedTitle: '楚河汉街逛吃指南', position: 1, variantLabel: '对照', reviewed: false, relevant: false },
+		{ id: 8, seedId: '19283745590', seedTitle: 'uni-app x 蒸汽模式踩坑', relatedId: '19283745501', relatedTitle: 'UTS 类型与样式隔离', position: 1, variantLabel: '实验', reviewed: false, relevant: false },
+		{ id: 9, seedId: '19283745480', seedTitle: '东湖樱园花期预报', relatedId: '19283745402', relatedTitle: '武汉赏樱地点合集', position: 1, variantLabel: '实验', reviewed: true, relevant: true },
+		{ id: 10, seedId: '19283745360', seedTitle: '武汉过早豆皮哪家强', relatedId: '19283745298', relatedTitle: '蔡林记热干面测评', position: 2, variantLabel: '对照', reviewed: true, relevant: true },
+		{ id: 11, seedId: '19283745240', seedTitle: '江汉路步行街夜市', relatedId: '19283745176', relatedTitle: '武汉夜市小吃排行', position: 4, variantLabel: '对照', reviewed: true, relevant: false },
+		{ id: 12, seedId: '19283745120', seedTitle: '光谷广场商圈攻略', relatedId: '19283745064', relatedTitle: '光谷有轨电车乘坐指南', position: 3, variantLabel: '实验', reviewed: true, relevant: true },
+	])
+
+	function fmtNum(n: number): string { return fmtInt(n) }
+	const irrelevantRate = computed<string>(() => totalReviews.value > 0 ? (irrelevantCount.value / totalReviews.value * 100).toFixed(1) + '%' : '—')
+	const pendingCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < samples.value.length; i++) { if (!samples.value[i].reviewed) n++ }
+		return n
+	})
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '评估状态', value: enabled.value ? '已启用 · 近 7 天' : '未启用', badge: enabled.value ? '已启用' : '未启用' },
+		{ label: '点击效果', value: '点击率 9.4% · 有效点击率 6.6%', badge: '实验组领先' },
+		{ label: '人工抽测', value: '待标注 ' + pendingCount.value + ' 条 · 已标注 ' + totalReviews.value + ' 条', badge: '无关率 ' + irrelevantRate.value },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '点击率', value: '9.4%', unit: '', icon: 'target', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 94, footL: '口径', footLv: '点击除以曝光', footR: '周期', footRv: '近 7 天', overview: false, big: false },
+		{ label: '有效点击率', value: '6.6%', unit: '', icon: 'check', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 66, footL: '口径', footLv: '点击且停留超过 3 秒', footR: '周期', footRv: '近 7 天', overview: false, big: false },
+		{ label: '首条点击率', value: '38.2%', unit: '', icon: 'trend', color: C_WARNING, soft: SOFT_WARNING, pct: 38, footL: '口径', footLv: '第一条推荐的点击占比', footR: '周期', footRv: '近 7 天', overview: false, big: false },
+		{ label: '人工无关率', value: irrelevantRate.value, unit: '', icon: 'users', color: C_INFO, soft: SOFT_INFO, pct: 12, footL: '已标注', footLv: totalReviews.value + ' 条', footR: '无关', footRv: irrelevantCount.value + ' 条', overview: false, big: false },
+	])
+
+	const filteredSamples = computed<Sample[]>(() => {
+		const out: Sample[] = []
+		for (let i: number = 0; i < samples.value.length; i++) {
+			const s: Sample = samples.value[i]
+			if (sampleStatus.value == 'all') out.push(s)
+			else if (sampleStatus.value == 'pending' && !s.reviewed) out.push(s)
+			else if (sampleStatus.value == 'reviewed' && s.reviewed) out.push(s)
+		}
+		return out
+	})
+	const visibleSamples = computed<Sample[]>(() => {
+		const out: Sample[] = []
+		for (let i: number = 0; i < filteredSamples.value.length && i < loadedCount.value; i++) out.push(filteredSamples.value[i])
+		return out
+	})
+	const hasMore = computed<boolean>(() => filteredSamples.value.length > loadedCount.value)
+
+	function switchSampleStatus(v: string): void {
+		sampleStatus.value = v
+		loadedCount.value = 5
+	}
+	function loadMore(): void {
+		samplesLoading.value = true
+		setTimeout(() => { loadedCount.value += 5; samplesLoading.value = false }, 300)
+	}
+	function submitReview(item: Sample, relevant: boolean): void {
+		item.reviewed = true
+		item.relevant = relevant
+		totalReviews.value++
+		if (!relevant) irrelevantCount.value++
+		uni.showToast({ title: relevant ? '已标注为相关' : '已标注为不相关', icon: 'none' })
+	}
+	function refreshNow(): void {
+		loading.value = true
+		setTimeout(() => { loading.value = false; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }, 400)
+	}
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

@@ -1,0 +1,135 @@
+<template>
+	<!-- 服务健康中心：运行配置/组件状态 + 最近探测/接口窗口（源 monitor/health-center，模拟数据） -->
+	<lm-shell title="服务健康中心" crumb="监控" active-module="monitor" active-page="/monitor/health-center">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="服务健康中心" desc="每 10 秒探活、自愈与自动重启：数据库、缓存与接口组件的健康判定。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-act"><lm-btn :text="paused ? '恢复重启' : '暂停重启'" perm="monitor:healthCenter:pause" @click="togglePause"></lm-btn></view>
+					<view class="mon-act"><lm-btn cls="primary" text="刷新" @click="refreshNow"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<view class="mon-row">
+				<view class="mon-col mon-w50">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="运行配置" sub="自动重启与探测参数。" head-style="padding:0rpx">
+							<lm-status-pill variant="mon" :text="paused ? '已暂停' : '已开启'" :color="paused ? 'orange' : 'green'"></lm-status-pill>
+						</lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+							<view v-for="b in configBlocks" :key="b.l" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+								<view class="mon-block"><text class="mon-block-l">{{ b.l }}</text><text class="mon-block-v">{{ b.v }}</text></view>
+							</view>
+						</view>
+					</lm-section-card>
+
+					<lm-section-card cls="lm-pad-card" style="margin-top: 32rpx">
+						<lm-card-head title="组件状态" sub="阶段、判定、连续探测失败与自愈次数。" head-style="padding:0rpx"></lm-card-head>
+						<view class="mon-list">
+							<view v-for="c in components" :key="c.name" class="mon-muted mon-recent-row lm-mb24">
+								<view class="mon-recent-top">
+									<text class="mon-recent-t">{{ c.name }}</text>
+									<lm-status-pill variant="mon" :text="c.phase" :color="c.color"></lm-status-pill>
+								</view>
+								<text class="mon-recent-sub">判定：{{ c.verdict }} · 连续探测失败：{{ c.fails }} · 自愈次数：{{ c.heals }}</text>
+							</view>
+						</view>
+					</lm-section-card>
+				</view>
+
+				<view class="mon-col mon-w50">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="最近探测" :sub="'最近探测 ' + lastProbeAt" head-style="padding:0rpx">
+							<lm-status-pill variant="mon" text="正常" color="green"></lm-status-pill>
+						</lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+							<view v-for="b in probeBlocks" :key="b.l" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+								<view class="mon-block"><text class="mon-block-l">{{ b.l }}</text><text class="mon-block-v">{{ b.v }}</text></view>
+							</view>
+						</view>
+						<view style="margin-top: 32rpx">
+							<lm-progress-card variant="monitor-res" title="数据库饱和度" :value="32" :color="cPrimary" sub="连接池使用率 32%"></lm-progress-card>
+						</view>
+					</lm-section-card>
+
+					<lm-section-card cls="lm-pad-card" style="margin-top: 32rpx">
+						<lm-card-head title="接口窗口" sub="探测窗口内的请求与错误。" head-style="padding:0rpx">
+							<lm-status-pill variant="mon" text="错误率 0.4%" color="green"></lm-status-pill>
+						</lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+							<view v-for="b in apiBlocks" :key="b.l" class="mon-col mon-w33" style="padding-bottom: 24rpx">
+								<view class="mon-block"><text class="mon-block-l">{{ b.l }}</text><text class="mon-block-v">{{ b.v }}</text></view>
+							</view>
+						</view>
+						<view class="mon-tip" style="margin-top: 32rpx">
+							<text class="mon-tip-t">健康中心已启用；组件判定为重启候选时，冷却窗口结束后自动重启，暂停期间只探活不重启。</text>
+						</view>
+					</lm-section-card>
+				</view>
+			</view>
+		</view>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 服务健康中心：源 monitor/health-center。暂停/恢复自动重启为写操作，状态联动页头与运行配置。
+	import { ref, computed } from 'vue'
+	import { MonMetric, MonBlock, C_PRIMARY, C_SUCCESS, C_WARNING, C_INFO, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_INFO, nowText } from './data.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type CompRow = { name: string, phase: string, color: string, verdict: string, fails: number, heals: number }
+
+	const cPrimary: string = C_PRIMARY
+	const tick = ref(0)
+	const paused = ref(false)
+	const lastProbeAt = computed<string>(() => nowText(tick.value))
+	const components: CompRow[] = [
+		{ name: '数据库', phase: '健康', color: 'green', verdict: '正常', fails: 0, heals: 1 },
+		{ name: '缓存', phase: '健康', color: 'green', verdict: '正常', fails: 0, heals: 2 },
+		{ name: '接口', phase: '降级', color: 'orange', verdict: '降级', fails: 1, heals: 0 },
+	]
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '健康中心', value: '已启用 · 每 10 秒探活', badge: '已开启' },
+		{ label: '自动重启', value: paused.value ? '已暂停，只探活不重启' : '已开启，冷却后自动重启', badge: paused.value ? '已暂停' : '已开启' },
+		{ label: '最近探测', value: lastProbeAt.value + ' · 数据库/缓存正常', badge: '正常' },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '组件健康', value: '2', unit: '/ 3', icon: 'heart', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 67, footL: '健康', footLv: '数据库、缓存', footR: '降级', footRv: '接口', overview: false, big: false },
+		{ label: '探测间隔', value: '10', unit: '秒', icon: 'clock', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '恢复窗口', footLv: '120 秒', footR: '冷却剩余', footRv: '0 秒', overview: false, big: false },
+		{ label: '接口错误率', value: '0.4', unit: '%', icon: 'activity', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '窗口请求', footLv: '8,426', footR: '接口错误', footRv: '34', overview: false, big: false },
+		{ label: '自愈次数', value: '3', unit: '次', icon: 'restart', color: C_INFO, soft: SOFT_INFO, pct: 100, footL: '数据库', footLv: '1 次', footR: '缓存', footRv: '2 次', overview: false, big: false },
+	])
+	const configBlocks = computed((): MonBlock[] => [
+		{ l: '自动重启', v: '已开启' },
+		{ l: '重启暂停', v: paused.value ? '是' : '否' },
+		{ l: '探测间隔', v: '10 秒' },
+		{ l: '恢复窗口', v: '120 秒' },
+		{ l: '进程守护', v: 'systemd' },
+		{ l: '冷却剩余', v: '0 秒' },
+		{ l: '最近探测', v: lastProbeAt.value },
+	])
+	const probeBlocks: MonBlock[] = [
+		{ l: '数据库连通', v: '正常' }, { l: '数据库饱和度', v: '32%' },
+		{ l: '缓存连通', v: '正常' }, { l: '缓存超时次数', v: '2' },
+	]
+	const apiBlocks: MonBlock[] = [
+		{ l: '窗口请求', v: '8,426' }, { l: '接口错误', v: '34' }, { l: '错误率', v: '0.4%' },
+	]
+	function togglePause(): void {
+		paused.value = !paused.value
+		uni.showToast({ title: paused.value ? '已暂停自动重启' : '已恢复自动重启', icon: 'none' })
+	}
+	function refreshNow(): void { tick.value++; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

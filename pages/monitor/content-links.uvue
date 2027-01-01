@@ -1,0 +1,271 @@
+<template>
+	<!-- 链接巡检：健康概览 + 关系图谱查询 + 快捷清理 + 巡检结果（源 monitor/content-links 全字段，模拟数据） -->
+	<lm-shell title="链接巡检" crumb="监控" active-module="monitor" active-page="/monitor/content-links">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="链接巡检" desc="全站内容关联的健康度、关系图谱与修复。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-act"><lm-btn :text="loading ? '刷新中...' : '刷新'" @click="refreshNow"></lm-btn></view>
+					<view class="mon-act"><lm-btn cls="primary" text="巡检样本" perm="monitor:contentLinks:inspect" @click="runInspect"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<view class="mon-row">
+				<!-- 关系图谱查询 -->
+				<view class="mon-col mon-w62">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="关系图谱查询" sub="选择对象类型与编号，查看双向关联。" head-style="padding:0rpx"></lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+							<view class="mon-col mon-filter-col" style="padding-bottom: 24rpx">
+								<lm-field label="对象类型"><lm-select v-model="graphObjectType" :options="objectTypeOptions" placeholder="请选择对象类型"></lm-select></lm-field>
+								<text class="lm-hint">当前：{{ objectTypeLabel(graphObjectType) }}</text>
+							</view>
+							<view class="mon-col mon-filter-col" style="padding-bottom: 24rpx">
+								<lm-field label="对象编号"><lm-input v-model="graphObjectId" placeholder="请输入对象编号"></lm-input></lm-field>
+							</view>
+							<view class="mon-col mon-filter-col" style="padding-bottom: 24rpx">
+								<lm-field label="对端类型（可选）"><lm-select v-model="graphPeerType" :options="peerTypeOptions" placeholder="全部对端类型"></lm-select></lm-field>
+							</view>
+							<view class="mon-col mon-filter-col" style="padding-bottom: 24rpx">
+								<lm-field label="查询方向">
+									<view class="mon-seg-wrap">
+										<lm-seg variant="chips" :options="directionOptions" :current="graphDirection" @select="setDirection"></lm-seg>
+									</view>
+								</lm-field>
+							</view>
+						</view>
+						<view class="lm-btn-row lm-btn-row--rg20" style="margin-top: 8rpx">
+							<view class="mon-btn-gap"><lm-btn cls="primary" :text="graphLoading ? '查询中...' : '查询图谱'" @click="runGraphQuery"></lm-btn></view>
+						</view>
+
+						<view v-if="graphQueried" style="margin-top: 32rpx">
+							<lm-alert v-if="graphUnknown" warn title="类型未登记" text="该类型未在目录登记，结果仍来自实际关联数据"></lm-alert>
+							<view class="mon-row" style="margin-bottom: -24rpx">
+								<view class="mon-col mon-w33" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">查询对象</text><text class="mon-block-v">{{ graphObjectLabel }} #{{ graphObjectIdText }}</text></view></view>
+								<view class="mon-col mon-w33" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">我指向的</text><text class="mon-block-v">{{ outgoing.length }}</text></view></view>
+								<view class="mon-col mon-w33" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">引用我的</text><text class="mon-block-v">{{ incoming.length }}</text></view></view>
+							</view>
+
+							<lm-card-head title="我指向的目标" head-style="padding:32rpx 0rpx 24rpx"></lm-card-head>
+							<lm-empty v-if="outgoing.length == 0" text="暂无我指向的关联"></lm-empty>
+							<view v-for="edge in outgoing" :key="edge.linkId" class="mon-muted mon-recent-row lm-mb24">
+								<text class="mon-recent-t">{{ edge.peerLabel }} #{{ edge.peerId }} · {{ edge.role }}</text>
+								<text class="mon-recent-sub">关联 #{{ edge.linkId }} · 排序 {{ edge.sortOrder }}</text>
+								<text v-if="edge.title.length > 0" class="mon-recent-sub">{{ edge.title }}</text>
+								<text v-if="edge.summary.length > 0" class="mon-recent-sub">{{ edge.summary }}</text>
+								<text v-if="edge.deeplink.length > 0" class="lm-hint">{{ edge.deeplink }}</text>
+							</view>
+
+							<lm-card-head title="引用我的来源" head-style="padding:32rpx 0rpx 24rpx"></lm-card-head>
+							<lm-empty v-if="incoming.length == 0" text="暂无引用我的关联"></lm-empty>
+							<view v-for="edge in incoming" :key="edge.linkId" class="mon-muted mon-recent-row lm-mb24">
+								<text class="mon-recent-t">{{ edge.peerLabel }} #{{ edge.peerId }} · {{ edge.role }}</text>
+								<text class="mon-recent-sub">关联 #{{ edge.linkId }} · 排序 {{ edge.sortOrder }}</text>
+								<text v-if="edge.title.length > 0" class="mon-recent-sub">{{ edge.title }}</text>
+								<text v-if="edge.summary.length > 0" class="mon-recent-sub">{{ edge.summary }}</text>
+								<text v-if="edge.deeplink.length > 0" class="lm-hint">{{ edge.deeplink }}</text>
+							</view>
+						</view>
+					</lm-section-card>
+				</view>
+
+				<!-- 健康概览 + 快捷清理 + 巡检结果 -->
+				<view class="mon-col mon-w38">
+					<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+						<lm-card-head title="健康概览" sub="content_links 全站关联健康度。" head-style="padding:0rpx">
+							<lm-status-pill variant="mon" :text="healthLevel" color="green"></lm-status-pill>
+						</lm-card-head>
+						<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">健康分</text><text class="mon-block-v">{{ healthScore }}（{{ healthLevel }}）</text></view></view>
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">链接总数</text><text class="mon-block-v">{{ fmtNum(healthTotal) }}</text></view></view>
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">启用 / 禁用</text><text class="mon-block-v">{{ fmtNum(healthEnabled) }} / {{ fmtNum(healthDisabled) }}</text></view></view>
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">来源孤儿</text><text class="mon-block-v">{{ sourceOrphans }}</text></view></view>
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">目标孤儿</text><text class="mon-block-v">{{ targetOrphans }}</text></view></view>
+							<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">孤儿占比</text><text class="mon-block-v">{{ orphanRate }}</text></view></view>
+						</view>
+					</lm-section-card>
+
+					<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+						<lm-card-head title="快捷清理" sub="软删目标已失效的残留链接，先预演再执行。" head-style="padding:0rpx"></lm-card-head>
+						<view style="margin-top: 32rpx">
+							<lm-field label="目标类型"><lm-select v-model="cleanupType" :options="objectTypeOptions" placeholder="请选择目标类型"></lm-select></lm-field>
+						</view>
+						<view class="lm-btn-row lm-btn-row--rg20" style="margin-top: 32rpx">
+							<view class="mon-btn-gap"><lm-btn text="预演清理" perm="monitor:contentLinks:cleanup" @click="runCleanupDry"></lm-btn></view>
+							<view class="mon-btn-gap"><lm-btn cls="danger" text="执行清理" perm="monitor:contentLinks:cleanup" @click="confirmCleanup"></lm-btn></view>
+						</view>
+						<text v-if="cleanupResult.length > 0" class="lm-hint lm-hint--mt16">{{ cleanupResult }}</text>
+					</lm-section-card>
+
+					<lm-section-card v-if="inspectResult.length > 0" cls="lm-pad-card">
+						<lm-card-head title="巡检结果" sub="样本巡检的问题汇总。" head-style="padding:0rpx"></lm-card-head>
+						<text class="lm-desc-lg" style="margin-top: 32rpx">{{ inspectResult }}</text>
+					</lm-section-card>
+				</view>
+			</view>
+		</view>
+		<lm-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 链接巡检：源 monitor/content-links。对象类型/方向/对端选项同源 contentLinkObjectTypes（18 类），
+	// 图谱查询校验同源（雪花 ID 字符串透传、须正整数），健康概览/快捷清理/巡检样本全模拟回写。
+	import { ref, computed } from 'vue'
+	import { MonMetric, C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_DANGER } from './data.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type Edge = { linkId: string, peerType: string, peerLabel: string, peerId: string, role: string, sortOrder: number, title: string, summary: string, deeplink: string }
+
+	const loading = ref(false)
+	const graphLoading = ref(false)
+	const graphQueried = ref(false)
+	const graphUnknown = ref(false)
+	const graphObjectType = ref('merchant')
+	const graphObjectId = ref('8842106')
+	const graphObjectIdText = ref('')
+	const graphDirection = ref('both')
+	const graphPeerType = ref('')
+	const cleanupType = ref('note')
+	const cleanupResult = ref('')
+	const inspectResult = ref('')
+	const outgoing = ref<Edge[]>([])
+	const incoming = ref<Edge[]>([])
+	const confirmState = useConfirm()
+	const confirmTitle = confirmState.title
+	const confirmInfo = confirmState.info
+	const closeConfirm = confirmState.close
+
+	const healthScore = ref(96)
+	const healthLevel = ref('健康')
+	const healthTotal = ref(1284620)
+	const healthEnabled = ref(1281042)
+	const healthDisabled = ref(3578)
+	const sourceOrphans = ref(128)
+	const targetOrphans = ref(342)
+
+	const objectTypeOptions: SegOpt[] = [
+		{ value: 'merchant', label: '商家' }, { value: 'note', label: '笔记' }, { value: 'comment', label: '评论' },
+		{ value: 'takeaway_dish', label: '菜品' }, { value: 'takeaway_order', label: '外卖订单' }, { value: 'idle_item', label: '闲置' },
+		{ value: 'rating_item', label: '评分对象' }, { value: 'lottery', label: '抽奖' }, { value: 'message', label: '聊天消息' },
+		{ value: 'rider', label: '接单员' }, { value: 'circle', label: '圈子' }, { value: 'topic', label: '话题' },
+		{ value: 'coupon', label: '平台营销券中心' }, { value: 'group_buy', label: '团购' }, { value: 'vote', label: '投票' },
+		{ value: 'topic_pk', label: '话题 PK' }, { value: 'user', label: '用户' }, { value: 'delivery_order', label: '配送单' },
+	]
+	const directionOptions: SegOpt[] = [
+		{ value: 'both', label: '双向关系' }, { value: 'outgoing', label: '仅我指向的' }, { value: 'incoming', label: '仅引用我的' },
+	]
+	const peerTypeOptions = computed<SegOpt[]>(() => {
+		const out: SegOpt[] = [{ value: '', label: '全部对端类型' }]
+		for (let i: number = 0; i < objectTypeOptions.length; i++) out.push(objectTypeOptions[i])
+		return out
+	})
+
+	function objectTypeLabel(type: string): string {
+		const key: string = type.trim()
+		if (key.length == 0) return '—'
+		for (let i: number = 0; i < objectTypeOptions.length; i++) {
+			if (objectTypeOptions[i].value == key) return objectTypeOptions[i].label
+		}
+		return key
+	}
+	function fmtNum(n: number): string { return fmtInt(n) }
+	const orphanRate = computed<string>(() => healthTotal.value > 0 ? ((sourceOrphans.value + targetOrphans.value) / healthTotal.value * 100).toFixed(2) + '%' : '—')
+	const graphObjectLabel = computed<string>(() => objectTypeLabel(graphObjectType.value))
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '健康分', value: healthScore.value + ' 分 · ' + healthLevel.value, badge: healthLevel.value },
+		{ label: '链接总数', value: fmtInt(healthTotal.value) + ' 条 · 启用 ' + fmtInt(healthEnabled.value), badge: '禁用 ' + fmtInt(healthDisabled.value) },
+		{ label: '孤儿链接', value: '来源孤儿 ' + sourceOrphans.value + ' · 目标孤儿 ' + targetOrphans.value, badge: '占比 ' + orphanRate.value },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '健康分', value: '' + healthScore.value, unit: '分', icon: 'heart', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: healthScore.value, footL: '等级', footLv: healthLevel.value, footR: '孤儿占比', footRv: orphanRate.value, overview: false, big: false },
+		{ label: '链接总数', value: fmtInt(healthTotal.value), unit: '条', icon: 'link', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '启用', footLv: fmtInt(healthEnabled.value) + ' 条', footR: '禁用', footRv: fmtInt(healthDisabled.value) + ' 条', overview: false, big: false },
+		{ label: '来源孤儿', value: '' + sourceOrphans.value, unit: '条', icon: 'alert', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '口径', footLv: '来源对象已失效', footR: '目标孤儿', footRv: targetOrphans.value + ' 条', overview: false, big: false },
+		{ label: '目标孤儿', value: '' + targetOrphans.value, unit: '条', icon: 'alert', color: C_DANGER, soft: SOFT_DANGER, pct: 100, footL: '口径', footLv: '目标对象已失效', footR: '清理', footRv: '可快捷清理', overview: false, big: false },
+	])
+
+	function setDirection(v: string): void { graphDirection.value = v }
+	function allEdges(): Edge[] {
+		return [
+			{ linkId: '19283747001', peerType: 'takeaway_dish', peerLabel: '菜品', peerId: '773920101', role: '主打菜', sortOrder: 1, title: '招牌热干面', summary: '商家主打菜品，关联展示在店铺首页', deeplink: '/pages/takeaway/dish?id=773920101' },
+			{ linkId: '19283747002', peerType: 'coupon', peerLabel: '平台营销券中心', peerId: '776120201', role: '店铺券', sortOrder: 2, title: '满 30 减 8 店铺券', summary: '商家发放的到店优惠券', deeplink: '/pages/coupon/detail?id=776120201' },
+			{ linkId: '19283747003', peerType: 'circle', peerLabel: '圈子', peerId: '662104801', role: '所属商圈', sortOrder: 3, title: '粮道街美食圈', summary: '商家所属的本地生活圈子', deeplink: '/pages/circle/detail?id=662104801' },
+			{ linkId: '19283747004', peerType: 'note', peerLabel: '笔记', peerId: '19283746220', role: '探店笔记', sortOrder: 1, title: '粮道街过早地图', summary: '用户探店笔记引用了该商家', deeplink: '/pages/note/detail?id=19283746220' },
+			{ linkId: '19283747005', peerType: 'comment', peerLabel: '评论', peerId: '19283746420', role: '评价', sortOrder: 2, title: '味道正宗，出餐快', summary: '用户对商家的评价评论', deeplink: '/pages/comment/detail?id=19283746420' },
+			{ linkId: '19283747006', peerType: 'rating_item', peerLabel: '评分对象', peerId: '221047601', role: '评分', sortOrder: 3, title: '综合评分 4.8', summary: '商家评分聚合对象', deeplink: '' },
+		]
+	}
+	function runGraphQuery(): void {
+		const objectType: string = graphObjectType.value.trim()
+		const objectIdText: string = graphObjectId.value.trim()
+		if (objectType.length == 0 || objectIdText.length == 0) {
+			uni.showToast({ title: '请选择对象类型并填写对象 ID', icon: 'none' })
+			return
+		}
+		if (!/^[0-9]+$/.test(objectIdText) || objectIdText == '0') {
+			uni.showToast({ title: '对象 ID 须为正整数', icon: 'none' })
+			return
+		}
+		graphLoading.value = true
+		const edges: Edge[] = allEdges()
+		const peer: string = graphPeerType.value.trim()
+		const out: Edge[] = []
+		const inc: Edge[] = []
+		for (let i: number = 0; i < edges.length; i++) {
+			if (peer.length > 0 && edges[i].peerType != peer) continue
+			if (i < 3) out.push(edges[i])
+			else inc.push(edges[i])
+		}
+		outgoing.value = graphDirection.value == 'incoming' ? [] as Edge[] : out
+		incoming.value = graphDirection.value == 'outgoing' ? [] as Edge[] : inc
+		graphObjectIdText.value = objectIdText
+		graphUnknown.value = objectTypeLabel(objectType) == objectType
+		graphQueried.value = true
+		setTimeout(() => { graphLoading.value = false }, 300)
+	}
+	function runInspect(): void {
+		inspectResult.value = '扫描 50 条，问题 ' + (sourceOrphans.value > 0 ? 3 : 0) + '（来源孤儿 ' + sourceOrphans.value + ' · 目标孤儿 ' + targetOrphans.value + '，样本口径）'
+		uni.showToast({ title: '巡检样本完成', icon: 'none' })
+	}
+	function runCleanupDry(): void {
+		const t: string = cleanupType.value.trim()
+		if (t.length == 0) {
+			uni.showToast({ title: '请选择目标类型', icon: 'none' })
+			return
+		}
+		cleanupResult.value = '扫描 100 条，影响 12 条（预演）· 目标类型 ' + objectTypeLabel(t)
+	}
+	function confirmCleanup(): void {
+		const t: string = cleanupType.value.trim()
+		if (t.length == 0) {
+			uni.showToast({ title: '请选择目标类型', icon: 'none' })
+			return
+		}
+		confirmState.open('确认清理', '将软删目标已失效的残留链接，确认继续？', '执行清理', false)
+	}
+	function doConfirm(): void {
+		closeConfirm()
+		cleanupResult.value = '扫描 100 条，影响 12 条（已执行）· 目标类型 ' + objectTypeLabel(cleanupType.value)
+		if (targetOrphans.value >= 12) targetOrphans.value -= 12
+		uni.showToast({ title: '清理已执行', icon: 'none' })
+	}
+	function refreshNow(): void {
+		loading.value = true
+		setTimeout(() => { loading.value = false; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }, 400)
+	}
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

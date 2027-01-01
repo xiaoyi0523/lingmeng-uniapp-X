@@ -1,0 +1,524 @@
+<template>
+	<!-- 搜索索引：索引概况 + 重建状态 + 索引/索引任务/同步队列三页签（源 monitor/meilisearch 全字段，模拟数据） -->
+	<lm-shell title="搜索索引" crumb="监控" active-module="monitor" active-page="/monitor/meilisearch">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="搜索索引" desc="Meilisearch 索引健康、异步任务与搜索同步队列，含配置漂移与全量重建。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">检测于 01-01 19:20</text></view>
+					<view class="mon-act"><lm-btn cls="primary" :text="loading ? '刷新中...' : '刷新'" @click="refreshNow"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<lm-alert v-if="!enabled" warn title="搜索服务未启用" text="请在服务配置中打开后再查看"></lm-alert>
+
+			<!-- 重建状态横幅（源 rebuild banner：步骤横向 chip） -->
+			<lm-section-card v-if="rebuildMessage.length > 0" cls="lm-pad-card lm-pad-card--mb32">
+				<lm-card-head :title="rebuildRunning ? '重建进行中' : '重建状态'" :sub="rebuildBannerText" head-style="padding:0rpx">
+					<lm-status-pill variant="mon" :text="rebuildRunning ? '进行中' : '已完成'" :color="rebuildRunning ? 'orange' : 'green'"></lm-status-pill>
+				</lm-card-head>
+				<view class="lm-wrap-row" style="margin-top: 32rpx">
+					<view v-for="s in rebuildSteps" :key="s.index" class="lm-chip" :class="s.success ? '' : 'lm-chip-on-ok'">
+						<text class="lm-chip-text">{{ s.label }} · {{ s.success ? '成功' : '失败' }}{{ s.error.length > 0 ? '：' + s.error : '' }}</text>
+					</view>
+				</view>
+			</lm-section-card>
+
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<view class="mon-seg-wrap mon-tabbar">
+				<lm-seg variant="chips" :options="mainTabs" :current="activeTab" @select="switchTab"></lm-seg>
+			</view>
+
+			<!-- 索引页签 -->
+			<view v-if="activeTab == 'indexes'">
+				<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+					<lm-card-head title="索引列表" :sub="'共 ' + indexes.length + ' 个索引，点击卡片查看字段配置与样例文档'" head-style="padding:0rpx"></lm-card-head>
+					<view class="lm-btn-row lm-btn-row--rg20" style="margin-top: 32rpx">
+						<view class="mon-btn-gap"><lm-btn text="同步索引配置" perm="monitor:meilisearch:ensure" @click="confirmEnsure"></lm-btn></view>
+						<view class="mon-btn-gap"><lm-btn cls="primary" text="全量重建" perm="monitor:meilisearch:rebuildAll" @click="confirmRebuildAll"></lm-btn></view>
+					</view>
+				</lm-section-card>
+				<lm-empty v-if="indexes.length == 0" text="暂无索引，请确认搜索服务已启用并已创建索引"></lm-empty>
+				<view class="mon-row">
+					<view v-for="idx in indexes" :key="idx.name" class="mon-col mon-w50">
+						<view class="mon-muted mon-recent-row" @click="openDetail(idx)">
+							<view class="mon-recent-top">
+								<text class="mon-recent-t">{{ idx.label }}（{{ idx.name }}）</text>
+								<lm-status-pill variant="mon" :text="indexStatusLabel(idx)" :color="indexStatusColor(idx)"></lm-status-pill>
+							</view>
+							<view class="mon-row" style="margin-top: 24rpx; margin-bottom: -24rpx">
+								<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">索引文档</text><text class="mon-block-v">{{ fmtNum(idx.documentCount) }}</text></view></view>
+								<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">数据库</text><text class="mon-block-v">{{ fmtNum(idx.dbCount) }}</text></view></view>
+								<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">漂移</text><text class="mon-block-v">{{ idx.drift > 0 ? '+' : '' }}{{ idx.drift }}</text></view></view>
+								<view class="mon-col mon-w50" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">主键</text><text class="mon-block-v">{{ idx.primaryKey }}</text></view></view>
+							</view>
+							<text class="mon-recent-sub">索引更新 {{ idx.updatedAt }}</text>
+							<text v-if="idx.issues.length > 0" class="lm-hint lm-status-danger">{{ idx.issues }}</text>
+							<view class="lm-btn-row lm-btn-row--rg20" style="margin-top: 24rpx">
+								<view class="mon-btn-gap"><lm-btn text="查看详情" @click="openDetail(idx)"></lm-btn></view>
+								<view class="mon-btn-gap"><lm-btn cls="primary" text="重建此索引" perm="monitor:meilisearch:rebuild" @click="confirmRebuildIndex(idx)"></lm-btn></view>
+							</view>
+						</view>
+					</view>
+				</view>
+			</view>
+
+			<!-- 索引任务页签 -->
+			<view v-if="activeTab == 'tasks'">
+				<view class="mon-seg-wrap mon-tabbar">
+					<lm-seg variant="chips" :options="taskStatusTabs" :current="taskStatus" @select="setTaskStatus"></lm-seg>
+				</view>
+				<lm-card cls="mon-table-card">
+					<view class="mon-table-head">
+						<lm-card-head title="索引任务" :sub="'搜索异步任务，共 ' + filteredTasks.length + ' 条'" head-style="padding:0rpx"></lm-card-head>
+					</view>
+					<lm-table title="索引任务" :columns="taskCols" :rows="taskRows" :selectable="false" :has-search="true"
+						empty-text="暂无任务，搜索异步任务将在此展示" :total="filteredTasks.length" :page="taskPageNo" :size="taskPageSize"
+						@action="onTaskAction" @page="goTaskPage" @size="setTaskSize" @search-toggle="onSearchToggle">
+						<lm-status-pill variant="mon" :text="'当前页 ' + pagedTasks.length + ' 条'" color="gray"></lm-status-pill>
+					</lm-table>
+				</lm-card>
+			</view>
+
+			<!-- 同步队列页签 -->
+			<view v-if="activeTab == 'sync'">
+				<view class="mon-row">
+					<view v-for="t in syncTiles" :key="t.l" class="mon-col mon-w25" style="padding-bottom: 32rpx">
+						<view class="mon-block"><text class="mon-block-l">{{ t.l }}</text><text class="mon-block-v">{{ t.v }}</text></view>
+					</view>
+				</view>
+				<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+					<lm-card-head title="同步队列" sub="搜索相关的同步事件（Outbox），失败 / 死信可重试。" head-style="padding:0rpx"></lm-card-head>
+					<view class="lm-btn-row lm-btn-row--rg20" style="margin-top: 32rpx">
+						<view class="mon-btn-gap"><lm-btn cls="primary" text="重试全部失败/死信" perm="monitor:meilisearch:retryAll" @click="confirmRetryAll"></lm-btn></view>
+					</view>
+					<view class="mon-seg-wrap" style="margin-top: 32rpx">
+						<lm-seg variant="chips" :options="outboxStatusTabs" :current="outboxStatus" @select="setOutboxStatus"></lm-seg>
+					</view>
+				</lm-section-card>
+				<lm-card cls="mon-table-card">
+					<view class="mon-table-head">
+						<lm-card-head title="同步事件" :sub="'共 ' + filteredOutbox.length + ' 条'" head-style="padding:0rpx"></lm-card-head>
+					</view>
+					<lm-table title="同步事件" :columns="outboxCols" :rows="outboxRows" :selectable="false" :has-search="true"
+						empty-text="暂无同步事件，搜索相关的同步事件将在此展示" :total="filteredOutbox.length" :page="outboxPageNo" :size="outboxPageSize"
+						@action="onOutboxAction" @page="goOutboxPage" @size="setOutboxSize" @search-toggle="onSearchToggle">
+						<lm-status-pill variant="mon" :text="'当前页 ' + pagedOutbox.length + ' 条'" color="gray"></lm-status-pill>
+					</lm-table>
+				</lm-card>
+			</view>
+		</view>
+
+		<lm-drawer-form :model-value="detailOpen" :title="detailTitle" :wide="true" :show-footer="false" @close="onDetailClosed">
+			<lm-kv :pairs="detailPairs"></lm-kv>
+			<text class="mon-pre-title">字段分布</text>
+			<view class="mon-pre"><text class="mon-pre-t">{{ fieldDistribution }}</text></view>
+			<text class="mon-pre-title">样例文档 (2)</text>
+			<view class="mon-pre"><text class="mon-pre-t">{{ samplePreview }}</text></view>
+		</lm-drawer-form>
+		<lm-drawer-form :model-value="taskDetailOpen" title="索引任务详情" :wide="true" :show-footer="false" @close="onTaskDetailClosed">
+			<lm-kv :pairs="taskDetailPairs"></lm-kv>
+		</lm-drawer-form>
+		<lm-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 搜索索引：源 monitor/meilisearch。概况四卡、重建横幅、三页签（索引/索引任务/同步队列）、
+	// 状态筛选枚举与中文标签同源 searchMonitorDisplay；写操作回写本地模拟数据。
+	import { ref, computed } from 'vue'
+	import { MonMetric, MonBlock, C_PRIMARY, C_SUCCESS, C_WARNING, C_INFO, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_INFO } from './data.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct, ptLabelAct } from '../../components/lm-table/types.uts'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
+	type RebuildStep = { index: string, label: string, success: boolean, error: string }
+	type IndexRow = {
+		name: string, label: string, exists: boolean, isIndexing: boolean, settingsOk: boolean,
+		documentCount: number, dbCount: number, drift: number, primaryKey: string, updatedAt: string, issues: string,
+		searchable: string, expectedSearchable: string, filterable: string, expectedFilterable: string,
+		sortable: string, expectedSortable: string, displayed: string
+	}
+	type MeiliTask = { uid: number, typeLabel: string, status: string, statusLabel: string, indexLabel: string, enqueuedAt: string, startedAt: string, finishedAt: string, error: string }
+	type OutboxRow = { id: number, eventLabel: string, status: string, statusLabel: string, aggregateLabel: string, aggregateId: string, retryCount: number, createdAt: string, updatedAt: string, lastError: string }
+
+	const loading = ref(false)
+	const acting = ref(false)
+	const enabled = ref(true)
+	const searchBarOn = ref(true)
+	const activeTab = ref('indexes')
+	const taskStatus = ref('')
+	const outboxStatus = ref('')
+	const rebuildRunning = ref(false)
+	const rebuildMessage = ref('上次全量重建已完成，1 个索引失败待重试')
+	const rebuildCurrent = ref('')
+	const detail = ref<IndexRow | null>(null)
+	const detailOpen = ref(false)
+	const taskDetail = ref<MeiliTask | null>(null)
+	const taskDetailOpen = ref(false)
+	const confirmState = useConfirm()
+	const confirmTitle = confirmState.title
+	const confirmInfo = confirmState.info
+	const closeConfirm = confirmState.close
+	const confirmKind = ref('')
+	const confirmIndexName = ref('')
+
+	const mainTabs: SegOpt[] = [{ label: '索引', value: 'indexes' }, { label: '索引任务', value: 'tasks' }, { label: '同步队列', value: 'sync' }]
+	const taskStatusTabs: SegOpt[] = [
+		{ label: '全部', value: '' }, { label: '进行中', value: 'enqueued,processing' },
+		{ label: '成功', value: 'succeeded' }, { label: '失败', value: 'failed' }, { label: '已取消', value: 'canceled' },
+	]
+	const outboxStatusTabs: SegOpt[] = [
+		{ label: '全部', value: '' }, { label: '待消费', value: 'pending' }, { label: '处理中', value: 'running' },
+		{ label: '成功', value: 'success' }, { label: '失败', value: 'failed' }, { label: '死信', value: 'dead' }, { label: '已忽略', value: 'ignored' },
+	]
+	const rebuildSteps = ref<RebuildStep[]>([
+		{ index: 'notes', label: '笔记', success: true, error: '' },
+		{ index: 'users', label: '用户', success: true, error: '' },
+		{ index: 'circles', label: '圈子', success: true, error: '' },
+		{ index: 'merchants', label: '商家', success: true, error: '' },
+		{ index: 'store_products', label: '商城商品', success: false, error: '写入超时' },
+	])
+
+	function mkIndex(name: string, label: string, docs: number, db: number, indexing: boolean, settingsOk: boolean, issues: string): IndexRow {
+		return {
+			name: name, label: label, exists: true, isIndexing: indexing, settingsOk: settingsOk,
+			documentCount: docs, dbCount: db, drift: docs - db, primaryKey: 'id', updatedAt: '01-01 19:18', issues: issues,
+			searchable: 'title, content, tags', expectedSearchable: 'title, content, tags',
+			filterable: 'region_id, status, created_at', expectedFilterable: 'region_id, status, created_at',
+			sortable: 'created_at, hot_score', expectedSortable: 'created_at, hot_score',
+			displayed: 'id, title, cover, author_id, created_at',
+		}
+	}
+	const indexes = ref<IndexRow[]>([
+		mkIndex('notes', '笔记', 284620, 284598, true, true, ''),
+		mkIndex('users', '用户', 128460, 128460, false, true, ''),
+		mkIndex('circles', '圈子', 8426, 8420, false, true, ''),
+		mkIndex('topics', '话题', 12846, 12846, false, true, ''),
+		mkIndex('merchants', '商家', 4862, 4862, false, false, '可筛选字段与代码定义不一致'),
+		mkIndex('dishes', '菜品', 32486, 32480, false, true, ''),
+		mkIndex('store_products', '商城商品', 18462, 19284, false, false, '可排序字段与代码定义不一致；展示字段与代码定义不一致'),
+		mkIndex('idles', '闲置', 9642, 9642, false, true, ''),
+		mkIndex('comments', '评论', 486210, 486198, false, true, ''),
+		mkIndex('groups', '群聊', 2846, 2846, false, true, ''),
+		mkIndex('ratings', '评分', 6428, 6428, false, true, ''),
+		mkIndex('reports', '举报', 1284, 1284, false, true, ''),
+		mkIndex('lotteries', '抽奖', 486, 486, false, true, ''),
+		mkIndex('note_embeddings', '笔记向量', 284620, 284598, false, true, ''),
+	])
+	const meiliTasks = ref<MeiliTask[]>([
+		{ uid: 12846, typeLabel: '文档写入', status: 'processing', statusLabel: '执行中', indexLabel: '笔记', enqueuedAt: '01-01 19:19', startedAt: '01-01 19:19', finishedAt: '', error: '' },
+		{ uid: 12845, typeLabel: '文档写入', status: 'enqueued', statusLabel: '排队中', indexLabel: '评论', enqueuedAt: '01-01 19:20', startedAt: '', finishedAt: '', error: '' },
+		{ uid: 12844, typeLabel: '更新索引配置', status: 'succeeded', statusLabel: '成功', indexLabel: '商家', enqueuedAt: '01-01 19:12', startedAt: '01-01 19:12', finishedAt: '01-01 19:12', error: '' },
+		{ uid: 12843, typeLabel: '文档删除', status: 'succeeded', statusLabel: '成功', indexLabel: '闲置', enqueuedAt: '01-01 19:08', startedAt: '01-01 19:08', finishedAt: '01-01 19:08', error: '' },
+		{ uid: 12842, typeLabel: '文档写入', status: 'failed', statusLabel: '失败', indexLabel: '商城商品', enqueuedAt: '01-01 18:56', startedAt: '01-01 18:56', finishedAt: '01-01 18:57', error: '写入超时，批次 2000 条未确认' },
+		{ uid: 12841, typeLabel: '文档部分更新', status: 'succeeded', statusLabel: '成功', indexLabel: '用户', enqueuedAt: '01-01 18:52', startedAt: '01-01 18:52', finishedAt: '01-01 18:52', error: '' },
+		{ uid: 12840, typeLabel: '创建快照', status: 'succeeded', statusLabel: '成功', indexLabel: '—', enqueuedAt: '01-01 18:00', startedAt: '01-01 18:00', finishedAt: '01-01 18:01', error: '' },
+		{ uid: 12839, typeLabel: '取消任务', status: 'canceled', statusLabel: '已取消', indexLabel: '笔记', enqueuedAt: '01-01 17:42', startedAt: '', finishedAt: '01-01 17:43', error: '' },
+		{ uid: 12838, typeLabel: '文档写入', status: 'succeeded', statusLabel: '成功', indexLabel: '圈子', enqueuedAt: '01-01 17:30', startedAt: '01-01 17:30', finishedAt: '01-01 17:30', error: '' },
+		{ uid: 12837, typeLabel: '更新索引', status: 'succeeded', statusLabel: '成功', indexLabel: '话题', enqueuedAt: '01-01 17:12', startedAt: '01-01 17:12', finishedAt: '01-01 17:12', error: '' },
+	])
+	const outbox = ref<OutboxRow[]>([
+		{ id: 98462, eventLabel: '笔记创建', status: 'pending', statusLabel: '待消费', aggregateLabel: '笔记', aggregateId: '19283746501', retryCount: 0, createdAt: '01-01 19:20', updatedAt: '01-01 19:20', lastError: '' },
+		{ id: 98461, eventLabel: '笔记更新', status: 'running', statusLabel: '处理中', aggregateLabel: '笔记', aggregateId: '19283746488', retryCount: 0, createdAt: '01-01 19:19', updatedAt: '01-01 19:20', lastError: '' },
+		{ id: 98460, eventLabel: '商家更新', status: 'success', statusLabel: '成功', aggregateLabel: '商家', aggregateId: '8842106', retryCount: 0, createdAt: '01-01 19:18', updatedAt: '01-01 19:18', lastError: '' },
+		{ id: 98459, eventLabel: '评论创建', status: 'success', statusLabel: '成功', aggregateLabel: '评论', aggregateId: '19283746420', retryCount: 0, createdAt: '01-01 19:17', updatedAt: '01-01 19:17', lastError: '' },
+		{ id: 98458, eventLabel: '笔记删除', status: 'failed', statusLabel: '失败', aggregateLabel: '笔记', aggregateId: '19283746310', retryCount: 3, createdAt: '01-01 19:02', updatedAt: '01-01 19:15', lastError: '搜索服务连接超时' },
+		{ id: 98457, eventLabel: '圈子更新', status: 'success', statusLabel: '成功', aggregateLabel: '圈子', aggregateId: '6621048', retryCount: 1, createdAt: '01-01 19:10', updatedAt: '01-01 19:11', lastError: '' },
+		{ id: 98456, eventLabel: '用户更新', status: 'dead', statusLabel: '死信', aggregateLabel: '用户', aggregateId: '1029384756', retryCount: 8, createdAt: '01-01 18:20', updatedAt: '01-01 19:05', lastError: '文档字段类型冲突，超过最大重试' },
+		{ id: 98455, eventLabel: '菜品更新', status: 'success', statusLabel: '成功', aggregateLabel: '菜品', aggregateId: '7739201', retryCount: 0, createdAt: '01-01 19:06', updatedAt: '01-01 19:06', lastError: '' },
+		{ id: 98454, eventLabel: '闲置创建', status: 'ignored', statusLabel: '已忽略', aggregateLabel: '闲置', aggregateId: '5512084', retryCount: 2, createdAt: '01-01 18:48', updatedAt: '01-01 19:00', lastError: '聚合对象已删除，忽略同步' },
+		{ id: 98453, eventLabel: '话题更新', status: 'success', statusLabel: '成功', aggregateLabel: '话题', aggregateId: '3309182', retryCount: 0, createdAt: '01-01 18:58', updatedAt: '01-01 18:58', lastError: '' },
+		{ id: 98452, eventLabel: '评分创建', status: 'failed', statusLabel: '失败', aggregateLabel: '评分对象', aggregateId: '2210476', retryCount: 2, createdAt: '01-01 18:44', updatedAt: '01-01 18:55', lastError: '索引 ratings 写入被拒绝' },
+		{ id: 98451, eventLabel: '群聊更新', status: 'success', statusLabel: '成功', aggregateLabel: '圈子', aggregateId: '6620990', retryCount: 0, createdAt: '01-01 18:50', updatedAt: '01-01 18:50', lastError: '' },
+	])
+
+	function fmtNum(n: number): string { return fmtInt(n) }
+	function indexStatusLabel(idx: IndexRow): string {
+		if (idx.isIndexing) return '索引中'
+		if (!idx.exists) return '缺失'
+		if (!idx.settingsOk) return '配置漂移'
+		return '正常'
+	}
+	function indexStatusColor(idx: IndexRow): string {
+		if (idx.isIndexing) return 'orange'
+		if (!idx.exists) return 'red'
+		if (!idx.settingsOk) return 'orange'
+		return 'green'
+	}
+	const totalDocs = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < indexes.value.length; i++) n += indexes.value[i].documentCount; return n })
+	const indexingCount = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < indexes.value.length; i++) { if (indexes.value[i].isIndexing) n++ } return n })
+	const driftCount = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < indexes.value.length; i++) { if (!indexes.value[i].settingsOk) n++ } return n })
+	function outboxCount(status: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < outbox.value.length; i++) { if (outbox.value[i].status == status) n++ }
+		return n
+	}
+	const activeTaskCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < meiliTasks.value.length; i++) {
+			if (meiliTasks.value[i].status == 'enqueued' || meiliTasks.value[i].status == 'processing') n++
+		}
+		return n
+	})
+	const rebuildBannerText = computed<string>(() => {
+		if (rebuildRunning.value) return rebuildMessage.value + ' · 当前 ' + (rebuildCurrent.value.length > 0 ? rebuildCurrent.value : '—')
+		return rebuildMessage.value
+	})
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '连接状态', value: '连接正常 · 检测于 01-01 19:20', badge: '正常' },
+		{ label: '索引文档', value: fmtInt(totalDocs.value) + ' · ' + indexes.value.length + ' 个索引', badge: indexingCount.value + ' 个写入中' },
+		{ label: '待同步事件', value: '待消费 ' + outboxCount('pending') + ' · 失败 ' + outboxCount('failed') + ' · 死信 ' + outboxCount('dead'), badge: driftCount.value > 0 ? '漂移 ' + driftCount.value : '无漂移' },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '连接状态', value: '正常', unit: '', icon: 'search', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '状态', footLv: '连接正常', footR: '检测', footRv: '01-01 19:20', overview: false, big: false },
+		{ label: '索引文档', value: fmtInt(totalDocs.value), unit: '', icon: 'database', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '索引', footLv: indexes.value.length + ' 个索引', footR: '写入中', footRv: indexingCount.value + ' 个写入中', overview: false, big: false },
+		{ label: '待同步事件', value: '' + outboxCount('pending'), unit: '条', icon: 'refresh', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '处理中', footLv: outboxCount('running') + ' 条', footR: '失败/死信', footRv: outboxCount('failed') + ' / ' + outboxCount('dead'), overview: false, big: false },
+		{ label: '索引任务', value: '' + activeTaskCount.value, unit: '个', icon: 'activity', color: C_INFO, soft: SOFT_INFO, pct: 100, footL: '进行中', footLv: activeTaskCount.value + ' 个', footR: '配置漂移', footRv: driftCount.value + ' 个索引', overview: false, big: false },
+	])
+	const syncTiles = computed((): MonBlock[] => [
+		{ l: '事件总计', v: '' + outbox.value.length },
+		{ l: '待消费', v: '' + outboxCount('pending') }, { l: '处理中', v: '' + outboxCount('running') },
+		{ l: '成功', v: '' + outboxCount('success') }, { l: '失败', v: '' + outboxCount('failed') },
+		{ l: '死信', v: '' + outboxCount('dead') }, { l: '已忽略', v: '' + outboxCount('ignored') },
+		{ l: '可重试', v: '' + (outboxCount('failed') + outboxCount('dead') + outboxCount('running') + outboxCount('ignored')) },
+	])
+
+	const taskPagination = usePagination(10, 1)
+	const taskPageNo = taskPagination.pageNo
+	const taskPageSize = taskPagination.pageSize
+	const goTaskPage = taskPagination.goPageNo
+	const setTaskSize = taskPagination.setPageSize
+	const filteredTasks = computed<MeiliTask[]>(() => {
+		const out: MeiliTask[] = []
+		for (let i: number = 0; i < meiliTasks.value.length; i++) {
+			const t: MeiliTask = meiliTasks.value[i]
+			if (taskStatus.value.length == 0 || taskStatus.value.indexOf(t.status) >= 0) out.push(t)
+		}
+		return out
+	})
+	const pagedTasks = computed<MeiliTask[]>(() => {
+		const out: MeiliTask[] = []
+		const start: number = (taskPageNo.value - 1) * taskPageSize.value
+		for (let i: number = start; i < filteredTasks.value.length && out.length < taskPageSize.value; i++) out.push(filteredTasks.value[i])
+		return out
+	})
+	bindPaginationTotal(taskPagination, (): number => Math.max(1, Math.ceil(filteredTasks.value.length / taskPageSize.value)))
+	const taskCols = computed((): PtCol[] => [
+		ptCol('task', '任务', 240), ptCol('status', '状态', 110), ptCol('index', '索引', 130),
+		ptCol('enqueued', '入队', 150), ptCol('started', '开始', 150), ptCol('finished', '结束', 150),
+		ptCol('error', '错误', 260), ptCol('ops', '操作', 90),
+	])
+	function taskStatusColor(status: string): string {
+		if (status == 'processing' || status == 'enqueued') return 'orange'
+		if (status == 'failed' || status == 'canceled') return 'red'
+		if (status == 'succeeded') return 'green'
+		return 'gray'
+	}
+	const taskRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedTasks.value.length; i++) {
+			const t: MeiliTask = pagedTasks.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)')]
+			out.push(ptRow(t.uid, [
+				ptCell('task', 'main', '#' + t.uid + ' · ' + t.typeLabel),
+				ptPill('status', t.statusLabel, taskStatusColor(t.status)),
+				ptCell('index', 'text', t.indexLabel), ptCell('enqueued', 'text', t.enqueuedAt),
+				ptCell('started', 'text', t.startedAt.length > 0 ? t.startedAt : '—'),
+				ptCell('finished', 'text', t.finishedAt.length > 0 ? t.finishedAt : '进行中'),
+				ptCell('error', 'text', t.error.length > 0 ? t.error : '—'), ops,
+			]))
+		}
+		return out
+	})
+
+	const outboxPagination = usePagination(10, 1)
+	const outboxPageNo = outboxPagination.pageNo
+	const outboxPageSize = outboxPagination.pageSize
+	const goOutboxPage = outboxPagination.goPageNo
+	const setOutboxSize = outboxPagination.setPageSize
+	const filteredOutbox = computed<OutboxRow[]>(() => {
+		const out: OutboxRow[] = []
+		for (let i: number = 0; i < outbox.value.length; i++) {
+			if (outboxStatus.value.length == 0 || outbox.value[i].status == outboxStatus.value) out.push(outbox.value[i])
+		}
+		return out
+	})
+	const pagedOutbox = computed<OutboxRow[]>(() => {
+		const out: OutboxRow[] = []
+		const start: number = (outboxPageNo.value - 1) * outboxPageSize.value
+		for (let i: number = start; i < filteredOutbox.value.length && out.length < outboxPageSize.value; i++) out.push(filteredOutbox.value[i])
+		return out
+	})
+	bindPaginationTotal(outboxPagination, (): number => Math.max(1, Math.ceil(filteredOutbox.value.length / outboxPageSize.value)))
+	const outboxCols = computed((): PtCol[] => [
+		ptCol('event', '事件', 220), ptCol('status', '状态', 110), ptCol('aggregate', '聚合对象', 220),
+		ptCol('retry', '重试', 90), ptCol('created', '创建', 150), ptCol('updated', '更新', 150),
+		ptCol('error', '最近错误', 260), ptCol('ops', '操作', 110),
+	])
+	function outboxStatusColor(status: string): string {
+		if (status == 'success') return 'green'
+		if (status == 'failed' || status == 'dead') return 'red'
+		if (status == 'pending' || status == 'running') return 'orange'
+		return 'gray'
+	}
+	function canRetry(status: string): boolean {
+		return status == 'failed' || status == 'dead' || status == 'running' || status == 'ignored'
+	}
+	const outboxRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedOutbox.value.length; i++) {
+			const r: OutboxRow = pagedOutbox.value[i]
+			const eventCell: PtCell = ptCell('event', 'main', r.eventLabel)
+			eventCell.sub = '#' + r.id
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			if (canRetry(r.status)) {
+				const a: PtAct = ptLabelAct('retry', '重试', '#377DFF')
+				a.perm = 'monitor:meilisearch:retry'
+				ops.acts = [a]
+			}
+			out.push(ptRow(r.id, [
+				eventCell, ptPill('status', r.statusLabel, outboxStatusColor(r.status)),
+				ptCell('aggregate', 'text', r.aggregateLabel + ' #' + r.aggregateId),
+				ptCell('retry', 'text', '' + r.retryCount),
+				ptCell('created', 'text', r.createdAt), ptCell('updated', 'text', r.updatedAt),
+				ptCell('error', 'text', r.lastError.length > 0 ? r.lastError : '—'), ops,
+			]))
+		}
+		return out
+	})
+
+	const detailTitle = computed<string>(() => detail.value != null ? detail.value.label + ' 详情' : '索引详情')
+	const detailPairs = computed<KvPair[]>(() => {
+		const d: IndexRow | null = detail.value
+		if (d == null) return []
+		return [
+			{ label: '基础信息', value: '文档 ' + fmtInt(d.documentCount) + ' · 数据库 ' + fmtInt(d.dbCount) + ' · 漂移 ' + d.drift, pill: '', color: '', mono: '' },
+			{ label: '索引更新', value: d.updatedAt, pill: '', color: '', mono: '' },
+			{ label: '当前可搜索字段', value: d.searchable, pill: '', color: '', mono: '' },
+			{ label: '期望可搜索字段', value: d.expectedSearchable, pill: '', color: '', mono: '' },
+			{ label: '当前可筛选字段', value: d.filterable, pill: '', color: '', mono: '' },
+			{ label: '期望可筛选字段', value: d.expectedFilterable, pill: '', color: '', mono: '' },
+			{ label: '当前可排序字段', value: d.sortable, pill: '', color: '', mono: '' },
+			{ label: '期望可排序字段', value: d.expectedSortable, pill: '', color: '', mono: '' },
+			{ label: '展示字段', value: d.displayed, pill: '', color: '', mono: '' },
+		]
+	})
+	const fieldDistribution = computed<string>(() => 'title: ' + (detail.value != null ? fmtInt(detail.value.documentCount) : '0') + '\ncontent: ' + (detail.value != null ? fmtInt(detail.value.documentCount) : '0') + '\ntags: ' + (detail.value != null ? fmtInt(Math.round(detail.value.documentCount * 0.86)) : '0'))
+	const samplePreview = computed<string>(() => '[\n  { "id": "19283746501", "title": "武昌江滩夜跑路线", "tags": ["夜跑", "江滩"] },\n  { "id": "19283746488", "title": "粮道街过早地图", "tags": ["美食", "过早"] }\n]')
+	const taskDetailPairs = computed<KvPair[]>(() => {
+		const t: MeiliTask | null = taskDetail.value
+		if (t == null) return []
+		return [
+			{ label: '任务', value: '#' + t.uid + ' · ' + t.typeLabel, pill: '', color: '', mono: '' },
+			{ label: '状态', value: t.statusLabel, pill: '', color: '', mono: '' },
+			{ label: '索引', value: t.indexLabel, pill: '', color: '', mono: '' },
+			{ label: '入队', value: t.enqueuedAt, pill: '', color: '', mono: '' },
+			{ label: '开始', value: t.startedAt.length > 0 ? t.startedAt : '—', pill: '', color: '', mono: '' },
+			{ label: '结束', value: t.finishedAt.length > 0 ? t.finishedAt : '进行中', pill: '', color: '', mono: '' },
+			{ label: '错误', value: t.error.length > 0 ? t.error : '—', pill: '', color: '', mono: '' },
+		]
+	})
+
+	function switchTab(v: string): void { activeTab.value = v }
+	function setTaskStatus(v: string): void { taskStatus.value = v; taskPageNo.value = 1 }
+	function setOutboxStatus(v: string): void { outboxStatus.value = v; outboxPageNo.value = 1 }
+	function openDetail(idx: IndexRow): void { detail.value = idx; detailOpen.value = true }
+	function onDetailClosed(): void { detailOpen.value = false; detail.value = null }
+	function onTaskAction(id: number, actKey: string): void {
+		if (actKey != 'view') return
+		for (let i: number = 0; i < meiliTasks.value.length; i++) {
+			if (meiliTasks.value[i].uid == id) { taskDetail.value = meiliTasks.value[i]; taskDetailOpen.value = true }
+		}
+	}
+	function onTaskDetailClosed(): void { taskDetailOpen.value = false; taskDetail.value = null }
+	function onOutboxAction(id: number, actKey: string): void {
+		if (actKey != 'retry') return
+		for (let i: number = 0; i < outbox.value.length; i++) {
+			if (outbox.value[i].id == id) {
+				outbox.value[i].status = 'pending'
+				outbox.value[i].statusLabel = '待消费'
+				outbox.value[i].retryCount++
+				outbox.value[i].lastError = ''
+				outbox.value[i].updatedAt = '01-01 19:21'
+			}
+		}
+		uni.showToast({ title: '已重试', icon: 'none' })
+	}
+	function confirmEnsure(): void {
+		confirmKind.value = 'ensure'
+		confirmState.open('同步索引配置', '将后台补齐缺失索引并同步可搜索/可筛选/可排序等配置，是否继续？', '同步', true)
+	}
+	function confirmRebuildAll(): void {
+		confirmKind.value = 'rebuildAll'
+		confirmState.open('全量重建', '将触发全量重建任务，从数据库回灌所有索引，可能耗时较长，是否继续？', '全量重建', true)
+	}
+	function confirmRebuildIndex(idx: IndexRow): void {
+		confirmKind.value = 'rebuild'
+		confirmIndexName.value = idx.name
+		confirmState.open('重建索引', '确定后台重建「' + idx.label + '」索引？', '重建', true)
+	}
+	function confirmRetryAll(): void {
+		confirmKind.value = 'retryAll'
+		confirmState.open('批量重试', '将失败/死信状态的搜索同步事件全部重新排队，是否继续？', '批量重试', true)
+	}
+	function doConfirm(): void {
+		const kind: string = confirmKind.value
+		closeConfirm()
+		acting.value = true
+		if (kind == 'ensure') {
+			for (let i: number = 0; i < indexes.value.length; i++) { indexes.value[i].settingsOk = true; indexes.value[i].issues = '' }
+			uni.showToast({ title: '已提交，索引配置已同步', icon: 'none' })
+		}
+		if (kind == 'rebuildAll') {
+			rebuildRunning.value = true
+			rebuildMessage.value = '重建进行中'
+			rebuildCurrent.value = '笔记'
+			uni.showToast({ title: '已触发全量重建', icon: 'none' })
+		}
+		if (kind == 'rebuild') {
+			rebuildRunning.value = true
+			rebuildMessage.value = '重建进行中'
+			for (let i: number = 0; i < indexes.value.length; i++) {
+				if (indexes.value[i].name == confirmIndexName.value) {
+					indexes.value[i].isIndexing = true
+					rebuildCurrent.value = indexes.value[i].label
+				}
+			}
+			uni.showToast({ title: '已开始重建', icon: 'none' })
+		}
+		if (kind == 'retryAll') {
+			for (let i: number = 0; i < outbox.value.length; i++) {
+				if (outbox.value[i].status == 'failed' || outbox.value[i].status == 'dead') {
+					outbox.value[i].status = 'pending'
+					outbox.value[i].statusLabel = '待消费'
+					outbox.value[i].lastError = ''
+				}
+			}
+			uni.showToast({ title: '已提交批量重试', icon: 'none' })
+		}
+		acting.value = false
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function refreshNow(): void {
+		loading.value = true
+		setTimeout(() => { loading.value = false; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }, 400)
+	}
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

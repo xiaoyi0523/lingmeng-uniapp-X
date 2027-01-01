@@ -1,0 +1,406 @@
+<template>
+	<!-- 对账中心：资金概览 + 订单对账问题 + 资金专项（源 monitor/reconcile 全字段，模拟数据） -->
+	<lm-shell title="对账中心" crumb="监控" active-module="monitor" active-page="/monitor/reconcile">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="对账中心" desc="订单对账、资金专项与 22 类资金动作差异汇总。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-act"><lm-btn text="扫描问题" perm="monitor:reconcile:scan" @click="confirmScan"></lm-btn></view>
+					<view v-if="activeTab == 'fund'" class="mon-act"><lm-btn text="资金对账" perm="monitor:reconcile:runFund" @click="confirmRunFund"></lm-btn></view>
+					<view class="mon-act"><lm-btn cls="primary" :text="loading ? '刷新中' : '刷新'" @click="refreshNow"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<view class="mon-seg-wrap mon-tabbar">
+				<lm-seg variant="chips" :options="mainTabs" :current="activeTab" @select="switchTab"></lm-seg>
+			</view>
+			<view v-if="activeTab != 'dashboard'" class="mon-seg-wrap mon-tabbar">
+				<lm-seg variant="chips" :options="statusTabs" :current="activeStatus" @select="setStatus"></lm-seg>
+			</view>
+
+			<!-- 资金概览 -->
+			<view v-if="activeTab == 'dashboard'">
+				<view class="mon-row">
+					<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+						<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+					</view>
+				</view>
+				<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+					<lm-card-head title="支付回调注册表" sub="支付回调处理器的注册对齐情况。" head-style="padding:0rpx">
+						<lm-status-pill variant="mon" :text="registryAligned ? '已对齐' : '未对齐'" :color="registryAligned ? 'green' : 'red'"></lm-status-pill>
+					</lm-card-head>
+					<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+						<view class="mon-col mon-w33" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">对齐</text><text class="mon-block-v">{{ registryAligned ? '是' : '否' }}</text></view></view>
+						<view class="mon-col mon-w33" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">已注册</text><text class="mon-block-v">{{ registryRegistered }} 类</text></view></view>
+						<view class="mon-col mon-w33" style="padding-bottom: 24rpx"><view class="mon-block"><text class="mon-block-l">缺失</text><text class="mon-block-v">{{ registryMissing.length }} 类</text></view></view>
+					</view>
+					<text v-if="registryMissing.length > 0" class="lm-hint lm-status-danger">缺失: {{ registryMissingText }}</text>
+				</lm-section-card>
+
+				<lm-section-card cls="lm-pad-card">
+					<lm-card-head title="资金动作差异" sub="22 类资金动作的待处理差异汇总。" head-style="padding:0rpx">
+						<lm-status-pill variant="mon" :text="'待处理 ' + fundActionPending + ' 条'" color="orange"></lm-status-pill>
+					</lm-card-head>
+					<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+						<view v-for="a in fundActions" :key="a.code" class="mon-col mon-w50" style="padding-bottom: 24rpx">
+							<view class="mon-muted mon-recent-row">
+								<view class="mon-recent-top">
+									<text class="mon-recent-t">{{ a.label }}</text>
+									<lm-status-pill variant="mon" :text="'' + a.pending" :color="a.pending > 0 ? 'red' : 'gray'"></lm-status-pill>
+								</view>
+								<text class="mon-recent-sub">{{ a.checkLabel }}</text>
+							</view>
+						</view>
+					</view>
+				</lm-section-card>
+			</view>
+
+			<!-- 订单对账问题 -->
+			<lm-card v-if="activeTab == 'issues'" cls="mon-table-card">
+				<view class="mon-table-head">
+					<lm-card-head title="订单对账问题" :sub="'共 ' + filteredIssues.length + ' 条，可点击「扫描问题」触发检查'" head-style="padding:0rpx"></lm-card-head>
+				</view>
+				<lm-table title="订单对账问题" :columns="issueCols" :rows="issueRows" :selectable="false" :has-search="true"
+					empty-text="暂无对账记录" :total="filteredIssues.length" :page="issuePageNo" :size="issuePageSize"
+					@action="onIssueAction" @page="goIssuePage" @size="setIssueSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="mon" :text="'当前页 ' + pagedIssues.length + ' 条'" color="gray"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+
+			<!-- 资金专项 -->
+			<view v-if="activeTab == 'fund'">
+				<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+					<lm-card-head title="资金专项" sub="资金总账、余额 / 积分流水与支付单的一致性差异。" head-style="padding:0rpx"></lm-card-head>
+					<view class="lm-btn-row lm-btn-row--rg20" style="margin-top: 32rpx">
+						<view class="mon-btn-gap"><lm-btn cls="primary" text="对账最近 7 天" perm="monitor:reconcile:runFund" @click="confirmRunFund"></lm-btn></view>
+						<view class="mon-btn-gap"><lm-btn text="预演 7 天（不写库）" perm="monitor:reconcile:runFund" @click="runFundDry"></lm-btn></view>
+					</view>
+				</lm-section-card>
+				<lm-card cls="mon-table-card">
+					<view class="mon-table-head">
+						<lm-card-head title="资金差异记录" :sub="'共 ' + filteredFund.length + ' 条'" head-style="padding:0rpx"></lm-card-head>
+					</view>
+					<lm-table title="资金差异记录" :columns="fundCols" :rows="fundRows" :selectable="false" :has-search="true"
+						empty-text="暂无对账记录" :total="filteredFund.length" :page="fundPageNo" :size="fundPageSize"
+						@action="onFundAction" @page="goFundPage" @size="setFundSize" @search-toggle="onSearchToggle">
+						<lm-status-pill variant="mon" :text="'当前页 ' + pagedFund.length + ' 条'" color="gray"></lm-status-pill>
+					</lm-table>
+				</lm-card>
+			</view>
+		</view>
+		<lm-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 对账中心：源 monitor/reconcile。三页签（资金概览/订单对账问题/资金专项）、状态筛选、
+	// 问题与差异中文文案同源 reconcileLabels；资金专项行带 region_id 区域字段（源 reconcileFundMeta），
+	// 故保留区域列展示，页面本身为平台级不加范围切换。写操作回写本地模拟数据。
+	import { ref, computed } from 'vue'
+	import { MonMetric, C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_DANGER } from './data.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptLabelAct } from '../../components/lm-table/types.uts'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type FundAction = { code: string, label: string, checkLabel: string, pending: number }
+	type IssueRow = { id: number, type: string, title: string, summary: string, status: string, bizLabel: string, bizId: string, severity: string, fixable: boolean, lastError: string }
+	type FundRow = { id: number, checkType: string, title: string, summary: string, status: string, regionLabel: string, bizLabel: string, bizId: string, orderId: string, paymentOrderId: string, severity: string }
+
+	const loading = ref(false)
+	const searchBarOn = ref(true)
+	const activeTab = ref('dashboard')
+	const activeStatus = ref('pending')
+	const registryAligned = ref(false)
+	const registryRegistered = ref(19)
+	const registryMissing = ref<string[]>(['points_mall', 'groupbuy', 'store_fulfillment'])
+	const confirmState = useConfirm()
+	const confirmTitle = confirmState.title
+	const confirmInfo = confirmState.info
+	const closeConfirm = confirmState.close
+	const confirmKind = ref('')
+	const confirmId = ref(0)
+
+	const mainTabs: SegOpt[] = [
+		{ label: '资金概览', value: 'dashboard' }, { label: '订单对账问题', value: 'issues' }, { label: '资金专项', value: 'fund' },
+	]
+	const statusTabs: SegOpt[] = [
+		{ label: '待处理', value: 'pending' }, { label: '已修复', value: 'fixed' },
+		{ label: '已忽略', value: 'ignored' }, { label: '失败', value: 'failed' }, { label: '全部', value: '' },
+	]
+	const fundActions: FundAction[] = [
+		{ code: 'payment_callback', label: '支付回调', checkLabel: '支付已成功，平台订单仍待付款', pending: 12 },
+		{ code: 'balance_recharge', label: '余额充值', checkLabel: '余额流水缺少资金总账', pending: 3 },
+		{ code: 'balance_withdraw', label: '余额提现', checkLabel: '资金总账缺少余额流水', pending: 2 },
+		{ code: 'points_grant', label: '积分发放', checkLabel: '积分流水缺少资金总账', pending: 5 },
+		{ code: 'points_consume', label: '积分消费', checkLabel: '资金总账缺少积分流水', pending: 1 },
+		{ code: 'coupon_issue', label: '优惠券发放', checkLabel: '优惠券锁定记录缺失', pending: 4 },
+		{ code: 'coupon_refund', label: '优惠券退款', checkLabel: '支付金额与订单不一致', pending: 0 },
+		{ code: 'takeaway_settle', label: '外卖商家结算', checkLabel: '资金总账缺少支付单', pending: 6 },
+		{ code: 'rider_earning', label: '骑手收益', checkLabel: '余额流水缺少资金总账', pending: 2 },
+		{ code: 'commission_settle', label: '推广分润结算', checkLabel: '资金总账缺少余额流水', pending: 3 },
+		{ code: 'commission_cancel', label: '推广分润扣回', checkLabel: '支付已成功，平台订单仍待付款', pending: 1 },
+		{ code: 'mall_order_pay', label: '商城订单支付', checkLabel: '支付单数据不完整', pending: 2 },
+		{ code: 'mall_refund', label: '商城订单退款', checkLabel: '支付金额与订单不一致', pending: 1 },
+		{ code: 'points_mall_exchange', label: '积分商城兑换', checkLabel: '积分流水缺少资金总账', pending: 0 },
+		{ code: 'groupbuy_pay', label: '拼团支付', checkLabel: '支付单数据不完整', pending: 2 },
+		{ code: 'groupbuy_refund', label: '拼团失败退款', checkLabel: '资金总账缺少支付单', pending: 3 },
+		{ code: 'invoice_issue', label: '发票开具', checkLabel: '支付已成功，平台订单仍待付款', pending: 0 },
+		{ code: 'invoice_red', label: '发票红冲', checkLabel: '支付金额与订单不一致', pending: 1 },
+		{ code: 'membership_buy', label: '会员开通', checkLabel: '资金总账缺少支付单', pending: 0 },
+		{ code: 'errand_pay', label: '自定义表单支付', checkLabel: '支付单数据不完整', pending: 1 },
+		{ code: 'errand_settle', label: '接单员结算', checkLabel: '余额流水缺少资金总账', pending: 2 },
+		{ code: 'activity_reward', label: '活动奖励发放', checkLabel: '积分流水缺少资金总账', pending: 0 },
+	]
+	const issues = ref<IssueRow[]>([
+		{ id: 1, type: 'payment_paid_notify_pending', title: '支付已成功，业务回调未完成', summary: '钱已到账，但还没通知到具体业务（如发券、发货）。可尝试「重试回调」。', status: 'pending', bizLabel: '支付单', bizId: '884210601', severity: '严重', fixable: false, lastError: '' },
+		{ id: 2, type: 'payment_paid_unified_pending', title: '支付已成功，订单仍显示未付款', summary: '用户已付款，但平台订单状态还没更新为已支付。', status: 'pending', bizLabel: '平台订单', bizId: '19283746501', severity: '严重', fixable: true, lastError: '' },
+		{ id: 3, type: 'takeaway_completed_merchant_earning_missing', title: '外卖已完成，商家收益缺失', summary: '外卖订单已完成，但未找到商家结算流水。', status: 'pending', bizLabel: '外卖订单', bizId: '773920101', severity: '一般', fixable: true, lastError: '' },
+		{ id: 4, type: 'refund_success_biz_not_refunded', title: '退款已成功，业务订单未退款', summary: '退款记录已成功，但业务订单退款状态未更新。', status: 'failed', bizLabel: '退款记录', bizId: '662104801', severity: '严重', fixable: true, lastError: '业务订单状态机拒绝迁移' },
+		{ id: 5, type: 'delivery_completed_rider_earning_missing', title: '配送已完成，骑手收益缺失', summary: '配送已结束，但未找到对应骑手收益流水。', status: 'pending', bizLabel: '配送单', bizId: '551208401', severity: '一般', fixable: true, lastError: '' },
+		{ id: 6, type: 'commission_settled_balance_log_missing', title: '分润已结算，余额流水缺失', summary: '推广分润已结算，但推广员钱包流水未生成。', status: 'pending', bizLabel: '分润记录', bizId: '330918201', severity: '一般', fixable: true, lastError: '' },
+		{ id: 7, type: 'invoice_order_refunded_but_issued', title: '订单已退款，发票未红冲', summary: '订单已退款，但发票仍处于已开具状态。', status: 'pending', bizLabel: '发票申请', bizId: '221047601', severity: '提示', fixable: false, lastError: '' },
+		{ id: 8, type: 'groupbuy_team_expired_paid_member_not_refunded', title: '拼团已过期，成员未退款', summary: '拼团失败过期后，仍有已付款成员订单未自动退款。', status: 'pending', bizLabel: '拼团团', bizId: '110293801', severity: '严重', fixable: true, lastError: '' },
+		{ id: 9, type: 'points_mall_order_points_log_missing', title: '积分兑换已完成，积分流水缺失', summary: '积分商城订单已完成，但用户积分变动记录缺失。', status: 'fixed', bizLabel: '积分商城订单', bizId: '998120401', severity: '一般', fixable: true, lastError: '' },
+		{ id: 10, type: 'store_fulfillment_grant_missing', title: '商城履约成功，权益未发放', summary: '商城履约记录已成功，但积分包等权益未实际发放。', status: 'ignored', bizLabel: '商城履约记录', bizId: '887120301', severity: '一般', fixable: true, lastError: '' },
+		{ id: 11, type: 'paid_hook_failed', title: '支付后联动处理失败', summary: '付款后的分润等附加逻辑执行失败，需补偿处理。', status: 'pending', bizLabel: '支付单', bizId: '884210588', severity: '一般', fixable: true, lastError: '' },
+		{ id: 12, type: 'unified_paid_biz_pending', title: '平台订单已付款，业务订单仍待支付', summary: '平台侧已标记付款，但优惠券/外卖等业务单还停留在待支付。', status: 'pending', bizLabel: '优惠券订单', bizId: '776120201', severity: '严重', fixable: true, lastError: '' },
+	])
+	const fundRecords = ref<FundRow[]>([
+		{ id: 1, checkType: 'payment_paid_unified_not_paid', title: '支付已成功，平台订单仍待付款', summary: '支付单已付款，但关联的平台订单状态未同步。', status: 'pending', regionLabel: '武汉', bizLabel: '支付单', bizId: '884210601', orderId: '19283746501', paymentOrderId: '884210601', severity: '严重' },
+		{ id: 2, checkType: 'balance_log_missing_fund_transaction', title: '余额流水缺少资金总账', summary: '有余额变动记录，但未找到对应的资金总账（fund_transaction）。', status: 'pending', regionLabel: '全站/平台', bizLabel: '余额流水', bizId: '662104802', orderId: '', paymentOrderId: '', severity: '一般' },
+		{ id: 3, checkType: 'payment_order_amount_mismatch', title: '支付金额与订单不一致', summary: '支付单实付金额与平台订单金额不匹配。', status: 'pending', regionLabel: '长沙', bizLabel: '支付单', bizId: '884210590', orderId: '19283746488', paymentOrderId: '884210590', severity: '严重' },
+		{ id: 4, checkType: 'points_log_missing_fund_transaction', title: '积分流水缺少资金总账', summary: '有积分变动记录，但未找到对应的资金总账。', status: 'pending', regionLabel: '武汉', bizLabel: '积分流水', bizId: '551208402', orderId: '', paymentOrderId: '', severity: '一般' },
+		{ id: 5, checkType: 'fund_balance_log_missing', title: '资金总账缺少余额流水', summary: '资金总账引用了余额流水，但该流水不存在。', status: 'failed', regionLabel: '郑州', bizLabel: '资金总账', bizId: '330918202', orderId: '19283746310', paymentOrderId: '', severity: '严重' },
+		{ id: 6, checkType: 'coupon_application_missing', title: '优惠券锁定记录缺失', summary: '下单时应有优惠券锁定记录，但未找到。', status: 'pending', regionLabel: '武汉', bizLabel: '优惠券订单', bizId: '776120202', orderId: '19283746220', paymentOrderId: '', severity: '提示' },
+		{ id: 7, checkType: 'payment_order_missing', title: '支付单数据不完整', summary: '支付单缺少关联订单，或关联的平台订单不存在。', status: 'pending', regionLabel: '全站/平台', bizLabel: '支付单', bizId: '884210575', orderId: '', paymentOrderId: '884210575', severity: '一般' },
+		{ id: 8, checkType: 'fund_payment_order_missing', title: '资金总账缺少支付单', summary: '资金总账引用了支付单，但该支付单不存在。', status: 'fixed', regionLabel: '长沙', bizLabel: '资金总账', bizId: '330918190', orderId: '19283746184', paymentOrderId: '884210560', severity: '一般' },
+		{ id: 9, checkType: 'fund_points_log_missing', title: '资金总账缺少积分流水', summary: '资金总账引用了积分流水，但该流水不存在。', status: 'ignored', regionLabel: '武汉', bizLabel: '资金总账', bizId: '330918175', orderId: '', paymentOrderId: '', severity: '提示' },
+		{ id: 10, checkType: 'balance_log_missing_fund_transaction', title: '余额流水缺少资金总账', summary: '有余额变动记录，但未找到对应的资金总账（fund_transaction）。', status: 'pending', regionLabel: '郑州', bizLabel: '余额流水', bizId: '662104790', orderId: '19283746092', paymentOrderId: '', severity: '一般' },
+	])
+
+	const registryMissingText = computed<string>(() => registryMissing.value.join(', '))
+	const fundActionPending = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < fundActions.length; i++) n += fundActions[i].pending; return n })
+	const issuePending = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < issues.value.length; i++) { if (issues.value[i].status == 'pending') n++ } return n })
+	const fundPending = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < fundRecords.value.length; i++) { if (fundRecords.value[i].status == 'pending') n++ } return n })
+	const fundCritical = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < fundRecords.value.length; i++) {
+			if (fundRecords.value[i].status == 'pending' && fundRecords.value[i].severity == '严重') n++
+		}
+		return n
+	})
+	const notifyPending = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < issues.value.length; i++) {
+			if (issues.value[i].type == 'payment_paid_notify_pending' && issues.value[i].status == 'pending') n++
+		}
+		return n
+	})
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '资金概况', value: '资金差异待处理 ' + fundPending.value + ' 条 · 严重 ' + fundCritical.value + ' 条', badge: fundCritical.value > 0 ? '需优先处理' : '正常' },
+		{ label: '订单对账', value: '待处理 ' + issuePending.value + ' 条 · 回调未通知 ' + notifyPending.value + ' 条', badge: issuePending.value > 0 ? '待处理' : '正常' },
+		{ label: '回调注册表', value: '已注册 ' + registryRegistered.value + ' 类 · 缺失 ' + registryMissing.value.length + ' 类', badge: registryAligned.value ? '已对齐' : '未对齐' },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '资金差异待处理', value: '' + fundPending.value, unit: '条', icon: 'wallet', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '状态', footLv: '待处理', footR: '动作差异', footRv: fundActionPending.value + ' 条', overview: false, big: false },
+		{ label: '严重资金差异', value: '' + fundCritical.value, unit: '条', icon: 'alert', color: C_DANGER, soft: SOFT_DANGER, pct: 100, footL: '优先级', footLv: '需优先处理', footR: '状态', footRv: fundCritical.value > 0 ? '待处理' : '正常', overview: false, big: false },
+		{ label: '回调未通知', value: '' + notifyPending.value, unit: '条', icon: 'bell', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '来源', footLv: '支付回调', footR: '注册缺失', footRv: registryMissing.value.length + ' 类', overview: false, big: false },
+		{ label: '订单对账待处理', value: '' + issuePending.value, unit: '条', icon: 'list', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '来源', footLv: '订单问题', footR: '全部问题', footRv: issues.value.length + ' 条', overview: false, big: false },
+	])
+
+	function statusLabel(status: string): string {
+		if (status == 'pending') return '待处理'
+		if (status == 'fixed') return '已修复'
+		if (status == 'ignored') return '已忽略'
+		if (status == 'failed') return '修复失败'
+		return status
+	}
+	function statusColor(status: string): string {
+		if (status == 'pending') return 'orange'
+		if (status == 'fixed') return 'green'
+		if (status == 'failed') return 'red'
+		return 'gray'
+	}
+	function severityColor(sev: string): string {
+		if (sev == '严重') return 'red'
+		if (sev == '一般') return 'orange'
+		return 'gray'
+	}
+	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
+		const a: PtAct = ptLabelAct(key, label, color)
+		a.perm = perm
+		return a
+	}
+
+	const issuePagination = usePagination(10, 1)
+	const issuePageNo = issuePagination.pageNo
+	const issuePageSize = issuePagination.pageSize
+	const goIssuePage = issuePagination.goPageNo
+	const setIssueSize = issuePagination.setPageSize
+	const filteredIssues = computed<IssueRow[]>(() => {
+		const out: IssueRow[] = []
+		for (let i: number = 0; i < issues.value.length; i++) {
+			if (activeStatus.value.length == 0 || issues.value[i].status == activeStatus.value) out.push(issues.value[i])
+		}
+		return out
+	})
+	const pagedIssues = computed<IssueRow[]>(() => {
+		const out: IssueRow[] = []
+		const start: number = (issuePageNo.value - 1) * issuePageSize.value
+		for (let i: number = start; i < filteredIssues.value.length && out.length < issuePageSize.value; i++) out.push(filteredIssues.value[i])
+		return out
+	})
+	bindPaginationTotal(issuePagination, (): number => Math.max(1, Math.ceil(filteredIssues.value.length / issuePageSize.value)))
+	const issueCols = computed((): PtCol[] => [
+		ptCol('issue', '问题', 360), ptCol('status', '状态', 110), ptCol('biz', '业务对象', 220),
+		ptCol('severity', '严重程度', 110), ptCol('error', '处理失败', 220), ptCol('ops', '操作', 300),
+	])
+	const issueRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedIssues.value.length; i++) {
+			const r: IssueRow = pagedIssues.value[i]
+			const issueCell: PtCell = ptCell('issue', 'main', r.title)
+			issueCell.sub = r.summary
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			if (r.status == 'pending' || r.status == 'failed') {
+				const acts: PtAct[] = []
+				if (r.type == 'payment_paid_notify_pending') acts.push(labelAct('retryCallback', '重试回调', '#377DFF', 'monitor:reconcile:retryCallback'))
+				if (r.fixable) acts.push(labelAct('fix', '自动修复', '#13B981', 'monitor:reconcile:fix'))
+				acts.push(labelAct('ignore', '忽略', '#606266', 'monitor:reconcile:ignore'))
+				ops.acts = acts
+			}
+			out.push(ptRow(r.id, [
+				issueCell, ptPill('status', statusLabel(r.status), statusColor(r.status)),
+				ptCell('biz', 'text', r.bizLabel + ' ' + r.bizId),
+				ptPill('severity', r.severity, severityColor(r.severity)),
+				ptCell('error', 'text', r.lastError.length > 0 ? r.lastError : '—'), ops,
+			]))
+		}
+		return out
+	})
+
+	const fundPagination = usePagination(10, 1)
+	const fundPageNo = fundPagination.pageNo
+	const fundPageSize = fundPagination.pageSize
+	const goFundPage = fundPagination.goPageNo
+	const setFundSize = fundPagination.setPageSize
+	const filteredFund = computed<FundRow[]>(() => {
+		const out: FundRow[] = []
+		for (let i: number = 0; i < fundRecords.value.length; i++) {
+			if (activeStatus.value.length == 0 || fundRecords.value[i].status == activeStatus.value) out.push(fundRecords.value[i])
+		}
+		return out
+	})
+	const pagedFund = computed<FundRow[]>(() => {
+		const out: FundRow[] = []
+		const start: number = (fundPageNo.value - 1) * fundPageSize.value
+		for (let i: number = start; i < filteredFund.value.length && out.length < fundPageSize.value; i++) out.push(filteredFund.value[i])
+		return out
+	})
+	bindPaginationTotal(fundPagination, (): number => Math.max(1, Math.ceil(filteredFund.value.length / fundPageSize.value)))
+	const fundCols = computed((): PtCol[] => [
+		ptCol('diff', '差异', 360), ptCol('status', '状态', 110), ptCol('region', '区域', 120),
+		ptCol('biz', '业务对象', 220), ptCol('order', '订单 / 支付单', 260),
+		ptCol('severity', '严重程度', 110), ptCol('ops', '操作', 160),
+	])
+	const fundRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedFund.value.length; i++) {
+			const r: FundRow = pagedFund.value[i]
+			const diffCell: PtCell = ptCell('diff', 'main', r.title)
+			diffCell.sub = r.summary
+			const orderText: string = (r.orderId.length > 0 ? '订单 ' + r.orderId : '') + (r.paymentOrderId.length > 0 ? (r.orderId.length > 0 ? ' · ' : '') + '支付单 ' + r.paymentOrderId : '')
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			if (r.status == 'pending') ops.acts = [labelAct('markFixed', '标记已处理', '#13B981', 'monitor:reconcile:markFixed')]
+			out.push(ptRow(r.id, [
+				diffCell, ptPill('status', statusLabel(r.status), statusColor(r.status)),
+				ptCell('region', 'text', r.regionLabel),
+				ptCell('biz', 'text', r.bizLabel + ' ' + r.bizId),
+				ptCell('order', 'text', orderText.length > 0 ? orderText : '—'),
+				ptPill('severity', r.severity, severityColor(r.severity)), ops,
+			]))
+		}
+		return out
+	})
+
+	function switchTab(v: string): void {
+		activeTab.value = v
+		if (v != 'dashboard') activeStatus.value = 'pending'
+	}
+	function setStatus(v: string): void {
+		activeStatus.value = v
+		issuePageNo.value = 1
+		fundPageNo.value = 1
+	}
+	function onIssueAction(id: number, actKey: string): void {
+		for (let i: number = 0; i < issues.value.length; i++) {
+			if (issues.value[i].id != id) continue
+			if (actKey == 'retryCallback') {
+				issues.value[i].status = 'fixed'
+				uni.showToast({ title: '回调已重试', icon: 'none' })
+			}
+			if (actKey == 'fix') {
+				issues.value[i].status = 'fixed'
+				issues.value[i].lastError = ''
+				uni.showToast({ title: '已修复', icon: 'none' })
+			}
+			if (actKey == 'ignore') {
+				confirmKind.value = 'ignore'
+				confirmId.value = id
+				confirmState.open('忽略问题', '忽略后扫描将不再激活该问题，确认继续？', '忽略', false)
+			}
+		}
+	}
+	function onFundAction(id: number, actKey: string): void {
+		if (actKey != 'markFixed') return
+		for (let i: number = 0; i < fundRecords.value.length; i++) {
+			if (fundRecords.value[i].id == id) fundRecords.value[i].status = 'fixed'
+		}
+		uni.showToast({ title: '已标记', icon: 'none' })
+	}
+	function confirmScan(): void {
+		confirmKind.value = 'scan'
+		confirmState.open('扫描问题', '扫描最近 7 天的订单对账问题（源可选 1 / 7 / 14 天），确认继续？', '扫描', true)
+	}
+	function confirmRunFund(): void {
+		confirmKind.value = 'runFund'
+		confirmState.open('资金对账', '对账最近 7 天资金差异并写库，确认继续？', '对账', true)
+	}
+	function runFundDry(): void {
+		uni.showToast({ title: '预演完成，发现 ' + fundPending.value + ' 条（不写库）', icon: 'none' })
+	}
+	function doConfirm(): void {
+		const kind: string = confirmKind.value
+		closeConfirm()
+		if (kind == 'ignore') {
+			for (let i: number = 0; i < issues.value.length; i++) {
+				if (issues.value[i].id == confirmId.value) issues.value[i].status = 'ignored'
+			}
+			uni.showToast({ title: '已忽略', icon: 'none' })
+		}
+		if (kind == 'scan') {
+			activeTab.value = 'issues'
+			activeStatus.value = 'pending'
+			uni.showToast({ title: '扫描 284620 条，新增 0 问题', icon: 'none' })
+		}
+		if (kind == 'runFund') {
+			activeTab.value = 'fund'
+			activeStatus.value = 'pending'
+			uni.showToast({ title: '对账完成，发现 ' + fundPending.value + ' 条', icon: 'none' })
+		}
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function refreshNow(): void {
+		loading.value = true
+		setTimeout(() => { loading.value = false; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }, 400)
+	}
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

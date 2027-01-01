@@ -1,0 +1,160 @@
+<template>
+	<!-- 接口指标：调用概况 + 路由明细表（源 monitor/api-metrics，模拟数据） -->
+	<lm-shell title="接口指标" crumb="监控" active-module="monitor" active-page="/monitor/api-metrics">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="接口指标" desc="接口调用概况与各路由的业务错误、接口错误计数（Redis 累计）。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">路由 {{ routes.length }} 条</text></view>
+					<view class="mon-act"><lm-btn cls="primary" text="刷新" @click="refreshNow"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w33">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<lm-chart-card variant="monitor" title="路由请求量" sub="请求数前 8 的路由。" type="bar" :data="chartData" :labels="chartLabels" :height="230"></lm-chart-card>
+
+			<lm-card cls="mon-table-card" style="margin-top: 32rpx">
+				<view class="mon-table-head">
+					<lm-card-head title="路由明细" :sub="'按请求数降序，共 ' + routes.length + ' 条'" head-style="padding:0rpx"></lm-card-head>
+				</view>
+				<lm-table title="路由明细" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无路由数据" :total="routes.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="mon" :text="'当前页 ' + pagedRoutes.length + ' 条'" color="gray"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+		</view>
+		<lm-drawer-form :model-value="detailOpen" title="路由指标详情" :wide="true" :show-footer="false" @close="onDetailClosed">
+			<lm-kv :pairs="detailPairs"></lm-kv>
+		</lm-drawer-form>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 接口指标：源 monitor/api-metrics。概况三卡（总请求数/业务错误率/接口错误率，偏高阈值同源：
+	// 业务 >5%、接口 >1%），路由明细按请求数降序，行操作查看详情抽屉。
+	import { ref, computed } from 'vue'
+	import { MonMetric, C_PRIMARY, C_SUCCESS, C_WARNING, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING } from './data.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct } from '../../components/lm-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
+	type RouteRow = { id: number, route: string, total: number, bizErr: number, bizRate: number, httpErr: number }
+
+	const tick = ref(0)
+	const pagination = usePagination(10, 1)
+	const pageNo = pagination.pageNo
+	const pageSize = pagination.pageSize
+	const goPageNo = pagination.goPageNo
+	const setPageSize = pagination.setPageSize
+	const detail = ref<RouteRow | null>(null)
+	const detailOpen = ref(false)
+	const searchBarOn = ref(true)
+
+	const routes = ref<RouteRow[]>([
+		{ id: 1, route: 'GET /api/v1/notes/feed', total: 284620, bizErr: 1284, bizRate: 0.0045, httpErr: 42 },
+		{ id: 2, route: 'POST /api/v1/auth/login', total: 128460, bizErr: 8426, bizRate: 0.0656, httpErr: 128 },
+		{ id: 3, route: 'GET /api/v1/mall/products', total: 98642, bizErr: 486, bizRate: 0.0049, httpErr: 18 },
+		{ id: 4, route: 'POST /api/v1/orders', total: 64218, bizErr: 2846, bizRate: 0.0443, httpErr: 64 },
+		{ id: 5, route: 'GET /api/v1/circles', total: 48620, bizErr: 214, bizRate: 0.0044, httpErr: 9 },
+		{ id: 6, route: 'POST /api/v1/notes', total: 32486, bizErr: 642, bizRate: 0.0198, httpErr: 21 },
+		{ id: 7, route: 'GET /api/v1/users/me', total: 28416, bizErr: 96, bizRate: 0.0034, httpErr: 6 },
+		{ id: 8, route: 'POST /api/v1/payments/callback', total: 12846, bizErr: 128, bizRate: 0.01, httpErr: 3 },
+		{ id: 9, route: 'GET /api/v1/takeaway/shops', total: 11284, bizErr: 284, bizRate: 0.0252, httpErr: 14 },
+		{ id: 10, route: 'POST /api/v1/coupons/claim', total: 8426, bizErr: 486, bizRate: 0.0577, httpErr: 8 },
+		{ id: 11, route: 'GET /api/v1/messages', total: 6842, bizErr: 42, bizRate: 0.0061, httpErr: 2 },
+		{ id: 12, route: 'POST /api/v1/files/upload', total: 4826, bizErr: 96, bizRate: 0.0199, httpErr: 11 },
+	])
+	const totalReq = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < routes.value.length; i++) n += routes.value[i].total; return n })
+	const bizErrTotal = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < routes.value.length; i++) n += routes.value[i].bizErr; return n })
+	const httpErrTotal = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < routes.value.length; i++) n += routes.value[i].httpErr; return n })
+	const bizRate = computed<number>(() => totalReq.value > 0 ? bizErrTotal.value / totalReq.value : 0)
+	const httpRate = computed<number>(() => totalReq.value > 0 ? httpErrTotal.value / totalReq.value : 0)
+	function pctText(rate: number): string { return (rate * 100).toFixed(2) + '%' }
+
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '总请求数', value: fmtInt(totalReq.value) + ' · Redis 累计', badge: '累计' },
+		{ label: '业务错误率', value: pctText(bizRate.value) + ' · ' + fmtInt(bizErrTotal.value) + ' 次错误', badge: bizRate.value > 0.05 ? '偏高' : '正常' },
+		{ label: '接口错误率', value: pctText(httpRate.value) + ' · ' + fmtInt(httpErrTotal.value) + ' 次错误', badge: httpRate.value > 0.01 ? '偏高' : '正常' },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '总请求数', value: fmtInt(totalReq.value), unit: '次', icon: 'activity', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '口径', footLv: 'Redis 累计', footR: '路由', footRv: routes.value.length + ' 条', overview: false, big: false },
+		{ label: '业务错误率', value: pctText(bizRate.value), unit: '', icon: 'alert', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '业务错误', footLv: fmtInt(bizErrTotal.value) + ' 次错误', footR: '判定', footRv: bizRate.value > 0.05 ? '偏高' : '正常', overview: false, big: false },
+		{ label: '接口错误率', value: pctText(httpRate.value), unit: '', icon: 'shield', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '接口错误', footLv: fmtInt(httpErrTotal.value) + ' 次错误', footR: '判定', footRv: httpRate.value > 0.01 ? '偏高' : '正常', overview: false, big: false },
+	])
+	const chartData = computed<number[]>(() => {
+		const out: number[] = []
+		for (let i: number = 0; i < routes.value.length && i < 8; i++) out.push(routes.value[i].total)
+		return out
+	})
+	const chartLabels = computed<string[]>(() => {
+		const out: string[] = []
+		for (let i: number = 0; i < routes.value.length && i < 8; i++) {
+			const r: string = routes.value[i].route
+			out.push(r.substring(r.lastIndexOf('/') + 1))
+		}
+		return out
+	})
+	const pagedRoutes = computed<RouteRow[]>(() => {
+		const out: RouteRow[] = []
+		const start: number = (pageNo.value - 1) * pageSize.value
+		for (let i: number = start; i < routes.value.length && out.length < pageSize.value; i++) out.push(routes.value[i])
+		return out
+	})
+	const totalPages = computed<number>(() => Math.max(1, Math.ceil(routes.value.length / pageSize.value)))
+	bindPaginationTotal(pagination, (): number => totalPages.value)
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('route', '路由', 320), ptCol('total', '请求数', 130), ptCol('bizErr', '业务错误', 120),
+		ptCol('bizRate', '业务错误率', 130), ptCol('httpErr', '接口错误', 120), ptCol('ops', '操作', 90),
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedRoutes.value.length; i++) {
+			const r: RouteRow = pagedRoutes.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)')]
+			out.push(ptRow(r.id, [
+				ptCell('route', 'main', r.route), ptCell('total', 'text', fmtInt(r.total)),
+				ptCell('bizErr', 'text', fmtInt(r.bizErr)),
+				ptPill('bizRate', (r.bizRate * 100).toFixed(1) + '%', r.bizRate > 0.05 ? 'red' : 'green'),
+				ptCell('httpErr', 'text', fmtInt(r.httpErr)), ops,
+			]))
+		}
+		return out
+	})
+	const detailPairs = computed<KvPair[]>(() => {
+		const r: RouteRow | null = detail.value
+		if (r == null) return []
+		return [
+			{ label: '路由', value: r.route, pill: '', color: '', mono: '' },
+			{ label: '请求数', value: fmtInt(r.total), pill: '', color: '', mono: '' },
+			{ label: '业务错误', value: fmtInt(r.bizErr), pill: '', color: '', mono: '' },
+			{ label: '业务错误率', value: (r.bizRate * 100).toFixed(1) + '%', pill: '', color: '', mono: '' },
+			{ label: '接口错误', value: fmtInt(r.httpErr), pill: '', color: '', mono: '' },
+		]
+	})
+	function onTableAction(id: number, actKey: string): void {
+		if (actKey != 'view') return
+		for (let i: number = 0; i < routes.value.length; i++) {
+			if (routes.value[i].id == id) { detail.value = routes.value[i]; detailOpen.value = true }
+		}
+	}
+	function onDetailClosed(): void { detailOpen.value = false; detail.value = null }
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function refreshNow(): void { tick.value++; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

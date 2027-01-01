@@ -1,0 +1,349 @@
+<template>
+	<!-- 导出任务：统一导出中心任务列表 + 新建导出（源 system/exports/list 全字段，模拟数据） -->
+	<lm-shell title="导出任务" crumb="监控" active-module="monitor" active-page="/monitor/exports">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="导出任务" desc="统一导出中心：异步导出任务的排队、执行进度、下载与失败重试。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">共 {{ jobs.length }} 个任务</text></view>
+					<view class="mon-act"><lm-btn :text="loading ? '刷新中' : '刷新'" @click="refreshNow"></lm-btn></view>
+					<view class="mon-act"><lm-btn cls="primary" text="新建导出" perm="monitor:exports:create" @click="openCreate"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<!-- 筛选：导出时间范围（新建时使用）+ 状态 -->
+			<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+				<lm-card-head title="筛选" sub="新建导出时使用；时间范围最长 31 天，留空则按后端默认范围。" head-style="padding:0rpx"></lm-card-head>
+				<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+					<view class="mon-col mon-w50" style="padding-bottom: 24rpx">
+						<lm-field label="导出时间范围"><lm-date-picker v-model="exportRange" mode="range" placeholder="留空则按后端默认范围"></lm-date-picker></lm-field>
+					</view>
+					<view class="mon-col mon-w50" style="padding-bottom: 24rpx">
+						<lm-field label="任务状态">
+							<view class="mon-seg-wrap">
+								<lm-seg variant="chips" :options="statusOptions" :current="activeStatus" @select="setStatus"></lm-seg>
+							</view>
+						</lm-field>
+					</view>
+				</view>
+			</lm-section-card>
+
+			<lm-card cls="mon-table-card">
+				<view class="mon-table-head">
+					<lm-card-head title="导出任务" :sub="'共 ' + filtered.length + ' 个任务，失败任务可重试或删除'" head-style="padding:0rpx"></lm-card-head>
+				</view>
+				<lm-table title="导出任务" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无导出任务，点击「新建导出」创建异步导出" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="mon" :text="'当前页 ' + pagedJobs.length + ' 条'" color="gray"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新建导出任务 -->
+		<lm-form-dialog :model-value="createVisible" title="新建导出任务" @close="createVisible = false">
+			<lm-field label="导出类型">
+				<view class="mon-seg-wrap">
+					<view v-for="tp in typeOptions" :key="tp.type" class="mon-btn-gap" style="margin-bottom: 20rpx">
+						<lm-btn :cls="createType == tp.type && tp.available ? 'primary' : ''" :text="tp.label" :disabled="!tp.available" @click="selectExportType(tp)"></lm-btn>
+					</view>
+				</view>
+				<text v-if="unavailableHint.length > 0" class="lm-hint">{{ unavailableHint }}</text>
+			</lm-field>
+			<view style="margin-top: 32rpx">
+				<lm-field label="格式">
+					<lm-seg variant="chips" :options="formatOptions" :current="createFormat" @select="setFormat"></lm-seg>
+				</lm-field>
+			</view>
+			<text class="lm-hint lm-hint--mt16">{{ exportRange.length > 0 ? '导出时间范围：' + exportRange : '导出时间范围：留空按后端默认范围（最长 31 天）' }}</text>
+			<template v-slot:footer>
+				<view class="mon-act"><lm-btn text="取消" @click="createVisible = false"></lm-btn></view>
+				<view class="mon-act"><lm-btn cls="primary" text="创建" perm="monitor:exports:create" @click="handleCreate"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 任务详情抽屉 -->
+		<lm-drawer-form :model-value="detailOpen" :title="detailTitle" :wide="true" :show-footer="false" @close="onDetailClosed">
+			<lm-kv :pairs="detailPairs"></lm-kv>
+			<view v-if="detailProgress >= 0" style="margin-top: 32rpx">
+				<text class="mon-pre-title">执行进度 {{ detailProgress }}%</text>
+				<lm-progress :value="detailProgress" :color="cPrimary"></lm-progress>
+			</view>
+		</lm-drawer-form>
+
+		<lm-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 导出任务：源 system/exports/list。状态（排队中/执行中/已完成/失败/已过期）、
+	// 格式（表格/电子表格）、进度与错误文案转换同源；新建导出类型含不可用原因，
+	// 下载/重试/删除/详情操作与确认文案同源，写操作回写本地模拟列表。
+	// 源无区域维度，页面为平台级不加范围切换。
+	import { ref, computed } from 'vue'
+	import { MonMetric, C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_DANGER } from './data.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptLabelAct } from '../../components/lm-table/types.uts'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
+	type TypeOption = { type: string, label: string, available: boolean, reason: string }
+	type JobRow = {
+		id: number, type: string, typeText: string, format: string, status: string, statusText: string,
+		fileSizeText: string, rowCount: number, errorMessage: string, canDownload: boolean,
+		progress: number, processedRows: number, totalEstimatedRows: number,
+		createdAt: string, startedAt: string, finishedAt: string, expiredAt: string
+	}
+
+	const loading = ref(false)
+	const searchBarOn = ref(true)
+	const activeStatus = ref('')
+	const exportRange = ref('')
+	const createVisible = ref(false)
+	const createType = ref('unified_orders')
+	const createFormat = ref('csv')
+	const unavailableHint = ref('')
+	const detail = ref<JobRow | null>(null)
+	const detailOpen = ref(false)
+	const cPrimary: string = C_PRIMARY
+	const pagination = usePagination(10, 1)
+	const pageNo = pagination.pageNo
+	const pageSize = pagination.pageSize
+	const goPageNo = pagination.goPageNo
+	const setPageSize = pagination.setPageSize
+	const confirmState = useConfirm()
+	const confirmTitle = confirmState.title
+	const confirmInfo = confirmState.info
+	const closeConfirm = confirmState.close
+	const confirmKind = ref('')
+	const confirmId = ref(0)
+
+	const statusOptions: SegOpt[] = [
+		{ label: '全部', value: '' }, { label: '排队中', value: 'pending' }, { label: '执行中', value: 'running' },
+		{ label: '已完成', value: 'success' }, { label: '失败', value: 'failed' }, { label: '已过期', value: 'expired' },
+	]
+	const formatOptions: SegOpt[] = [
+		{ label: '表格', value: 'csv' }, { label: '电子表格', value: 'xlsx' },
+	]
+	const typeOptions: TypeOption[] = [
+		{ type: 'unified_orders', label: '统一订单', available: true, reason: '' },
+		{ type: 'users', label: '用户', available: true, reason: '' },
+		{ type: 'notes', label: '笔记', available: true, reason: '' },
+		{ type: 'mall_orders', label: '商城订单', available: true, reason: '' },
+		{ type: 'fund_logs', label: '资金流水', available: true, reason: '' },
+		{ type: 'coupons', label: '优惠券', available: true, reason: '' },
+		{ type: 'takeaway_orders', label: '外卖订单', available: true, reason: '' },
+		{ type: 'region_report', label: '区域报表', available: false, reason: '该导出类型尚未实现' },
+	]
+	const jobs = ref<JobRow[]>([
+		{ id: 1024, type: 'unified_orders', typeText: '统一订单', format: 'xlsx', status: 'success', statusText: '已完成', fileSizeText: '2.4 MB', rowCount: 28462, errorMessage: '', canDownload: true, progress: 100, processedRows: 28462, totalEstimatedRows: 28462, createdAt: '2027-01-01 18:20', startedAt: '2027-01-01 18:20', finishedAt: '2027-01-01 18:23', expiredAt: '2027-01-08 18:23' },
+		{ id: 1025, type: 'fund_logs', typeText: '资金流水', format: 'csv', status: 'running', statusText: '执行中', fileSizeText: '-', rowCount: 0, errorMessage: '', canDownload: false, progress: 62, processedRows: 38420, totalEstimatedRows: 61968, createdAt: '2027-01-01 19:26', startedAt: '2027-01-01 19:26', finishedAt: '', expiredAt: '' },
+		{ id: 1026, type: 'users', typeText: '用户', format: 'csv', status: 'pending', statusText: '排队中', fileSizeText: '-', rowCount: 0, errorMessage: '', canDownload: false, progress: 0, processedRows: 0, totalEstimatedRows: 0, createdAt: '2027-01-01 19:31', startedAt: '', finishedAt: '', expiredAt: '' },
+		{ id: 1023, type: 'mall_orders', typeText: '商城订单', format: 'xlsx', status: 'failed', statusText: '失败', fileSizeText: '-', rowCount: 0, errorMessage: 'context deadline exceeded', canDownload: false, progress: 34, processedRows: 4210, totalEstimatedRows: 12382, createdAt: '2027-01-01 17:05', startedAt: '2027-01-01 17:05', finishedAt: '2027-01-01 17:10', expiredAt: '' },
+		{ id: 1022, type: 'notes', typeText: '笔记', format: 'csv', status: 'failed', statusText: '失败', fileSizeText: '-', rowCount: 0, errorMessage: 'connection refused', canDownload: false, progress: 0, processedRows: 0, totalEstimatedRows: 86420, createdAt: '2027-01-01 16:42', startedAt: '2027-01-01 16:42', finishedAt: '2027-01-01 16:43', expiredAt: '' },
+		{ id: 1021, type: 'coupons', typeText: '优惠券', format: 'csv', status: 'success', statusText: '已完成', fileSizeText: '486 KB', rowCount: 6214, errorMessage: '', canDownload: true, progress: 100, processedRows: 6214, totalEstimatedRows: 6214, createdAt: '2027-01-01 15:18', startedAt: '2027-01-01 15:18', finishedAt: '2027-01-01 15:19', expiredAt: '2027-01-08 15:19' },
+		{ id: 1018, type: 'takeaway_orders', typeText: '外卖订单', format: 'xlsx', status: 'expired', statusText: '已过期', fileSizeText: '1.1 MB', rowCount: 12846, errorMessage: '', canDownload: false, progress: 100, processedRows: 12846, totalEstimatedRows: 12846, createdAt: '2026-12-24 10:02', startedAt: '2026-12-24 10:02', finishedAt: '2026-12-24 10:04', expiredAt: '2026-12-31 10:04' },
+		{ id: 1017, type: 'unified_orders', typeText: '统一订单', format: 'csv', status: 'success', statusText: '已完成', fileSizeText: '3.8 MB', rowCount: 41286, errorMessage: '', canDownload: true, progress: 100, processedRows: 41286, totalEstimatedRows: 41286, createdAt: '2026-12-31 22:14', startedAt: '2026-12-31 22:14', finishedAt: '2026-12-31 22:18', expiredAt: '2027-01-07 22:18' },
+	])
+
+	function formatLabel(format: string): string {
+		if (format == 'xlsx') return '电子表格'
+		if (format == 'csv') return '表格'
+		return format
+	}
+	function formatJobError(msg: string): string {
+		const raw: string = msg.trim()
+		if (raw.length == 0) return ''
+		const lower: string = raw.toLowerCase()
+		if (lower.indexOf('context canceled') >= 0 || lower.indexOf('context cancelled') >= 0) return '导出被取消或任务中断，请重试'
+		if (lower.indexOf('deadline exceeded') >= 0) return '导出超时，请缩小时间范围后重试'
+		if (lower.indexOf('connection refused') >= 0) return '依赖服务连接失败，请稍后重试'
+		return raw
+	}
+	function statusColor(status: string): string {
+		if (status == 'success') return 'green'
+		if (status == 'failed') return 'red'
+		if (status == 'running' || status == 'pending') return 'orange'
+		return 'gray'
+	}
+	function countStatus(status: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < jobs.value.length; i++) if (jobs.value[i].status == status) n++
+		return n
+	}
+	const heroBlocks = computed<HeadBlock[]>(() => [
+		{ label: '任务概况', value: '统一导出中心 · 共 ' + jobs.value.length + ' 个任务', badge: countStatus('running') > 0 ? '执行中 ' + countStatus('running') : '空闲' },
+		{ label: '可下载', value: countStatus('success') + ' 个已完成 · 已过期 ' + countStatus('expired') + ' 个', badge: '已完成 ' + countStatus('success') },
+		{ label: '失败任务', value: countStatus('failed') + ' 个失败可重试 · 排队中 ' + countStatus('pending') + ' 个', badge: countStatus('failed') > 0 ? '需处理' : '正常' },
+	])
+	const metrics = computed<MonMetric[]>(() => [
+		{ label: '任务总数', value: '' + jobs.value.length, unit: '个', icon: 'download', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '排队中', footLv: countStatus('pending') + ' 个', footR: '执行中', footRv: countStatus('running') + ' 个', overview: false, big: false },
+		{ label: '已完成', value: '' + countStatus('success'), unit: '个', icon: 'check', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '可下载', footLv: countStatus('success') + ' 个', footR: '已过期', footRv: countStatus('expired') + ' 个', overview: false, big: false },
+		{ label: '执行中', value: '' + countStatus('running'), unit: '个', icon: 'activity', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '状态', footLv: countStatus('running') > 0 ? '正在导出' : '无执行', footR: '排队', footRv: countStatus('pending') + ' 个', overview: false, big: false },
+		{ label: '失败', value: '' + countStatus('failed'), unit: '个', icon: 'alert', color: C_DANGER, soft: SOFT_DANGER, pct: 100, footL: '处理', footLv: countStatus('failed') > 0 ? '可重试或删除' : '无失败', footR: '状态', footRv: countStatus('failed') > 0 ? '需处理' : '正常', overview: false, big: false },
+	])
+	const filtered = computed<JobRow[]>(() => {
+		const out: JobRow[] = []
+		for (let i: number = 0; i < jobs.value.length; i++) {
+			if (activeStatus.value.length == 0 || jobs.value[i].status == activeStatus.value) out.push(jobs.value[i])
+		}
+		return out
+	})
+	const pagedJobs = computed<JobRow[]>(() => {
+		const out: JobRow[] = []
+		const start: number = (pageNo.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && out.length < pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	bindPaginationTotal(pagination, (): number => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
+	const tableCols = computed<PtCol[]>(() => [
+		ptCol('job', '导出任务', 320), ptCol('status', '状态', 110), ptCol('times', '创建 / 开始 / 结束', 300),
+		ptCol('progress', '进度 / 错误', 320), ptCol('ops', '操作', 300),
+	])
+	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
+		const a: PtAct = ptLabelAct(key, label, color)
+		a.perm = perm
+		return a
+	}
+	const tableRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedJobs.value.length; i++) {
+			const r: JobRow = pagedJobs.value[i]
+			const main: PtCell = ptCell('job', 'main', r.typeText.length > 0 ? r.typeText : r.type)
+			main.sub = '编号 ' + r.id + ' · ' + formatLabel(r.format) + ' · ' + r.fileSizeText + ' · ' + fmtInt(r.rowCount) + ' 行'
+			let times: string = '创建 ' + r.createdAt
+			if (r.startedAt.length > 0) times += ' · 开始 ' + r.startedAt
+			if (r.finishedAt.length > 0) times += ' · 结束 ' + r.finishedAt
+			let prog: string = '—'
+			if (r.status == 'running') prog = '进度 ' + Math.round(r.progress) + '%（' + fmtInt(r.processedRows) + '/' + fmtInt(r.totalEstimatedRows) + '）'
+			else if (r.errorMessage.length > 0) prog = formatJobError(r.errorMessage)
+			else if (r.status == 'success' || r.status == 'expired') prog = '进度 100%（' + fmtInt(r.processedRows) + '/' + fmtInt(r.totalEstimatedRows) + '）'
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts: PtAct[] = []
+			if (r.canDownload) acts.push(labelAct('download', '下载', '#377DFF', 'monitor:exports:download'))
+			if (r.status == 'failed') {
+				acts.push(labelAct('retry', '重试', '#13B981', 'monitor:exports:create'))
+				acts.push(labelAct('delete', '删除', '#FF4D4F', 'monitor:exports:create'))
+			}
+			acts.push(labelAct('view', '详情', '#606266', ''))
+			ops.acts = acts
+			out.push(ptRow(r.id, [main, ptPill('status', r.statusText.length > 0 ? r.statusText : r.status, statusColor(r.status)),
+				ptCell('times', 'text', times), ptCell('progress', 'text', prog), ops]))
+		}
+		return out
+	})
+	const detailTitle = computed<string>(() => detail.value != null ? '导出 #' + detail.value.id : '导出详情')
+	const detailProgress = computed<number>(() => detail.value != null && detail.value.status == 'running' ? Math.round(detail.value.progress) : -1)
+	const detailPairs = computed<KvPair[]>(() => {
+		const r: JobRow | null = detail.value
+		if (r == null) return []
+		const pairs: KvPair[] = [
+			{ label: '类型', value: r.typeText.length > 0 ? r.typeText : r.type, pill: '', color: '', mono: '' },
+			{ label: '状态', value: r.statusText.length > 0 ? r.statusText : r.status, pill: '', color: '', mono: '' },
+			{ label: '格式', value: formatLabel(r.format), pill: '', color: '', mono: '' },
+			{ label: '行数', value: '' + r.rowCount, pill: '', color: '', mono: '' },
+			{ label: '创建', value: r.createdAt, pill: '', color: '', mono: '' },
+		]
+		if (r.startedAt.length > 0) pairs.push({ label: '开始', value: r.startedAt, pill: '', color: '', mono: '' })
+		if (r.finishedAt.length > 0) pairs.push({ label: '结束', value: r.finishedAt, pill: '', color: '', mono: '' })
+		if (r.fileSizeText.length > 0 && r.fileSizeText != '-') pairs.push({ label: '大小', value: r.fileSizeText, pill: '', color: '', mono: '' })
+		if (r.errorMessage.length > 0) pairs.push({ label: '错误', value: formatJobError(r.errorMessage), pill: '', color: '', mono: '' })
+		if (r.expiredAt.length > 0) pairs.push({ label: '过期', value: r.expiredAt, pill: '', color: '', mono: '' })
+		return pairs
+	})
+
+	function setStatus(v: string): void { activeStatus.value = v; pageNo.value = 1 }
+	function setFormat(v: string): void { createFormat.value = v }
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function refreshNow(): void {
+		loading.value = true
+		setTimeout(() => { loading.value = false; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }, 400)
+	}
+	function pickDefaultType(): string {
+		for (let i: number = 0; i < typeOptions.length; i++) if (typeOptions[i].available) return typeOptions[i].type
+		return 'unified_orders'
+	}
+	function openCreate(): void {
+		createType.value = pickDefaultType()
+		createFormat.value = 'csv'
+		unavailableHint.value = ''
+		createVisible.value = true
+	}
+	function selectExportType(tp: TypeOption): void {
+		if (!tp.available) {
+			unavailableHint.value = tp.reason.length > 0 ? tp.reason : '该导出类型尚未实现'
+			uni.showToast({ title: unavailableHint.value, icon: 'none' })
+			return
+		}
+		unavailableHint.value = ''
+		createType.value = tp.type
+	}
+	function handleCreate(): void {
+		let label: string = createType.value
+		for (let i: number = 0; i < typeOptions.length; i++) if (typeOptions[i].type == createType.value) label = typeOptions[i].label
+		let maxId: number = 0
+		for (let i: number = 0; i < jobs.value.length; i++) if (jobs.value[i].id > maxId) maxId = jobs.value[i].id
+		const job: JobRow = {
+			id: maxId + 1, type: createType.value, typeText: label, format: createFormat.value,
+			status: 'pending', statusText: '排队中', fileSizeText: '-', rowCount: 0, errorMessage: '',
+			canDownload: false, progress: 0, processedRows: 0, totalEstimatedRows: 0,
+			createdAt: '2027-01-01 19:34', startedAt: '', finishedAt: '', expiredAt: '',
+		}
+		jobs.value = [job].concat(jobs.value)
+		createVisible.value = false
+		activeStatus.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '任务已创建', icon: 'none' })
+	}
+	function findJob(id: number): JobRow | null {
+		for (let i: number = 0; i < jobs.value.length; i++) if (jobs.value[i].id == id) return jobs.value[i]
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const r: JobRow | null = findJob(id)
+		if (r == null) return
+		if (actKey == 'view') { detail.value = r; detailOpen.value = true; return }
+		if (actKey == 'download') { uni.showToast({ title: '下载已开始', icon: 'none' }); return }
+		confirmKind.value = actKey
+		confirmId.value = id
+		if (actKey == 'retry') confirmState.open('重试导出', '确定重新执行「' + (r.typeText.length > 0 ? r.typeText : r.type) + '」任务？', '重试', true)
+		if (actKey == 'delete') confirmState.open('删除导出任务', '删除后不可恢复，确定删除「' + (r.typeText.length > 0 ? r.typeText : r.type) + '」？', '删除', false)
+	}
+	function doConfirm(): void {
+		const kind: string = confirmKind.value
+		const r: JobRow | null = findJob(confirmId.value)
+		closeConfirm()
+		if (r == null) return
+		if (kind == 'retry') {
+			r.status = 'pending'
+			r.statusText = '排队中'
+			r.errorMessage = ''
+			r.progress = 0
+			r.processedRows = 0
+			uni.showToast({ title: '已重新排队', icon: 'none' })
+		}
+		if (kind == 'delete') {
+			const next: JobRow[] = []
+			for (let i: number = 0; i < jobs.value.length; i++) if (jobs.value[i].id != r.id) next.push(jobs.value[i])
+			jobs.value = next
+			uni.showToast({ title: '已删除', icon: 'none' })
+		}
+	}
+	function onDetailClosed(): void { detailOpen.value = false; detail.value = null }
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

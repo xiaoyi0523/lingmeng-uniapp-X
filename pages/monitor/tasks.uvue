@@ -1,0 +1,247 @@
+<template>
+	<!-- 定时任务：调度概况 + 执行次数走势 + 任务列表（源 monitor/tasks 全字段，模拟数据） -->
+	<lm-shell title="定时任务" crumb="监控" active-module="monitor" active-page="/monitor/tasks">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="定时任务" desc="系统调度任务状态一览：执行间隔、超时、分布式锁与成功 / 失败计数。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">共 {{ tasks.length }} 个任务</text></view>
+					<view class="mon-act"><lm-btn cls="primary" :text="loading ? '刷新中...' : '刷新'" @click="refreshNow"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<lm-chart-card variant="monitor" title="任务执行次数" sub="累计执行次数前 8 的调度任务。" type="bar" :data="chartData" :labels="chartLabels" :height="230"></lm-chart-card>
+
+			<lm-card cls="mon-table-card" style="margin-top: 32rpx">
+				<view class="mon-table-head">
+					<lm-card-head title="任务列表" :sub="'共 ' + tasks.length + ' 个，启用任务可立即执行 / 暂停 / 恢复'" head-style="padding:0rpx"></lm-card-head>
+				</view>
+				<lm-table title="任务列表" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无定时任务" :total="tasks.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="mon" :text="'当前页 ' + pagedTasks.length + ' 条'" color="gray"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+		</view>
+		<lm-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 定时任务：源 monitor/tasks。状态口径同源（运行中 > 已暂停 > 已禁用 > 空闲），
+	// 立即执行 / 暂停走确认弹窗，恢复直接执行；写操作回写本地模拟列表，指标随之重算。
+	import { ref, computed } from 'vue'
+	import { MonMetric, C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_DANGER } from './data.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptLabelAct } from '../../components/lm-table/types.uts'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
+	import { fmtInt } from '../../utils/format.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type TaskRow = {
+		id: number, name: string, enabled: boolean, paused: boolean, running: boolean,
+		intervalSec: number, timeoutSec: number, lockEnabled: boolean, lockTtlSec: number,
+		runCount: number, successCount: number, failureCount: number, lastRunAt: string, nextRunAt: string
+	}
+
+	const loading = ref(false)
+	const acting = ref(false)
+	const searchBarOn = ref(true)
+	const pagination = usePagination(10, 1)
+	const pageNo = pagination.pageNo
+	const pageSize = pagination.pageSize
+	const goPageNo = pagination.goPageNo
+	const setPageSize = pagination.setPageSize
+	const confirmState = useConfirm()
+	const confirmTitle = confirmState.title
+	const confirmInfo = confirmState.info
+	const closeConfirm = confirmState.close
+	const confirmKind = ref('')
+	const confirmTaskId = ref(0)
+
+	const tasks = ref<TaskRow[]>([
+		{ id: 1, name: '订单超时自动关闭', enabled: true, paused: false, running: true, intervalSec: 60, timeoutSec: 120, lockEnabled: true, lockTtlSec: 180, runCount: 86420, successCount: 86398, failureCount: 22, lastRunAt: '01-01 19:20', nextRunAt: '01-01 19:21' },
+		{ id: 2, name: '搜索索引同步消费', enabled: true, paused: false, running: false, intervalSec: 30, timeoutSec: 90, lockEnabled: true, lockTtlSec: 120, runCount: 172846, successCount: 172612, failureCount: 234, lastRunAt: '01-01 19:20', nextRunAt: '01-01 19:21' },
+		{ id: 3, name: '智能热度巡检', enabled: true, paused: false, running: false, intervalSec: 300, timeoutSec: 600, lockEnabled: true, lockTtlSec: 900, runCount: 17284, successCount: 17210, failureCount: 74, lastRunAt: '01-01 19:15', nextRunAt: '01-01 19:20' },
+		{ id: 4, name: '优惠券过期清理', enabled: true, paused: false, running: false, intervalSec: 3600, timeoutSec: 900, lockEnabled: true, lockTtlSec: 1200, runCount: 1442, successCount: 1440, failureCount: 2, lastRunAt: '01-01 19:00', nextRunAt: '01-01 20:00' },
+		{ id: 5, name: '资金对账差异扫描', enabled: true, paused: false, running: false, intervalSec: 1800, timeoutSec: 1200, lockEnabled: true, lockTtlSec: 1800, runCount: 2884, successCount: 2861, failureCount: 23, lastRunAt: '01-01 19:00', nextRunAt: '01-01 19:30' },
+		{ id: 6, name: '内容链接巡检', enabled: true, paused: false, running: false, intervalSec: 7200, timeoutSec: 1800, lockEnabled: false, lockTtlSec: 0, runCount: 721, successCount: 718, failureCount: 3, lastRunAt: '01-01 18:00', nextRunAt: '01-01 20:00' },
+		{ id: 7, name: '笔记热度重算', enabled: true, paused: false, running: false, intervalSec: 900, timeoutSec: 600, lockEnabled: true, lockTtlSec: 900, runCount: 5768, successCount: 5742, failureCount: 26, lastRunAt: '01-01 19:15', nextRunAt: '01-01 19:30' },
+		{ id: 8, name: '消息推送失败重试', enabled: true, paused: false, running: false, intervalSec: 120, timeoutSec: 300, lockEnabled: true, lockTtlSec: 420, runCount: 43210, successCount: 42864, failureCount: 346, lastRunAt: '01-01 19:18', nextRunAt: '01-01 19:20' },
+		{ id: 9, name: '抽奖开奖检查', enabled: true, paused: true, running: false, intervalSec: 600, timeoutSec: 300, lockEnabled: true, lockTtlSec: 600, runCount: 8642, successCount: 8630, failureCount: 12, lastRunAt: '01-01 17:40', nextRunAt: '-' },
+		{ id: 10, name: '会员积分过期处理', enabled: true, paused: false, running: false, intervalSec: 86400, timeoutSec: 3600, lockEnabled: true, lockTtlSec: 5400, runCount: 60, successCount: 60, failureCount: 0, lastRunAt: '01-01 03:00', nextRunAt: '01-02 03:00' },
+		{ id: 11, name: '区域配置缓存刷新', enabled: true, paused: false, running: false, intervalSec: 1800, timeoutSec: 600, lockEnabled: false, lockTtlSec: 0, runCount: 2884, successCount: 2884, failureCount: 0, lastRunAt: '01-01 19:00', nextRunAt: '01-01 19:30' },
+		{ id: 12, name: '历史数据归档清理', enabled: false, paused: false, running: false, intervalSec: 604800, timeoutSec: 7200, lockEnabled: true, lockTtlSec: 10800, runCount: 8, successCount: 7, failureCount: 1, lastRunAt: '12-25 04:00', nextRunAt: '-' },
+	])
+
+	function fmtSeconds(s: number): string {
+		if (s < 60) return s + 's'
+		if (s < 3600) return Math.floor(s / 60) + 'm ' + (s % 60) + 's'
+		return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm'
+	}
+	function statusLabel(t: TaskRow): string {
+		if (t.running) return '运行中'
+		if (t.paused) return '已暂停'
+		if (!t.enabled) return '已禁用'
+		return '空闲'
+	}
+	function statusColor(t: TaskRow): string {
+		if (t.running) return 'orange'
+		if (t.paused) return 'gray'
+		if (!t.enabled) return 'red'
+		return 'green'
+	}
+	function countWhere(kind: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			const t: TaskRow = tasks.value[i]
+			if (kind == 'running' && t.running) n++
+			if (kind == 'paused' && t.paused) n++
+			if (kind == 'disabled' && !t.enabled) n++
+			if (kind == 'idle' && t.enabled && !t.paused && !t.running) n++
+		}
+		return n
+	}
+	const runTotal = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < tasks.value.length; i++) n += tasks.value[i].runCount; return n })
+	const successTotal = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < tasks.value.length; i++) n += tasks.value[i].successCount; return n })
+	const failureTotal = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < tasks.value.length; i++) n += tasks.value[i].failureCount; return n })
+
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '任务总数', value: tasks.value.length + ' 个调度任务', badge: '共 ' + tasks.value.length + ' 个' },
+		{ label: '运行状态', value: '运行中 ' + countWhere('running') + ' · 空闲 ' + countWhere('idle'), badge: countWhere('running') > 0 ? '运行中' : '空闲' },
+		{ label: '累计执行', value: fmtInt(runTotal.value) + ' 次 · 失败 ' + fmtInt(failureTotal.value) + ' 次', badge: '成功率 ' + (runTotal.value > 0 ? (successTotal.value / runTotal.value * 100).toFixed(1) : '0') + '%' },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '任务总数', value: '' + tasks.value.length, unit: '个', icon: 'clock', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '启用', footLv: (tasks.value.length - countWhere('disabled')) + ' 个', footR: '禁用', footRv: countWhere('disabled') + ' 个', overview: false, big: false },
+		{ label: '运行中', value: '' + countWhere('running'), unit: '个', icon: 'activity', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '空闲', footLv: countWhere('idle') + ' 个', footR: '状态', footRv: countWhere('running') > 0 ? '执行中' : '无执行', overview: false, big: false },
+		{ label: '已暂停', value: '' + countWhere('paused'), unit: '个', icon: 'pause', color: C_DANGER, soft: SOFT_DANGER, pct: 100, footL: '恢复', footLv: '可手动恢复', footR: '禁用', footRv: countWhere('disabled') + ' 个', overview: false, big: false },
+		{ label: '累计成功', value: fmtInt(successTotal.value), unit: '次', icon: 'check', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '执行', footLv: fmtInt(runTotal.value) + ' 次', footR: '失败', footRv: fmtInt(failureTotal.value) + ' 次', overview: false, big: false },
+	])
+	const chartData = computed<number[]>(() => {
+		const sorted: TaskRow[] = tasks.value.slice()
+		for (let a: number = 0; a < sorted.length; a++) {
+			for (let b: number = a + 1; b < sorted.length; b++) {
+				if (sorted[b].runCount > sorted[a].runCount) { const tmp: TaskRow = sorted[a]; sorted[a] = sorted[b]; sorted[b] = tmp }
+			}
+		}
+		const out: number[] = []
+		for (let i: number = 0; i < sorted.length && i < 8; i++) out.push(sorted[i].runCount)
+		return out
+	})
+	const chartLabels = computed<string[]>(() => {
+		const sorted: TaskRow[] = tasks.value.slice()
+		for (let a: number = 0; a < sorted.length; a++) {
+			for (let b: number = a + 1; b < sorted.length; b++) {
+				if (sorted[b].runCount > sorted[a].runCount) { const tmp: TaskRow = sorted[a]; sorted[a] = sorted[b]; sorted[b] = tmp }
+			}
+		}
+		const out: string[] = []
+		for (let i: number = 0; i < sorted.length && i < 8; i++) out.push(sorted[i].name)
+		return out
+	})
+
+	const pagedTasks = computed<TaskRow[]>(() => {
+		const out: TaskRow[] = []
+		const start: number = (pageNo.value - 1) * pageSize.value
+		for (let i: number = start; i < tasks.value.length && out.length < pageSize.value; i++) out.push(tasks.value[i])
+		return out
+	})
+	const totalPages = computed<number>(() => Math.max(1, Math.ceil(tasks.value.length / pageSize.value)))
+	bindPaginationTotal(pagination, (): number => totalPages.value)
+
+	const tableCols = computed((): PtCol[] => [
+		ptCol('name', '任务', 220), ptCol('status', '状态', 110), ptCol('interval', '执行间隔', 110),
+		ptCol('timeout', '超时时间', 110), ptCol('lock', '分布式锁', 130), ptCol('runs', '执行次数', 120),
+		ptCol('okFail', '成功 / 失败', 140), ptCol('last', '上次运行', 140), ptCol('next', '下次运行', 140),
+		ptCol('ops', '操作', 220),
+	])
+	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
+		const a: PtAct = ptLabelAct(key, label, color)
+		a.perm = perm
+		return a
+	}
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedTasks.value.length; i++) {
+			const t: TaskRow = pagedTasks.value[i]
+			const nameCell: PtCell = ptCell('name', 'main', t.name)
+			nameCell.sub = t.lockEnabled ? '锁有效期 ' + fmtSeconds(t.lockTtlSec) : '未启用分布式锁'
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			if (t.enabled) {
+				const acts: PtAct[] = []
+				if (!t.running) acts.push(labelAct('run', '立即执行', '#377DFF', 'monitor:tasks:run'))
+				if (!t.paused && !t.running) acts.push(labelAct('pause', '暂停', '#606266', 'monitor:tasks:pause'))
+				if (t.paused) acts.push(labelAct('resume', '恢复', '#13B981', 'monitor:tasks:resume'))
+				ops.acts = acts
+			}
+			out.push(ptRow(t.id, [
+				nameCell, ptPill('status', statusLabel(t), statusColor(t)),
+				ptCell('interval', 'text', fmtSeconds(t.intervalSec)), ptCell('timeout', 'text', fmtSeconds(t.timeoutSec)),
+				ptCell('lock', 'text', t.lockEnabled ? '已启用' : '未启用'),
+				ptCell('runs', 'text', fmtInt(t.runCount)),
+				ptCell('okFail', 'text', fmtInt(t.successCount) + ' / ' + fmtInt(t.failureCount)),
+				ptCell('last', 'text', t.lastRunAt.length > 0 ? t.lastRunAt : '未运行'),
+				ptCell('next', 'text', t.nextRunAt), ops,
+			]))
+		}
+		return out
+	})
+
+	function findTask(id: number): TaskRow | null {
+		for (let i: number = 0; i < tasks.value.length; i++) {
+			if (tasks.value[i].id == id) return tasks.value[i]
+		}
+		return null
+	}
+	function onTableAction(id: number, actKey: string): void {
+		const t: TaskRow | null = findTask(id)
+		if (t == null || acting.value) return
+		if (actKey == 'resume') {
+			t.paused = false
+			t.nextRunAt = '01-01 19:30'
+			uni.showToast({ title: '已恢复', icon: 'none' })
+			return
+		}
+		confirmKind.value = actKey
+		confirmTaskId.value = id
+		if (actKey == 'run') confirmState.open('立即执行', '确定手动触发任务「' + t.name + '」？', '立即执行', true)
+		if (actKey == 'pause') confirmState.open('暂停任务', '确定暂停「' + t.name + '」的周期调度？', '暂停', false)
+	}
+	function doConfirm(): void {
+		const t: TaskRow | null = findTask(confirmTaskId.value)
+		const kind: string = confirmKind.value
+		closeConfirm()
+		if (t == null) return
+		acting.value = true
+		if (kind == 'run') {
+			t.runCount++
+			t.successCount++
+			t.lastRunAt = '01-01 19:21'
+			uni.showToast({ title: '任务已触发', icon: 'none' })
+		}
+		if (kind == 'pause') {
+			t.paused = true
+			t.nextRunAt = '-'
+			uni.showToast({ title: '已暂停', icon: 'none' })
+		}
+		acting.value = false
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function refreshNow(): void {
+		loading.value = true
+		setTimeout(() => { loading.value = false; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }, 400)
+	}
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

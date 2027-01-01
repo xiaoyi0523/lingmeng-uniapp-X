@@ -1,0 +1,256 @@
+<template>
+	<!-- 操作审计：审计概况 + 筛选 + 记录表 + 详情/回放抽屉（源 monitor/audit-logs 全字段，模拟数据） -->
+	<lm-shell title="操作审计" crumb="监控" active-module="monitor" active-page="/monitor/audit-logs">
+		<view class="mon-page">
+			<lm-page-header variant="monitor" title="操作审计" desc="按操作人、对象与关键词检索平台操作记录；敏感字段已脱敏。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="mon-chip mon-act"><text class="mon-chip-t">共 {{ filtered.length }} 条记录</text></view>
+					<view class="mon-act"><lm-btn cls="primary" :text="loading ? '刷新中...' : '刷新'" @click="refreshNow"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<view class="mon-row">
+				<view v-for="m in metrics" :key="m.label" class="mon-col mon-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+
+			<!-- 筛选：关键词 / 对象类型 / 对象编号 / 动作（手机一列） -->
+			<lm-section-card cls="lm-pad-card lm-pad-card--mb32">
+				<lm-card-head title="筛选" sub="关键词匹配动作、摘要与请求编号。" head-style="padding:0rpx"></lm-card-head>
+				<view class="mon-row" style="margin-top: 40rpx; margin-bottom: -24rpx">
+					<view class="mon-col mon-filter-col" style="padding-bottom: 24rpx">
+						<lm-field label="关键词"><lm-input v-model="keyword" placeholder="搜索动作 / 摘要 / 请求编号"></lm-input></lm-field>
+					</view>
+					<view class="mon-col mon-filter-col" style="padding-bottom: 24rpx">
+						<lm-field label="对象类型"><lm-input v-model="targetType" placeholder="对象类型（选填）"></lm-input></lm-field>
+					</view>
+					<view class="mon-col mon-filter-col" style="padding-bottom: 24rpx">
+						<lm-field label="对象编号"><lm-input v-model="targetId" placeholder="对象编号（选填）"></lm-input></lm-field>
+					</view>
+					<view class="mon-col mon-filter-col" style="padding-bottom: 24rpx">
+						<lm-field label="动作"><lm-input v-model="action" placeholder="动作（选填）"></lm-input></lm-field>
+					</view>
+				</view>
+				<view class="lm-btn-row lm-btn-row--rg20" style="margin-top: 8rpx">
+					<view class="mon-btn-gap"><lm-btn cls="primary" text="查询" @click="queryFilter"></lm-btn></view>
+					<view class="mon-btn-gap"><lm-btn text="重置" @click="resetFilter"></lm-btn></view>
+				</view>
+			</lm-section-card>
+
+			<lm-card cls="mon-table-card">
+				<view class="mon-table-head">
+					<lm-card-head title="审计记录" :sub="'共 ' + filtered.length + ' 条，点击查看详情与回放步骤'" head-style="padding:0rpx"></lm-card-head>
+				</view>
+				<lm-table title="审计记录" :columns="tableCols" :rows="tableRows" :selectable="false" :has-search="true"
+					empty-text="暂无审计记录，调整筛选条件后重试" :total="filtered.length" :page="pageNo" :size="pageSize"
+					@action="onTableAction" @page="goPageNo" @size="setPageSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="mon" :text="'当前页 ' + pagedList.length + ' 条'" color="gray"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<lm-drawer-form :model-value="detailOpen" title="审计详情" :wide="true" :show-footer="false" @close="onDetailClosed">
+			<lm-kv :pairs="detailPairs"></lm-kv>
+			<text class="mon-pre-title">变更前</text>
+			<view class="mon-pre"><text class="mon-pre-t">{{ detailBefore }}</text></view>
+			<text class="mon-pre-title">变更后</text>
+			<view class="mon-pre"><text class="mon-pre-t">{{ detailAfter }}</text></view>
+			<view class="lm-btn-row lm-btn-row--rg20" style="margin-top: 32rpx">
+				<view class="mon-btn-gap"><lm-btn cls="primary" text="查看回放步骤" perm="monitor:auditLogs:replay" @click="loadReplay"></lm-btn></view>
+			</view>
+			<view v-if="replaySteps.length > 0">
+				<text class="mon-pre-title">回放步骤</text>
+				<view class="mon-pre">
+					<text v-for="(step, i) in replaySteps" :key="i" class="mon-pre-t">{{ i + 1 }}. {{ step }}</text>
+				</view>
+			</view>
+		</lm-drawer-form>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 操作审计：源 monitor/audit-logs。筛选四字段（关键词/对象类型/对象编号/动作）、
+	// 记录字段与详情（变更前/后、错误、回放步骤）同源；敏感字段脱敏口径保留在摘要文案。
+	import { ref, computed } from 'vue'
+	import { MonMetric, C_PRIMARY, C_SUCCESS, C_WARNING, C_DANGER, SOFT_PRIMARY, SOFT_SUCCESS, SOFT_WARNING, SOFT_DANGER } from './data.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptAct, ptPerson } from '../../components/lm-table/types.uts'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { usePagination, bindPaginationTotal } from '../../utils/use-pagination.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type KvPair = { label: string, value: string, pill: string, color: string, mono: string }
+	type AuditRow = {
+		id: number, actionText: string, action: string, success: boolean, summary: string,
+		operatorName: string, operatorId: string, targetTypeText: string, targetType: string, targetId: string,
+		createdAt: string, requestId: string, errorMsg: string, before: string, after: string
+	}
+
+	const loading = ref(false)
+	const searchBarOn = ref(true)
+	const keyword = ref('')
+	const targetType = ref('')
+	const targetId = ref('')
+	const action = ref('')
+	const detail = ref<AuditRow | null>(null)
+	const detailOpen = ref(false)
+	const replaySteps = ref<string[]>([])
+	const pagination = usePagination(10, 1)
+	const pageNo = pagination.pageNo
+	const pageSize = pagination.pageSize
+	const goPageNo = pagination.goPageNo
+	const setPageSize = pagination.setPageSize
+
+	function mkRow(id: number, actionText: string, act: string, success: boolean, summary: string, operator: string, opId: string, targetText: string, target: string, tid: string, at: string, req: string, err: string, before: string, after: string): AuditRow {
+		return {
+			id: id, actionText: actionText, action: act, success: success, summary: summary,
+			operatorName: operator, operatorId: opId, targetTypeText: targetText, targetType: target, targetId: tid,
+			createdAt: at, requestId: req, errorMsg: err, before: before, after: after,
+		}
+	}
+	const list = ref<AuditRow[]>([
+		mkRow(1, '更新系统配置', 'system.config.update', true, '修改站点名称与登录页文案', '超级管理员', '1', '系统配置', 'system_config', 'site', '01-01 19:12', 'req_8f42a1', '', '{ "site_name": "灵萌" }', '{ "site_name": "灵萌社区" }'),
+		mkRow(2, '审核笔记通过', 'note.review.approve', true, '笔记《武昌江滩夜跑路线》审核通过', '内容审核员', '1024', '笔记', 'note', '19283746501', '01-01 19:08', 'req_8f41c7', '', '{ "status": "pending" }', '{ "status": "published" }'),
+		mkRow(3, '禁用用户账号', 'user.disable', true, '用户因发布违规内容被禁用 7 天', '超级管理员', '1', '用户', 'user', '1029384756', '01-01 18:56', 'req_8f4092', '', '{ "status": "active" }', '{ "status": "disabled", "days": 7 }'),
+		mkRow(4, '调整区域佣金', 'region.commission.update', false, '武汉区域外卖佣金比例调整失败', '区域负责人', '2048', '区域', 'region', '1', '01-01 18:42', 'req_8f3e55', '佣金比例超出平台上限', '{ "rate": 0.12 }', '{ "rate": 0.18 }'),
+		mkRow(5, '发放优惠券', 'coupon.issue', true, '向武汉区域发放满减券 500 张', '运营专员', '3072', '优惠券', 'coupon', '776120201', '01-01 18:30', 'req_8f3c18', '', '{ "issued": 0 }', '{ "issued": 500 }'),
+		mkRow(6, '删除圈子帖子', 'circle.post.delete', true, '删除圈子内违规笔记', '圈子管理员', '4096', '笔记', 'note', '19283746310', '01-01 18:18', 'req_8f3a04', '', '{ "status": "published" }', '{ "status": "deleted" }'),
+		mkRow(7, '更新商家信息', 'merchant.update', true, '商家营业时间与配送范围更新', '商家运营', '5120', '商家', 'merchant', '8842106', '01-01 18:02', 'req_8f37b9', '', '{ "open": "09:00-21:00" }', '{ "open": "08:00-22:00" }'),
+		mkRow(8, '处理举报工单', 'report.handle', true, '举报工单判定成立，内容下架', '内容审核员', '1024', '举报', 'report', '221047601', '01-01 17:48', 'req_8f3590', '', '{ "status": "pending" }', '{ "status": "resolved" }'),
+		mkRow(9, '修改权限模板', 'permission.template.update', true, '区域负责人模板新增商城权限码', '超级管理员', '1', '权限模板', 'permission_template', 'region_leader', '01-01 17:30', 'req_8f3301', '', '{ "codes": 29 }', '{ "codes": 185 }'),
+		mkRow(10, '退款订单', 'order.refund', false, '商城订单退款失败，等待重试', '财务专员', '6144', '平台订单', 'unified_order', '19283746220', '01-01 17:12', 'req_8f30aa', '支付渠道返回处理中', '{ "status": "paid" }', '{ "status": "refunding" }'),
+		mkRow(11, '创建智能热度计划', 'smart_heat.plan.create', true, '平台级智能热度计划创建', '运营专员', '3072', '智能热度计划', 'smart_heat_plan', '880120301', '01-01 16:58', 'req_8f2e77', '', '无', '{ "region_id": 0, "enabled": true }'),
+		mkRow(12, '导出用户数据', 'user.export', true, '导出武汉区域用户列表（脱敏）', '超级管理员', '1', '用户', 'user', 'region:1', '01-01 16:40', 'req_8f2c40', '', '无', '{ "rows": 12846, "masked": true }'),
+	])
+
+	const filtered = computed<AuditRow[]>(() => {
+		const kw: string = keyword.value.trim()
+		const tt: string = targetType.value.trim()
+		const tid: string = targetId.value.trim()
+		const act: string = action.value.trim()
+		const out: AuditRow[] = []
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: AuditRow = list.value[i]
+			const hitKw: boolean = kw.length == 0 || r.actionText.indexOf(kw) >= 0 || r.action.indexOf(kw) >= 0 || r.summary.indexOf(kw) >= 0 || r.requestId.indexOf(kw) >= 0
+			const hitTt: boolean = tt.length == 0 || r.targetType.indexOf(tt) >= 0 || r.targetTypeText.indexOf(tt) >= 0
+			const hitTid: boolean = tid.length == 0 || r.targetId.indexOf(tid) >= 0
+			const hitAct: boolean = act.length == 0 || r.action.indexOf(act) >= 0 || r.actionText.indexOf(act) >= 0
+			if (hitKw && hitTt && hitTid && hitAct) out.push(r)
+		}
+		return out
+	})
+	const successCount = computed<number>(() => { let n: number = 0; for (let i: number = 0; i < filtered.value.length; i++) { if (filtered.value[i].success) n++ } return n })
+	const failCount = computed<number>(() => filtered.value.length - successCount.value)
+	const operatorCount = computed<number>(() => {
+		const seen: string[] = []
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			if (seen.indexOf(filtered.value[i].operatorId) < 0) seen.push(filtered.value[i].operatorId)
+		}
+		return seen.length
+	})
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '审计记录', value: '共 ' + filtered.value.length + ' 条 · 操作人 ' + operatorCount.value + ' 人', badge: '敏感字段已脱敏' },
+		{ label: '执行结果', value: '成功 ' + successCount.value + ' 条 · 失败 ' + failCount.value + ' 条', badge: failCount.value > 0 ? '有失败' : '全部成功' },
+		{ label: '检索口径', value: '操作人 / 对象 / 关键词 / 请求编号', badge: '可回放' },
+	])
+	const metrics = computed((): MonMetric[] => [
+		{ label: '审计记录', value: '' + filtered.value.length, unit: '条', icon: 'history', color: C_PRIMARY, soft: SOFT_PRIMARY, pct: 100, footL: '口径', footLv: '当前筛选', footR: '脱敏', footRv: '敏感字段已脱敏', overview: false, big: false },
+		{ label: '成功', value: '' + successCount.value, unit: '条', icon: 'check', color: C_SUCCESS, soft: SOFT_SUCCESS, pct: 100, footL: '成功率', footLv: filtered.value.length > 0 ? Math.round(successCount.value / filtered.value.length * 100) + '%' : '—', footR: '失败', footRv: failCount.value + ' 条', overview: false, big: false },
+		{ label: '失败', value: '' + failCount.value, unit: '条', icon: 'alert', color: C_DANGER, soft: SOFT_DANGER, pct: 100, footL: '处理', footLv: '查看错误与回放', footR: '成功', footRv: successCount.value + ' 条', overview: false, big: false },
+		{ label: '操作人', value: '' + operatorCount.value, unit: '人', icon: 'users', color: C_WARNING, soft: SOFT_WARNING, pct: 100, footL: '口径', footLv: '当前筛选去重', footR: '记录', footRv: filtered.value.length + ' 条', overview: false, big: false },
+	])
+
+	const pagedList = computed<AuditRow[]>(() => {
+		const out: AuditRow[] = []
+		const start: number = (pageNo.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && out.length < pageSize.value; i++) out.push(filtered.value[i])
+		return out
+	})
+	bindPaginationTotal(pagination, (): number => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
+	const tableCols = computed((): PtCol[] => [
+		ptCol('action', '动作', 340), ptCol('result', '结果', 110), ptCol('operator', '操作人', 220),
+		ptCol('target', '对象', 240), ptCol('request', '请求编号', 160), ptCol('created', '时间', 150),
+		ptCol('ops', '操作', 90),
+	])
+	const tableRows = computed((): PtRow[] => {
+		const out: PtRow[] = []
+		for (let i: number = 0; i < pagedList.value.length; i++) {
+			const r: AuditRow = pagedList.value[i]
+			const actionCell: PtCell = ptCell('action', 'main', r.actionText)
+			actionCell.sub = r.summary
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('view', 'eye', '#606266', 'rgba(144,147,153,0.12)')]
+			out.push(ptRow(r.id, [
+				actionCell, ptPill('result', r.success ? '成功' : '失败', r.success ? 'green' : 'red'),
+				ptPerson('operator', r.operatorName, '操作人 ' + r.operatorId, ''),
+				ptCell('target', 'text', r.targetTypeText + ' ' + r.targetId),
+				ptCell('request', 'text', r.requestId), ptCell('created', 'text', r.createdAt), ops,
+			]))
+		}
+		return out
+	})
+
+	const detailPairs = computed<KvPair[]>(() => {
+		const d: AuditRow | null = detail.value
+		if (d == null) return []
+		const pairs: KvPair[] = [
+			{ label: '动作', value: d.actionText + '（' + d.action + '）', pill: '', color: '', mono: '' },
+			{ label: '操作人', value: d.operatorName + '（' + d.operatorId + '）', pill: '', color: '', mono: '' },
+			{ label: '对象', value: d.targetTypeText + ' ' + d.targetId, pill: '', color: '', mono: '' },
+			{ label: '结果', value: d.success ? '成功' : '失败', pill: '', color: '', mono: '' },
+			{ label: '摘要', value: d.summary, pill: '', color: '', mono: '' },
+			{ label: '时间', value: d.createdAt, pill: '', color: '', mono: '' },
+			{ label: '请求编号', value: d.requestId, pill: '', color: '', mono: '' },
+		]
+		if (d.errorMsg.length > 0) pairs.push({ label: '错误', value: d.errorMsg, pill: '', color: '', mono: '' })
+		return pairs
+	})
+	const detailBefore = computed<string>(() => detail.value != null ? detail.value.before : '无')
+	const detailAfter = computed<string>(() => detail.value != null ? detail.value.after : '无')
+
+	function onTableAction(id: number, actKey: string): void {
+		if (actKey != 'view') return
+		for (let i: number = 0; i < list.value.length; i++) {
+			if (list.value[i].id == id) {
+				detail.value = list.value[i]
+				replaySteps.value = []
+				detailOpen.value = true
+			}
+		}
+	}
+	function onDetailClosed(): void { detailOpen.value = false; detail.value = null; replaySteps.value = [] }
+	function loadReplay(): void {
+		const d: AuditRow | null = detail.value
+		if (d == null) return
+		replaySteps.value = [
+			'校验操作人权限：' + d.operatorName + ' 具备 ' + d.action + ' 权限',
+			'读取对象快照：' + d.targetTypeText + ' ' + d.targetId + ' 变更前状态',
+			'执行动作：' + d.actionText + '，请求编号 ' + d.requestId,
+			d.success ? '写入审计记录并返回成功' : '执行失败：' + d.errorMsg + '，已记录错误',
+		]
+	}
+	function queryFilter(): void {
+		pageNo.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length + ' 条', icon: 'none' })
+	}
+	function resetFilter(): void {
+		keyword.value = ''
+		targetType.value = ''
+		targetId.value = ''
+		action.value = ''
+		pageNo.value = 1
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function refreshNow(): void {
+		loading.value = true
+		setTimeout(() => { loading.value = false; uni.showToast({ title: '已刷新，监控数据已更新', icon: 'none' }) }, 400)
+	}
+</script>
+
+<style>
+	@import './monitor.css';
+	@import '../../styles/lm-common.css';
+</style>

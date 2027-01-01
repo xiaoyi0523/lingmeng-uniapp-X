@@ -1,12 +1,27 @@
 <template>
 	<!-- 下拉选择：移植复刻版 ASelect（.input 触发器 + .pop 弹层 + .pop-item，选中项右侧品牌勾）。
-	     options 可为字符串数组或 { label, value } 数组；modelValue/value 收窄为 String。
-	     差异：原版点页面任意处关闭（document 监听）+ dropUp 按剩余空间自动向上；
-	     点外部透明遮罩关闭、触发器再次点击关闭、选中关闭，dropUp=true 时固定向上展开，
-     否则展开前按视口剩余空间自动判断方向、放不下限高滚动 -->
+	     options 可为字符串数组或 { label, value, disabled? } 数组。
+	     基础用法（全站存量）：v-model 字符串单选，选中即关，行为与增强前一致。
+	     增强（新 prop 才启用）：filterable 本地搜索过滤；multiple 多选（v-model 字符串数组，
+	     标签回显可逐个移除、弹层勾选不关闭、底部已选计数/清空/确定）；
+	     remote 远程搜索（输入防抖 300ms 后 emit remote-search，父级回填 options，
+	     loading 显示搜索中，选中标签缓存、options 换批不丢回显）；clearable 清空钮。
+	     点外部透明遮罩关闭、触发器再次点击关闭，dropUp=true 时固定向上展开，
+	     否则展开前按视口剩余空间自动判断方向、放不下限高滚动 -->
 	<view :id="rootId" :class="open ? 'psl-root psl-root-open' : 'psl-root'" :style="rootStyle">
 		<view :class="triggerCls" @click="toggle">
-			<text :class="valueCls">{{ label.length > 0 ? label : placeholder }}</text>
+			<view v-if="multiple && displayTags.length > 0" class="psl-tags">
+				<view v-for="(t, i) in displayTags" :key="'t' + i.toString()" class="psl-tag">
+					<text class="psl-tag-t">{{ t }}</text>
+					<view v-if="!disabled && i < selValues.length" class="psl-tag-x" @click.stop="removeTag(i)">
+						<lm-icon name="x" :size="11" color="#377DFF"></lm-icon>
+					</view>
+				</view>
+			</view>
+			<text v-else :class="valueCls">{{ label.length > 0 ? label : placeholder }}</text>
+			<view v-if="clearable && selValues.length > 0 && !disabled" class="psl-clear" @click.stop="onClear">
+				<lm-icon name="x" :size="12" color="#FFFFFF"></lm-icon>
+			</view>
 			<view :class="(open && !leaving) ? 'psl-arrow psl-arrow-open' : 'psl-arrow'">
 				<lm-icon name="chevD" :size="15" color="#909399"></lm-icon>
 			</view>
@@ -18,12 +33,32 @@
 		<!-- #endif -->
 		<view v-if="open" class="psl-mask" @click="startLeave"></view>
 		<view v-if="open" :class="popCls" :style="popStyle">
+			<view v-if="filterable || remote" class="psl-head">
+				<lm-input v-model="kw" :placeholder="remote ? '输入关键词搜索' : '搜索选项'" prefix-icon="search" :clearable="true" @input="onKwInput"></lm-input>
+			</view>
 			<scroll-view class="psl-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
-				<view v-for="(o, i) in opts" :key="o.value + '-' + i.toString()" class="psl-item" @click="onPick(o.value)">
-					<text :class="modelValue == o.value ? 'psl-item-t psl-item-t-on' : 'psl-item-t'">{{ o.label }}</text>
-					<lm-icon v-if="modelValue == o.value" name="check" :size="16" color="#377DFF"></lm-icon>
+				<view v-if="remote && loading" class="psl-state">
+					<view class="psl-spin"></view>
+					<text class="psl-state-t">搜索中…</text>
+				</view>
+				<view v-else-if="displayOpts.length == 0" class="psl-state">
+					<text class="psl-state-t">{{ emptyText }}</text>
+				</view>
+				<view v-for="(o, i) in displayOpts" :key="o.value + '-' + i.toString()" :class="itemCls(o)" @click="onPick(o)">
+					<view v-if="multiple" :class="isSel(o.value) ? 'psl-box psl-box-on' : 'psl-box'">
+						<lm-icon v-if="isSel(o.value)" name="check" :size="11" color="#FFFFFF"></lm-icon>
+					</view>
+					<text :class="itemTextCls(o)">{{ o.label }}</text>
+					<lm-icon v-if="!multiple && isSel(o.value)" name="check" :size="16" color="#377DFF"></lm-icon>
 				</view>
 			</scroll-view>
+			<view v-if="multiple" class="psl-foot">
+				<text class="psl-foot-t">已选 {{ selValues.length }} 项</text>
+				<view class="psl-foot-btns">
+					<lm-btn cls="plain sm" text="清空" @click="onClear"></lm-btn>
+					<lm-btn cls="primary sm" text="确定" @click="startLeave"></lm-btn>
+				</view>
+			</view>
 		</view>
 		<!-- #ifdef H5 -->
 		</Teleport>
@@ -32,20 +67,26 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, computed, onUnmounted } from 'vue'
+	import { ref, computed, watch, onUnmounted } from 'vue'
 
-	type LmSelOpt = { label: string, value: string }
+	type LmSelOpt = { label: string, value: string, disabled: boolean }
 
 	const props = defineProps({
-		modelValue: { type: String, default: '' },
+		// 单选为字符串（存量用法），multiple 时为字符串数组
+		modelValue: { type: [String, Array], default: '' },
 		options: { type: Array, default: (): LmSelOpt[] => [] as LmSelOpt[] },
 		placeholder: { type: String, default: '请选择' },
 		width: { type: String, default: '' },
 		dropUp: { type: Boolean, default: false },
 		compact: { type: Boolean, default: false },
-		disabled: { type: Boolean, default: false }
+		disabled: { type: Boolean, default: false },
+		multiple: { type: Boolean, default: false },
+		filterable: { type: Boolean, default: false },
+		remote: { type: Boolean, default: false },
+		loading: { type: Boolean, default: false },
+		clearable: { type: Boolean, default: false }
 	})
-	const emit = defineEmits(['update:modelValue'])
+	const emit = defineEmits(['update:modelValue', 'change', 'clear', 'remote-search'])
 
 	const open = ref(false)
 	// 关闭动画：leaving 期间弹层保留渲染播 pop-out .16s（dropUp 反向），结束再卸载；
@@ -60,6 +101,7 @@
 			leaveTimer = 0
 			leaving.value = false
 			open.value = false
+			kw.value = ''
 		}, 160)
 	}
 	function cancelLeave(): void {
@@ -67,7 +109,22 @@
 		restored.value = true
 		leaving.value = false
 	}
-	onUnmounted((): void => { if (leaveTimer != 0) clearTimeout(leaveTimer) })
+
+	// 远程搜索防抖：停输 300ms 才 emit，父级据此请求并回填 options + loading
+	const kw = ref<string>('')
+	let kwTimer: number = 0
+	function onKwInput(v: string): void {
+		if (!props.remote) return
+		if (kwTimer != 0) clearTimeout(kwTimer)
+		kwTimer = setTimeout((): void => {
+			kwTimer = 0
+			emit('remote-search', v.trim())
+		}, 300)
+	}
+	onUnmounted((): void => {
+		if (leaveTimer != 0) clearTimeout(leaveTimer)
+		if (kwTimer != 0) clearTimeout(kwTimer)
+	})
 
 	const opts = computed<LmSelOpt[]>(() => {
 		const raw = props.options as any[]
@@ -75,26 +132,87 @@
 		for (let i: number = 0; i < raw.length; i++) {
 			const item: any = raw[i]
 			if (typeof item == 'string') {
-				out.push({ label: item as string, value: item as string })
+				out.push({ label: item as string, value: item as string, disabled: false })
 			} else {
 				const obj = item as UTSJSONObject
 				const label: string = obj['label'] != null ? obj['label'] as string : ''
 				const value: string = obj['value'] != null ? obj['value'].toString() : label
-				out.push({ label: label, value: value })
+				out.push({ label: label, value: value, disabled: obj['disabled'] == true })
 			}
 		}
 		return out
 	})
-
-	const label = computed<string>(() => {
+	// 本地搜索过滤（remote 时 options 已是服务端结果，不再过滤）
+	const displayOpts = computed<LmSelOpt[]>(() => {
+		if (props.remote || !props.filterable) return opts.value
+		const k = kw.value.trim().toLowerCase()
+		if (k.length == 0) return opts.value
+		const out: LmSelOpt[] = []
 		for (let i: number = 0; i < opts.value.length; i++) {
-			if (opts.value[i].value == props.modelValue) return opts.value[i].label
+			if (opts.value[i].label.toLowerCase().indexOf(k) >= 0) out.push(opts.value[i])
 		}
-		return ''
+		return out
+	})
+	const emptyText = computed<string>(() => {
+		if (props.remote && kw.value.trim().length == 0) return '输入关键词开始搜索'
+		if (kw.value.trim().length > 0) return '没有匹配「' + kw.value.trim() + '」的选项'
+		return '暂无选项'
+	})
+
+	const selValues = computed<string[]>(() => {
+		const mv: any = props.modelValue
+		const out: string[] = []
+		if (props.multiple) {
+			const arr = mv as any[] | null
+			if (arr != null) for (let i: number = 0; i < arr.length; i++) out.push(arr[i].toString())
+		} else if (mv != null && mv.toString().length > 0) {
+			out.push(mv.toString())
+		}
+		return out
+	})
+	function isSel(v: string): boolean {
+		for (let i: number = 0; i < selValues.value.length; i++) if (selValues.value[i] == v) return true
+		return false
+	}
+	// 标签缓存：远程 options 换批后已选值不在当前列表里，回显靠缓存兜底
+	const cacheVals = ref<string[]>([])
+	const cacheLabels = ref<string[]>([])
+	function cacheLabel(v: string, l: string): void {
+		for (let i: number = 0; i < cacheVals.value.length; i++) {
+			if (cacheVals.value[i] == v) { cacheLabels.value[i] = l; return }
+		}
+		cacheVals.value.push(v)
+		cacheLabels.value.push(l)
+	}
+	watch((): number => opts.value.length, (): void => {
+		for (let i: number = 0; i < opts.value.length; i++) cacheLabel(opts.value[i].value, opts.value[i].label)
+	})
+	function labelOf(v: string): string {
+		for (let i: number = 0; i < opts.value.length; i++) if (opts.value[i].value == v) return opts.value[i].label
+		for (let i: number = 0; i < cacheVals.value.length; i++) if (cacheVals.value[i] == v) return cacheLabels.value[i]
+		return v
+	}
+	const label = computed<string>(() => {
+		if (selValues.value.length == 0) return ''
+		// 存量单选：值不在 options 里时回显占位（与增强前一致）；远程/多选才用缓存标签
+		if (!props.multiple && !props.remote) {
+			for (let i: number = 0; i < opts.value.length; i++) {
+				if (opts.value[i].value == selValues.value[0]) return opts.value[i].label
+			}
+			return ''
+		}
+		return labelOf(selValues.value[0])
+	})
+	const displayTags = computed<string[]>(() => {
+		const out: string[] = []
+		for (let i: number = 0; i < selValues.value.length && i < 2; i++) out.push(labelOf(selValues.value[i]))
+		if (selValues.value.length > 2) out.push('+' + (selValues.value.length - 2).toString())
+		return out
 	})
 	const triggerCls = computed<string>(() => {
 		let c = (open.value && !leaving.value) ? 'psl-trigger psl-trigger-open' : 'psl-trigger'
 		if (props.compact) c += ' psl-trigger-compact'
+		if (props.multiple && displayTags.value.length > 0) c += ' psl-trigger-tags'
 		if (props.disabled) c += ' psl-trigger-disabled'
 		return c
 	})
@@ -103,6 +221,17 @@
 		if (props.compact) c += ' psl-value-compact'
 		return c
 	})
+	function itemCls(o: LmSelOpt): string {
+		let c = 'psl-item'
+		if (props.multiple && isSel(o.value)) c += ' psl-item-on'
+		if (o.disabled) c += ' psl-item-disabled'
+		return c
+	}
+	function itemTextCls(o: LmSelOpt): string {
+		let c = isSel(o.value) ? 'psl-item-t psl-item-t-on' : 'psl-item-t'
+		if (o.disabled) c += ' psl-item-t-disabled'
+		return c
+	}
 	// 实际展开方向：dropUp 固定向上；否则展开前按视口剩余空间自动判断（measurePop 写入）
 	const effUp = ref<boolean>(false)
 	const popCls = computed<string>(() => {
@@ -130,10 +259,12 @@
 			const zoom = parseFloat(document.documentElement.style.zoom) || 1
 			const gap = 8
 			// 弹层估算高度（布局 px）：选项 80rpx=40px/项 + 上下内距 12rpx，
-			// 列表 max-height 536rpx=268px 封顶；下方放不下且上方更宽裕则向上展开，
-			// 上下都放不下时选空间大的一侧并限高，列表内部滚动选到最后一项
-			const listH: number = Math.min(opts.value.length * 40, 268)
-			const popH: number = listH + 12
+			// 列表 max-height 536rpx=268px 封顶；搜索头约 56px、多选底部约 52px 另计。
+			// 下方放不下且上方更宽裕则向上展开，上下都放不下时选空间大的一侧并限高，
+			// 列表内部滚动选到最后一项
+			const extra: number = ((props.filterable || props.remote) ? 56 : 0) + (props.multiple ? 52 : 0)
+			const listH: number = Math.min(Math.max(opts.value.length, 1) * 40, 268)
+			const popH: number = listH + 12 + extra
 			const spaceBelow: number = window.innerHeight / zoom - r.bottom / zoom - gap
 			const spaceAbove: number = r.top / zoom - gap
 			let up: boolean = props.dropUp
@@ -141,7 +272,7 @@
 			effUp.value = up
 			const avail: number = up ? spaceAbove : spaceBelow
 			if (popH > avail) {
-				const cap: number = Math.max(avail - 12, 80)
+				const cap: number = Math.max(avail - 12 - extra, 80)
 				listStyle.value = 'max-height:' + cap.toString() + 'px;'
 			}
 			let s = 'position:fixed;left:' + (r.left / zoom).toString() + 'px;width:' + (r.width / zoom).toString() + 'px;right:auto;'
@@ -161,10 +292,37 @@
 		if (open.value) startLeave()
 		else { restored.value = false; measurePop(); open.value = true }
 	}
-	function onPick(v: string): void {
-		if (leaving.value) return
+	function emitValue(v: any): void {
 		emit('update:modelValue', v)
-		startLeave()
+		emit('change', v)
+	}
+	function onPick(o: LmSelOpt): void {
+		if (leaving.value || o.disabled) return
+		cacheLabel(o.value, o.label)
+		if (props.multiple) {
+			const out: string[] = []
+			let found = false
+			for (let i: number = 0; i < selValues.value.length; i++) {
+				if (selValues.value[i] == o.value) found = true
+				else out.push(selValues.value[i])
+			}
+			if (!found) out.push(o.value)
+			emitValue(out)
+		} else {
+			emitValue(o.value)
+			startLeave()
+		}
+	}
+	function removeTag(i: number): void {
+		if (i >= selValues.value.length) return
+		const out: string[] = []
+		for (let j: number = 0; j < selValues.value.length; j++) if (j != i) out.push(selValues.value[j])
+		emitValue(out)
+	}
+	function onClear(): void {
+		if (props.multiple) emitValue([] as string[])
+		else emitValue('')
+		emit('clear')
 	}
 </script>
 
@@ -180,6 +338,14 @@
 	.psl-trigger-open:hover { border-color: var(--lm-brand, #377DFF); }
 	.psl-value { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
 	.psl-placeholder { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-placeholder, #A8ABB2); lines: 1; text-overflow: ellipsis; }
+	/* 多选标签回显（与 lm-cascader 同规格） */
+	.psl-trigger-tags { height: auto; min-height: 72rpx; padding-top: 8rpx; padding-bottom: 8rpx; padding-right: 20rpx; }
+	.psl-tags { flex: 1; min-width: 0rpx; flex-direction: row; flex-wrap: wrap; }
+	.psl-tag { flex-direction: row; align-items: center; height: 52rpx; padding-left: 18rpx; padding-right: 12rpx; margin-right: 12rpx; margin-top: 6rpx; margin-bottom: 6rpx; border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-soft, #EEF4FF); max-width: 100%; }
+	.psl-tag-t { font-size: 25rpx; color: var(--lm-brand, #377DFF); lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.psl-tag-x { margin-left: 10rpx; flex-direction: row; align-items: center; flex-shrink: 0; }
+	.psl-clear { width: 32rpx; height: 32rpx; border-radius: 1998rpx; background-color: #C0C4CC; flex-direction: row; align-items: center; justify-content: center; margin-left: 12rpx; flex-shrink: 0; transition: background-color 0.15s; }
+	.psl-clear:hover { background-color: #909399; }
 	.psl-pop { position: absolute; left: 0rpx; right: 0rpx; top: 88rpx; z-index: 400; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); box-shadow: 0rpx 16rpx 48rpx rgba(0, 0, 0, 0.10); padding: 12rpx; animation: psl-pop-in 0.16s ease; }
 	.psl-pop-up { top: auto; bottom: 88rpx; animation: psl-pop-in-up 0.16s ease; }
 	@keyframes psl-pop-in { from { opacity: 0; transform: translateY(-8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
@@ -190,12 +356,25 @@
 	.psl-pop-no-anim { animation: none; }
 	.psl-pop-out { animation: psl-pop-out 0.16s ease forwards; }
 	.psl-pop-out-up { animation: psl-pop-out-up 0.16s ease forwards; }
+	.psl-head { padding-left: 12rpx; padding-right: 12rpx; padding-top: 12rpx; padding-bottom: 16rpx; }
 	.psl-list { max-height: 536rpx; }
 	.psl-item { height: 80rpx; flex-direction: row; align-items: center; padding-left: 28rpx; padding-right: 28rpx; border-radius: var(--lm-r5, 14rpx); transition: background-color 0.15s; }
 	.psl-item:hover { background-color: var(--lm-gray200, #EDEFF0); }
 	.psl-item:hover .psl-item-t { color: var(--lm-text, #303133); }
+	.psl-item-on { background-color: var(--lm-soft, #EEF4FF); }
+	.psl-item-disabled { opacity: 0.55; }
 	.psl-item-t { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text2, #606266); lines: 1; text-overflow: ellipsis; transition: color 0.15s; }
 	.psl-item-t-on { color: var(--lm-text, #303133); }
+	.psl-item-t-disabled { color: var(--lm-placeholder, #A8ABB2); }
+	.psl-box { width: 32rpx; height: 32rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: 8rpx; background-color: var(--lm-box, #FFFFFF); align-items: center; justify-content: center; flex-shrink: 0; margin-right: 18rpx; transition: all 0.15s; }
+	.psl-box-on { background-color: var(--lm-brand, #377DFF); border-color: var(--lm-brand, #377DFF); }
+	.psl-state { flex-direction: row; align-items: center; justify-content: center; padding-top: 48rpx; padding-bottom: 48rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.psl-state-t { font-size: 26rpx; color: var(--lm-text3, #909399); text-align: center; }
+	.psl-spin { width: 32rpx; height: 32rpx; border-radius: 1998rpx; border-width: 4rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-top-color: var(--lm-brand, #377DFF); margin-right: 16rpx; animation: psl-spin 0.7s linear infinite; }
+	@keyframes psl-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+	.psl-foot { flex-direction: row; align-items: center; justify-content: space-between; padding-left: 16rpx; padding-right: 16rpx; padding-top: 16rpx; padding-bottom: 12rpx; margin-top: 8rpx; border-top-width: 2rpx; border-top-style: solid; border-top-color: var(--lm-border-soft, #EEF0F3); }
+	.psl-foot-t { font-size: 26rpx; color: var(--lm-text2, #606266); }
+	.psl-foot-btns { flex-direction: row; align-items: center; column-gap: 20rpx; }
 	/* compact：复刻版 layout-drawer .input（高32、字13、内距0/10） */
 	.psl-trigger-disabled { opacity: 0.55; }
 	.psl-trigger-compact { height: 64rpx; padding-left: 20rpx; padding-right: 20rpx; }

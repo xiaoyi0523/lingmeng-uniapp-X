@@ -1,0 +1,383 @@
+<template>
+	<!-- 省市区选择：内置主要省市区三级数据（utils/region.uts），与 lm-cascader 的区别是
+	     数据内置不用传 options、带常用城市快捷与最近选择（本地存储）、三栏带栏头
+	     （省/市/区县）并行点选、level 可只选到省或市、搜索全路径直达。
+	     v-model 为编码路径数组，如 ['42','420100','420101']；
+	     change 回传 { value: 编码路径, label: '湖北省 / 武汉市 / 武昌区' }。浮层走 Teleport 宿主 -->
+	<view :id="rootId" :class="open ? 'prg-root prg-root-open' : 'prg-root'" :style="rootStyle">
+		<view :class="triggerCls" @click="toggle">
+			<lm-icon name="mapPin" :size="16" color="#909399"></lm-icon>
+			<text :class="displayText.length > 0 ? 'prg-value' : 'prg-placeholder'">{{ displayText.length > 0 ? displayText : placeholder }}</text>
+			<view v-if="clearable && hasValue && !disabled" class="prg-clear" @click.stop="onClear">
+				<lm-icon name="x" :size="12" color="#FFFFFF"></lm-icon>
+			</view>
+			<view :class="open ? 'prg-arrow prg-arrow-open' : 'prg-arrow'">
+				<lm-icon name="chevD" :size="15" color="#909399"></lm-icon>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		<Teleport to="#lm-teleport-host">
+		<!-- #endif -->
+		<view v-if="open" class="prg-mask" @click="close"></view>
+		<view v-if="open" class="prg-pop" :style="popStyle">
+			<view class="prg-head">
+				<lm-input v-model="kw" placeholder="搜索省 / 市 / 区，如 武昌" prefix-icon="search" :clearable="true"></lm-input>
+			</view>
+			<scroll-view v-if="kw.trim().length > 0" class="prg-search-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
+				<view v-for="(hit, i) in searchHits" :key="'s' + i.toString()" class="prg-item" @click="pickPath(hit.codes)">
+					<lm-icon name="mapPin" :size="15" color="#A8ABB2"></lm-icon>
+					<text class="prg-item-t prg-item-t-search">{{ hit.label }}</text>
+					<lm-icon v-if="isPicked(hit.codes)" name="check" :size="16" color="#377DFF"></lm-icon>
+				</view>
+				<view v-if="searchHits.length == 0" class="prg-empty">
+					<text class="prg-empty-t">没有匹配「{{ kw.trim() }}」的地区</text>
+				</view>
+			</scroll-view>
+			<view v-else>
+				<view v-if="showHot" class="prg-hot">
+					<text class="prg-hot-title">{{ recent.length > 0 ? '最近选择' : '常用城市' }}</text>
+					<view class="prg-hot-row">
+						<view v-for="(h, i) in hotList" :key="'h' + i.toString()" :class="isPicked(h.codes) ? 'prg-chip prg-chip-on' : 'prg-chip'" @click="pickHot(h)">
+							<text :class="isPicked(h.codes) ? 'prg-chip-t prg-chip-t-on' : 'prg-chip-t'">{{ h.name }}</text>
+						</view>
+					</view>
+				</view>
+				<scroll-view class="prg-cols" direction="horizontal" :show-scrollbar="false">
+					<view class="prg-cols-in">
+						<view class="prg-col">
+							<text class="prg-col-head">省份</text>
+							<scroll-view class="prg-col-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
+								<view v-for="p in provinces" :key="p.code" :class="selPath.length > 0 && selPath[0] == p.code ? 'prg-item prg-item-on' : 'prg-item'" @click="pickProv(p)">
+									<text class="prg-item-t">{{ p.name }}</text>
+									<lm-icon v-if="level > 1" name="chevR" :size="14" color="#A8ABB2"></lm-icon>
+								</view>
+							</scroll-view>
+						</view>
+						<view v-if="level > 1" class="prg-col">
+							<text class="prg-col-head">城市</text>
+							<scroll-view class="prg-col-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
+								<view v-for="ct in cities" :key="ct.code" :class="selPath.length > 1 && selPath[1] == ct.code ? 'prg-item prg-item-on' : 'prg-item'" @click="pickCity(ct)">
+									<text class="prg-item-t">{{ ct.name }}</text>
+									<lm-icon v-if="level > 2" name="chevR" :size="14" color="#A8ABB2"></lm-icon>
+								</view>
+								<view v-if="cities.length == 0" class="prg-empty">
+									<text class="prg-empty-t">先选省份</text>
+								</view>
+							</scroll-view>
+						</view>
+						<view v-if="level > 2" class="prg-col prg-col-last">
+							<text class="prg-col-head">区县</text>
+							<scroll-view class="prg-col-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
+								<view v-for="d in districts" :key="d.code" :class="selPath.length > 2 && selPath[2] == d.code ? 'prg-item prg-item-on' : 'prg-item'" @click="pickDistrict(d)">
+									<text class="prg-item-t">{{ d.name }}</text>
+									<lm-icon v-if="selPath.length > 2 && selPath[2] == d.code" name="check" :size="16" color="#377DFF"></lm-icon>
+								</view>
+								<view v-if="districts.length == 0" class="prg-empty">
+									<text class="prg-empty-t">先选城市</text>
+								</view>
+							</scroll-view>
+						</view>
+					</view>
+				</scroll-view>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+	import { REGION_DATA, HOT_CITIES, RegionNode } from '../../utils/region.uts'
+
+	type Hit = { codes: string[], label: string }
+	type Hot = { name: string, codes: string[] }
+
+	const props = defineProps({
+		modelValue: { type: Array, default: (): string[] => [] as string[] },
+		// 选择层级：1 只到省、2 到市、3 到区县
+		level: { type: Number, default: 3 },
+		showHot: { type: Boolean, default: true },
+		clearable: { type: Boolean, default: true },
+		placeholder: { type: String, default: '请选择省 / 市 / 区' },
+		disabled: { type: Boolean, default: false },
+		width: { type: String, default: '' }
+	})
+	const emit = defineEmits(['update:modelValue', 'change', 'clear'])
+
+	const provinces = REGION_DATA
+	function nodeAt(codes: string[], depth: number): RegionNode | null {
+		let list = provinces
+		let node: RegionNode | null = null
+		for (let i: number = 0; i <= depth && i < codes.length; i++) {
+			node = null
+			for (let j: number = 0; j < list.length; j++) {
+				if (list[j].code == codes[i]) { node = list[j]; break }
+			}
+			if (node == null) return null
+			list = node.children
+		}
+		return node
+	}
+	function namesOf(codes: string[]): string[] {
+		const out: string[] = []
+		let list = provinces
+		for (let i: number = 0; i < codes.length; i++) {
+			let hit: RegionNode | null = null
+			for (let j: number = 0; j < list.length; j++) {
+				if (list[j].code == codes[i]) { hit = list[j]; break }
+			}
+			if (hit == null) { out.push(codes[i]); break }
+			out.push(hit.name)
+			list = hit.children
+		}
+		return out
+	}
+
+	// 当前点选路径（弹层内状态，选满层级才 emit）
+	const selPath = ref<string[]>([])
+	function syncFromModel(): void {
+		const raw = props.modelValue as any[]
+		const out: string[] = []
+		if (raw != null) for (let i: number = 0; i < raw.length; i++) out.push(raw[i].toString())
+		selPath.value = out
+	}
+	syncFromModel()
+	watch((): string => JSON.stringify(props.modelValue), (): void => { syncFromModel() })
+
+	const hasValue = computed<boolean>(() => selPath.value.length >= props.level)
+	const displayText = computed<string>(() => {
+		if (selPath.value.length == 0) return ''
+		return namesOf(selPath.value).join(' / ')
+	})
+	const cities = computed<RegionNode[]>(() => {
+		if (selPath.value.length == 0) return [] as RegionNode[]
+		const p = nodeAt(selPath.value, 0)
+		return p != null ? p.children : [] as RegionNode[]
+	})
+	const districts = computed<RegionNode[]>(() => {
+		if (selPath.value.length < 2) return [] as RegionNode[]
+		const ct = nodeAt(selPath.value, 1)
+		return ct != null ? ct.children : [] as RegionNode[]
+	})
+	function isPicked(codes: string[]): boolean {
+		if (codes.length != selPath.value.length) return false
+		for (let i: number = 0; i < codes.length; i++) if (codes[i] != selPath.value[i]) return false
+		return true
+	}
+
+	// 最近选择（本地存储，最多 5 条编码路径）；没有记录时展示常用城市
+	const recent = ref<string[][]>([])
+	function loadRecent(): void {
+		try {
+			const raw = uni.getStorageSync('lm_region_recent') as string
+			if (raw != null && raw.length > 0) {
+				const parsed = JSON.parse(raw) as any[]
+				const out: string[][] = []
+				for (let i: number = 0; i < parsed.length && i < 5; i++) {
+					const p = parsed[i] as any[]
+					const path: string[] = []
+					if (p != null) for (let j: number = 0; j < p.length; j++) path.push(p[j].toString())
+					if (path.length > 0) out.push(path)
+				}
+				recent.value = out
+			}
+		} catch (e) {}
+	}
+	loadRecent()
+	function saveRecent(codes: string[]): void {
+		const out: string[][] = [codes]
+		for (let i: number = 0; i < recent.value.length && out.length < 5; i++) {
+			if (!isSamePath(recent.value[i], codes)) out.push(recent.value[i])
+		}
+		recent.value = out
+		try { uni.setStorageSync('lm_region_recent', JSON.stringify(out)) } catch (e) {}
+	}
+	function isSamePath(a: string[], b: string[]): boolean {
+		if (a.length != b.length) return false
+		for (let i: number = 0; i < a.length; i++) if (a[i] != b[i]) return false
+		return true
+	}
+	const hotList = computed<Hot[]>(() => {
+		const out: Hot[] = []
+		if (recent.value.length > 0) {
+			for (let i: number = 0; i < recent.value.length; i++) {
+				const names = namesOf(recent.value[i])
+				out.push({ name: names.length > 0 ? names[names.length - 1] : '', codes: recent.value[i] })
+			}
+			return out
+		}
+		for (let i: number = 0; i < HOT_CITIES.length; i++) {
+			const cityName = HOT_CITIES[i]
+			for (let p: number = 0; p < provinces.length; p++) {
+				let found = false
+				for (let ct: number = 0; ct < provinces[p].children.length; ct++) {
+					if (provinces[p].children[ct].name == cityName) {
+						out.push({ name: cityName, codes: [provinces[p].code, provinces[p].children[ct].code] })
+						found = true
+						break
+					}
+				}
+				if (found) break
+			}
+		}
+		return out
+	})
+
+	function emitPick(codes: string[]): void {
+		selPath.value = codes
+		emit('update:modelValue', codes)
+		emit('change', { value: codes, label: namesOf(codes).join(' / ') } as UTSJSONObject)
+		saveRecent(codes)
+		close()
+	}
+	function pickProv(p: RegionNode): void {
+		if (props.level <= 1) { emitPick([p.code]); return }
+		selPath.value = [p.code]
+	}
+	function pickCity(ct: RegionNode): void {
+		if (selPath.value.length == 0) return
+		if (props.level <= 2) { emitPick([selPath.value[0], ct.code]); return }
+		selPath.value = [selPath.value[0], ct.code]
+	}
+	function pickDistrict(d: RegionNode): void {
+		if (selPath.value.length < 2) return
+		emitPick([selPath.value[0], selPath.value[1], d.code])
+	}
+	function pickPath(codes: string[]): void {
+		emitPick(codes)
+	}
+	function pickHot(h: Hot): void {
+		// 常用城市是市级路径：level=3 时只定位到市、等用户点区县；level<=2 直接选定
+		if (h.codes.length >= props.level) {
+			const codes: string[] = []
+			for (let i: number = 0; i < props.level && i < h.codes.length; i++) codes.push(h.codes[i])
+			emitPick(codes)
+		} else {
+			selPath.value = h.codes
+		}
+	}
+	function onClear(): void {
+		selPath.value = []
+		emit('update:modelValue', [] as string[])
+		emit('change', { value: [] as string[], label: '' } as UTSJSONObject)
+		emit('clear')
+	}
+
+	// 搜索：按层级全路径匹配
+	const kw = ref<string>('')
+	const searchHits = computed<Hit[]>(() => {
+		const k = kw.value.trim().toLowerCase()
+		if (k.length == 0) return [] as Hit[]
+		const out: Hit[] = []
+		const walk = (nodes: RegionNode[], codes: string[], names: string[]): void => {
+			for (let i: number = 0; i < nodes.length; i++) {
+				const node = nodes[i]
+				const nextCodes: string[] = []
+				for (let j: number = 0; j < codes.length; j++) nextCodes.push(codes[j])
+				nextCodes.push(node.code)
+				const nextNames: string[] = []
+				for (let j: number = 0; j < names.length; j++) nextNames.push(names[j])
+				nextNames.push(node.name)
+				if (nextCodes.length == props.level) {
+					const label = nextNames.join(' / ')
+					if (label.toLowerCase().indexOf(k) >= 0 && out.length < 50) {
+						out.push({ codes: nextCodes, label: label })
+					}
+				} else if (node.children.length > 0) {
+					walk(node.children, nextCodes, nextNames)
+				}
+			}
+		}
+		walk(provinces, [], [])
+		return out
+	})
+
+	const open = ref<boolean>(false)
+	const rootId = 'lm-rg-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const popStyle = ref<string>('')
+	const listStyle = ref<string>('')
+	const rootStyle = computed<string>(() => (props.width.length > 0 ? 'width:' + props.width + ';' : 'width:100%;') + 'max-width:100%;')
+	const triggerCls = computed<string>(() => {
+		let c = open.value ? 'prg-trigger prg-trigger-open' : 'prg-trigger'
+		if (props.disabled) c += ' prg-trigger-disabled'
+		return c
+	})
+	function measurePop(): void {
+		listStyle.value = ''
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(rootId)
+			if (el == null) return
+			const r: any = el.getBoundingClientRect()
+			const zoom = parseFloat(document.documentElement.style.zoom) || 1
+			const gap = 8
+			const popW = Math.min(Math.max(r.width / zoom, 560), window.innerWidth / zoom - 24)
+			let left = r.left / zoom
+			if (left + popW > window.innerWidth / zoom - 12) left = window.innerWidth / zoom - 12 - popW
+			if (left < 12) left = 12
+			const popH = 520
+			const spaceBelow = window.innerHeight / zoom - r.bottom / zoom - gap
+			const spaceAbove = r.top / zoom - gap
+			const up = popH > spaceBelow && spaceAbove > spaceBelow
+			const avail = up ? spaceAbove : spaceBelow
+			listStyle.value = 'max-height:' + Math.max(Math.min(avail, popH) - 190, 160).toString() + 'px;'
+			let s = 'position:fixed;left:' + left.toString() + 'px;width:' + popW.toString() + 'px;right:auto;'
+			if (up) s += 'top:auto;bottom:' + ((window.innerHeight - r.top + gap) / zoom).toString() + 'px;'
+			else s += 'top:' + ((r.bottom + gap) / zoom).toString() + 'px;'
+			popStyle.value = s
+		} catch (e) {}
+		// #endif
+	}
+	function toggle(): void {
+		if (props.disabled) return
+		if (open.value) close()
+		else { syncFromModel(); measurePop(); open.value = true }
+	}
+	function close(): void {
+		open.value = false
+		kw.value = ''
+	}
+</script>
+
+<style>
+	.prg-root { position: relative; overflow: visible; }
+	.prg-root-open { z-index: 400; }
+	.prg-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 399; }
+	.prg-trigger { min-height: 72rpx; flex-direction: row; align-items: center; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-box, #FFFFFF); padding-left: 24rpx; padding-right: 20rpx; padding-top: 8rpx; padding-bottom: 8rpx; transition: border-color 0.15s; cursor: pointer; }
+	.prg-trigger:hover { border-color: #C0C4CC; }
+	.prg-trigger-open { border-color: var(--lm-brand, #377DFF); }
+	.prg-trigger-disabled { opacity: 0.55; }
+	.prg-value { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; margin-left: 14rpx; }
+	.prg-placeholder { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-placeholder, #A8ABB2); lines: 1; text-overflow: ellipsis; margin-left: 14rpx; }
+	.prg-clear { width: 32rpx; height: 32rpx; border-radius: 1998rpx; background-color: #C0C4CC; flex-direction: row; align-items: center; justify-content: center; margin-left: 12rpx; flex-shrink: 0; }
+	.prg-arrow { flex-direction: row; align-items: center; flex-shrink: 0; margin-left: 12rpx; transition: transform 0.2s; }
+	.prg-arrow-open { transform: rotate(180deg); }
+	.prg-pop { position: absolute; left: 0rpx; right: 0rpx; top: 88rpx; width: 1120rpx; max-width: 100%; z-index: 400; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); box-shadow: 0rpx 16rpx 48rpx rgba(0, 0, 0, 0.10); animation: prg-pop-in 0.16s ease; }
+	@keyframes prg-pop-in { from { opacity: 0; transform: translateY(-8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
+	.prg-head { padding-left: 24rpx; padding-right: 24rpx; padding-top: 24rpx; padding-bottom: 16rpx; }
+	.prg-hot { padding-left: 24rpx; padding-right: 24rpx; padding-bottom: 20rpx; }
+	.prg-hot-title { font-size: 24rpx; color: var(--lm-text3, #909399); margin-bottom: 16rpx; }
+	.prg-hot-row { flex-direction: row; flex-wrap: wrap; }
+	.prg-chip { height: 56rpx; padding-left: 24rpx; padding-right: 24rpx; margin-right: 16rpx; margin-bottom: 16rpx; border-radius: 1998rpx; background-color: var(--lm-soft, #F2F4F5); align-items: center; justify-content: center; cursor: pointer; transition: background-color 0.15s; }
+	.prg-chip:hover { background-color: var(--lm-gray200, #EDEFF0); }
+	.prg-chip-on { background-color: var(--lm-soft, #EEF4FF); }
+	.prg-chip-t { font-size: 26rpx; color: var(--lm-text2, #606266); }
+	.prg-chip-t-on { color: var(--lm-brand, #377DFF); font-weight: 600; }
+	.prg-cols { flex-direction: row; width: 100%; border-top-width: 2rpx; border-top-style: solid; border-top-color: var(--lm-border-soft, #EEF0F3); }
+	.prg-cols-in { flex-direction: row; flex-wrap: nowrap; flex-shrink: 0; min-width: 100%; }
+	.prg-col { flex: 1; min-width: 240rpx; border-right-width: 2rpx; border-right-style: solid; border-right-color: var(--lm-border-soft, #EEF0F3); padding-top: 16rpx; }
+	.prg-col-last { border-right-width: 0rpx; }
+	.prg-col-head { font-size: 24rpx; font-weight: 600; color: var(--lm-text3, #909399); padding-left: 32rpx; margin-bottom: 12rpx; }
+	.prg-col-list { max-height: 600rpx; padding: 12rpx; }
+	.prg-search-list { max-height: 660rpx; padding: 12rpx; }
+	.prg-item { flex-direction: row; align-items: center; min-height: 76rpx; padding-left: 20rpx; padding-right: 20rpx; border-radius: var(--lm-r5, 14rpx); cursor: pointer; transition: background-color 0.15s; }
+	.prg-item:hover { background-color: var(--lm-hover, #F5F7FA); }
+	.prg-item-on { background-color: var(--lm-soft, #EEF4FF); }
+	.prg-item-t { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text2, #606266); lines: 1; text-overflow: ellipsis; }
+	.prg-item-t-search { margin-left: 14rpx; }
+	.prg-item-on .prg-item-t { color: var(--lm-brand, #377DFF); font-weight: 600; }
+	.prg-empty { align-items: center; padding-top: 48rpx; padding-bottom: 48rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.prg-empty-t { font-size: 26rpx; color: var(--lm-text3, #909399); text-align: center; }
+</style>

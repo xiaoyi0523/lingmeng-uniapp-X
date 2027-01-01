@@ -1,0 +1,466 @@
+<template>
+	<!-- 树选择：触发器 + 弹层树（展开/收起、搜索过滤自动展开命中路径、展开全部/收起）。
+	     options 为 {value,label,children?,disabled?} 树（value 全局唯一）。
+	     单选 v-model 为节点 value 字符串，点任意层级即选并关闭；
+	     多选 v-model 为已选 value 数组：默认父子联动（勾父级联动全部子级、部分选中父级半选，
+	     回传含全选父级与叶子、不含半选），check-strictly 时各节点独立勾选。
+	     多选标签回显可逐个移除，底部已选计数/清空/确定。浮层走 Teleport 宿主 -->
+	<view :id="rootId" :class="open ? 'pts-root pts-root-open' : 'pts-root'" :style="rootStyle">
+		<view :class="triggerCls" @click="toggle">
+			<view v-if="multiple && displayTags.length > 0" class="pts-tags">
+				<view v-for="(t, i) in displayTags" :key="'t' + i.toString()" class="pts-tag">
+					<text class="pts-tag-t">{{ t }}</text>
+					<view v-if="!disabled && i < tagValues.length" class="pts-tag-x" @click.stop="removeTag(i)">
+						<lm-icon name="x" :size="11" color="#377DFF"></lm-icon>
+					</view>
+				</view>
+			</view>
+			<text v-else :class="displayText.length > 0 ? 'pts-value' : 'pts-placeholder'">{{ displayText.length > 0 ? displayText : placeholder }}</text>
+			<view v-if="clearable && hasValue && !disabled" class="pts-clear" @click.stop="onClear">
+				<lm-icon name="x" :size="12" color="#FFFFFF"></lm-icon>
+			</view>
+			<view :class="open ? 'pts-arrow pts-arrow-open' : 'pts-arrow'">
+				<lm-icon name="chevD" :size="15" color="#909399"></lm-icon>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		<Teleport to="#lm-teleport-host">
+		<!-- #endif -->
+		<view v-if="open" class="pts-mask" @click="close"></view>
+		<view v-if="open" class="pts-pop" :style="popStyle">
+			<view v-if="filterable" class="pts-head">
+				<lm-input v-model="kw" placeholder="搜索节点名称" prefix-icon="search" :clearable="true"></lm-input>
+			</view>
+			<scroll-view class="pts-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
+				<view v-for="row in rows" :key="row.value" :class="rowCls(row)" :style="row.indent" @click="onRow(row)">
+					<view v-if="row.hasChildren" :class="row.expanded ? 'pts-chev pts-chev-open' : 'pts-chev'" @click.stop="toggleExpand(row.value)">
+						<lm-icon name="chevR" :size="14" color="#909399"></lm-icon>
+					</view>
+					<view v-else class="pts-chev-ph"></view>
+					<view v-if="multiple" :class="row.checked || row.half ? 'pts-box pts-box-on' : 'pts-box'">
+						<lm-icon v-if="row.checked && !row.half" name="check" :size="11" color="#FFFFFF"></lm-icon>
+						<view v-if="row.half" class="pts-box-half"></view>
+					</view>
+					<text :class="row.disabled ? 'pts-item-t pts-item-t-disabled' : 'pts-item-t'">{{ row.label }}</text>
+					<lm-icon v-if="!multiple && row.selected" name="check" :size="16" color="#377DFF"></lm-icon>
+				</view>
+				<view v-if="rows.length == 0" class="pts-empty">
+					<text class="pts-empty-t">{{ kw.trim().length > 0 ? '没有匹配「' + kw.trim() + '」的节点' : '暂无数据' }}</text>
+				</view>
+			</scroll-view>
+			<view class="pts-foot">
+				<view class="pts-foot-left">
+					<text class="pts-foot-link" @click="expandAll">展开全部</text>
+					<text class="pts-foot-link" @click="collapseAll">收起</text>
+					<text v-if="multiple" class="pts-foot-t">已选 {{ checkedCount }} 项</text>
+				</view>
+				<view v-if="multiple" class="pts-foot-btns">
+					<lm-btn cls="plain sm" text="清空" @click="onClear"></lm-btn>
+					<lm-btn cls="primary sm" text="确定" @click="close"></lm-btn>
+				</view>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+
+	type Node = { value: string, label: string, disabled: boolean, children: Node[] }
+	type Row = { value: string, label: string, depth: number, hasChildren: boolean, disabled: boolean, expanded: boolean, checked: boolean, half: boolean, selected: boolean, indent: string }
+
+	const props = defineProps({
+		// 单选为字符串，多选为字符串数组
+		modelValue: { type: [String, Array], default: '' },
+		options: { type: Array, default: (): Node[] => [] as Node[] },
+		placeholder: { type: String, default: '请选择' },
+		multiple: { type: Boolean, default: false },
+		checkStrictly: { type: Boolean, default: false },
+		filterable: { type: Boolean, default: true },
+		clearable: { type: Boolean, default: true },
+		defaultExpandAll: { type: Boolean, default: false },
+		disabled: { type: Boolean, default: false },
+		width: { type: String, default: '' }
+	})
+	const emit = defineEmits(['update:modelValue', 'change', 'clear'])
+
+	function toNode(raw: any): Node {
+		const obj = raw as UTSJSONObject
+		const kidsRaw = obj['children'] as any[] | null
+		const kids: Node[] = []
+		if (kidsRaw != null) {
+			for (let i: number = 0; i < kidsRaw.length; i++) kids.push(toNode(kidsRaw[i]))
+		}
+		return {
+			value: obj['value'] != null ? obj['value'].toString() : '',
+			label: obj['label'] != null ? obj['label'] as string : '',
+			disabled: obj['disabled'] == true,
+			children: kids
+		}
+	}
+	const tree = computed<Node[]>(() => {
+		const raw = props.options as any[]
+		const out: Node[] = []
+		for (let i: number = 0; i < raw.length; i++) out.push(toNode(raw[i]))
+		return out
+	})
+	function findNode(v: string): Node | null {
+		const stack: Node[] = []
+		for (let i: number = 0; i < tree.value.length; i++) stack.push(tree.value[i])
+		while (stack.length > 0) {
+			const n = stack.pop() as Node
+			if (n.value == v) return n
+			for (let i: number = 0; i < n.children.length; i++) stack.push(n.children[i])
+		}
+		return null
+	}
+	function leavesUnder(node: Node): string[] {
+		if (node.children.length == 0) return [node.value]
+		const out: string[] = []
+		for (let i: number = 0; i < node.children.length; i++) {
+			const sub = leavesUnder(node.children[i])
+			for (let j: number = 0; j < sub.length; j++) out.push(sub[j])
+		}
+		return out
+	}
+
+	// 多选真值：非严格为已勾叶子集合，严格为已勾节点集合
+	const checkedKeys = ref<string[]>([])
+	const singleValue = ref<string>('')
+	function syncFromModel(): void {
+		const mv: any = props.modelValue
+		if (props.multiple) {
+			const arr = mv as any[] | null
+			const out: string[] = []
+			if (arr != null) {
+				for (let i: number = 0; i < arr.length; i++) {
+					const v = arr[i].toString()
+					if (props.checkStrictly) {
+						if (!contains(out, v)) out.push(v)
+					} else {
+						const node = findNode(v)
+						if (node != null) {
+							const leaves = leavesUnder(node)
+							for (let j: number = 0; j < leaves.length; j++) if (!contains(out, leaves[j])) out.push(leaves[j])
+						} else if (!contains(out, v)) out.push(v)
+					}
+				}
+			}
+			checkedKeys.value = out
+		} else {
+			singleValue.value = mv != null ? mv.toString() : ''
+		}
+	}
+	function contains(arr: string[], v: string): boolean {
+		for (let i: number = 0; i < arr.length; i++) if (arr[i] == v) return true
+		return false
+	}
+	syncFromModel()
+	watch((): string => JSON.stringify(props.modelValue), (): void => { syncFromModel() })
+
+	function nodeState(node: Node): string {
+		if (props.checkStrictly) return contains(checkedKeys.value, node.value) ? 'all' : 'none'
+		const leaves = leavesUnder(node)
+		let hit = 0
+		for (let i: number = 0; i < leaves.length; i++) if (contains(checkedKeys.value, leaves[i])) hit++
+		if (hit == 0) return 'none'
+		if (hit >= leaves.length) return 'all'
+		return 'half'
+	}
+	// 回传值：非严格按树序收集全选节点（含父级与叶子，不含半选）；严格即勾选集合
+	function emitMulti(): void {
+		let out: string[] = []
+		if (props.checkStrictly) {
+			out = checkedKeys.value
+		} else {
+			const walk = (nodes: Node[]): void => {
+				for (let i: number = 0; i < nodes.length; i++) {
+					if (nodeState(nodes[i]) == 'all') out.push(nodes[i].value)
+					if (nodes[i].children.length > 0) walk(nodes[i].children)
+				}
+			}
+			walk(tree.value)
+		}
+		emit('update:modelValue', out)
+		emit('change', out)
+	}
+	const checkedCount = computed<number>(() => {
+		if (props.checkStrictly) return checkedKeys.value.length
+		let n = 0
+		const walk = (nodes: Node[]): void => {
+			for (let i: number = 0; i < nodes.length; i++) {
+				if (nodes[i].children.length == 0) { if (contains(checkedKeys.value, nodes[i].value)) n++ }
+				else walk(nodes[i].children)
+			}
+		}
+		walk(tree.value)
+		return n
+	})
+	const hasValue = computed<boolean>(() => props.multiple ? checkedKeys.value.length > 0 : singleValue.value.length > 0)
+	// 标签回显取最上层全选节点（父级全选只显父级名，不逐个叶子刷屏）
+	const tagValues = computed<string[]>(() => {
+		if (!props.multiple) return [] as string[]
+		const out: string[] = []
+		const walk = (nodes: Node[]): void => {
+			for (let i: number = 0; i < nodes.length; i++) {
+				if (nodeState(nodes[i]) == 'all') out.push(nodes[i].value)
+				else if (nodes[i].children.length > 0) walk(nodes[i].children)
+			}
+		}
+		walk(tree.value)
+		return out
+	})
+	const displayTags = computed<string[]>(() => {
+		const out: string[] = []
+		for (let i: number = 0; i < tagValues.value.length && i < 2; i++) {
+			const n = findNode(tagValues.value[i])
+			out.push(n != null ? n.label : tagValues.value[i])
+		}
+		if (tagValues.value.length > 2) out.push('+' + (tagValues.value.length - 2).toString())
+		return out
+	})
+	const displayText = computed<string>(() => {
+		if (props.multiple) return checkedCount.value > 0 ? '已选 ' + checkedCount.value.toString() + ' 项' : ''
+		if (singleValue.value.length == 0) return ''
+		const n = findNode(singleValue.value)
+		return n != null ? n.label : singleValue.value
+	})
+
+	// 展开状态与搜索
+	const expandedKeys = ref<string[]>([])
+	function initExpanded(): void {
+		if (!props.defaultExpandAll) return
+		const out: string[] = []
+		const walk = (nodes: Node[]): void => {
+			for (let i: number = 0; i < nodes.length; i++) {
+				if (nodes[i].children.length > 0) { out.push(nodes[i].value); walk(nodes[i].children) }
+			}
+		}
+		walk(tree.value)
+		expandedKeys.value = out
+	}
+	initExpanded()
+	function expandAll(): void {
+		const out: string[] = []
+		const walk = (nodes: Node[]): void => {
+			for (let i: number = 0; i < nodes.length; i++) {
+				if (nodes[i].children.length > 0) { out.push(nodes[i].value); walk(nodes[i].children) }
+			}
+		}
+		walk(tree.value)
+		expandedKeys.value = out
+	}
+	function collapseAll(): void { expandedKeys.value = [] }
+	function toggleExpand(v: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < expandedKeys.value.length; i++) {
+			if (expandedKeys.value[i] == v) found = true
+			else out.push(expandedKeys.value[i])
+		}
+		if (!found) out.push(v)
+		expandedKeys.value = out
+	}
+
+	const kw = ref<string>('')
+	const rows = computed<Row[]>(() => {
+		const k = kw.value.trim().toLowerCase()
+		// 搜索：命中节点 + 其祖先链可见并视为展开
+		const visible = new Map<string, boolean>()
+		if (k.length > 0) {
+			const walk = (nodes: Node[], ancestors: string[]): void => {
+				for (let i: number = 0; i < nodes.length; i++) {
+					const node = nodes[i]
+					if (node.label.toLowerCase().indexOf(k) >= 0) {
+						visible.set(node.value, true)
+						for (let j: number = 0; j < ancestors.length; j++) visible.set(ancestors[j], true)
+					}
+					if (node.children.length > 0) {
+						const next: string[] = []
+						for (let j: number = 0; j < ancestors.length; j++) next.push(ancestors[j])
+						next.push(node.value)
+						walk(node.children, next)
+					}
+				}
+			}
+			walk(tree.value, [])
+		}
+		const out: Row[] = []
+		const build = (nodes: Node[], depth: number): void => {
+			for (let i: number = 0; i < nodes.length; i++) {
+				const node = nodes[i]
+				if (k.length > 0 && visible.get(node.value) != true) continue
+				const expanded = k.length > 0 ? true : contains(expandedKeys.value, node.value)
+				const state = props.multiple ? nodeState(node) : 'none'
+				out.push({
+					value: node.value,
+					label: node.label,
+					depth: depth,
+					hasChildren: node.children.length > 0,
+					disabled: node.disabled,
+					expanded: expanded,
+					checked: state == 'all',
+					half: state == 'half',
+					selected: !props.multiple && singleValue.value == node.value,
+					indent: 'padding-left:' + (16 + depth * 40).toString() + 'rpx;'
+				})
+				if (node.children.length > 0 && expanded) build(node.children, depth + 1)
+			}
+		}
+		build(tree.value, 0)
+		return out
+	})
+	function rowCls(row: Row): string {
+		let c = 'pts-item'
+		if (row.selected || (props.multiple && row.checked)) c += ' pts-item-on'
+		if (row.disabled) c += ' pts-item-disabled'
+		return c
+	}
+
+	function toggleCheck(node: Node): void {
+		if (props.checkStrictly) {
+			const out: string[] = []
+			let found = false
+			for (let i: number = 0; i < checkedKeys.value.length; i++) {
+				if (checkedKeys.value[i] == node.value) found = true
+				else out.push(checkedKeys.value[i])
+			}
+			if (!found) out.push(node.value)
+			checkedKeys.value = out
+		} else {
+			const leaves = leavesUnder(node)
+			const state = nodeState(node)
+			const out: string[] = []
+			for (let i: number = 0; i < checkedKeys.value.length; i++) {
+				if (!contains(leaves, checkedKeys.value[i])) out.push(checkedKeys.value[i])
+			}
+			if (state != 'all') {
+				for (let i: number = 0; i < leaves.length; i++) {
+					const leaf = findNode(leaves[i])
+					if (leaf != null && !leaf.disabled) out.push(leaves[i])
+				}
+			}
+			checkedKeys.value = out
+		}
+		emitMulti()
+	}
+	function onRow(row: Row): void {
+		if (row.disabled || props.disabled) return
+		const node = findNode(row.value)
+		if (node == null) return
+		if (props.multiple) {
+			toggleCheck(node)
+		} else {
+			singleValue.value = node.value
+			emit('update:modelValue', node.value)
+			emit('change', node.value)
+			close()
+		}
+	}
+	function removeTag(i: number): void {
+		if (i >= tagValues.value.length) return
+		const node = findNode(tagValues.value[i])
+		if (node != null) toggleCheck(node)
+	}
+	function onClear(): void {
+		if (props.multiple) {
+			checkedKeys.value = []
+			emitMulti()
+		} else {
+			singleValue.value = ''
+			emit('update:modelValue', '')
+			emit('change', '')
+			close()
+		}
+		emit('clear')
+	}
+
+	const open = ref<boolean>(false)
+	const rootId = 'lm-ts-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const popStyle = ref<string>('')
+	const listStyle = ref<string>('')
+	const rootStyle = computed<string>(() => (props.width.length > 0 ? 'width:' + props.width + ';' : 'width:100%;') + 'max-width:100%;')
+	const triggerCls = computed<string>(() => {
+		let c = open.value ? 'pts-trigger pts-trigger-open' : 'pts-trigger'
+		if (props.multiple && displayTags.value.length > 0) c += ' pts-trigger-tags'
+		if (props.disabled) c += ' pts-trigger-disabled'
+		return c
+	})
+	function measurePop(): void {
+		listStyle.value = ''
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(rootId)
+			if (el == null) return
+			const r: any = el.getBoundingClientRect()
+			const zoom = parseFloat(document.documentElement.style.zoom) || 1
+			const gap = 8
+			const popH = 460
+			const spaceBelow = window.innerHeight / zoom - r.bottom / zoom - gap
+			const spaceAbove = r.top / zoom - gap
+			const up = popH > spaceBelow && spaceAbove > spaceBelow
+			const avail = up ? spaceAbove : spaceBelow
+			listStyle.value = 'max-height:' + Math.max(Math.min(avail, popH) - 130, 160).toString() + 'px;'
+			let s = 'position:fixed;left:' + (r.left / zoom).toString() + 'px;width:' + (r.width / zoom).toString() + 'px;right:auto;'
+			if (up) s += 'top:auto;bottom:' + ((window.innerHeight - r.top + gap) / zoom).toString() + 'px;'
+			else s += 'top:' + ((r.bottom + gap) / zoom).toString() + 'px;'
+			popStyle.value = s
+		} catch (e) {}
+		// #endif
+	}
+	function toggle(): void {
+		if (props.disabled) return
+		if (open.value) close()
+		else { measurePop(); open.value = true }
+	}
+	function close(): void {
+		open.value = false
+		kw.value = ''
+	}
+</script>
+
+<style>
+	.pts-root { position: relative; overflow: visible; }
+	.pts-root-open { z-index: 400; }
+	.pts-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 399; }
+	.pts-trigger { min-height: 72rpx; flex-direction: row; align-items: center; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-box, #FFFFFF); padding-left: 24rpx; padding-right: 20rpx; padding-top: 8rpx; padding-bottom: 8rpx; transition: border-color 0.15s; cursor: pointer; }
+	.pts-trigger:hover { border-color: #C0C4CC; }
+	.pts-trigger-open { border-color: var(--lm-brand, #377DFF); }
+	.pts-trigger-disabled { opacity: 0.55; }
+	.pts-value { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.pts-placeholder { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-placeholder, #A8ABB2); lines: 1; text-overflow: ellipsis; }
+	.pts-tags { flex: 1; min-width: 0rpx; flex-direction: row; flex-wrap: wrap; }
+	.pts-tag { flex-direction: row; align-items: center; height: 52rpx; padding-left: 18rpx; padding-right: 12rpx; margin-right: 12rpx; margin-top: 6rpx; margin-bottom: 6rpx; border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-soft, #EEF4FF); max-width: 100%; }
+	.pts-tag-t { font-size: 25rpx; color: var(--lm-brand, #377DFF); lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.pts-tag-x { margin-left: 10rpx; flex-direction: row; align-items: center; flex-shrink: 0; }
+	.pts-clear { width: 32rpx; height: 32rpx; border-radius: 1998rpx; background-color: #C0C4CC; flex-direction: row; align-items: center; justify-content: center; margin-left: 12rpx; flex-shrink: 0; }
+	.pts-arrow { flex-direction: row; align-items: center; flex-shrink: 0; margin-left: 12rpx; transition: transform 0.2s; }
+	.pts-arrow-open { transform: rotate(180deg); }
+	.pts-pop { position: absolute; left: 0rpx; right: 0rpx; top: 88rpx; z-index: 400; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); box-shadow: 0rpx 16rpx 48rpx rgba(0, 0, 0, 0.10); animation: pts-pop-in 0.16s ease; }
+	@keyframes pts-pop-in { from { opacity: 0; transform: translateY(-8rpx); } to { opacity: 1; transform: translateY(0rpx); } }
+	.pts-head { padding-left: 24rpx; padding-right: 24rpx; padding-top: 24rpx; padding-bottom: 16rpx; }
+	.pts-list { max-height: 660rpx; padding: 12rpx; }
+	.pts-item { flex-direction: row; align-items: center; min-height: 76rpx; padding-right: 20rpx; border-radius: var(--lm-r5, 14rpx); cursor: pointer; transition: background-color 0.15s; }
+	.pts-item:hover { background-color: var(--lm-hover, #F5F7FA); }
+	.pts-item-on { background-color: var(--lm-soft, #EEF4FF); }
+	.pts-item-disabled { cursor: default; opacity: 0.6; }
+	.pts-chev { width: 44rpx; height: 44rpx; align-items: center; justify-content: center; flex-shrink: 0; transition: transform 0.18s; }
+	.pts-chev-open { transform: rotate(90deg); }
+	.pts-chev-ph { width: 44rpx; flex-shrink: 0; }
+	.pts-box { position: relative; width: 32rpx; height: 32rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: 8rpx; background-color: var(--lm-box, #FFFFFF); align-items: center; justify-content: center; flex-shrink: 0; margin-right: 18rpx; transition: all 0.15s; }
+	.pts-box-on { background-color: var(--lm-brand, #377DFF); border-color: var(--lm-brand, #377DFF); }
+	.pts-box-half { width: 16rpx; height: 4rpx; border-radius: 4rpx; background-color: #FFFFFF; }
+	.pts-item-t { flex: 1; min-width: 0rpx; overflow: hidden; font-size: 28rpx; color: var(--lm-text2, #606266); lines: 1; text-overflow: ellipsis; }
+	.pts-item-on .pts-item-t { color: var(--lm-brand, #377DFF); font-weight: 600; }
+	.pts-item-t-disabled { color: var(--lm-placeholder, #A8ABB2); }
+	.pts-empty { align-items: center; padding-top: 56rpx; padding-bottom: 56rpx; padding-left: 24rpx; padding-right: 24rpx; }
+	.pts-empty-t { font-size: 26rpx; color: var(--lm-text3, #909399); text-align: center; }
+	.pts-foot { flex-direction: row; align-items: center; justify-content: space-between; padding-left: 24rpx; padding-right: 24rpx; padding-top: 20rpx; padding-bottom: 24rpx; border-top-width: 2rpx; border-top-style: solid; border-top-color: var(--lm-border-soft, #EEF0F3); }
+	.pts-foot-left { flex-direction: row; align-items: center; column-gap: 28rpx; }
+	.pts-foot-link { font-size: 26rpx; color: var(--lm-brand, #377DFF); cursor: pointer; }
+	.pts-foot-t { font-size: 26rpx; color: var(--lm-text2, #606266); }
+	.pts-foot-btns { flex-direction: row; align-items: center; column-gap: 20rpx; }
+</style>

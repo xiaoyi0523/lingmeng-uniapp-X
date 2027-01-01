@@ -1,0 +1,218 @@
+<template>
+	<!-- 数字输入：步进钮（±step，到界禁用）+ 千分位 + 金额模式（¥ 前缀、两位小数、千分位）
+	     + 小数位 precision（缺省按 step 推断，金额固定 2）+ 范围校验（失焦超界钳制并提示）
+	     + 清空（emit null）。聚焦时显示原始数字便于编辑，失焦格式化回显。
+	     v-model 为 Number，清空时为 null；min/max 缺省不限（哨兵值） -->
+	<view>
+		<view :class="wrapCls">
+			<view v-if="controls" :class="canDec ? 'pni-step pni-step-l' : 'pni-step pni-step-l pni-step-off'" @click="onStep(-1)">
+				<text class="pni-step-t">−</text>
+			</view>
+			<text v-if="prefixText.length > 0" class="pni-prefix">{{ prefixText }}</text>
+			<input
+				class="pni-input"
+				:value="displayText"
+				type="text"
+				:placeholder="placeholder"
+				placeholder-class="pni-ph"
+				:disabled="disabled"
+				@input="onInput"
+				@focus="onFocus"
+				@blur="onBlur"
+				@confirm="onConfirm" />
+			<text v-if="suffix.length > 0" class="pni-suffix">{{ suffix }}</text>
+			<view v-if="clearable && hasValue && !disabled" class="pni-clear" @click="onClear">
+				<lm-icon name="x" :size="12" color="#FFFFFF"></lm-icon>
+			</view>
+			<view v-if="controls" :class="canInc ? 'pni-step pni-step-r' : 'pni-step pni-step-r pni-step-off'" @click="onStep(1)">
+				<text class="pni-step-t">+</text>
+			</view>
+		</view>
+		<text v-if="errorText.length > 0" class="pni-error">{{ errorText }}</text>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+
+	const props = defineProps({
+		modelValue: { type: [Number, String], default: '' },
+		min: { type: Number, default: -1000000000 },
+		max: { type: Number, default: 1000000000 },
+		step: { type: Number, default: 1 },
+		// 小数位：-1 自动（金额 2 位，其余按 step 小数位推断）
+		precision: { type: Number, default: -1 },
+		money: { type: Boolean, default: false },
+		thousands: { type: Boolean, default: false },
+		clearable: { type: Boolean, default: true },
+		controls: { type: Boolean, default: true },
+		disabled: { type: Boolean, default: false },
+		placeholder: { type: String, default: '请输入数字' },
+		prefix: { type: String, default: '' },
+		suffix: { type: String, default: '' }
+	})
+	const emit = defineEmits(['update:modelValue', 'change', 'clear', 'focus', 'blur'])
+
+	const focused = ref<boolean>(false)
+	const editing = ref<string>('')
+	const errorText = ref<string>('')
+
+	const effPrecision = computed<number>(() => {
+		if (props.precision >= 0) return props.precision
+		if (props.money) return 2
+		const s = props.step.toString()
+		const dot = s.indexOf('.')
+		return dot >= 0 ? s.length - dot - 1 : 0
+	})
+	const useThousands = computed<boolean>(() => props.thousands || props.money)
+	const prefixText = computed<string>(() => props.money ? '¥' : props.prefix)
+
+	function currentNum(): number | null {
+		const mv: any = props.modelValue
+		if (mv == null || mv.toString().length == 0) return null
+		const n = parseFloat(mv.toString())
+		return isNaN(n) ? null : n
+	}
+	const hasValue = computed<boolean>(() => currentNum() != null)
+	const canDec = computed<boolean>(() => !props.disabled && (currentNum() == null || (currentNum() as number) > props.min))
+	const canInc = computed<boolean>(() => !props.disabled && (currentNum() == null || (currentNum() as number) < props.max))
+
+	function roundP(n: number): number {
+		const p = Math.pow(10, effPrecision.value)
+		return Math.round(n * p) / p
+	}
+	function clamp(n: number): number {
+		if (n < props.min) return props.min
+		if (n > props.max) return props.max
+		return n
+	}
+	function groupThousands(intPart: string): string {
+		let neg = false
+		let s = intPart
+		if (s.startsWith('-')) { neg = true; s = s.substring(1) }
+		let out = ''
+		while (s.length > 3) {
+			out = ',' + s.substring(s.length - 3) + out
+			s = s.substring(0, s.length - 3)
+		}
+		return (neg ? '-' : '') + s + out
+	}
+	function formatNum(n: number): string {
+		let s = n.toFixed(effPrecision.value)
+		if (useThousands.value) {
+			const dot = s.indexOf('.')
+			if (dot >= 0) s = groupThousands(s.substring(0, dot)) + s.substring(dot)
+			else s = groupThousands(s)
+		}
+		return s
+	}
+	const displayText = computed<string>(() => {
+		if (focused.value) return editing.value
+		const n = currentNum()
+		return n == null ? '' : formatNum(n)
+	})
+	const wrapCls = computed<string>(() => {
+		let c = 'pni'
+		if (focused.value) c += ' pni-focus'
+		if (errorText.value.length > 0) c += ' pni-error-box'
+		if (props.disabled) c += ' pni-disabled'
+		return c
+	})
+
+	function emitNum(n: number | null): void {
+		emit('update:modelValue', n)
+		emit('change', n)
+	}
+	function onFocus(): void {
+		focused.value = true
+		errorText.value = ''
+		const n = currentNum()
+		editing.value = n == null ? '' : roundP(n).toString()
+		emit('focus')
+	}
+	function onInput(e: any): void {
+		let v = e.detail.value as string
+		// 只留数字、小数点与首位负号（min>=0 时不许负号），多余小数点去掉
+		let out = ''
+		let dotSeen = false
+		for (let i: number = 0; i < v.length; i++) {
+			const ch = v.charAt(i)
+			if (ch >= '0' && ch <= '9') out += ch
+			else if (ch == '.' && !dotSeen && effPrecision.value > 0) { out += ch; dotSeen = true }
+			else if (ch == '-' && out.length == 0 && props.min < 0) out += ch
+		}
+		// 小数位截断
+		const dot = out.indexOf('.')
+		if (dot >= 0 && out.length - dot - 1 > effPrecision.value) {
+			out = out.substring(0, dot + 1 + effPrecision.value)
+		}
+		editing.value = out
+	}
+	function commit(): void {
+		const t = editing.value.trim()
+		if (t.length == 0 || t == '-' || t == '.') {
+			if (props.clearable) {
+				if (hasValue.value) emitNum(null)
+			} else {
+				errorText.value = '不能为空'
+			}
+			return
+		}
+		const n = parseFloat(t)
+		if (isNaN(n)) {
+			errorText.value = '请输入有效数字'
+			return
+		}
+		const clamped = clamp(roundP(n))
+		if (clamped != roundP(n)) {
+			errorText.value = '超出范围，已调整为 ' + formatNum(clamped)
+		}
+		emitNum(clamped)
+	}
+	function onBlur(): void {
+		commit()
+		focused.value = false
+		emit('blur')
+	}
+	function onConfirm(): void {
+		commit()
+	}
+	function onStep(dir: number): void {
+		if (props.disabled) return
+		const base = currentNum()
+		const from = base == null ? clamp(0) : base
+		const next = clamp(roundP(from + dir * props.step))
+		if (base != null && next == base) return
+		errorText.value = ''
+		emitNum(next)
+	}
+	function onClear(): void {
+		errorText.value = ''
+		editing.value = ''
+		emitNum(null)
+		emit('clear')
+	}
+</script>
+
+<style>
+	.pni { flex-direction: row; align-items: center; height: 72rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-box, #FFFFFF); padding-left: 24rpx; padding-right: 24rpx; transition: border-color 0.15s; }
+	.pni:hover { border-color: #C0C4CC; }
+	.pni-focus { border-color: var(--lm-brand, #377DFF); }
+	.pni-focus:hover { border-color: var(--lm-brand, #377DFF); }
+	.pni-error-box { border-color: #FF4D4F; }
+	.pni-error-box:hover { border-color: #FF4D4F; }
+	.pni-disabled { background-color: var(--lm-soft, #F2F4F5); opacity: 0.7; }
+	.pni-step { width: 56rpx; height: 56rpx; border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-soft, #F2F4F5); align-items: center; justify-content: center; flex-shrink: 0; transition: background-color 0.15s; cursor: pointer; }
+	.pni-step:hover { background-color: var(--lm-gray200, #EDEFF0); }
+	.pni-step-l { margin-left: -16rpx; margin-right: 16rpx; }
+	.pni-step-r { margin-right: -16rpx; margin-left: 16rpx; }
+	.pni-step-off { opacity: 0.4; cursor: default; }
+	.pni-step-t { font-size: 34rpx; line-height: 40rpx; color: var(--lm-text2, #606266); }
+	.pni-prefix { font-size: 28rpx; font-weight: 600; color: var(--lm-text2, #606266); margin-right: 10rpx; flex-shrink: 0; }
+	.pni-suffix { font-size: 26rpx; color: var(--lm-text3, #909399); margin-left: 12rpx; flex-shrink: 0; }
+	.pni-input { flex: 1; min-width: 0rpx; height: 72rpx; font-size: 28rpx; color: var(--lm-text, #303133); background-color: transparent; }
+	.pni-ph { font-size: 28rpx; color: #A8ABB2; }
+	.pni-clear { width: 32rpx; height: 32rpx; border-radius: 1998rpx; background-color: #C0C4CC; flex-direction: row; align-items: center; justify-content: center; margin-left: 16rpx; flex-shrink: 0; transition: background-color 0.15s; }
+	.pni-clear:hover { background-color: #909399; }
+	.pni-error { margin-top: 12rpx; font-size: 24rpx; line-height: 36rpx; color: #FF4D4F; }
+</style>

@@ -1,0 +1,111 @@
+import { ref } from 'vue'
+import type { Ref } from 'vue'
+
+// 品牌 Logo 页面加载动画（单例）：替代 uni 框架默认菊花（.uni-async-loading，
+// index.html 已全局隐藏）。渲染组件 lm-page-loading 挂在 lm-shell 全局单例宿主
+// （顶窗，手机档 Teleport 到全局层），状态走这里的响应式单例，三窗 import
+// 同一份天然同步，不用跨窗广播。
+//
+// 触发：initPageLoading() 给 redirectTo/navigateTo/reLaunch/switchTab/navigateBack
+// 装拦截器，切页一开始记 pending，延迟 180ms 页面还没就绪才显示（快切不闪）；
+// 主窗 lm-shell 挂载（新页就绪）调 finishPageLoading() 消失。
+// 开关：主题配置「页面加载动画」，持久化 lm_page_loading，关掉后切页零提示。
+
+export const pageLoadingEnabled: Ref<boolean> = ref<boolean>(uni.getStorageSync('lm_page_loading') != '0')
+export const pageLoadingVisible: Ref<boolean> = ref<boolean>(false)
+// 淡出中：finish 后先播 .18s 淡出再卸载，避免硬切
+export const pageLoadingLeaving: Ref<boolean> = ref<boolean>(false)
+
+let pending: boolean = false
+let delayTimer: number = 0
+let safetyTimer: number = 0
+let leaveTimer: number = 0
+let shownAt: number = 0
+let inited: boolean = false
+
+function clearTimers(): void {
+	if (delayTimer != 0) { clearTimeout(delayTimer); delayTimer = 0 }
+	if (safetyTimer != 0) { clearTimeout(safetyTimer); safetyTimer = 0 }
+}
+
+function hideNow(): void {
+	clearTimers()
+	pending = false
+	if (!pageLoadingVisible.value) { return }
+	pageLoadingLeaving.value = true
+	if (leaveTimer != 0) { clearTimeout(leaveTimer) }
+	leaveTimer = setTimeout((): void => {
+		pageLoadingVisible.value = false
+		pageLoadingLeaving.value = false
+		leaveTimer = 0
+	}, 180)
+}
+
+// 切页开始：延迟 180ms 才显示，快切（本地页通常 <180ms 就绪）完全不闪；
+// 10s 安全兜底，目标页异常没挂载壳子也不会把动画卡死在屏上。
+export function startPageLoading(): void {
+	if (!pageLoadingEnabled.value) { return }
+	if (leaveTimer != 0) { clearTimeout(leaveTimer); leaveTimer = 0 }
+	pageLoadingLeaving.value = false
+	pending = true
+	clearTimers()
+	if (pageLoadingVisible.value) { shownAt = Date.now() }
+	delayTimer = setTimeout((): void => {
+		delayTimer = 0
+		if (!pending || !pageLoadingEnabled.value) { return }
+		shownAt = Date.now()
+		pageLoadingVisible.value = true
+	}, 180)
+	safetyTimer = setTimeout((): void => { hideNow() }, 10000)
+}
+
+// 新页就绪（主窗 lm-shell 挂载）：取消延迟显示；已显示的至少停留 350ms
+// 再淡出，避免刚露头就消失的闪烁感。
+export function finishPageLoading(): void {
+	if (!pending && !pageLoadingVisible.value) { return }
+	pending = false
+	if (delayTimer != 0) { clearTimeout(delayTimer); delayTimer = 0 }
+	if (!pageLoadingVisible.value) {
+		if (safetyTimer != 0) { clearTimeout(safetyTimer); safetyTimer = 0 }
+		return
+	}
+	const remain: number = 350 - (Date.now() - shownAt)
+	if (remain > 0) {
+		if (safetyTimer != 0) { clearTimeout(safetyTimer) }
+		safetyTimer = setTimeout((): void => { hideNow() }, remain)
+	} else {
+		hideNow()
+	}
+}
+
+// 主题开关：持久化 + 立即生效（关掉时正在显示的也立刻消失）
+export function setPageLoadingEnabled(v: boolean): void {
+	pageLoadingEnabled.value = v
+	uni.setStorageSync('lm_page_loading', v ? '1' : '0')
+	if (!v) { hideNow() }
+}
+
+// 装路由拦截器（App 启动调一次）：所有切页入口统一触发，不逐页改跳转代码。
+// 目标是登录/注册页（无壳子挂载回调）时在 complete 里收尾，避免动画悬空。
+export function initPageLoading(): void {
+	if (inited) { return }
+	inited = true
+	const apis: string[] = ['redirectTo', 'navigateTo', 'reLaunch', 'switchTab', 'navigateBack']
+	for (let i: number = 0; i < apis.length; i++) {
+		try {
+			uni.addInterceptor(apis[i], {
+				invoke(args: any): void {
+					startPageLoading()
+				},
+				complete(args: any): void {
+					try {
+						const url: string = args != null && args.url != null ? args.url as string : ''
+						if (url.indexOf('pages/auth/') >= 0) { finishPageLoading() }
+					} catch (_e: any) {}
+				}
+			} as any)
+		} catch (_e: any) {}
+	}
+	// 首次加载也走同一套：延迟出现、首个主窗壳子挂载消失（登录页无宿主不渲染）
+	startPageLoading()
+}

@@ -88,6 +88,14 @@ AI Agent ── 仪表盘(12) ── 商城(22) ── 系统管理(13) ── �
 
 系统 Logo 为 `static/logo.png`（透明底）；区域 Logo 与用户头像暂用系统 Logo 占位（区域带首字徽标区分），接接口后分别换区域 logo 与用户 avatar 地址。
 
+## 组件与统一 CSS 使用口径（防复发规矩）
+
+- **新移植页禁止自写方言类**做统计卡、标签、标题行、按钮行、提示文字、人物行、头像占位等重复样式，必须用现有 `lm-*` 组件 + `styles/lm-common.css` 统一语义类拼装；缺皮肤给组件加 `variant`、缺数值档给统一类加修饰类（如 `lm-hint--mt16`），不要在页面里复制一份规则改个前缀名。
+- **统一类清单**在 `styles/lm-common.css`（85 个）：文字（`lm-hint` / `lm-meta` / `lm-card-title` / `lm-sec-title` / `lm-person-name` / `lm-block-label` / `lm-block-value` / `lm-desc` / `lm-kv*` / `lm-status-*`）、布局行（`lm-head-row` / `lm-card-head` / `lm-btn-row` / `lm-pill-row` / `lm-wrap-row` / `lm-row-center` / `lm-row-between`）、人物与头像（`lm-person` / `lm-person-body` / `lm-avatar` / `lm-avatar-ph` / `lm-thumb`）、小节与内距（`lm-sec` / `lm-block` / `lm-pad-card`）、芯片与灰底盒（`lm-chip` / `lm-sec-box` / `lm-step-box`）、间距（`lm-ml16` / `lm-ml24` / `lm-mt*` / `lm-mb*`）。数值与现行口径一致：间距 20/24rpx、内距 `var(--lm-pad)`、字号色阶原样。
+- **引入方式**：页面 `<style>` 内 `@import` 本文件，放在领域共享 css（`content.css` / `system.css` 等）之后、页面自有规则之前。统一类胜过共享 css、负于页面自有规则，页面微调用自有类叠加覆盖。注意 `App.uvue` 全局样式会被编译器加作用域属性、页面元素不带该属性，全局类在页面内不生效，所以统一类必须逐页 `@import`，不能只挂 App 全局。
+- **领域共享 css**（`pages/*/*.css`）只保留该领域专属骨架（栅格列宽、筛选表单、抽屉、预览等），与统一类重复的定义已合并删除；新页面的领域专属样式仍可进共享 css，通用重复样式进 `lm-common.css`。
+- **状态色/选中底等单属性修饰类**（`lm-status-*`、`lm-chip-on-*`、`lm-ph`）与基础类同元素叠加时，统一类负于页面自有规则：若基础类是页面自写且自带颜色/底色，修饰类会被盖住，这类组合保留页面原类或把基础类也换成统一类，不要强行替换。
+
 ## 主题与响应式
 
 - **深浅色**：浅色 / 深色 / 跟随系统，切换带圆形扩散动画

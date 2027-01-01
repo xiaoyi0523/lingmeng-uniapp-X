@@ -16,7 +16,7 @@
 	<view class="pbc-card">
 		<text class="pbc-title">{{ title }}</text>
 		<view class="pbc-body">
-			<view class="pbc-plot" :style="plotStyle">
+			<view :id="plotId" class="pbc-plot" :style="plotStyle" @click="onPlotTap" @mousemove="onPlotMove" @mouseleave="onPlotLeave">
 				<image :class="'pbc-img ' + animCls" :src="src" mode="scaleToFill"></image>
 				<view v-if="tooltip" class="pbc-hits">
 					<view v-for="h in hits" :key="h.key" :class="hitCls(h.idx)" :style="h.style"
@@ -59,6 +59,7 @@
 	import { fmtCoordSmart } from '../../utils/format.uts'
 	import { escapeXmlAmpLt } from '../../utils/svg.uts'
 	import { registerChartTip } from '../../utils/chart-tip.uts'
+	import { makeChartHitId, ringSegmentAt, viewBoxPoint } from '../../utils/chart-hit.uts'
 
 	type Colored = { name: string, data: number[], kind: string, points: number[][], itemsName: string[], itemsValue: number[], color: string }
 	type Hit = { key: number, idx: number, style: string, cx: number, cy: number }
@@ -100,6 +101,7 @@
 	let dragZoomL: number = 0
 	let dragZoomR: number = 100
 	const hoverIdx = ref(-1)
+	const plotId: string = makeChartHitId('lm-base-chart')
 	const pinIdx = ref(-1)
 	let leaveTimer: number = 0
 	// src 内容缓存：父级以新数组身份传同内容时不重建 SVG、不让 image 重新解码
@@ -206,6 +208,76 @@
 	const unregisterTip = registerChartTip((): void => { pinIdx.value = -1; hoverIdx.value = -1 })
 	onUnmounted((): void => { unregisterTip() })
 	const activeIdx = computed<number>(() => hoverIdx.value >= 0 ? hoverIdx.value : pinIdx.value)
+	const isCircular = computed<boolean>(() => props.type == 'donut' || props.type == 'halfDonut' || props.type == 'pie' || props.type == 'gauge')
+	// 环形类扇区几何（与 svgDonut/svgPie/svgGauge 同口径）：[cx, cy, inner, outer, start, sweep]
+	function ringGeom(): number[] {
+		const t: string = props.type
+		if (t == 'pie') return [W * 0.34, svgH.value / 2, 0, Math.min(92, svgH.value / 2 - 16), -Math.PI / 2, Math.PI * 2]
+		if (t == 'halfDonut') return [W / 2, 168, 89, 119, -Math.PI, Math.PI]
+		if (t == 'gauge') return [W / 2, 196, 95, 113, -Math.PI, Math.PI]
+		return [W / 2, svgH.value / 2, 66, 102, -Math.PI / 2, Math.PI * 2]
+	}
+	function ringValues(): number[] {
+		if (props.type == 'gauge') {
+			const v: number = colored.value.length > 0 && colored.value[0].data.length > 0 ? Math.max(0, Math.min(100, colored.value[0].data[0])) : 0
+			return [v, 100 - v]
+		}
+		const out: number[] = []
+		for (let j: number = 0; j < visible.value.length; j++) out.push(visible.value[j].data.length > 0 ? visible.value[j].data[0] : 0)
+		return out
+	}
+	// 按扇区命中：角度+半径判定；返回 -2 表示非环形/量不到（不处理），-1 点圆心空白或环外
+	function ringIdxAt(e: any): number {
+		if (!isCircular.value || !props.tooltip) return -2
+		const pt: number[] = viewBoxPoint(e, plotId, W, svgH.value, true)
+		if (pt.length < 2) return -2
+		// 饼图右侧图例行同样可点选对应扇区
+		if (props.type == 'pie' && pt[0] > W * 0.58) {
+			const cy: number = svgH.value / 2
+			const ly: number = cy - visible.value.length * 30 / 2 + 8
+			const idx: number = Math.floor((pt[1] - ly + 15) / 30)
+			return idx >= 0 && idx < visible.value.length ? idx : -1
+		}
+		const g: number[] = ringGeom()
+		return ringSegmentAt(pt[0] - g[0], pt[1] - g[1], ringValues(), g[2], g[3], g[4], g[5])
+	}
+	function onPlotTap(e: any): void {
+		const idx: number = ringIdxAt(e)
+		if (idx == -2) return
+		if (idx < 0) {
+			pinIdx.value = -1
+			hoverIdx.value = -1
+			emit('point', -1)
+			return
+		}
+		onPick(idx)
+	}
+	function onPlotMove(e: any): void {
+		const idx: number = ringIdxAt(e)
+		if (idx == -2) return
+		if (idx < 0) {
+			if (hoverIdx.value != -1) hoverIdx.value = -1
+			return
+		}
+		onHover(idx)
+	}
+	function onPlotLeave(): void {
+		if (isCircular.value && hoverIdx.value != -1) hoverIdx.value = -1
+	}
+	// 扇区中点锚点（百分比），tooltip 跟随选中扇区
+	function ringAnchor(idx: number): number[] {
+		const vals: number[] = ringValues()
+		let total: number = 0
+		for (let j: number = 0; j < vals.length; j++) total += Math.max(0, vals[j])
+		if (total <= 0) total = 1
+		let acc: number = 0
+		for (let j: number = 0; j < idx && j < vals.length; j++) acc += Math.max(0, vals[j]) / total
+		const mid: number = acc + (idx < vals.length ? Math.max(0, vals[idx]) / total / 2 : 0)
+		const g: number[] = ringGeom()
+		const r: number = g[2] > 0 ? (g[2] + g[3]) / 2 : g[3] * 0.62
+		const a: number = g[4] + mid * g[5]
+		return [(g[0] + Math.cos(a) * r) / W * 100, (g[1] + Math.sin(a) * r) / svgH.value * 100]
+	}
 
 	// K线缩放拖拽（原 zoomDown：轨道宽未知时源码兜底 300）
 	const zoomSelStyle = computed<string>(() => 'left:' + viewL.value.toString() + '%;width:' + (viewR.value - viewL.value).toString() + '%;')
@@ -590,7 +662,7 @@
 			const v: number = vis[j].data.length > 0 ? vis[j].data[0] : 0
 			const frac: number = v / total
 			const len: number = Math.max(0, frac * arc - 2)
-			out += '<circle cx="' + ri(cx) + '" cy="' + ri(cy) + '" r="' + r.toString() + '" stroke="' + vis[j].color + '" stroke-dasharray="' + ri(len) + ' ' + ri(circ) + '" stroke-dashoffset="' + ri(-acc * arc) + '"/>'
+			out += '<circle cx="' + ri(cx) + '" cy="' + ri(cy) + '" r="' + r.toString() + '" stroke="' + vis[j].color + '" stroke-dasharray="' + ri(len) + ' ' + ri(circ) + '" stroke-dashoffset="' + ri(-acc * arc) + '" opacity="' + (activeIdx.value >= 0 && activeIdx.value != j ? '0.3' : '1') + '"/>'
 			acc += frac
 		}
 		out += '</g>'
@@ -620,7 +692,7 @@
 			const y1: number = cy + r * Math.sin(a0)
 			const x2: number = cx + r * Math.cos(a1)
 			const y2: number = cy + r * Math.sin(a1)
-			out += '<path d="M' + ri(cx) + ' ' + ri(cy) + 'L' + ri(x1) + ' ' + ri(y1) + 'A' + ri(r) + ' ' + ri(r) + ' 0 ' + (frac > 0.5 ? '1' : '0') + ' 1 ' + ri(x2) + ' ' + ri(y2) + 'Z" fill="' + vis[j].color + '" stroke="' + props.boxColor + '" stroke-width="2"/>'
+			out += '<path d="M' + ri(cx) + ' ' + ri(cy) + 'L' + ri(x1) + ' ' + ri(y1) + 'A' + ri(r) + ' ' + ri(r) + ' 0 ' + (frac > 0.5 ? '1' : '0') + ' 1 ' + ri(x2) + ' ' + ri(y2) + 'Z" fill="' + vis[j].color + '" stroke="' + props.boxColor + '" stroke-width="2" opacity="' + (activeIdx.value >= 0 && activeIdx.value != j ? '0.3' : '1') + '"/>'
 			a0 = a1
 		}
 		const lx: number = W * 0.58
@@ -815,8 +887,8 @@
 		const arc: number = circ / 2
 		let out: string = ''
 		out += '<g fill="none" stroke-width="18" transform="rotate(180 ' + ri(cx) + ' ' + cy.toString() + ')">'
-		out += '<circle cx="' + ri(cx) + '" cy="' + cy.toString() + '" r="' + r.toString() + '" stroke="' + props.trackColor + '" stroke-dasharray="' + ri(arc) + ' ' + ri(circ) + '"/>'
-		out += '<circle cx="' + ri(cx) + '" cy="' + cy.toString() + '" r="' + r.toString() + '" stroke="#377DFF" stroke-linecap="round" stroke-dasharray="' + ri(arc * Math.max(0, Math.min(100, v)) / 100) + ' ' + ri(circ) + '"/>'
+		out += '<circle cx="' + ri(cx) + '" cy="' + cy.toString() + '" r="' + r.toString() + '" stroke="' + props.trackColor + '" stroke-dasharray="' + ri(arc) + ' ' + ri(circ) + '" opacity="' + (activeIdx.value == 0 ? '0.35' : '1') + '"/>'
+		out += '<circle cx="' + ri(cx) + '" cy="' + cy.toString() + '" r="' + r.toString() + '" stroke="#377DFF" stroke-linecap="round" stroke-dasharray="' + ri(arc * Math.max(0, Math.min(100, v)) / 100) + ' ' + ri(circ) + '" opacity="' + (activeIdx.value == 1 ? '0.3' : '1') + '"/>'
 		out += '</g>'
 		let ticks: string = ''
 		for (let i: number = 0; i <= 10; i++) {
@@ -954,6 +1026,7 @@
 			+ '|' + labs.value.join(',') + '|' + yLabs.value.join(',')
 			+ '|' + props.centerText + '|' + props.centerSub + '|' + props.unit
 			+ '|' + props.textColor + props.subColor + props.gridColor + props.boxColor + props.trackColor
+		if (isCircular.value) key += '|sel' + activeIdx.value.toString()
 		if (props.type == 'candlestick' && colored.value.length > 0) {
 			const sl: number[] = sliceOf(zoomL.value, zoomR.value, colored.value[0].points.length)
 			key += '|z' + sl[0].toString() + '-' + sl[1].toString()
@@ -969,7 +1042,9 @@
 	const src = computed<string>(() => {
 		const key: string = contentKey()
 		if (key == lastKey && lastSrc.length > 0) return lastSrc
-		const svg: string = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W.toString() + ' ' + svgH.value.toString() + '" preserveAspectRatio="none">' + svgInner() + '</svg>'
+		// 环形类保持正圆：meet 等比留边（none 拉伸会把环压成椭圆）；其余笛卡尔图铺满
+		const par: string = isCircular.value ? 'xMidYMid meet' : 'none'
+		const svg: string = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W.toString() + ' ' + svgH.value.toString() + '" preserveAspectRatio="' + par + '">' + svgInner() + '</svg>'
 		// 单趟编码（旧版 5 次 split/join 全串扫描+分配）
 		const parts: string[] = []
 		for (let i: number = 0; i < svg.length; i++) {
@@ -1052,42 +1127,8 @@
 			}
 			return out
 		}
-		if (t == 'donut' || t == 'halfDonut' || t == 'pie') {
-			let total: number = 0
-			for (let j: number = 0; j < vis.length; j++) total += vis[j].data.length > 0 ? vis[j].data[0] : 0
-			if (total <= 0) total = 1
-			const half: boolean = t == 'halfDonut'
-			const cx: number = t == 'pie' ? W * 0.34 : W / 2
-			const cy: number = half ? 168 : svgH.value / 2
-			const r: number = t == 'pie' ? Math.min(92, svgH.value / 2 - 16) * 0.62 : (half ? 104 : 84)
-			let acc: number = 0
-			for (let j: number = 0; j < vis.length; j++) {
-				const v: number = vis[j].data.length > 0 ? vis[j].data[0] : 0
-				const frac: number = v / total
-				const mid: number = acc + frac / 2
-				let px: number = 0
-				let py: number = 0
-				if (half) {
-					const a: number = Math.PI - mid * Math.PI
-					px = cx + Math.cos(a) * r
-					py = cy - Math.sin(a) * r
-				} else {
-					const a: number = -Math.PI / 2 + mid * 2 * Math.PI
-					px = cx + Math.cos(a) * r
-					py = cy + Math.sin(a) * r
-				}
-				const bw: number = 92
-				const bh: number = 72
-				out.push({ key: key, idx: j, style: hitStyle(px - bw / 2, py - bh / 2, bw, bh), cx: px / W * 100, cy: py / svgH.value * 100 })
-				key++
-				if (t == 'pie') {
-					// 右侧图例行同样可点/悬停
-					const ly: number = cy - vis.length * 30 / 2 + 8 + j * 30
-					out.push({ key: key, idx: j, style: hitStyle(W * 0.58, ly - 14, W * 0.4, 28), cx: 72, cy: ly / svgH.value * 100 })
-					key++
-				}
-				acc += frac
-			}
+		if (t == 'donut' || t == 'halfDonut' || t == 'pie' || t == 'gauge') {
+			// 环形类走绘图区坐标命中（ringIdxAt），不再用矩形热区（会误选+选中灰罩）
 			return out
 		}
 		if (t == 'funnel') {
@@ -1136,10 +1177,7 @@
 			}
 			return out
 		}
-		if (t == 'gauge') {
-			out.push({ key: 0, idx: 0, style: hitStyle(W / 2 - 120, 70, 240, 150), cx: 50, cy: 52 })
-			return out
-		}
+
 		if (t == 'heatmap') {
 			if (colored.value.length == 0) return out
 			const data: number[][] = colored.value[0].points
@@ -1187,7 +1225,7 @@
 			const j: number = Math.floor(idx / 100000)
 			return j < vis.length ? vis[j].name : ''
 		}
-		if (t == 'gauge') return props.centerSub.length > 0 ? props.centerSub : '完成率'
+		if (t == 'gauge') return idx == 1 ? '剩余' : (props.centerSub.length > 0 ? props.centerSub : '完成率')
 		if (t == 'heatmap') {
 			if (colored.value.length == 0 || idx >= colored.value[0].points.length) return ''
 			const p: number[] = colored.value[0].points[idx]
@@ -1253,7 +1291,8 @@
 		}
 		if (t == 'gauge') {
 			const v: number = colored.value.length > 0 && colored.value[0].data.length > 0 ? colored.value[0].data[0] : 0
-			rows.push({ name: colored.value.length > 0 ? colored.value[0].name : '完成率', color: '#377DFF', value: fmtCoordSmart(v) + '%' })
+			rows.push({ name: idx == 1 ? '剩余' : (colored.value.length > 0 ? colored.value[0].name : '完成率'), color: '#377DFF', value: fmtCoordSmart(idx == 1 ? Math.max(0, 100 - v) : v) + '%' })
+			rows.push({ name: idx == 1 ? '完成率' : '剩余', color: '#909399', value: fmtCoordSmart(idx == 1 ? v : Math.max(0, 100 - v)) + '%' })
 			return rows
 		}
 		if (t == 'heatmap') {
@@ -1284,6 +1323,7 @@
 	})
 	const tipBelow = computed<boolean>(() => {
 		const idx: number = activeIdx.value
+		if (isCircular.value && idx >= 0) return ringAnchor(idx)[1] < 40
 		for (let i: number = 0; i < hits.value.length; i++) {
 			if (hits.value[i].idx == idx) return hits.value[i].cy < 40
 		}
@@ -1293,15 +1333,21 @@
 		const idx: number = activeIdx.value
 		let cx: number = 50
 		let cy: number = 50
-		for (let i: number = 0; i < hits.value.length; i++) {
-			if (hits.value[i].idx == idx) {
-				cx = hits.value[i].cx
-				cy = hits.value[i].cy
-				break
+		if (isCircular.value && idx >= 0) {
+			const a: number[] = ringAnchor(idx)
+			cx = a[0]
+			cy = a[1]
+		} else {
+			for (let i: number = 0; i < hits.value.length; i++) {
+				if (hits.value[i].idx == idx) {
+					cx = hits.value[i].cx
+					cy = hits.value[i].cy
+					break
+				}
 			}
 		}
 		// 左右钳制防溢出（信息框宽约 36% 图区），上下按 below 翻转
-		const left: number = Math.max(19, Math.min(81, cx))
+		const left: number = Math.max(25, Math.min(75, cx))
 		const top: number = tipBelow.value ? Math.min(96, cy + 3) : Math.max(4, cy - 3)
 		return 'left:' + pct1(left) + '%;top:' + pct1(top) + '%;'
 	})

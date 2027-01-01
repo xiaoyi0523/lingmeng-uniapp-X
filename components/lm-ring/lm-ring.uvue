@@ -5,7 +5,7 @@
 	     性能：终态图只生成一次（旧版 16ms 定时器逐帧重生成+编码 SVG 并触发图片解码），
 	     入场改 CSS transform/opacity（chartMotion mon-donut 780ms POP），
 	     中心数字 33ms 节流且整数不变不赋值；点击切换 cx-pop 提示并 emit point -->
-	<view :class="tipOn ? 'pg-root pg-on lm-chart-hit' : 'pg-root lm-chart-hit'" :style="rootStyle" @click="onTap">
+	<view :id="rootId" :class="tipOn ? 'pg-root pg-on lm-chart-hit' : 'pg-root lm-chart-hit'" :style="rootStyle" @click="onTap">
 		<image class="pg-img" :src="src" :style="rootStyle" mode="aspectFit"></image>
 		<view class="pg-center" :style="rootStyle">
 			<text class="pg-val" :style="valStyle">{{ valueText }}</text>
@@ -20,6 +20,7 @@
 <script setup lang="uts">
 	import { ref, watch, onMounted, onUnmounted } from 'vue'
 	import { registerChartTip } from '../../utils/chart-tip.uts'
+	import { makeChartHitId, ringSegmentAt, viewBoxPoint } from '../../utils/chart-hit.uts'
 
 	const props = defineProps({
 		value: { type: Number, default: 0 },
@@ -30,12 +31,21 @@
 	})
 	const emit = defineEmits(['point'])
 
-	const tipOn = ref<boolean>(false)
-	function onTap(): void {
-		tipOn.value = !tipOn.value
-		if (tipOn.value) emit('point', 0, props.value)
+	const sel = ref<number>(-1)
+	const tipOn = computed<boolean>(() => sel.value >= 0)
+	const rootId: string = makeChartHitId('lm-ring')
+	// 按扇区命中：彩色弧=已完成段、轨道弧=剩余段，点圆心空白/环外取消
+	function onTap(e: any): void {
+		const pt: number[] = viewBoxPoint(e, rootId, 92, 92, true)
+		if (pt.length < 2) return
+		const v: number = Math.max(0, Math.min(100, props.value))
+		const idx: number = ringSegmentAt(pt[0] - 46, pt[1] - 46, [v, 100 - v], 36, 44, -Math.PI / 2, Math.PI * 2)
+		if (idx < 0 || sel.value == idx) { sel.value = -1; return }
+		sel.value = idx
+		emit('point', idx, idx == 0 ? props.value : 100 - props.value)
 	}
 	const tipText = computed<string>(() => {
+		if (sel.value == 1) return '剩余 ' + (Math.round((100 - props.value) * 10) / 10).toString() + '%'
 		const v: string = (Math.round(props.value * 10) / 10).toString() + '%'
 		return props.label.length > 0 ? props.label + ' ' + v : v
 	})
@@ -62,7 +72,7 @@
 	}
 	watch((): number => props.value, (): void => { runRing() })
 	// 点击页面任何空白处收起提示（环图本身带 lm-chart-hit 不触发）
-	const unregisterTip = registerChartTip((): void => { tipOn.value = false })
+	const unregisterTip = registerChartTip((): void => { sel.value = -1 })
 	onMounted((): void => { runRing() })
 	onUnmounted((): void => { if (ringTimer != 0) clearInterval(ringTimer); unregisterTip() })
 	const valueText = computed<string>(() => Math.round(shown.value).toString() + '%')
@@ -74,8 +84,8 @@
 		const dash: string = (pct / 100 * c).toFixed(1) + ' ' + c.toFixed(1)
 		const svg: string = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 92 92">'
 			+ '<g transform="rotate(-90 46 46)">'
-			+ '<circle cx="46" cy="46" r="40" fill="none" stroke="' + props.trackColor + '" stroke-width="8"/>'
-			+ '<circle cx="46" cy="46" r="40" fill="none" stroke="' + props.color + '" stroke-width="8" stroke-linecap="round" stroke-dasharray="' + dash + '"/>'
+			+ '<circle cx="46" cy="46" r="40" fill="none" stroke="' + props.trackColor + '" stroke-width="8" opacity="' + (sel.value == 0 ? '0.35' : '1') + '"/>'
+			+ '<circle cx="46" cy="46" r="40" fill="none" stroke="' + props.color + '" stroke-width="8" stroke-linecap="round" stroke-dasharray="' + dash + '" opacity="' + (sel.value == 1 ? '0.3' : '1') + '"/>'
 			+ '</g></svg>'
 		let out: string = svg.split('#').join('%23')
 		out = out.split('<').join('%3C')

@@ -1,0 +1,74 @@
+// 环形/饼图/半弧图点击命中：按点击坐标相对圆心的角度（atan2）+ 半径范围判定扇区，
+// lm-chart / lm-base-chart / lm-dashboard-donut / lm-ring / lm-spark 共用，避免各写一套。
+// 角度约定（屏幕坐标，y 向下）：0 = 正右，顺时针为正；start 为第一段起始角，
+// sweep 为总扫角（整圆 2π、半弧 π；半环从左经顶部到右在屏幕角下 start=-π、sweep=π）。
+
+let hitSeq: number = 0
+export function makeChartHitId(prefix: string): string {
+	hitSeq += 1
+	return prefix + '-' + Date.now().toString() + '-' + hitSeq.toString()
+}
+
+// values 各段数值；dx/dy 点击点相对圆心偏移（与 inner/outer 同单位，一般用 viewBox 坐标）；
+// 命中返回段下标，点圆心空白（dist<inner）/环外（dist>outer）/扫角外返回 -1。
+export function ringSegmentAt(dx: number, dy: number, values: number[], inner: number, outer: number, start: number, sweep: number): number {
+	const dist: number = Math.sqrt(dx * dx + dy * dy)
+	if (dist < inner || dist > outer) return -1
+	let total: number = 0
+	for (let i: number = 0; i < values.length; i++) total += Math.max(0, values[i])
+	if (total <= 0 || sweep == 0) return -1
+	const ang: number = Math.atan2(dy, dx)
+	const twoPi: number = Math.PI * 2
+	let delta: number = sweep > 0 ? ang - start : start - ang
+	delta = delta % twoPi
+	if (delta < 0) delta += twoPi
+	const frac: number = delta / Math.abs(sweep)
+	if (frac > 1) return -1
+	let acc: number = 0
+	for (let i: number = 0; i < values.length; i++) {
+		acc += Math.max(0, values[i]) / total
+		if (frac < acc) return i
+	}
+	return values.length - 1
+}
+
+// 点击事件客户端坐标 [x, y]，取不到返回空数组（鼠标 click / 触摸合成 click 均可）。
+export function eventClientPoint(e: any): number[] {
+	if (e == null) return [] as number[]
+	const ev = e as UTSJSONObject
+	const touches = ev['changedTouches'] as any[] | null
+	if (touches != null && touches.length > 0) {
+		const t = touches[0] as UTSJSONObject
+		if (t['clientX'] != null && t['clientY'] != null) return [t['clientX'] as number, t['clientY'] as number]
+	}
+	if (ev['clientX'] != null && ev['clientY'] != null) {
+		return [ev['clientX'] as number, ev['clientY'] as number]
+	}
+	return [] as number[]
+}
+
+// 把点击坐标换算成 viewBox 坐标 [x, y]：按 id 实测容器矩形（视觉 px，zoom 自动抵消），
+// meet=true 按 aspectFit 留边（xMidYMid meet）换算，false 按拉伸铺满换算；
+// 非 H5 无 document 或量不到时返回空数组，调用方保持原行为兜底。
+export function viewBoxPoint(e: any, id: string, vbW: number, vbH: number, meet: boolean): number[] {
+	const p: number[] = eventClientPoint(e)
+	if (p.length < 2) return [] as number[]
+	// #ifdef H5
+	try {
+		const el: any = document.getElementById(id)
+		if (el == null) return [] as number[]
+		const r: any = el.getBoundingClientRect()
+		if (r.width <= 0 || r.height <= 0) return [] as number[]
+		if (!meet) {
+			return [(p[0] - r.left) / r.width * vbW, (p[1] - r.top) / r.height * vbH]
+		}
+		const scale: number = Math.min(r.width / vbW, r.height / vbH)
+		const ox: number = r.left + (r.width - vbW * scale) / 2
+		const oy: number = r.top + (r.height - vbH * scale) / 2
+		return [(p[0] - ox) / scale, (p[1] - oy) / scale]
+	} catch (_err: any) {
+		return [] as number[]
+	}
+	// #endif
+	return [] as number[]
+}

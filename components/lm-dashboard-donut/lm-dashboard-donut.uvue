@@ -4,8 +4,8 @@
 	     variant: donut 多段环 / pie 实心饼 / gauge 半环分段 / target 单值进度环；中心文案 center/centerSub。
 	     性能：终态图只生成一次（旧版 30ms 定时器逐帧重生成+编码 SVG 并触发图片解码），
 	     入场改 CSS transform/opacity（chartMotion：环 780ms POP、饼 scale .55 650ms POP）；
-	     点击循环选中分段（其余段压暗 .3，同 cx-dim）+ cx-pop 提示（名称/值/占比），emit point -->
-	<view class="pdd lm-chart-hit" :style="rootStyle" @click="onTap">
+	     点击按角度+半径命中选中点中分段（其余段压暗 .3，同 cx-dim）+ cx-pop 提示（名称/值/占比），emit point -->
+	<view :id="rootId" class="pdd lm-chart-hit" :style="rootStyle" @click="onTap">
 		<image :class="'pdd-img pdd-in-' + variant" :src="src" :style="rootStyle" mode="aspectFit"></image>
 		<view v-if="tipText.length > 0" class="pdd-tip">
 			<text class="pdd-tip-t">{{ tipText }}</text>
@@ -19,6 +19,7 @@
 	import { fmtCoord1 } from '../../utils/format.uts'
 	import { escapeXmlText } from '../../utils/svg.uts'
 	import { registerChartTip } from '../../utils/chart-tip.uts'
+	import { makeChartHitId, ringSegmentAt, viewBoxPoint } from '../../utils/chart-hit.uts'
 	const props = defineProps({
 		variant: { type: String, default: 'donut' },
 		segments: { type: Array, default: (): DashSeg[] => [] as DashSeg[] },
@@ -41,15 +42,27 @@
 		return t > 0 ? t : 1
 	})
 	const sel = ref<number>(-1)
-	function onTap(): void {
+	const rootId: string = makeChartHitId('lm-donut')
+	// 按扇区命中：角度+半径判定点中哪段（不再点哪都循环下一段），点圆心空白/环外取消，再点同段取消
+	function onTap(e: any): void {
+		const gauge: boolean = props.variant == 'gauge'
+		const pt: number[] = viewBoxPoint(e, rootId, 200, gauge ? 124 : 200, true)
+		if (pt.length < 2) return
+		let idx: number = -1
 		if (props.variant == 'target') {
-			sel.value = sel.value == 0 ? -1 : 0
-			if (sel.value >= 0) emit('point', 0, props.value)
-			return
+			const v: number = Math.max(0, Math.min(100, props.value))
+			idx = ringSegmentAt(pt[0] - 100, pt[1] - 100, [v, 100 - v], 74.5, 85.5, 125 * Math.PI / 180, Math.PI * 2)
+		} else if (segs.value.length > 0) {
+			const vals: number[] = []
+			for (let i: number = 0; i < segs.value.length; i++) vals.push(segs.value[i].value)
+			if (gauge) idx = ringSegmentAt(pt[0] - 100, pt[1] - 108, vals, 70.5, 85.5, -Math.PI, Math.PI)
+			else if (props.variant == 'pie') idx = ringSegmentAt(pt[0] - 100, pt[1] - 100, vals, 0, 80, -Math.PI / 2, Math.PI * 2)
+			else idx = ringSegmentAt(pt[0] - 100, pt[1] - 100, vals, 78 - props.stroke / 2, 78 + props.stroke / 2, -Math.PI / 2, Math.PI * 2)
 		}
-		if (segs.value.length == 0) return
-		sel.value = sel.value + 1 >= segs.value.length ? -1 : sel.value + 1
-		if (sel.value >= 0) emit('point', sel.value, segs.value[sel.value].value)
+		if (idx < 0 || sel.value == idx) { sel.value = -1; return }
+		sel.value = idx
+		if (props.variant == 'target') emit('point', idx, idx == 0 ? props.value : 100 - props.value)
+		else emit('point', idx, segs.value[idx].value)
 	}
 	// 点击页面任何空白处收起固定提示（环图本身带 lm-chart-hit 不触发）
 	const unregisterTip = registerChartTip((): void => { sel.value = -1 })
@@ -57,6 +70,7 @@
 	const tipText = computed<string>(() => {
 		if (sel.value < 0) return ''
 		if (props.variant == 'target') {
+			if (sel.value == 1) return '剩余 ' + fmtCoord1(100 - props.value) + '%'
 			const v: string = fmtCoord1(props.value) + '%'
 			return props.centerSub.length > 0 ? props.centerSub + ' ' + v : v
 		}
@@ -96,8 +110,8 @@
 		if (props.variant == 'target') {
 			const circ: number = 2 * Math.PI * 80
 			const frac: number = Math.max(0, Math.min(100, props.value)) / 100
-			body += '<circle cx="100" cy="100" r="80" fill="none" stroke="' + props.trackColor + '" stroke-width="11"/>'
-			body += '<circle cx="100" cy="100" r="80" fill="none" stroke="' + props.color + '" stroke-width="11" stroke-linecap="round" stroke-dasharray="' + f1(frac * circ) + ' ' + f1(circ) + '" transform="rotate(125 100 100)"/>'
+			body += '<circle cx="100" cy="100" r="80" fill="none" stroke="' + props.trackColor + '" stroke-width="11" opacity="' + (sel.value == 0 ? '0.35' : '1') + '"/>'
+			body += '<circle cx="100" cy="100" r="80" fill="none" stroke="' + props.color + '" stroke-width="11" stroke-linecap="round" stroke-dasharray="' + f1(frac * circ) + ' ' + f1(circ) + '" transform="rotate(125 100 100)" opacity="' + (sel.value == 1 ? '0.3' : '1') + '"/>'
 			body += '<text x="100" y="102" text-anchor="middle" font-size="34" font-weight="700" fill="' + props.textColor + '">' + escapeXmlText(props.center) + '</text>'
 			body += '<text x="100" y="126" text-anchor="middle" font-size="13" fill="' + props.subColor + '">' + escapeXmlText(props.centerSub) + '</text>'
 			return encode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">' + body + '</svg>')

@@ -11,7 +11,7 @@
 	     配色 colors prop 默认原版第一套色板；深色传 textColor/subColor/gridColor/boxColor/trackColor。
 	     新增可选 props：name/name2 系列名（tooltip 行名）、animate 入场开关、interactive 交互开关（迷你图关掉省热区）。
 	     emit：point(index, value) 点击（含取消选中时也发，与旧版一致）；hover(index) 悬停变化，-1 为离开 -->
-	<view class="pch-root" :style="rootStyle" @mouseleave="onLeave">
+	<view :id="rootId" class="pch-root" :style="rootStyle" @mouseleave="onLeave" @click="onRootTap" @mousemove="onRootMove">
 		<view :key="animKey" class="pch-layers">
 			<image v-for="(ly, li) in layers" :key="li" :class="'pch-layer ' + ly.cls" :src="ly.src" :style="layerStyle(ly)" mode="aspectFit"></image>
 		</view>
@@ -51,6 +51,7 @@
 	import { encodeSvgDataUriLoose, escapeXmlText } from '../../utils/svg.uts'
 	import { useWindow } from '../../utils/use-window.uts'
 	import { registerChartTip } from '../../utils/chart-tip.uts'
+	import { makeChartHitId, ringSegmentAt, viewBoxPoint } from '../../utils/chart-hit.uts'
 
 	type Layer = { src: string, cls: string, idx: number, delay: number, origin: string, dimmable: boolean }
 	type Zone = { idx: number, style: string }
@@ -81,6 +82,7 @@
 	const hoverIdx = ref(-1)
 	const selIdx = ref(-1)
 	const animKey = ref(0)
+	const rootId: string = makeChartHitId('lm-chart')
 
 	// 移动端图表高度封顶：SVG viewBox 600x252 宽幅，手机容器窄时按桌面高度会上下大片留白
 	const windowState = useWindow(1200)
@@ -412,6 +414,7 @@
 			else if (act == ly.idx) scale = hoverScale()
 		}
 		if (props.type == 'gauge' && ly.idx == 0 && act == 0) scale = sel == 0 ? 'scale(1.035,1.035)' : 'scale(1.02,1.02)'
+		if (props.type == 'gauge' && ly.idx == 0 && sel == 1) opacity = 0.3
 		return 'opacity:' + opacity.toString() + ';transform:' + scale + ';transform-origin:' + ly.origin
 			+ ';animation-delay:' + ly.delay.toString() + 'ms;'
 	}
@@ -462,8 +465,6 @@
 				const r: number = 18 + (data[i] / 100) * 82
 				out.push({ idx: i, style: 'left:' + fmtCoord1((300 + Math.cos(ang) * r) / 6) + '%;top:' + fmtCoord1((128 + Math.sin(ang) * r) / 2.52) + '%;width:76rpx;height:76rpx;margin-left:-38rpx;margin-top:-38rpx;' })
 			}
-		} else if (props.type == 'gauge') {
-			out.push({ idx: 0, style: 'left:16%;width:68%;top:8%;height:84%;' })
 		}
 		return out
 	})
@@ -500,7 +501,10 @@
 			const r: number = 18 + (data[i] / 100) * 82
 			return [(300 + Math.cos(ang) * r) / 6, (128 + Math.sin(ang) * r) / 2.52]
 		} else if (props.type == 'gauge') {
-			return [50, 22]
+			const v: number = data.length > 0 ? Math.max(0, Math.min(100, data[0])) : 0
+			const mid: number = i == 1 ? (v + (100 - v) / 2) / 100 : v / 200
+			const ang: number = Math.PI - mid * Math.PI
+			return [(300 + Math.cos(ang) * 160) / 6, (216 - Math.sin(ang) * 160) / 2.52]
 		} else if (props.type == 'heat' && i >= 0 && i < 168) {
 			return [(60.5 + (i % 24) * 21) / 6, (36.5 + Math.floor(i / 24) * 26) / 2.52]
 		}
@@ -522,6 +526,7 @@
 
 	// ---- 信息框内容（原 infoFor 口径） ----
 	function valOf(i: number): number {
+		if (props.type == 'gauge' && i == 1) return Math.max(0, 100 - (nums.value.length > 0 ? nums.value[0] : 0))
 		if (props.type == 'heat') {
 			const vals: number[] = heatValues()
 			return i >= 0 && i < 168 ? Math.round(vals[i] * 100) : 0
@@ -566,9 +571,9 @@
 			rows.push({ k: '水平', v: fmtPct(data[i], 100), c: '' })
 		} else if (props.type == 'gauge') {
 			const v: number = data.length > 0 ? data[0] : 0
-			head = props.donutLabel.length > 0 ? props.donutLabel : '完成率'
-			rows.push({ k: '完成率', v: fmtVal(v) + '%', c: col(0) })
-			rows.push({ k: '剩余', v: fmtVal(Math.max(0, 100 - v)) + '%', c: '' })
+			head = i == 1 ? '剩余' : (props.donutLabel.length > 0 ? props.donutLabel : '完成率')
+			rows.push({ k: i == 1 ? '剩余' : '完成率', v: fmtVal(i == 1 ? Math.max(0, 100 - v) : v) + '%', c: col(0) })
+			rows.push({ k: i == 1 ? '完成率' : '剩余', v: fmtVal(i == 1 ? v : Math.max(0, 100 - v)) + '%', c: '' })
 		} else if (props.type == 'heat') {
 			if (i >= 168) return empty
 			const vals: number[] = heatValues()
@@ -581,8 +586,8 @@
 		}
 		const a: number[] = anchorOf(i)
 		let x: number = a[0]
-		if (x < 19) x = 19
-		if (x > 81) x = 81
+		if (x < 25) x = 25
+		if (x > 75) x = 75
 		const below: boolean = a[1] < 41
 		return {
 			show: true, head: head, rows: rows, below: below,
@@ -591,6 +596,39 @@
 	})
 
 	// ---- 交互 ----
+	// 环图/仪表按扇区命中：角度+半径判定点中哪段；图例区（x>366）交给图例热区不重复处理
+	function ringIdxAt(e: any): number {
+		const pt: number[] = viewBoxPoint(e, rootId, 600, 252, true)
+		if (pt.length < 2) return -2
+		if (props.type == 'donut') {
+			if (pt[0] > 366) return -2
+			return ringSegmentAt(pt[0] - 210, pt[1] - 126, nums.value, 63, 93, -Math.PI / 2, Math.PI * 2)
+		}
+		if (props.type == 'gauge') {
+			const v: number = nums.value.length > 0 ? Math.max(0, Math.min(100, nums.value[0])) : 0
+			return ringSegmentAt(pt[0] - 300, pt[1] - 216, [v, 100 - v], 147, 173, -Math.PI, Math.PI)
+		}
+		return -2
+	}
+	function onRootTap(e: any): void {
+		if (!props.interactive || (props.type != 'donut' && props.type != 'gauge')) return
+		const idx: number = ringIdxAt(e)
+		if (idx == -2) return
+		if (idx < 0) {
+			selIdx.value = -1
+			hoverIdx.value = -1
+			emit('point', -1, 0)
+			return
+		}
+		onTap(idx)
+	}
+	function onRootMove(e: any): void {
+		if (!props.interactive || (props.type != 'donut' && props.type != 'gauge')) return
+		const idx: number = ringIdxAt(e)
+		if (idx == -2) return
+		if (idx < 0) { onLeave(); return }
+		onHover(idx)
+	}
 	function onHover(i: number): void {
 		if (!props.interactive) return
 		if (hoverIdx.value != i) {

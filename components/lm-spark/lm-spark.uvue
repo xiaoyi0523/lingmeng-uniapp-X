@@ -5,9 +5,9 @@
 	     实现差异：手写 SVG 改 data-URI image（同 lm-icon/lm-chart），只生成一次静态图；
 	     入场/悬停/点击按复刻版 chartMotion（柱 scaleY 620ms POP、线 clip 920ms DRAW、
 	     环 scale/rotate 780ms POP、点击高亮 + cx-pop 提示框），热区为等分透明列 -->
-	<view :class="kind == 'donut' ? 'pspk-root pspk-root-donut' : 'pspk-root'">
-		<image :class="'pspk-img pspk-in-' + kind" :src="src" mode="scaleToFill"></image>
-		<view v-if="hitCount > 0" class="pspk-hits">
+	<view :id="rootId" :class="kind == 'donut' ? 'pspk-root pspk-root-donut lm-chart-hit' : 'pspk-root'" @click="onRootTap">
+		<image :class="'pspk-img pspk-in-' + kind" :src="src" :mode="kind == 'donut' ? 'aspectFit' : 'scaleToFill'"></image>
+		<view v-if="kind != 'donut' && hitCount > 0" class="pspk-hits">
 			<view v-for="i in hitIndexes" :key="i" :class="hitCls(i)" @click="onPoint(i)"></view>
 		</view>
 		<view v-if="tipText.length > 0" :class="kind == 'donut' ? 'pspk-tip pspk-tip-donut lm-chart-hit' : 'pspk-tip lm-chart-hit'" :style="tipStyle">
@@ -21,17 +21,20 @@
 	import { fmtCoord1 } from '../../utils/format.uts'
 	import { encodeSvgDataUri } from '../../utils/svg.uts'
 	import { registerChartTip } from '../../utils/chart-tip.uts'
+	import { makeChartHitId, ringSegmentAt, viewBoxPoint } from '../../utils/chart-hit.uts'
 
 	const props = defineProps({
 		data: { type: Array, default: (): number[] => [] as number[] },
 		color: { type: String, default: '#377DFF' },
-		kind: { type: String, default: 'line' }
+		kind: { type: String, default: 'line' },
+		labels: { type: Array, default: (): string[] => [] as string[] }
 	})
 	const emit = defineEmits(['point'])
 
 	const tipIndex = ref<number>(-1)
 	const nums = computed<number[]>(() => props.data as number[])
-	const hitCount = computed<number>(() => props.kind == 'donut' ? (nums.value.length > 0 ? 1 : 0) : nums.value.length)
+	const rootId: string = makeChartHitId('lm-spark')
+	const hitCount = computed<number>(() => nums.value.length)
 	const hitIndexes = computed<number[]>(() => {
 		const out: number[] = []
 		for (let i: number = 0; i < hitCount.value; i++) out.push(i)
@@ -49,7 +52,10 @@
 			const a: number = nums.value[0]
 			const b: number = nums.value.length > 1 ? nums.value[1] : 0
 			const total: number = a + b > 0 ? a + b : 1
-			return fmtCoord1(a) + ' / ' + fmtCoord1(a + b) + ' · ' + fmtCoord1(a / total * 100) + '%'
+			const v: number = i == 0 ? a : b
+			const labs = props.labels as string[]
+			const name: string = i < labs.length && labs[i].length > 0 ? labs[i] + ' ' : ''
+			return name + fmtCoord1(v) + ' / ' + fmtCoord1(a + b) + ' · ' + fmtCoord1(v / total * 100) + '%'
 		}
 		if (props.kind == 'dbl') return fmtCoord1(nums.value[i]) + ' / ' + fmtCoord1(Math.round(nums.value[i] * 0.72))
 		return fmtCoord1(nums.value[i])
@@ -62,6 +68,18 @@
 		if (pct > 86) pct = 86
 		return 'left:' + pct.toString() + '%;'
 	})
+	// 环图按扇区命中：角度+半径判定点中哪段（彩色段/灰色段），点圆心空白或环外取消
+	function onRootTap(e: any): void {
+		if (props.kind != 'donut' || nums.value.length == 0) return
+		const pt: number[] = viewBoxPoint(e, rootId, 120, 120, true)
+		if (pt.length < 2) return
+		const a: number = nums.value[0]
+		const b: number = nums.value.length > 1 ? nums.value[1] : 0
+		const idx: number = ringSegmentAt(pt[0] - 60, pt[1] - 60, [a, b], 38, 54, -Math.PI / 2, Math.PI * 2)
+		if (idx < 0 || tipIndex.value == idx) { tipIndex.value = -1; return }
+		tipIndex.value = idx
+		emit('point', idx, nums.value[idx])
+	}
 	function onPoint(i: number): void {
 		tipIndex.value = tipIndex.value == i ? -1 : i
 		if (tipIndex.value >= 0) emit('point', i, nums.value[i])
@@ -81,9 +99,10 @@
 			const b: number = d.length > 1 ? d[1] : 0
 			const total: number = a + b > 0 ? a + b : 1
 			const dash: string = f1(289 * a / total)
+			const sel: number = tipIndex.value
 			const svg: string = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">'
-				+ '<circle cx="60" cy="60" r="46" fill="none" stroke="#e6e8f7" stroke-width="16"/>'
-				+ '<circle cx="60" cy="60" r="46" fill="none" stroke="' + props.color + '" stroke-width="16" stroke-dasharray="' + dash + ' 289" transform="rotate(-90 60 60)"/>'
+				+ '<circle cx="60" cy="60" r="46" fill="none" stroke="#e6e8f7" stroke-width="16" opacity="' + (sel == 0 ? '0.35' : '1') + '"/>'
+				+ '<circle cx="60" cy="60" r="46" fill="none" stroke="' + props.color + '" stroke-width="16" stroke-dasharray="' + dash + ' 289" transform="rotate(-90 60 60)" opacity="' + (sel == 1 ? '0.3' : '1') + '"/>'
 				+ '</svg>'
 			return encodeSvgDataUri(svg)
 		}

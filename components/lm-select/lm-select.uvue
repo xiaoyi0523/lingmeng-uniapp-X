@@ -2,7 +2,8 @@
 	<!-- 下拉选择：移植复刻版 ASelect（.input 触发器 + .pop 弹层 + .pop-item，选中项右侧品牌勾）。
 	     options 可为字符串数组或 { label, value } 数组；modelValue/value 收窄为 String。
 	     差异：原版点页面任意处关闭（document 监听）+ dropUp 按剩余空间自动向上；
-	     点外部透明遮罩关闭、触发器再次点击关闭、选中关闭，dropUp=true 时固定向上展开 -->
+	     点外部透明遮罩关闭、触发器再次点击关闭、选中关闭，dropUp=true 时固定向上展开，
+     否则展开前按视口剩余空间自动判断方向、放不下限高滚动 -->
 	<view :id="rootId" :class="open ? 'psl-root psl-root-open' : 'psl-root'" :style="rootStyle">
 		<view :class="triggerCls" @click="toggle">
 			<text :class="valueCls">{{ label.length > 0 ? label : placeholder }}</text>
@@ -17,7 +18,7 @@
 		<!-- #endif -->
 		<view v-if="open" class="psl-mask" @click="startLeave"></view>
 		<view v-if="open" :class="popCls" :style="popStyle">
-			<scroll-view class="psl-list" :scroll-y="true" :show-scrollbar="false">
+			<scroll-view class="psl-list" :style="listStyle" :scroll-y="true" :show-scrollbar="false">
 				<view v-for="(o, i) in opts" :key="o.value + '-' + i.toString()" class="psl-item" @click="onPick(o.value)">
 					<text :class="modelValue == o.value ? 'psl-item-t psl-item-t-on' : 'psl-item-t'">{{ o.label }}</text>
 					<lm-icon v-if="modelValue == o.value" name="check" :size="16" color="#377DFF"></lm-icon>
@@ -102,11 +103,13 @@
 		if (props.compact) c += ' psl-value-compact'
 		return c
 	})
+	// 实际展开方向：dropUp 固定向上；否则展开前按视口剩余空间自动判断（measurePop 写入）
+	const effUp = ref<boolean>(false)
 	const popCls = computed<string>(() => {
-		let c = props.dropUp ? 'psl-pop psl-pop-up' : 'psl-pop'
-		if (props.compact && !props.dropUp) c += ' psl-pop-compact'
-		if (props.compact && props.dropUp) c += ' psl-pop-up-compact'
-		if (leaving.value) c += props.dropUp ? ' psl-pop-out-up' : ' psl-pop-out'
+		let c = effUp.value ? 'psl-pop psl-pop-up' : 'psl-pop'
+		if (props.compact && !effUp.value) c += ' psl-pop-compact'
+		if (props.compact && effUp.value) c += ' psl-pop-up-compact'
+		if (leaving.value) c += effUp.value ? ' psl-pop-out-up' : ' psl-pop-out'
 		else if (restored.value) c += ' psl-pop-no-anim'
 		return c
 	})
@@ -115,7 +118,10 @@
 	// H5 弹层 fixed 定位：展开前实测触发器矩形，坐标除 zoom 换回布局 px
 	const rootId = 'lm-sel-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
 	const popStyle = ref<string>('')
+	const listStyle = ref<string>('')
 	function measurePop(): void {
+		effUp.value = props.dropUp
+		listStyle.value = ''
 		// #ifdef H5
 		try {
 			const el: any = document.getElementById(rootId)
@@ -123,8 +129,23 @@
 			const r: any = el.getBoundingClientRect()
 			const zoom = parseFloat(document.documentElement.style.zoom) || 1
 			const gap = 8
+			// 弹层估算高度（布局 px）：选项 80rpx=40px/项 + 上下内距 12rpx，
+			// 列表 max-height 536rpx=268px 封顶；下方放不下且上方更宽裕则向上展开，
+			// 上下都放不下时选空间大的一侧并限高，列表内部滚动选到最后一项
+			const listH: number = Math.min(opts.value.length * 40, 268)
+			const popH: number = listH + 12
+			const spaceBelow: number = window.innerHeight / zoom - r.bottom / zoom - gap
+			const spaceAbove: number = r.top / zoom - gap
+			let up: boolean = props.dropUp
+			if (!up && popH > spaceBelow && spaceAbove > spaceBelow) up = true
+			effUp.value = up
+			const avail: number = up ? spaceAbove : spaceBelow
+			if (popH > avail) {
+				const cap: number = Math.max(avail - 12, 80)
+				listStyle.value = 'max-height:' + cap.toString() + 'px;'
+			}
 			let s = 'position:fixed;left:' + (r.left / zoom).toString() + 'px;width:' + (r.width / zoom).toString() + 'px;right:auto;'
-			if (props.dropUp) s += 'top:auto;bottom:' + ((window.innerHeight - r.top + gap) / zoom).toString() + 'px;'
+			if (up) s += 'top:auto;bottom:' + ((window.innerHeight - r.top + gap) / zoom).toString() + 'px;'
 			else s += 'top:' + ((r.bottom + gap) / zoom).toString() + 'px;'
 			popStyle.value = s
 		} catch (e) {}

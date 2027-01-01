@@ -1,0 +1,300 @@
+<template>
+	<!-- 全局图片预览（单例）：由容器组件 lm-shell 挂载一份，每页基于壳子即自带；
+	     任意页面 import { previewImage } from '../../utils/preview.uts' 一行调用打开。
+	     Teleport 到 index.html 预置宿主 #lm-teleport-host（同 lm-form-dialog），
+	     z-index 20000 为全站最高层，盖过弹窗（400）/锁屏（9999）/提示（400）。
+	     功能：全屏黑底、左右滑动+箭头切换、双击/双击触摸/按钮/滚轮缩放、放大后拖动平移、
+	     缩略图条、计数、标题、下载（H5 直接下载/跨域新开）、关闭（按钮/点背景/Esc）、键盘左右。 -->
+	<Teleport to="#lm-teleport-host">
+		<view v-if="previewVisible" class="pip-root">
+			<!-- 顶栏：标题 + 计数 + 缩放/下载/关闭 -->
+			<view class="pip-bar">
+				<view class="pip-bar-left">
+					<text class="pip-title">{{ curTitle.length > 0 ? curTitle : '图片预览' }}</text>
+					<text class="pip-count">{{ previewIndex + 1 }} / {{ previewItems.length }}</text>
+				</view>
+				<view class="pip-bar-right">
+					<view class="pip-tool" @click.stop="zoomBy(-0.25)"><text class="pip-tool-t">−</text></view>
+					<text class="pip-zoom-t">{{ zoomPct }}%</text>
+					<view class="pip-tool" @click.stop="zoomBy(0.25)"><text class="pip-tool-t">+</text></view>
+					<view class="pip-tool" @click.stop="downloadCur"><lm-icon name="download" :size="18" color="#FFFFFF"></lm-icon></view>
+					<view class="pip-tool pip-tool-close" @click.stop="closePreview"><lm-icon name="x" :size="18" color="#FFFFFF"></lm-icon></view>
+				</view>
+			</view>
+			<!-- 舞台：滑动切图 / 放大平移 / 双击缩放 / 单击背景关闭 -->
+			<view class="pip-stage"
+				@touchstart="onDragStart($event)" @touchmove="onDragMove($event)" @touchend="onDragEnd($event)" @touchcancel="onDragEnd($event)"
+				@mousedown="onDragStart($event)" @mousemove="onDragMove($event)" @mouseup="onDragEnd($event)"
+				@click="onStageClick" @dblclick="onStageDblClick" @wheel="onWheel($event)">
+				<image class="pip-img" :class="dragging ? '' : 'pip-img-anim'" :src="curUrl" mode="aspectFit" :style="imgStyle"></image>
+				<view v-if="previewItems.length > 1" :class="previewIndex > 0 ? 'pip-arrow pip-arrow-prev' : 'pip-arrow pip-arrow-prev pip-arrow-off'" @click.stop="go(previewIndex - 1)">
+					<lm-icon name="chevL" :size="22" color="#FFFFFF"></lm-icon>
+				</view>
+				<view v-if="previewItems.length > 1" :class="previewIndex < previewItems.length - 1 ? 'pip-arrow pip-arrow-next' : 'pip-arrow pip-arrow-next pip-arrow-off'" @click.stop="go(previewIndex + 1)">
+					<lm-icon name="chevR" :size="22" color="#FFFFFF"></lm-icon>
+				</view>
+			</view>
+			<!-- 底栏：缩略图条（多图）+ 操作提示 -->
+			<view class="pip-foot">
+				<scroll-view v-if="previewItems.length > 1" class="pip-thumbs" scroll-x="true" :show-scrollbar="false" :scroll-into-view="'pip-thumb-' + previewIndex.toString()">
+					<view class="pip-thumbs-row">
+						<view v-for="(it, i) in previewItems" :key="i" :id="'pip-thumb-' + i.toString()"
+							:class="i == previewIndex ? 'pip-thumb pip-thumb-on' : 'pip-thumb'" @click.stop="go(i)">
+							<image class="pip-thumb-img" :src="it.url" mode="aspectFill"></image>
+						</view>
+					</view>
+				</scroll-view>
+				<text class="pip-hint">左右滑动切换 · 双击缩放 · 放大后拖动平移 · 点背景或 Esc 关闭</text>
+			</view>
+		</view>
+	</Teleport>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+	import { previewVisible, previewItems, previewIndex, previewSeq, closePreview } from '../../utils/preview.uts'
+
+	// 缩放与平移（平移为布局 px，拖动坐标除 zoom 换算，与 lm-carousel 同口径）
+	const scale = ref<number>(1)
+	const tx = ref<number>(0)
+	const ty = ref<number>(0)
+	const dragging = ref<boolean>(false)
+	const dragOff = ref<number>(0)
+
+	const curUrl = computed<string>(() => previewItems.value.length > 0 ? previewItems.value[previewIndex.value].url : '')
+	const curTitle = computed<string>(() => previewItems.value.length > 0 ? previewItems.value[previewIndex.value].title : '')
+	const zoomPct = computed<number>(() => Math.round(scale.value * 100))
+	const imgStyle = computed<string>(() => {
+		const x: number = scale.value > 1 ? tx.value : dragOff.value
+		const y: number = scale.value > 1 ? ty.value : 0
+		return 'transform:translate(' + x.toString() + 'px,' + y.toString() + 'px) scale(' + scale.value.toString() + ');'
+	})
+
+	function resetTransform(): void {
+		scale.value = 1
+		tx.value = 0
+		ty.value = 0
+		dragOff.value = 0
+	}
+	// 每次打开（seq 自增）与切图都回到未缩放
+	watch(previewSeq, () => { resetTransform() })
+	watch(previewIndex, () => { resetTransform() })
+
+	function go(i: number): void {
+		if (i < 0 || i > previewItems.value.length - 1) return
+		previewIndex.value = i
+	}
+	function setScale(v: number): void {
+		let s: number = v
+		if (s < 0.5) s = 0.5
+		if (s > 4) s = 4
+		scale.value = Math.round(s * 100) / 100
+		if (scale.value <= 1) { tx.value = 0; ty.value = 0 }
+	}
+	function zoomBy(d: number): void { setScale(scale.value + d) }
+	function toggleZoom(): void {
+		if (scale.value > 1) resetTransform()
+		else setScale(2)
+	}
+
+	// 拖动：未放大横滑切图（跟手、到头阻尼、松手过阈值切换），放大后拖动平移
+	let startX: number = 0
+	let startY: number = 0
+	let baseTx: number = 0
+	let baseTy: number = 0
+	let movedDist: number = 0
+	let downAt: number = 0
+	let lastTapAt: number = 0
+	let suppressClickUntil: number = 0
+	function eventXY(e: any): number[] {
+		const ev = e as UTSJSONObject
+		const touches = ev['touches'] as any[] | null
+		if (touches != null && touches.length > 0) {
+			const t = touches[0] as UTSJSONObject
+			return [t['clientX'] as number, t['clientY'] as number]
+		}
+		const changed = ev['changedTouches'] as any[] | null
+		if (changed != null && changed.length > 0) {
+			const t = changed[0] as UTSJSONObject
+			return [t['clientX'] as number, t['clientY'] as number]
+		}
+		return [ev['clientX'] != null ? ev['clientX'] as number : 0, ev['clientY'] != null ? ev['clientY'] as number : 0]
+	}
+	function zoomFactor(): number {
+		let z: number = 1
+		// #ifdef H5
+		try {
+			const v = parseFloat(document.documentElement.style.zoom) || 1
+			if (v > 0) z = v
+		} catch (e) {}
+		// #endif
+		return z
+	}
+	function onDragStart(e: any): void {
+		const xy = eventXY(e)
+		startX = xy[0]
+		startY = xy[1]
+		baseTx = tx.value
+		baseTy = ty.value
+		movedDist = 0
+		downAt = Date.now()
+		dragging.value = true
+	}
+	function onDragMove(e: any): void {
+		if (!dragging.value) return
+		const ev = e as UTSJSONObject
+		if (ev['buttons'] != null && (ev['buttons'] as number) == 0 && ev['touches'] == null) {
+			onDragEnd(e)
+			return
+		}
+		const xy = eventXY(e)
+		const z = zoomFactor()
+		const dx: number = (xy[0] - startX) / z
+		const dy: number = (xy[1] - startY) / z
+		movedDist = Math.max(Math.abs(dx), Math.abs(dy))
+		if (scale.value > 1) {
+			tx.value = baseTx + dx
+			ty.value = baseTy + dy
+		} else {
+			const n: number = previewItems.value.length
+			if ((previewIndex.value == 0 && dx > 0) || (previewIndex.value == n - 1 && dx < 0)) dragOff.value = dx * 0.35
+			else dragOff.value = dx
+		}
+	}
+	function onDragEnd(e: any): void {
+		if (!dragging.value) return
+		dragging.value = false
+		const now: number = Date.now()
+		// 双击触摸缩放：两次轻点间隔 <320ms（鼠标走 dblclick，不在此处理）
+		const ev = e as UTSJSONObject
+		const isTouch: boolean = ev['changedTouches'] != null
+		if (isTouch && movedDist < 10 && now - downAt < 300) {
+			if (now - lastTapAt < 320) {
+				lastTapAt = 0
+				suppressClickUntil = now + 400
+				clearCloseTimer()
+				toggleZoom()
+				dragOff.value = 0
+				return
+			}
+			lastTapAt = now
+		}
+		if (scale.value <= 1) {
+			const d: number = dragOff.value
+			dragOff.value = 0
+			if (d <= -60) go(previewIndex.value + 1)
+			else if (d >= 60) go(previewIndex.value - 1)
+		}
+		if (movedDist >= 10) suppressClickUntil = now + 300
+	}
+
+	// 单击背景关闭：延迟 280ms 等双击，双击/拖动后抑制
+	let closeTimer: number = 0
+	function clearCloseTimer(): void {
+		if (closeTimer != 0) {
+			clearTimeout(closeTimer)
+			closeTimer = 0
+		}
+	}
+	function onStageClick(): void {
+		if (Date.now() < suppressClickUntil) return
+		clearCloseTimer()
+		closeTimer = setTimeout((): void => { closePreview() }, 280)
+	}
+	function onStageDblClick(): void {
+		clearCloseTimer()
+		suppressClickUntil = Date.now() + 400
+		toggleZoom()
+	}
+	function onWheel(e: any): void {
+		const ev = e as UTSJSONObject
+		const dy: number = ev['deltaY'] != null ? ev['deltaY'] as number : 0
+		if (dy < 0) zoomBy(0.15)
+		else if (dy > 0) zoomBy(-0.15)
+	}
+
+	// 下载：H5 同源直接下载、跨域新开标签；非 H5 提示
+	function downloadCur(): void {
+		const url: string = curUrl.value
+		if (url.length == 0) return
+		// #ifdef H5
+		try {
+			const isHttp: boolean = url.indexOf('http://') == 0 || url.indexOf('https://') == 0
+			if (isHttp && url.indexOf(window.location.origin) != 0) {
+				window.open(url, '_blank')
+				return
+			}
+			let name: string = curTitle.value
+			if (name.length == 0) {
+				const clean: string = url.split('?')[0]
+				const parts: string[] = clean.split('/')
+				name = parts[parts.length - 1]
+			}
+			if (name.indexOf('.') < 0) name = name + '.png'
+			const a = document.createElement('a')
+			a.href = url
+			a.download = name
+			document.body.appendChild(a)
+			a.click()
+			document.body.removeChild(a)
+			uni.showToast({ title: '开始下载', icon: 'none' })
+		} catch (e) {
+			window.open(url, '_blank')
+		}
+		// #endif
+		// #ifndef H5
+		uni.showToast({ title: '请在浏览器中下载', icon: 'none' })
+		// #endif
+	}
+
+	// 键盘：Esc 关闭、左右切图、+/- 缩放（仅预览打开时响应）
+	function onKeydown(e: any): void {
+		if (!previewVisible.value) return
+		const ev = e as UTSJSONObject
+		const key: string = ev['key'] != null ? ev['key'] as string : ''
+		if (key == 'Escape') closePreview()
+		else if (key == 'ArrowLeft') go(previewIndex.value - 1)
+		else if (key == 'ArrowRight') go(previewIndex.value + 1)
+		else if (key == '+' || key == '=') zoomBy(0.25)
+		else if (key == '-' || key == '_') zoomBy(-0.25)
+	}
+	onMounted(() => {
+		// #ifdef H5
+		try { document.addEventListener('keydown', onKeydown, true) } catch (e) {}
+		// #endif
+	})
+	onUnmounted(() => {
+		clearCloseTimer()
+		// #ifdef H5
+		try { document.removeEventListener('keydown', onKeydown, true) } catch (e) {}
+		// #endif
+	})
+</script>
+
+<style>
+	.pip-root { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 20000; background-color: #000000; }
+	.pip-bar { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 28rpx; padding-bottom: 20rpx; padding-left: 36rpx; padding-right: 36rpx; }
+	.pip-bar-left { flex-direction: row; align-items: center; flex: 1; min-width: 0rpx; }
+	.pip-title { font-size: 30rpx; line-height: 42rpx; font-weight: 600; color: #FFFFFF; lines: 1; text-overflow: ellipsis; }
+	.pip-count { margin-left: 20rpx; font-size: 26rpx; line-height: 42rpx; color: rgba(255, 255, 255, 0.65); flex-shrink: 0; }
+	.pip-bar-right { flex-direction: row; align-items: center; column-gap: 12rpx; flex-shrink: 0; }
+	.pip-tool { width: 68rpx; height: 68rpx; border-radius: 34rpx; background-color: rgba(255, 255, 255, 0.14); align-items: center; justify-content: center; cursor: pointer; transition: background-color 0.15s; }
+	.pip-tool:hover { background-color: rgba(255, 255, 255, 0.28); }
+	.pip-tool-t { font-size: 36rpx; line-height: 44rpx; color: #FFFFFF; }
+	.pip-zoom-t { min-width: 84rpx; text-align: center; font-size: 26rpx; color: rgba(255, 255, 255, 0.85); }
+	.pip-stage { flex: 1; min-height: 0rpx; position: relative; overflow: hidden; align-items: center; justify-content: center; touch-action: none; cursor: grab; }
+	.pip-img { width: 100%; height: 100%; pointer-events: none; }
+	.pip-img-anim { transition: transform 0.28s ease; }
+	.pip-arrow { position: absolute; top: 50%; margin-top: -44rpx; width: 88rpx; height: 88rpx; border-radius: 44rpx; background-color: rgba(255, 255, 255, 0.14); align-items: center; justify-content: center; cursor: pointer; z-index: 3; transition: background-color 0.15s; }
+	.pip-arrow:hover { background-color: rgba(255, 255, 255, 0.28); }
+	.pip-arrow-prev { left: 28rpx; }
+	.pip-arrow-next { right: 28rpx; }
+	.pip-arrow-off { opacity: 0.35; }
+	.pip-foot { padding-top: 16rpx; padding-bottom: 28rpx; align-items: center; }
+	.pip-thumbs { width: 100%; }
+	.pip-thumbs-row { flex-direction: row; align-items: center; justify-content: center; min-width: 100%; width: max-content; box-sizing: border-box; padding-left: 36rpx; padding-right: 36rpx; column-gap: 16rpx; }
+	.pip-thumb { width: 112rpx; height: 84rpx; border-radius: 12rpx; border-width: 4rpx; border-style: solid; border-color: transparent; overflow: hidden; flex-shrink: 0; cursor: pointer; opacity: 0.55; transition: opacity 0.15s; }
+	.pip-thumb-on { border-color: #FFFFFF; opacity: 1; }
+	.pip-thumb-img { width: 100%; height: 100%; pointer-events: none; }
+	.pip-hint { margin-top: 16rpx; font-size: 24rpx; line-height: 34rpx; color: rgba(255, 255, 255, 0.5); text-align: center; padding-left: 36rpx; padding-right: 36rpx; }
+</style>

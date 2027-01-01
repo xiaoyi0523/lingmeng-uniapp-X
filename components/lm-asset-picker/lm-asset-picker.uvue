@@ -1,0 +1,226 @@
+<template>
+	<!-- 资源选择器（独立组件，全站选图/选文件统一入口）：
+	     props modelValue 开关、kind image|video|file|all、multiple 多选、max 上限（0=单选1/多选9）、
+	     title 标题（空按 kind 生成）、selected 已选 url 数组（打开时预勾选）。
+	     emit update:modelValue、confirm(选中项 LmAsset[]，含 id/url/name/kind/size)。
+	     弹窗走 lm-form-dialog（Teleport 到壳子根）并传 z=400，弹窗内打开也不被父弹窗裁/盖；
+	     资源池为 static/mock 真实图片（页面均为 pages/<模块>/<页> 两级深度，../../static 可达），
+	     视频/文件为演示条目；本地上传按 kind 走 uni.chooseImage/chooseVideo/chooseFile，
+	     上传后入池（url=tempFilePath）并自动勾选。 -->
+	<lm-form-dialog variant="dialog" :model-value="modelValue" :title="dlgTitle" :wide="true" :z="400" @update:model-value="onClose">
+		<view class="pap-bar">
+			<view class="pap-search">
+				<lm-input v-model="kw" placeholder="搜索资源名称" prefix-icon="search"></lm-input>
+			</view>
+			<view class="pap-gap">
+				<lm-btn icon="upload" :text="uploadText" @click="uploadLocal"></lm-btn>
+			</view>
+			<text class="pap-note">已选 {{ temp.length }} / {{ limit }} 项</text>
+		</view>
+		<view v-if="rows.length > 0" class="pap-grid">
+			<view v-for="r in rows" :key="r.id" :class="'pap-item' + (temp.indexOf(r.id) >= 0 ? ' pap-item-on' : '')" @click="toggle(r.id)">
+				<view v-if="temp.indexOf(r.id) >= 0" class="pap-tick">
+					<lm-icon name="check" :size="13" color="#FFFFFF"></lm-icon>
+				</view>
+				<image v-if="r.kind == 'image'" class="pap-thumb" :src="r.url" mode="aspectFill"></image>
+				<view v-else class="pap-thumb pap-thumb-file">
+					<lm-icon :name="iconOf(r)" :size="34" color="#7987A1"></lm-icon>
+				</view>
+				<text class="pap-name">{{ r.name }}</text>
+				<text class="pap-meta">{{ kindLabel(r.kind) }} · {{ r.size }}</text>
+			</view>
+		</view>
+		<lm-empty v-else text="没有匹配的资源，可本地上传"></lm-empty>
+		<template v-slot:footer>
+			<text class="pap-note pap-foot-note">已选 {{ temp.length }} 项</text>
+			<view class="pap-gap"><lm-btn text="取消" @click="onClose(false)"></lm-btn></view>
+			<lm-btn cls="primary" text="确认" @click="confirmPick"></lm-btn>
+		</template>
+	</lm-form-dialog>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+	import type { LmAsset } from '../../utils/asset.uts'
+
+	const props = defineProps({
+		modelValue: { type: Boolean, default: false },
+		kind: { type: String, default: 'image' },
+		multiple: { type: Boolean, default: false },
+		max: { type: Number, default: 0 },
+		title: { type: String, default: '' },
+		selected: { type: Array, default: (): string[] => [] as string[] }
+	})
+	const emit = defineEmits(['update:modelValue', 'confirm'])
+
+	// 演示资源池：图片为 static/mock 真实文件，视频/文件为演示条目（url 为占位路径）
+	function buildPool(): LmAsset[] {
+		const out: LmAsset[] = []
+		const photos: string[] = ['城市夜景', '山间云海', '海边日落', '森林小径', '雪山湖泊', '沙漠星空', '樱花街道', '草原牧场']
+		for (let i: number = 0; i < photos.length; i++) {
+			out.push({ id: 'photo-' + (i + 1).toString(), url: '../../static/mock/photo-' + (i + 1).toString() + '.png', name: photos[i] + '.png', kind: 'image', size: (0.8 + i * 0.3).toFixed(1) + ' MB' })
+		}
+		for (let i: number = 1; i <= 8; i++) {
+			out.push({ id: 'evidence-' + i.toString(), url: '../../static/mock/evidence-' + i.toString() + '.png', name: '举证图-' + i.toString() + '.png', kind: 'image', size: '0.6 MB' })
+		}
+		for (let i: number = 1; i <= 9; i++) {
+			out.push({ id: 'logo-region-' + i.toString(), url: '../../static/mock/logo-region-' + i.toString() + '.png', name: '区域 Logo ' + i.toString() + '.png', kind: 'image', size: '0.2 MB' })
+		}
+		for (let i: number = 1; i <= 12; i++) {
+			out.push({ id: 'logo-circle-' + i.toString(), url: '../../static/mock/logo-circle-' + i.toString() + '.png', name: '圆形 Logo ' + i.toString() + '.png', kind: 'image', size: '0.2 MB' })
+		}
+		out.push({ id: 'logo-main', url: '../../static/logo.png', name: '系统 Logo.png', kind: 'image', size: '0.1 MB' })
+		out.push({ id: 'vid-1', url: '../../static/mock/花开延时.mp4', name: '花开延时.mp4', kind: 'video', size: '1.1 MB' })
+		out.push({ id: 'vid-2', url: '../../static/mock/活动宣传.mp4', name: '活动宣传.mp4', kind: 'video', size: '8.4 MB' })
+		out.push({ id: 'vid-3', url: '../../static/mock/门店巡检.mp4', name: '门店巡检.mp4', kind: 'video', size: '12.6 MB' })
+		out.push({ id: 'file-pdf', url: '../../static/mock/产品使用手册.pdf', name: '产品使用手册.pdf', kind: 'file', size: '2.4 MB' })
+		out.push({ id: 'file-docx', url: '../../static/mock/运营素材说明.docx', name: '运营素材说明.docx', kind: 'file', size: '860 KB' })
+		out.push({ id: 'file-zip', url: '../../static/mock/活动素材包.zip', name: '活动素材包.zip', kind: 'file', size: '18.6 MB' })
+		out.push({ id: 'file-mpzip', url: '../../static/mock/mp-weixin.zip', name: 'mp-weixin.zip', kind: 'file', size: '6.2 MB' })
+		out.push({ id: 'file-key', url: '../../static/mock/private.key', name: 'private.key', kind: 'file', size: '2 KB' })
+		out.push({ id: 'file-xlsx', url: '../../static/mock/导入模板.xlsx', name: '导入模板.xlsx', kind: 'file', size: '128 KB' })
+		out.push({ id: 'file-ttf', url: '../../static/mock/品牌字体.ttf', name: '品牌字体.ttf', kind: 'file', size: '3.8 MB' })
+		out.push({ id: 'file-mp3', url: '../../static/mock/品牌提示音.mp3', name: '品牌提示音.mp3', kind: 'file', size: '1.8 MB' })
+		return out
+	}
+	const pool = ref<LmAsset[]>(buildPool())
+	const kw = ref('')
+	const temp = ref<string[]>([])
+
+	const limit = computed<number>(() => props.max > 0 ? props.max : (props.multiple ? 9 : 1))
+	const dlgTitle = computed<string>(() => {
+		if (props.title.length > 0) return props.title
+		if (props.kind == 'video') return '选择视频'
+		if (props.kind == 'file') return '选择文件'
+		if (props.kind == 'all') return '选择资源'
+		return '选择图片'
+	})
+	const uploadText = computed<string>(() => props.kind == 'video' ? '上传视频' : (props.kind == 'image' ? '上传图片' : '上传文件'))
+	const rows = computed<LmAsset[]>(() => {
+		const k: string = kw.value.trim()
+		let list: LmAsset[] = pool.value
+		if (props.kind != 'all') list = list.filter((r: LmAsset): boolean => r.kind == props.kind)
+		if (k.length > 0) list = list.filter((r: LmAsset): boolean => r.name.indexOf(k) >= 0)
+		return list
+	})
+
+	watch((): boolean => props.modelValue, (v: boolean): void => {
+		if (!v) return
+		kw.value = ''
+		const sel = props.selected as string[]
+		const ids: string[] = []
+		for (let i: number = 0; i < pool.value.length; i++) {
+			if (sel.indexOf(pool.value[i].url) >= 0) ids.push(pool.value[i].id)
+		}
+		temp.value = ids.slice(0, limit.value)
+	})
+
+	function iconOf(r: LmAsset): string {
+		if (r.kind == 'video') return 'video'
+		if (r.name.indexOf('.zip') >= 0) return 'archive'
+		if (r.name.indexOf('.mp3') >= 0) return 'music'
+		return 'file'
+	}
+	function kindLabel(k: string): string {
+		if (k == 'image') return '图片'
+		if (k == 'video') return '视频'
+		return '文件'
+	}
+	function sizeText(bytes: number): string {
+		if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB'
+		return (bytes / 1024).toFixed(1) + ' KB'
+	}
+	function toggle(id: string): void {
+		if (!props.multiple) { temp.value = [id]; return }
+		if (temp.value.indexOf(id) >= 0) temp.value = temp.value.filter((x: string): boolean => x != id)
+		else if (temp.value.length < limit.value) temp.value.push(id)
+		else uni.showToast({ title: '已达上限，最多选择 ' + limit.value.toString() + ' 项', icon: 'none' })
+	}
+	function addUploaded(url: string, name: string, kind: string, size: number): void {
+		const item: LmAsset = { id: 'up-' + Date.now().toString() + '-' + pool.value.length.toString(), url: url, name: name, kind: kind, size: sizeText(size) }
+		pool.value = [item].concat(pool.value)
+		if (!props.multiple) temp.value = [item.id]
+		else if (temp.value.length < limit.value) temp.value.push(item.id)
+	}
+	function uploadLocal(): void {
+		if (props.kind == 'image') {
+			uni.chooseImage({
+				count: props.multiple ? limit.value : 1,
+				success: (res: any): void => {
+					const paths = res.tempFilePaths as string[] | null
+					if (paths == null) return
+					const temps = res.tempFiles as any[] | null
+					for (let i: number = 0; i < paths.length; i++) {
+						let size: number = 0
+						if (temps != null && i < temps.length) {
+							const t = temps[i] as UTSJSONObject
+							size = t['size'] != null ? t['size'] as number : 0
+						}
+						addUploaded(paths[i], '本地图片-' + (i + 1).toString() + '.png', 'image', size)
+					}
+					uni.showToast({ title: '已上传 ' + paths.length.toString() + ' 张图片', icon: 'none' })
+				},
+				fail: (): void => {}
+			})
+		} else if (props.kind == 'video') {
+			uni.chooseVideo({
+				success: (res: any): void => {
+					const p: string = res.tempFilePath != null ? res.tempFilePath as string : ''
+					if (p.length == 0) return
+					const size: number = res.size != null ? res.size as number : 0
+					addUploaded(p, '本地视频.mp4', 'video', size)
+					uni.showToast({ title: '已上传视频', icon: 'none' })
+				},
+				fail: (): void => {}
+			})
+		} else {
+			uni.chooseFile({
+				count: props.multiple ? limit.value : 1,
+				success: (res: any): void => {
+					const temps = res.tempFiles as any[] | null
+					if (temps == null) return
+					for (let i: number = 0; i < temps.length; i++) {
+						const t = temps[i] as UTSJSONObject
+						const name: string = t['name'] != null ? t['name'] as string : '未命名文件'
+						const size: number = t['size'] != null ? t['size'] as number : 0
+						const path: string = t['path'] != null ? t['path'] as string : ''
+						const lower: string = name.toLowerCase()
+						const k: string = (lower.indexOf('.png') >= 0 || lower.indexOf('.jpg') >= 0 || lower.indexOf('.jpeg') >= 0 || lower.indexOf('.gif') >= 0 || lower.indexOf('.webp') >= 0) ? 'image' : (lower.indexOf('.mp4') >= 0 || lower.indexOf('.mov') >= 0 ? 'video' : 'file')
+						addUploaded(path, name, props.kind == 'all' ? k : 'file', size)
+					}
+					uni.showToast({ title: '已上传 ' + temps.length.toString() + ' 个文件', icon: 'none' })
+				},
+				fail: (): void => {}
+			})
+		}
+	}
+	function onClose(v: boolean): void {
+		emit('update:modelValue', v)
+	}
+	function confirmPick(): void {
+		if (temp.value.length == 0) {
+			uni.showToast({ title: '请先选择资源', icon: 'none' })
+			return
+		}
+		const items: LmAsset[] = pool.value.filter((r: LmAsset): boolean => temp.value.indexOf(r.id) >= 0)
+		emit('confirm', items)
+		emit('update:modelValue', false)
+	}
+</script>
+
+<style>
+	.pap-bar { flex-direction: row; align-items: center; flex-wrap: wrap; margin-bottom: 28rpx; }
+	.pap-search { width: 480rpx; max-width: 100%; }
+	.pap-gap { margin-left: 24rpx; }
+	.pap-note { font-size: 26rpx; line-height: 36rpx; color: var(--lm-text3, #909399); margin-left: 24rpx; }
+	.pap-foot-note { margin-left: 0rpx; margin-right: 32rpx; }
+	.pap-grid { flex-direction: row; flex-wrap: wrap; }
+	.pap-item { position: relative; width: 216rpx; padding: 16rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-box, #FFFFFF); margin-right: 20rpx; margin-bottom: 20rpx; transition: all 0.15s; }
+	.pap-item:hover { border-color: var(--lm-brand, #377DFF); }
+	.pap-item-on { border-color: var(--lm-brand, #377DFF); background-color: var(--lm-soft, #EEF4FF); }
+	.pap-tick { position: absolute; top: 12rpx; right: 12rpx; width: 40rpx; height: 40rpx; border-radius: 20rpx; background-color: var(--lm-brand, #377DFF); align-items: center; justify-content: center; z-index: 2; }
+	.pap-thumb { width: 180rpx; height: 136rpx; border-radius: var(--lm-r6, 18rpx); background-color: var(--lm-muted, #F7F9FC); }
+	.pap-thumb-file { align-items: center; justify-content: center; }
+	.pap-name { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text, #303133); margin-top: 14rpx; lines: 1; text-overflow: ellipsis; }
+	.pap-meta { font-size: 22rpx; line-height: 32rpx; color: var(--lm-text3, #909399); lines: 1; text-overflow: ellipsis; }
+</style>

@@ -1,0 +1,397 @@
+<template>
+	<!-- 代码编辑器：行号、语法高亮（JS/TS/JSON/CSS/HTML 关键字/字符串/注释/数字着色）、
+	     Tab 缩进、只读/编辑切换、复制、字号与深浅主题、行列光标位置、语言选择。
+	     v-model 为代码文本，language 为初始语言（内部可切换，language-change 回传）。
+	     高亮层与透明 textarea 叠放对齐（同字体/行高/内距），滚动同步（H5） -->
+	<view :class="dark ? 'pce pce-dark' : 'pce pce-light'">
+		<view class="pce-bar">
+			<view class="pce-langs">
+				<view v-for="l in langs" :key="l.value" :class="lang == l.value ? 'pce-chip pce-chip-on' : 'pce-chip'" @click="setLang(l.value)">
+					<text :class="lang == l.value ? 'pce-chip-t pce-chip-t-on' : 'pce-chip-t'">{{ l.label }}</text>
+				</view>
+			</view>
+			<view class="pce-tools">
+				<view class="pce-chip" @click="toggleEdit"><text class="pce-chip-t">{{ editable ? '只读' : '编辑' }}</text></view>
+				<view class="pce-chip" @click="fontStep(-1)"><text class="pce-chip-t">A-</text></view>
+				<view class="pce-chip" @click="fontStep(1)"><text class="pce-chip-t">A+</text></view>
+				<view class="pce-chip" @click="dark = !dark"><text class="pce-chip-t">{{ dark ? '浅色' : '深色' }}</text></view>
+				<view class="pce-chip" @click="onCopy"><text class="pce-chip-t">{{ copied ? '已复制' : '复制' }}</text></view>
+			</view>
+		</view>
+		<view class="pce-body" :style="'height:' + height.toString() + 'rpx;'">
+			<view class="pce-gutter">
+				<view class="pce-gutter-in" :style="gutterStyle">
+					<text v-for="ln in lines" :key="'n' + ln.no.toString()" :class="ln.no == cursorLine ? 'pce-no pce-no-on' : 'pce-no'" :style="lineStyle">{{ ln.no }}</text>
+				</view>
+			</view>
+			<view class="pce-code">
+				<view class="pce-pre" :style="preStyle">
+					<view v-for="ln in lines" :key="'l' + ln.no.toString()" class="pce-line" :style="lineStyle">
+						<text v-for="(tk, ti) in ln.tokens" :key="ti" :class="'pce-tk pce-' + tk.cls" :style="fontStyle">{{ tk.text }}</text>
+					</view>
+				</view>
+				<textarea
+					:id="taId"
+					class="pce-ta"
+					:style="taStyle"
+					:value="modelValue"
+					:disabled="!editable"
+					:maxlength="-1"
+					:show-confirm-bar="false"
+					placeholder=""
+					@input="onInput"
+					@focus="focused = true"
+					@blur="focused = false"
+					@click="syncCursor" />
+			</view>
+		</view>
+		<view class="pce-status">
+			<text class="pce-status-t">行 {{ cursorLine }}，列 {{ cursorCol }}</text>
+			<text class="pce-status-t">{{ lines.length }} 行 · {{ modelValue.length }} 字符</text>
+			<text class="pce-status-t">{{ langLabel }} · {{ fontSize }}rpx · {{ editable ? '可编辑' : '只读' }}</text>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+
+	type Token = { text: string, cls: string }
+	type CodeLine = { no: number, tokens: Token[] }
+	type LangOpt = { value: string, label: string }
+	type BlockState = { block: boolean }
+
+	const props = defineProps({
+		modelValue: { type: String, default: '' },
+		language: { type: String, default: 'javascript' },
+		readonly: { type: Boolean, default: false },
+		theme: { type: String, default: 'dark' },
+		fontSize: { type: Number, default: 26 },
+		height: { type: Number, default: 560 }
+	})
+	const emit = defineEmits(['update:modelValue', 'change', 'language-change', 'cursor-change'])
+
+	const langs: LangOpt[] = [
+		{ value: 'javascript', label: 'JavaScript' },
+		{ value: 'typescript', label: 'TypeScript' },
+		{ value: 'json', label: 'JSON' },
+		{ value: 'css', label: 'CSS' },
+		{ value: 'html', label: 'HTML' }
+	]
+	const taId = 'lm-code-editor-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const lang = ref<string>(props.language)
+	const dark = ref<boolean>(props.theme != 'light')
+	const editable = ref<boolean>(!props.readonly)
+	const fontSize = ref<number>(props.fontSize)
+	const focused = ref<boolean>(false)
+	const copied = ref<boolean>(false)
+	const cursorLine = ref<number>(1)
+	const cursorCol = ref<number>(1)
+	const scrollX = ref<number>(0)
+	const scrollY = ref<number>(0)
+
+	watch((): string => props.language, (v: string): void => { lang.value = v })
+	// 外部替换文本（非本组件输入）时复位滚动，避免高亮层带着旧偏移错位
+	let lastEmitted: string = props.modelValue
+	watch((): string => props.modelValue, (v: string): void => {
+		if (v != lastEmitted) {
+			lastEmitted = v
+			scrollX.value = 0
+			scrollY.value = 0
+			cursorLine.value = 1
+			cursorCol.value = 1
+			const ta = nativeTa()
+			if (ta != null) { ta.scrollLeft = 0; ta.scrollTop = 0 }
+		}
+	})
+	watch((): boolean => props.readonly, (v: boolean): void => { editable.value = !v })
+
+	const langLabel = computed<string>(() => {
+		for (let i: number = 0; i < langs.length; i++) if (langs[i].value == lang.value) return langs[i].label
+		return lang.value
+	})
+	const lineH = computed<number>(() => Math.round(fontSize.value * 1.65))
+	const fontStyle = computed<string>(() => 'font-size:' + fontSize.value.toString() + 'rpx;line-height:' + lineH.value.toString() + 'rpx;')
+	const lineStyle = computed<string>(() => 'height:' + lineH.value.toString() + 'rpx;line-height:' + lineH.value.toString() + 'rpx;font-size:' + fontSize.value.toString() + 'rpx;')
+	const taStyle = computed<string>(() => fontStyle.value + (dark.value ? 'caret-color:#7DD3FC;' : 'caret-color:#377DFF;'))
+	const preStyle = computed<string>(() => 'transform:translate(' + (-scrollX.value).toString() + 'px,' + (-scrollY.value).toString() + 'px);')
+	const gutterStyle = computed<string>(() => 'transform:translateY(' + (-scrollY.value).toString() + 'px);')
+
+	function keywords(): string {
+		if (lang.value == 'json') return ' true false null '
+		if (lang.value == 'css') return ' important media keyframes from to and or not only screen print '
+		if (lang.value == 'html') return ' '
+		let base = ' const let var function return if else for while do switch case break continue new delete typeof instanceof in of class extends super this import from export default async await yield try catch finally throw void null undefined true false '
+		if (lang.value == 'typescript') base += ' interface type enum implements readonly public private protected abstract namespace declare keyof infer is as satisfies string number boolean any unknown never '
+		return base
+	}
+	function isDigit(c: string): boolean { return c >= '0' && c <= '9' }
+	function isIdentStart(c: string): boolean {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c == '-'
+	}
+	function isIdentChar(c: string): boolean { return isIdentStart(c) || isDigit(c) }
+
+	// 单行扫描分词；block 状态跨行传递（/* */ 与 <!-- -->）
+	function tokenizeLine(line: string, state: BlockState): Token[] {
+		const out: Token[] = []
+		const kw = keywords()
+		const n = line.length
+		let i = 0
+		let plain = ''
+		function flush(): void {
+			if (plain.length > 0) { out.push({ text: plain, cls: 'plain' }); plain = '' }
+		}
+		function push(text: string, cls: string): void { flush(); out.push({ text: text, cls: cls }) }
+		while (i < n) {
+			const c = line.charAt(i)
+			const c2 = i + 1 < n ? line.charAt(i + 1) : ''
+			if (state.block) {
+				const endMark = lang.value == 'html' ? '-->' : '*/'
+				const idx = line.indexOf(endMark, i)
+				if (idx < 0) { push(line.substring(i), 'com'); i = n }
+				else { push(line.substring(i, idx + endMark.length), 'com'); i = idx + endMark.length; state.block = false }
+				continue
+			}
+			// 注释
+			if ((lang.value == 'javascript' || lang.value == 'typescript') && c == '/' && c2 == '/') {
+				push(line.substring(i), 'com'); i = n; continue
+			}
+			if (lang.value != 'html' && lang.value != 'json' && c == '/' && c2 == '*') {
+				const idx = line.indexOf('*/', i + 2)
+				if (idx < 0) { push(line.substring(i), 'com'); state.block = true; i = n }
+				else { push(line.substring(i, idx + 2), 'com'); i = idx + 2 }
+				continue
+			}
+			if (lang.value == 'html' && line.substring(i, i + 4) == '<!--') {
+				const idx = line.indexOf('-->', i + 4)
+				if (idx < 0) { push(line.substring(i), 'com'); state.block = true; i = n }
+				else { push(line.substring(i, idx + 3), 'com'); i = idx + 3 }
+				continue
+			}
+			// 字符串
+			if (c == '"' || c == "'" || (c == '`' && lang.value != 'json' && lang.value != 'html')) {
+				let j = i + 1
+				while (j < n) {
+					const ch = line.charAt(j)
+					if (ch == '\\') { j += 2; continue }
+					if (ch == c) { j++; break }
+					j++
+				}
+				// JSON/CSS 中后跟冒号的字符串是键/属性
+				let cls = 'str'
+				if (lang.value == 'json') {
+					let k = j
+					while (k < n && line.charAt(k) == ' ') k++
+					if (k < n && line.charAt(k) == ':') cls = 'prop'
+				}
+				push(line.substring(i, j), cls); i = j; continue
+			}
+			// 数字（含 CSS 尺寸/百分比/十六进制色）
+			if (isDigit(c) || (c == '#' && lang.value == 'css' && i + 1 < n && /[0-9a-fA-F]/.test(line.charAt(i + 1)))) {
+				let j = i
+				if (c == '#') j++
+				while (j < n && /[0-9a-fA-FxX._]/.test(line.charAt(j))) j++
+				if (lang.value == 'css') {
+					while (j < n && /[a-zA-Z%]/.test(line.charAt(j))) j++
+				}
+				push(line.substring(i, j), 'num'); i = j; continue
+			}
+			// HTML 标签
+			if (lang.value == 'html' && c == '<') {
+				let j = i + 1
+				if (j < n && line.charAt(j) == '/') j++
+				const start = j
+				while (j < n && /[a-zA-Z0-9-]/.test(line.charAt(j))) j++
+				if (j > start) { push(line.substring(i, j), 'tag'); i = j; continue }
+				plain += c; i++; continue
+			}
+			// 标识符
+			if (isIdentStart(c) && !(c == '-' && !isIdentStart(c2))) {
+				let j = i
+				while (j < n && isIdentChar(line.charAt(j))) j++
+				const word = line.substring(i, j)
+				let k = j
+				while (k < n && line.charAt(k) == ' ') k++
+				const next = k < n ? line.charAt(k) : ''
+				let cls = 'plain'
+				if (kw.indexOf(' ' + word + ' ') >= 0) cls = 'kw'
+				else if (lang.value == 'html' && next == '=') cls = 'attr'
+				else if ((lang.value == 'css' || lang.value == 'json') && next == ':') cls = 'prop'
+				else if (next == '(') cls = 'fn'
+				else if (lang.value == 'typescript' && word.charAt(0) >= 'A' && word.charAt(0) <= 'Z') cls = 'type'
+				else if (lang.value == 'css' && i > 0 && (line.charAt(i - 1) == '.' || line.charAt(i - 1) == '#')) cls = 'tag'
+				if (cls == 'plain') plain += word
+				else push(word, cls)
+				i = j; continue
+			}
+			plain += c; i++
+		}
+		flush()
+		if (out.length == 0) out.push({ text: ' ', cls: 'plain' })
+		return out
+	}
+
+	const lines = computed<CodeLine[]>(() => {
+		const raw = props.modelValue.split('\n')
+		const state: BlockState = { block: false }
+		const out: CodeLine[] = []
+		for (let i: number = 0; i < raw.length; i++) {
+			out.push({ no: i + 1, tokens: tokenizeLine(raw[i], state) })
+		}
+		return out
+	})
+
+	function setLang(v: string): void {
+		if (lang.value == v) return
+		lang.value = v
+		emit('language-change', v)
+	}
+	function toggleEdit(): void { editable.value = !editable.value }
+	function fontStep(d: number): void {
+		const next = fontSize.value + d * 2
+		if (next >= 22 && next <= 34) fontSize.value = next
+	}
+	function onCopy(): void {
+		uni.setClipboardData({ data: props.modelValue, showToast: false })
+		copied.value = true
+		setTimeout((): void => { copied.value = false }, 1500)
+	}
+	function onInput(e: any): void {
+		const v = e.detail.value as string
+		lastEmitted = v
+		emit('update:modelValue', v)
+		emit('change', v)
+		syncCursor()
+	}
+
+	// H5 原生 textarea（uni textarea 包装层内）
+	function nativeTa(): any {
+		try {
+			const host: any = document.getElementById(taId)
+			if (host == null) return null
+			if (host.tagName == 'TEXTAREA') return host
+			const inner: any = host.querySelector('textarea')
+			return inner != null ? inner : host
+		} catch (e) { return null }
+	}
+	function syncCursor(): void {
+		const ta = nativeTa()
+		if (ta == null || ta.selectionStart == null) return
+		const pos = ta.selectionStart as number
+		const before = props.modelValue.substring(0, pos)
+		const parts = before.split('\n')
+		cursorLine.value = parts.length
+		cursorCol.value = parts[parts.length - 1].length + 1
+		emit('cursor-change', cursorLine.value, cursorCol.value)
+	}
+	function onKeydown(e: any): void {
+		if (!focused.value || !editable.value) return
+		const key = e.key as string
+		if (key == 'Tab') {
+			e.preventDefault()
+			const ta = nativeTa()
+			if (ta == null || ta.selectionStart == null) return
+			const start = ta.selectionStart as number
+			const end = ta.selectionEnd as number
+			const v = props.modelValue.substring(0, start) + '  ' + props.modelValue.substring(end)
+			lastEmitted = v
+			emit('update:modelValue', v)
+			emit('change', v)
+			setTimeout((): void => {
+				const t2 = nativeTa()
+				if (t2 != null && t2.setSelectionRange != null) t2.setSelectionRange(start + 2, start + 2)
+				syncCursor()
+			}, 0)
+		} else {
+			setTimeout((): void => { syncCursor() }, 0)
+		}
+	}
+	function onScroll(): void {
+		const ta = nativeTa()
+		if (ta == null) return
+		scrollX.value = ta.scrollLeft as number
+		scrollY.value = ta.scrollTop as number
+	}
+	let scrollBound: any = null
+	onMounted((): void => {
+		// #ifdef H5
+		try { document.addEventListener('keydown', onKeydown, true) } catch (e) {}
+		setTimeout((): void => {
+			const ta = nativeTa()
+			if (ta != null && ta.addEventListener != null) {
+				scrollBound = ta
+				ta.addEventListener('scroll', onScroll)
+			}
+		}, 60)
+		// #endif
+	})
+	onUnmounted((): void => {
+		// #ifdef H5
+		try { document.removeEventListener('keydown', onKeydown, true) } catch (e) {}
+		if (scrollBound != null && scrollBound.removeEventListener != null) scrollBound.removeEventListener('scroll', onScroll)
+		// #endif
+	})
+</script>
+
+<style>
+	.pce { border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); border-radius: var(--lm-r6, 20rpx); overflow: hidden; }
+	.pce-dark { background-color: #161A23; }
+	.pce-light { background-color: #FFFFFF; }
+	.pce-bar { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 20rpx; row-gap: 16rpx; padding: 20rpx 24rpx; }
+	.pce-dark .pce-bar { background-color: #1D222E; }
+	.pce-light .pce-bar { background-color: var(--lm-soft, #F9FAFB); }
+	.pce-langs { flex-direction: row; flex-wrap: wrap; column-gap: 20rpx; row-gap: 16rpx; }
+	.pce-tools { flex-direction: row; flex-wrap: wrap; column-gap: 20rpx; row-gap: 16rpx; }
+	.pce-chip { height: 56rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: 28rpx; align-items: center; justify-content: center; }
+	.pce-dark .pce-chip { background-color: rgba(255,255,255,0.08); }
+	.pce-light .pce-chip { background-color: var(--lm-gray100, #F2F4F5); }
+	.pce-chip-on { background-color: var(--lm-brand, #377DFF); }
+	.pce-chip-t { font-size: 25rpx; }
+	.pce-dark .pce-chip-t { color: #C7CEDD; }
+	.pce-light .pce-chip-t { color: var(--lm-text2, #606266); }
+	.pce-chip-t-on { color: #FFFFFF; font-weight: 600; }
+	.pce-body { position: relative; flex-direction: row; }
+	.pce-dark .pce-body { background-color: #161A23; }
+	.pce-light .pce-body { background-color: #FFFFFF; }
+	.pce-gutter { width: 92rpx; flex-shrink: 0; overflow: hidden; padding-top: 24rpx; }
+	.pce-dark .pce-gutter { background-color: #1A1F2A; }
+	.pce-light .pce-gutter { background-color: var(--lm-soft, #F9FAFB); }
+	.pce-gutter-in { align-items: flex-end; padding-right: 24rpx; }
+	.pce-no { font-family: ui-monospace, Menlo, Consolas, monospace; color: #6B7686; text-align: right; }
+	.pce-light .pce-no { color: #A8ABB2; }
+	.pce-no-on { color: #7DD3FC; font-weight: 700; }
+	.pce-light .pce-no-on { color: var(--lm-brand, #377DFF); }
+	.pce-code { flex: 1; min-width: 0rpx; position: relative; overflow: hidden; }
+	.pce-pre { position: absolute; left: 0rpx; top: 0rpx; padding: 24rpx 32rpx 48rpx 28rpx; }
+	.pce-line { flex-direction: row; flex-wrap: nowrap; }
+	.pce-tk { font-family: ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
+	.pce-ta { position: absolute; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; padding: 24rpx 32rpx 48rpx 28rpx; font-family: ui-monospace, Menlo, Consolas, monospace; color: transparent; background-color: transparent; white-space: pre; }
+	/* 深色配色 */
+	.pce-dark .pce-plain { color: #D6DEEB; }
+	.pce-dark .pce-kw { color: #C792EA; font-weight: 600; }
+	.pce-dark .pce-str { color: #9ECE8A; }
+	.pce-dark .pce-com { color: #69758A; }
+	.pce-dark .pce-num { color: #F5A97F; }
+	.pce-dark .pce-fn { color: #82AAFF; }
+	.pce-dark .pce-prop { color: #7DD3FC; }
+	.pce-dark .pce-tag { color: #F07178; }
+	.pce-dark .pce-attr { color: #FFCB6B; }
+	.pce-dark .pce-type { color: #4EC9B0; }
+	/* 浅色配色 */
+	.pce-light .pce-plain { color: #303133; }
+	.pce-light .pce-kw { color: #7C3AED; font-weight: 600; }
+	.pce-light .pce-str { color: #16845B; }
+	.pce-light .pce-com { color: #909399; }
+	.pce-light .pce-num { color: #C27824; }
+	.pce-light .pce-fn { color: #2563EB; }
+	.pce-light .pce-prop { color: #0E7490; }
+	.pce-light .pce-tag { color: #DC2626; }
+	.pce-light .pce-attr { color: #B45309; }
+	.pce-light .pce-type { color: #0F766E; }
+	.pce-status { flex-direction: row; flex-wrap: wrap; column-gap: 36rpx; row-gap: 8rpx; padding: 16rpx 24rpx; }
+	.pce-dark .pce-status { background-color: #1D222E; }
+	.pce-light .pce-status { background-color: var(--lm-soft, #F9FAFB); }
+	.pce-status-t { font-size: 24rpx; }
+	.pce-dark .pce-status-t { color: #8B95A9; }
+	.pce-light .pce-status-t { color: var(--lm-text3, #909399); }
+</style>

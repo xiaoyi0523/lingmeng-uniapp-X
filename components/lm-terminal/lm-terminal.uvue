@@ -1,0 +1,308 @@
+<template>
+	<!-- 终端：命令输入回车执行、内置演示命令与模拟文件系统
+	     （help / ls / cd / pwd / cat / echo / clear / date / whoami / history / uname / mkdir / touch）、
+	     上下键翻历史、输出着色（命令/成功/错误/提示符）、清屏、自动滚动到底、复制输出 -->
+	<view class="ptm">
+		<view class="ptm-bar">
+			<view class="ptm-dots">
+				<view class="ptm-dot ptm-dot-r"></view>
+				<view class="ptm-dot ptm-dot-y"></view>
+				<view class="ptm-dot ptm-dot-g"></view>
+			</view>
+			<text class="ptm-title">{{ title }}</text>
+			<view class="ptm-tools">
+				<view class="ptm-chip" @click="copyOutput"><text class="ptm-chip-t">{{ copied ? '已复制' : '复制输出' }}</text></view>
+				<view class="ptm-chip" @click="clearLines"><text class="ptm-chip-t">清屏</text></view>
+			</view>
+		</view>
+		<scroll-view class="ptm-body" :style="'height:' + height.toString() + 'rpx;'" :scroll-y="true" :show-scrollbar="false"
+			:scroll-top="scrollTop" @click="focusInput">
+			<view class="ptm-lines">
+				<text v-for="(ln, i) in lines" :key="i" :class="'ptm-line ptm-line-' + ln.cls">{{ ln.text.length > 0 ? ln.text : ' ' }}</text>
+				<view class="ptm-input-row">
+					<text class="ptm-prompt">{{ prompt }}</text>
+					<input
+						class="ptm-input"
+						:value="inputText"
+						:focus="inputFocus"
+						placeholder="输入 help 查看命令"
+						placeholder-class="ptm-ph"
+						:adjust-position="false"
+						@input="onInput"
+						@confirm="run"
+						@focus="focused = true"
+						@blur="focused = false" />
+				</view>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, onMounted, onUnmounted } from 'vue'
+
+	type Line = { text: string, cls: string }
+
+	const props = defineProps({
+		title: { type: String, default: 'lingmeng@pro-x: 终端' },
+		height: { type: Number, default: 620 },
+		user: { type: String, default: 'lingmeng' },
+		host: { type: String, default: 'pro-x' }
+	})
+	const emit = defineEmits(['command'])
+
+	const HOME = '/home/lingmeng'
+	const cwd = ref<string>(HOME)
+	const lines = ref<Line[]>([])
+	const inputText = ref<string>('')
+	const inputFocus = ref<boolean>(false)
+	const focused = ref<boolean>(false)
+	const copied = ref<boolean>(false)
+	const scrollTop = ref<number>(0)
+	const history = ref<string[]>([])
+	const histIdx = ref<number>(-1)
+
+	// 模拟文件系统：目录 -> 子项名（尾 / 为目录），文件路径 -> 内容
+	const dirs = ref<UTSJSONObject>({
+		'/': ['home/', 'etc/'],
+		'/home': ['lingmeng/'],
+		'/home/lingmeng': ['readme.txt', 'notes/', 'src/', 'docs/'],
+		'/home/lingmeng/notes': ['todo.txt', 'ideas.txt'],
+		'/home/lingmeng/src': ['main.js', 'utils.js'],
+		'/home/lingmeng/docs': ['guide.md'],
+		'/etc': ['hostname', 'version']
+	})
+	const files: UTSJSONObject = {
+		'/home/lingmeng/readme.txt': '欢迎使用 Lingmeng Pro X 终端演示。\n输入 help 查看可用命令，ls 查看目录，cat readme.txt 读取本文件。',
+		'/home/lingmeng/notes/todo.txt': '待办：\n1. 补齐高级组件\n2. 演示页联调\n3. 推送 Git',
+		'/home/lingmeng/notes/ideas.txt': '想法：终端里敲 date 看当前时间，敲 history 翻命令历史。',
+		'/home/lingmeng/src/main.js': "import { createApp } from 'vue'\nconst app = createApp(App)\napp.mount('#app')",
+		'/home/lingmeng/src/utils.js': 'export function fmtDate(d) {\n  return d.toISOString().slice(0, 10)\n}',
+		'/home/lingmeng/docs/guide.md': '# 使用指南\n- ls / cd 浏览目录\n- cat 查看文件\n- 上下方向键翻历史命令',
+		'/etc/hostname': 'pro-x',
+		'/etc/version': 'Lingmeng Pro X 演示环境 1.0'
+	}
+
+	const prompt = computed<string>(() => {
+		const shown = cwd.value == HOME ? '~' : (cwd.value.indexOf(HOME + '/') == 0 ? '~' + cwd.value.substring(HOME.length) : cwd.value)
+		return props.user + '@' + props.host + ':' + shown + '$'
+	})
+
+	function push(text: string, cls: string): void {
+		const parts = text.split('\n')
+		const next = lines.value.slice()
+		for (let i: number = 0; i < parts.length; i++) next.push({ text: parts[i], cls: cls })
+		lines.value = next
+		scrollToBottom()
+	}
+	function scrollToBottom(): void {
+		setTimeout((): void => { scrollTop.value = 999999 }, 30)
+	}
+	function clearLines(): void {
+		lines.value = []
+		scrollTop.value = 0
+	}
+	function focusInput(): void {
+		inputFocus.value = false
+		setTimeout((): void => { inputFocus.value = true }, 30)
+	}
+	function onInput(e: any): void { inputText.value = e.detail.value as string }
+
+	function resolvePath(p: string): string {
+		let path = p
+		if (path == '~') path = HOME
+		else if (path.indexOf('~/') == 0) path = HOME + path.substring(1)
+		if (path.indexOf('/') != 0) path = (cwd.value == '/' ? '' : cwd.value) + '/' + path
+		const segs = path.split('/')
+		const out: string[] = []
+		for (let i: number = 0; i < segs.length; i++) {
+			const s = segs[i]
+			if (s == '' || s == '.') continue
+			if (s == '..') { if (out.length > 0) out.pop(); continue }
+			out.push(s)
+		}
+		return '/' + out.join('/')
+	}
+	function isDir(path: string): boolean { return dirs.value[path] != null }
+	function isFile(path: string): boolean { return files[path] != null }
+
+	function exec(raw: string): void {
+		const trimmed = raw.trim()
+		push(prompt.value + ' ' + raw, 'cmd')
+		if (trimmed.length == 0) return
+		history.value = history.value.concat([trimmed])
+		histIdx.value = -1
+		emit('command', trimmed)
+		const parts = trimmed.split(/\s+/)
+		const cmd = parts[0]
+		const args = parts.slice(1)
+		const argText = trimmed.substring(cmd.length).trim()
+		if (cmd == 'help') {
+			push('可用命令：', 'info')
+			push('  help · 显示帮助', 'out')
+			push('  ls · [目录] 列出目录内容', 'out')
+			push('  cd · <目录> 切换目录（cd .. 上级，cd ~ 回家）', 'out')
+			push('  pwd · 显示当前目录', 'out')
+			push('  cat · <文件> 查看文件内容', 'out')
+			push('  echo · <文本> 输出文本', 'out')
+			push('  mkdir · <目录> 新建目录（演示）', 'out')
+			push('  touch · <文件> 新建空文件（演示）', 'out')
+			push('  date · 当前时间', 'out')
+			push('  whoami · 当前用户', 'out')
+			push('  uname · 系统信息', 'out')
+			push('  history · 命令历史', 'out')
+			push('  clear · 清屏', 'out')
+		} else if (cmd == 'ls') {
+			const target = args.length > 0 ? resolvePath(args[0]) : cwd.value
+			if (isFile(target)) { push(args[0], 'out'); return }
+			if (!isDir(target)) { push('ls: 无法访问 ' + args[0] + '：没有那个文件或目录', 'err'); return }
+			const items = dirs.value[target] as string[]
+			if (items.length == 0) { push('（空目录）', 'info'); return }
+			for (let i: number = 0; i < items.length; i++) {
+				push(items[i], items[i].endsWith('/') ? 'dir' : 'out')
+			}
+		} else if (cmd == 'cd') {
+			const target = args.length > 0 ? resolvePath(args[0]) : HOME
+			if (!isDir(target)) {
+				push(isFile(target) ? 'cd: ' + args[0] + '：不是目录' : 'cd: ' + args[0] + '：没有那个目录', 'err')
+				return
+			}
+			cwd.value = target
+		} else if (cmd == 'pwd') {
+			push(cwd.value, 'out')
+		} else if (cmd == 'cat') {
+			if (args.length == 0) { push('cat: 缺少文件参数，用法 cat <文件>', 'err'); return }
+			const target = resolvePath(args[0])
+			if (isDir(target)) { push('cat: ' + args[0] + '：是一个目录', 'err'); return }
+			if (!isFile(target)) { push('cat: ' + args[0] + '：没有那个文件', 'err'); return }
+			push(files[target] as string, 'out')
+		} else if (cmd == 'echo') {
+			push(argText, 'out')
+		} else if (cmd == 'mkdir') {
+			if (args.length == 0) { push('mkdir: 缺少目录名', 'err'); return }
+			const target = resolvePath(args[0])
+			if (isDir(target) || isFile(target)) { push('mkdir: ' + args[0] + '：已存在', 'err'); return }
+			const parent = target.substring(0, target.lastIndexOf('/')) || '/'
+			if (!isDir(parent)) { push('mkdir: 上级目录不存在', 'err'); return }
+			const next: UTSJSONObject = {}
+			const keys = Object.keys(dirs.value)
+			for (let i: number = 0; i < keys.length; i++) next[keys[i]] = dirs.value[keys[i]]
+			next[target] = [] as string[]
+			const parentItems = (dirs.value[parent] as string[]).slice()
+			parentItems.push(args[0].replace(/\//g, '') + '/')
+			next[parent] = parentItems
+			dirs.value = next
+			push('已创建目录 ' + target, 'ok')
+		} else if (cmd == 'touch') {
+			if (args.length == 0) { push('touch: 缺少文件名', 'err'); return }
+			const target = resolvePath(args[0])
+			if (isDir(target)) { push('touch: ' + args[0] + '：是一个目录', 'err'); return }
+			if (!isFile(target)) {
+				files[target] = '（空文件，由 touch 创建）'
+				const parent = target.substring(0, target.lastIndexOf('/')) || '/'
+				if (isDir(parent)) {
+					const next: UTSJSONObject = {}
+					const keys = Object.keys(dirs.value)
+					for (let i: number = 0; i < keys.length; i++) next[keys[i]] = dirs.value[keys[i]]
+					const parentItems = (dirs.value[parent] as string[]).slice()
+					parentItems.push(args[0].replace(/\//g, ''))
+					next[parent] = parentItems
+					dirs.value = next
+				}
+			}
+			push('已创建文件 ' + target, 'ok')
+		} else if (cmd == 'date') {
+			const d = new Date()
+			push(d.getFullYear().toString() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+				pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()), 'out')
+		} else if (cmd == 'whoami') {
+			push(props.user, 'out')
+		} else if (cmd == 'uname') {
+			push('Lingmeng Pro X（uni-app x 蒸汽模式演示终端）', 'out')
+		} else if (cmd == 'history') {
+			if (history.value.length == 0) { push('（暂无历史）', 'info'); return }
+			for (let i: number = 0; i < history.value.length; i++) {
+				push('  ' + (i + 1).toString() + '  ' + history.value[i], 'out')
+			}
+		} else if (cmd == 'clear') {
+			clearLines()
+		} else {
+			push(cmd + '：未找到命令，输入 help 查看可用命令', 'err')
+		}
+	}
+	function pad(n: number): string { return n < 10 ? '0' + n.toString() : n.toString() }
+	function run(): void {
+		const raw = inputText.value
+		inputText.value = ''
+		exec(raw)
+		focusInput()
+	}
+	function copyOutput(): void {
+		const texts: string[] = []
+		for (let i: number = 0; i < lines.value.length; i++) texts.push(lines.value[i].text)
+		uni.setClipboardData({ data: texts.join('\n'), showToast: false })
+		copied.value = true
+		setTimeout((): void => { copied.value = false }, 1500)
+	}
+
+	// 上下键翻历史（H5）
+	function onKeydown(e: any): void {
+		if (!focused.value) return
+		const key = e.key as string
+		if (key == 'ArrowUp') {
+			e.preventDefault()
+			if (history.value.length == 0) return
+			if (histIdx.value < 0) histIdx.value = history.value.length - 1
+			else if (histIdx.value > 0) histIdx.value--
+			inputText.value = history.value[histIdx.value]
+		} else if (key == 'ArrowDown') {
+			e.preventDefault()
+			if (histIdx.value < 0) return
+			if (histIdx.value < history.value.length - 1) {
+				histIdx.value++
+				inputText.value = history.value[histIdx.value]
+			} else {
+				histIdx.value = -1
+				inputText.value = ''
+			}
+		}
+	}
+	onMounted((): void => {
+		push('Lingmeng Pro X 演示终端，输入 help 查看可用命令。', 'info')
+		// #ifdef H5
+		try { document.addEventListener('keydown', onKeydown, true) } catch (e) {}
+		// #endif
+	})
+	onUnmounted((): void => {
+		// #ifdef H5
+		try { document.removeEventListener('keydown', onKeydown, true) } catch (e) {}
+		// #endif
+	})
+</script>
+
+<style>
+	.ptm { border-width: 2rpx; border-style: solid; border-color: #232936; border-radius: var(--lm-r6, 20rpx); background-color: #10141D; overflow: hidden; }
+	.ptm-bar { flex-direction: row; align-items: center; column-gap: 24rpx; padding: 18rpx 24rpx; background-color: #1A1F2A; }
+	.ptm-dots { flex-direction: row; column-gap: 14rpx; flex-shrink: 0; }
+	.ptm-dot { width: 24rpx; height: 24rpx; border-radius: 12rpx; }
+	.ptm-dot-r { background-color: #FF5F57; }
+	.ptm-dot-y { background-color: #FEBC2E; }
+	.ptm-dot-g { background-color: #28C840; }
+	.ptm-title { flex: 1; min-width: 0rpx; font-size: 25rpx; color: #8B95A9; }
+	.ptm-tools { flex-direction: row; column-gap: 20rpx; flex-shrink: 0; }
+	.ptm-chip { height: 52rpx; padding-left: 22rpx; padding-right: 22rpx; border-radius: 26rpx; background-color: rgba(255,255,255,0.08); align-items: center; justify-content: center; }
+	.ptm-chip-t { font-size: 24rpx; color: #C7CEDD; }
+	.ptm-body { width: 100%; }
+	.ptm-lines { padding: 24rpx 28rpx 32rpx 28rpx; }
+	.ptm-line { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 26rpx; line-height: 42rpx; white-space: pre-wrap; word-break: break-all; }
+	.ptm-line-cmd { color: #E6EDF7; font-weight: 600; }
+	.ptm-line-out { color: #B9C4D6; }
+	.ptm-line-err { color: #F87171; }
+	.ptm-line-ok { color: #4ADE80; }
+	.ptm-line-info { color: #7DD3FC; }
+	.ptm-line-dir { color: #82AAFF; font-weight: 600; }
+	.ptm-input-row { flex-direction: row; align-items: center; column-gap: 16rpx; margin-top: 4rpx; }
+	.ptm-prompt { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 26rpx; line-height: 42rpx; font-weight: 700; color: #4ADE80; flex-shrink: 0; }
+	.ptm-input { flex: 1; min-width: 0rpx; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 26rpx; line-height: 42rpx; color: #E6EDF7; }
+	.ptm-ph { font-size: 25rpx; color: #55617A; }
+</style>

@@ -1,0 +1,298 @@
+<template>
+	<!-- 差异对比：行级 diff（LCS，增绿/删红着色）、并排与统一两种视图、双侧行号、
+	     增删行数统计、忽略空白选项、折叠未变更段（点击展开）。
+	     old-text / new-text 为对比文本，old-title / new-title 为两侧标题 -->
+	<view class="pdv">
+		<view class="pdv-bar">
+			<view class="pdv-tools">
+				<view :class="mode == 'side' ? 'pdv-chip pdv-chip-on' : 'pdv-chip'" @click="mode = 'side'">
+					<text :class="mode == 'side' ? 'pdv-chip-t pdv-chip-t-on' : 'pdv-chip-t'">并排</text>
+				</view>
+				<view :class="mode == 'unified' ? 'pdv-chip pdv-chip-on' : 'pdv-chip'" @click="mode = 'unified'">
+					<text :class="mode == 'unified' ? 'pdv-chip-t pdv-chip-t-on' : 'pdv-chip-t'">统一</text>
+				</view>
+				<view :class="ignoreWs ? 'pdv-chip pdv-chip-on' : 'pdv-chip'" @click="ignoreWs = !ignoreWs">
+					<text :class="ignoreWs ? 'pdv-chip-t pdv-chip-t-on' : 'pdv-chip-t'">忽略空白</text>
+				</view>
+				<view :class="fold ? 'pdv-chip pdv-chip-on' : 'pdv-chip'" @click="fold = !fold">
+					<text :class="fold ? 'pdv-chip-t pdv-chip-t-on' : 'pdv-chip-t'">折叠未变更</text>
+				</view>
+			</view>
+			<view class="pdv-stats">
+				<text class="pdv-stat-add">+{{ addCount }} 行</text>
+				<text class="pdv-stat-del">-{{ delCount }} 行</text>
+				<text class="pdv-stat-same">{{ sameCount }} 行未变</text>
+			</view>
+		</view>
+
+		<!-- 并排视图 -->
+		<view v-if="mode == 'side'">
+			<view class="pdv-heads">
+				<view class="pdv-head"><lm-icon name="file" :size="14" color="#909399"></lm-icon><text class="pdv-head-t">{{ oldTitle }}</text></view>
+				<view class="pdv-head"><lm-icon name="file" :size="14" color="#909399"></lm-icon><text class="pdv-head-t">{{ newTitle }}</text></view>
+			</view>
+			<view class="pdv-scroll" :style="'max-height:' + height.toString() + 'rpx;'">
+				<view class="pdv-rows">
+					<view v-for="row in sideRows" :key="row.key">
+						<view v-if="row.type == 'fold'" class="pdv-fold" @click="expandFold(row.key)">
+							<lm-icon name="chevD" :size="13" color="#909399"></lm-icon>
+							<text class="pdv-fold-t">折叠了 {{ row.foldCount }} 行未变更，点击展开</text>
+						</view>
+						<view v-else class="pdv-pair">
+							<view :class="'pdv-cell pdv-cell-' + row.leftType">
+								<text class="pdv-no">{{ row.leftNo > 0 ? row.leftNo.toString() : '' }}</text>
+								<text class="pdv-text">{{ row.leftText.length > 0 ? row.leftText : ' ' }}</text>
+							</view>
+							<view :class="'pdv-cell pdv-cell-' + row.rightType">
+								<text class="pdv-no">{{ row.rightNo > 0 ? row.rightNo.toString() : '' }}</text>
+								<text class="pdv-text">{{ row.rightText.length > 0 ? row.rightText : ' ' }}</text>
+							</view>
+						</view>
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<!-- 统一视图 -->
+		<view v-else>
+			<view class="pdv-heads">
+				<view class="pdv-head pdv-head-full">
+					<lm-icon name="git" :size="14" color="#909399"></lm-icon>
+					<text class="pdv-head-t">{{ oldTitle }} → {{ newTitle }}</text>
+				</view>
+			</view>
+			<view class="pdv-scroll" :style="'max-height:' + height.toString() + 'rpx;'">
+				<view class="pdv-rows">
+					<view v-for="row in unifiedRows" :key="row.key">
+						<view v-if="row.type == 'fold'" class="pdv-fold" @click="expandFold(row.key)">
+							<lm-icon name="chevD" :size="13" color="#909399"></lm-icon>
+							<text class="pdv-fold-t">折叠了 {{ row.foldCount }} 行未变更，点击展开</text>
+						</view>
+						<view v-else :class="'pdv-uni pdv-uni-' + row.type">
+							<text class="pdv-no">{{ row.oldNo > 0 ? row.oldNo.toString() : '' }}</text>
+							<text class="pdv-no">{{ row.newNo > 0 ? row.newNo.toString() : '' }}</text>
+							<text :class="'pdv-sign pdv-sign-' + row.type">{{ row.type == 'add' ? '+' : (row.type == 'del' ? '-' : ' ') }}</text>
+							<text class="pdv-text">{{ row.text.length > 0 ? row.text : ' ' }}</text>
+						</view>
+					</view>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+
+	type Op = { type: string, oldNo: number, newNo: number, text: string }
+	type UniRow = { key: string, type: string, oldNo: number, newNo: number, text: string, foldCount: number }
+	type SideRow = {
+		key: string, type: string, foldCount: number,
+		leftType: string, leftNo: number, leftText: string,
+		rightType: string, rightNo: number, rightText: string
+	}
+
+	const props = defineProps({
+		oldText: { type: String, default: '' },
+		newText: { type: String, default: '' },
+		oldTitle: { type: String, default: '原文本' },
+		newTitle: { type: String, default: '新文本' },
+		height: { type: Number, default: 720 }
+	})
+
+	const mode = ref<string>('side')
+	const ignoreWs = ref<boolean>(false)
+	const fold = ref<boolean>(true)
+	const expandedFolds = ref<string[]>([])
+
+	function norm(s: string): string {
+		if (!ignoreWs.value) return s
+		return s.replace(/\s+/g, ' ').trim()
+	}
+	// LCS 行级 diff
+	const ops = computed<Op[]>(() => {
+		const a = props.oldText.split('\n')
+		const b = props.newText.split('\n')
+		const m = a.length
+		const n = b.length
+		// dp[i][j] = a[i..] 与 b[j..] 的 LCS 长度
+		const dp: number[][] = []
+		for (let i: number = 0; i <= m; i++) {
+			const row: number[] = []
+			for (let j: number = 0; j <= n; j++) row.push(0)
+			dp.push(row)
+		}
+		for (let i: number = m - 1; i >= 0; i--) {
+			for (let j: number = n - 1; j >= 0; j--) {
+				if (norm(a[i]) == norm(b[j])) dp[i][j] = dp[i + 1][j + 1] + 1
+				else dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1])
+			}
+		}
+		const out: Op[] = []
+		let i = 0
+		let j = 0
+		while (i < m && j < n) {
+			if (norm(a[i]) == norm(b[j])) {
+				out.push({ type: 'same', oldNo: i + 1, newNo: j + 1, text: b[j] })
+				i++; j++
+			} else if (dp[i + 1][j] >= dp[i][j + 1]) {
+				out.push({ type: 'del', oldNo: i + 1, newNo: 0, text: a[i] })
+				i++
+			} else {
+				out.push({ type: 'add', oldNo: 0, newNo: j + 1, text: b[j] })
+				j++
+			}
+		}
+		while (i < m) { out.push({ type: 'del', oldNo: i + 1, newNo: 0, text: a[i] }); i++ }
+		while (j < n) { out.push({ type: 'add', oldNo: 0, newNo: j + 1, text: b[j] }); j++ }
+		return out
+	})
+	const addCount = computed<number>(() => ops.value.filter((o: Op): boolean => o.type == 'add').length)
+	const delCount = computed<number>(() => ops.value.filter((o: Op): boolean => o.type == 'del').length)
+	const sameCount = computed<number>(() => ops.value.filter((o: Op): boolean => o.type == 'same').length)
+
+	// 给 ops 标折叠：连续 same 超过 2*context 时中间折叠（首尾各留 context 行上下文）
+	const CONTEXT = 3
+	function foldMarks(): boolean[] {
+		const list = ops.value
+		const marks: boolean[] = []
+		for (let i: number = 0; i < list.length; i++) marks.push(false)
+		if (!fold.value) return marks
+		let i = 0
+		while (i < list.length) {
+			if (list[i].type != 'same') { i++; continue }
+			let j = i
+			while (j < list.length && list[j].type == 'same') j++
+			const run = j - i
+			if (run > CONTEXT * 2 + 1) {
+				const head = i == 0 ? 0 : CONTEXT
+				const tail = j == list.length ? 0 : CONTEXT
+				for (let k: number = i + head; k < j - tail; k++) marks[k] = true
+			}
+			i = j
+		}
+		return marks
+	}
+	function expandFold(key: string): void {
+		if (expandedFolds.value.indexOf(key) < 0) expandedFolds.value = expandedFolds.value.concat([key])
+	}
+
+	const unifiedRows = computed<UniRow[]>(() => {
+		const list = ops.value
+		const marks = foldMarks()
+		const out: UniRow[] = []
+		let i = 0
+		while (i < list.length) {
+			if (marks[i]) {
+				let j = i
+				while (j < list.length && marks[j]) j++
+				const key = 'fold-u-' + i.toString()
+				if (expandedFolds.value.indexOf(key) >= 0) {
+					for (let k: number = i; k < j; k++) {
+						out.push({ key: 'u' + k.toString(), type: list[k].type, oldNo: list[k].oldNo, newNo: list[k].newNo, text: list[k].text, foldCount: 0 })
+					}
+				} else {
+					out.push({ key: key, type: 'fold', oldNo: 0, newNo: 0, text: '', foldCount: j - i })
+				}
+				i = j
+			} else {
+				out.push({ key: 'u' + i.toString(), type: list[i].type, oldNo: list[i].oldNo, newNo: list[i].newNo, text: list[i].text, foldCount: 0 })
+				i++
+			}
+		}
+		return out
+	})
+
+	const sideRows = computed<SideRow[]>(() => {
+		const list = ops.value
+		const marks = foldMarks()
+		const out: SideRow[] = []
+		let i = 0
+		while (i < list.length) {
+			if (marks[i]) {
+				let j = i
+				while (j < list.length && marks[j]) j++
+				const key = 'fold-s-' + i.toString()
+				if (expandedFolds.value.indexOf(key) >= 0) {
+					for (let k: number = i; k < j; k++) {
+						out.push({
+							key: 's' + k.toString(), type: 'row', foldCount: 0,
+							leftType: 'same', leftNo: list[k].oldNo, leftText: list[k].text,
+							rightType: 'same', rightNo: list[k].newNo, rightText: list[k].text
+						})
+					}
+				} else {
+					out.push({
+						key: key, type: 'fold', foldCount: j - i,
+						leftType: 'same', leftNo: 0, leftText: '', rightType: 'same', rightNo: 0, rightText: ''
+					})
+				}
+				i = j
+				continue
+			}
+			if (list[i].type == 'same') {
+				out.push({
+					key: 's' + i.toString(), type: 'row', foldCount: 0,
+					leftType: 'same', leftNo: list[i].oldNo, leftText: list[i].text,
+					rightType: 'same', rightNo: list[i].newNo, rightText: list[i].text
+				})
+				i++
+				continue
+			}
+			// 变更块：del 段与 add 段逐行配对，缺侧留空
+			const dels: Op[] = []
+			const adds: Op[] = []
+			while (i < list.length && list[i].type == 'del' && !marks[i]) { dels.push(list[i]); i++ }
+			while (i < list.length && list[i].type == 'add' && !marks[i]) { adds.push(list[i]); i++ }
+			const rows = Math.max(dels.length, adds.length)
+			for (let r: number = 0; r < rows; r++) {
+				out.push({
+					key: 's' + i.toString() + '-' + r.toString(), type: 'row', foldCount: 0,
+					leftType: r < dels.length ? 'del' : 'empty',
+					leftNo: r < dels.length ? dels[r].oldNo : 0,
+					leftText: r < dels.length ? dels[r].text : '',
+					rightType: r < adds.length ? 'add' : 'empty',
+					rightNo: r < adds.length ? adds[r].newNo : 0,
+					rightText: r < adds.length ? adds[r].text : ''
+				})
+			}
+		}
+		return out
+	})
+</script>
+
+<style>
+	.pdv { border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); border-radius: var(--lm-r6, 20rpx); background-color: var(--lm-box, #FFFFFF); overflow: hidden; }
+	.pdv-bar { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 20rpx; row-gap: 16rpx; padding: 20rpx 24rpx; background-color: var(--lm-soft, #F9FAFB); }
+	.pdv-tools { flex-direction: row; flex-wrap: wrap; column-gap: 20rpx; row-gap: 16rpx; }
+	.pdv-chip { height: 56rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: 28rpx; background-color: var(--lm-gray100, #F2F4F5); align-items: center; justify-content: center; }
+	.pdv-chip-on { background-color: var(--lm-brand, #377DFF); }
+	.pdv-chip-t { font-size: 25rpx; color: var(--lm-text2, #606266); }
+	.pdv-chip-t-on { color: #FFFFFF; font-weight: 600; }
+	.pdv-stats { flex-direction: row; column-gap: 28rpx; align-items: center; }
+	.pdv-stat-add { font-size: 25rpx; font-weight: 600; color: #0E9F6E; }
+	.pdv-stat-del { font-size: 25rpx; font-weight: 600; color: #E5484D; }
+	.pdv-stat-same { font-size: 25rpx; color: var(--lm-text3, #909399); }
+	.pdv-heads { flex-direction: row; }
+	.pdv-head { flex: 1; min-width: 0rpx; flex-direction: row; align-items: center; column-gap: 12rpx; padding: 16rpx 24rpx; background-color: var(--lm-soft, #F9FAFB); border-top-width: 2rpx; border-top-style: solid; border-top-color: var(--lm-border-soft, #EDEFF2); }
+	.pdv-head-full { flex: 1; }
+	.pdv-head-t { font-size: 25rpx; font-weight: 600; color: var(--lm-text2, #606266); }
+	.pdv-scroll { overflow-y: auto; overflow-x: auto; }
+	.pdv-rows { min-width: 100%; }
+	.pdv-pair { flex-direction: row; }
+	.pdv-cell { flex: 1; min-width: 0rpx; flex-direction: row; align-items: flex-start; padding-top: 6rpx; padding-bottom: 6rpx; padding-right: 20rpx; }
+	.pdv-cell-del { background-color: rgba(229,72,77,0.10); }
+	.pdv-cell-add { background-color: rgba(14,159,110,0.10); }
+	.pdv-cell-empty { background-color: var(--lm-soft, #F9FAFB); }
+	.pdv-uni { flex-direction: row; align-items: flex-start; padding-top: 6rpx; padding-bottom: 6rpx; padding-right: 20rpx; }
+	.pdv-uni-del { background-color: rgba(229,72,77,0.10); }
+	.pdv-uni-add { background-color: rgba(14,159,110,0.10); }
+	.pdv-no { width: 76rpx; flex-shrink: 0; text-align: right; padding-right: 20rpx; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 24rpx; line-height: 40rpx; color: var(--lm-text3, #909399); }
+	.pdv-sign { width: 36rpx; flex-shrink: 0; text-align: center; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 25rpx; line-height: 40rpx; font-weight: 700; }
+	.pdv-sign-add { color: #0E9F6E; }
+	.pdv-sign-del { color: #E5484D; }
+	.pdv-sign-same { color: var(--lm-text3, #909399); }
+	.pdv-text { flex: 1; min-width: 0rpx; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 25rpx; line-height: 40rpx; color: var(--lm-text, #303133); white-space: pre-wrap; word-break: break-all; }
+	.pdv-fold { flex-direction: row; align-items: center; justify-content: center; column-gap: 12rpx; padding-top: 14rpx; padding-bottom: 14rpx; background-color: var(--lm-soft, #F9FAFB); border-top-width: 2rpx; border-top-style: dashed; border-top-color: var(--lm-border, #E2E8EE); border-bottom-width: 2rpx; border-bottom-style: dashed; border-bottom-color: var(--lm-border, #E2E8EE); }
+	.pdv-fold-t { font-size: 24rpx; color: var(--lm-text3, #909399); }
+</style>

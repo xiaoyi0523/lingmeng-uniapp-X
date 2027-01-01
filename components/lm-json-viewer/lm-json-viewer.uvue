@@ -1,0 +1,322 @@
+<template>
+	<!-- JSON 查看器：树形展开/收起、键值类型着色、复制节点路径/值、搜索高亮（自动展开命中祖先）、
+	     展开全部/收起全部、节点计数、非法 JSON 报错。
+	     数据来源：text 非空时解析 text（非法显示错误），否则用 data 对象/数组 -->
+	<view class="pjv">
+		<view class="pjv-bar">
+			<view class="pjv-search">
+				<lm-icon name="search" :size="15" color="#909399"></lm-icon>
+				<input class="pjv-search-in" :value="query" placeholder="搜索键或值" @input="onQuery" />
+				<view v-if="query.length > 0" class="pjv-clear" @click="query = ''"><lm-icon name="x" :size="13" color="#909399"></lm-icon></view>
+			</view>
+			<view class="pjv-tools">
+				<view class="pjv-chip" @click="expandAll"><text class="pjv-chip-t">展开全部</text></view>
+				<view class="pjv-chip" @click="collapseAll"><text class="pjv-chip-t">收起全部</text></view>
+				<view class="pjv-chip" @click="copyAll"><text class="pjv-chip-t">{{ copiedAll ? '已复制' : '复制 JSON' }}</text></view>
+			</view>
+		</view>
+		<view class="pjv-meta">
+			<text class="pjv-meta-t">共 {{ totalNodes }} 个节点 · 当前显示 {{ rows.length }} 行</text>
+			<text v-if="query.length > 0" class="pjv-meta-t pjv-meta-hit">命中 {{ hitCount }} 处</text>
+			<text v-if="copiedTip.length > 0" class="pjv-meta-t pjv-meta-ok">{{ copiedTip }}</text>
+		</view>
+		<view v-if="errorText.length > 0" class="pjv-error">
+			<lm-icon name="alert" :size="16" color="#E5484D"></lm-icon>
+			<text class="pjv-error-t">JSON 解析失败：{{ errorText }}</text>
+		</view>
+		<view v-else class="pjv-tree" :style="'max-height:' + height.toString() + 'rpx;'">
+			<view v-for="row in rows" :key="row.path" :class="row.hit ? 'pjv-row pjv-row-hit' : 'pjv-row'" :style="'padding-left:' + (16 + row.depth * 36).toString() + 'rpx;'">
+				<view v-if="row.expandable" class="pjv-toggle" @click="toggle(row)">
+					<lm-icon :name="row.open ? 'chevD' : 'chevR'" :size="13" color="#909399"></lm-icon>
+				</view>
+				<view v-else class="pjv-toggle pjv-toggle-leaf"><view class="pjv-dot"></view></view>
+				<view class="pjv-main" @click="toggle(row)">
+					<text v-for="(seg, si) in row.keySegs" :key="'k' + si.toString()" :class="seg.hit ? 'pjv-key pjv-seg-hit' : 'pjv-key'">{{ seg.t }}</text>
+					<text class="pjv-colon">: </text>
+					<text v-for="(seg, si) in row.valSegs" :key="'v' + si.toString()" :class="(seg.hit ? 'pjv-seg-hit ' : '') + 'pjv-val pjv-val-' + row.type">{{ seg.t }}</text>
+					<text v-if="row.expandable && !row.open" class="pjv-count">{{ row.childCount }} 项</text>
+				</view>
+				<view class="pjv-acts">
+					<view class="pjv-act" @click.stop="copyPath(row)"><text class="pjv-act-t">路径</text></view>
+					<view class="pjv-act" @click.stop="copyValue(row)"><text class="pjv-act-t">值</text></view>
+				</view>
+			</view>
+			<view v-if="rows.length == 0" class="pjv-empty"><text class="pjv-empty-t">暂无数据</text></view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+
+	type Seg = { t: string, hit: boolean }
+	type ParseResult = { value: any, error: string }
+	type Row = {
+		path: string, key: string, depth: number, type: string,
+		expandable: boolean, open: boolean, childCount: number,
+		keySegs: Seg[], valSegs: Seg[], hit: boolean, raw: any
+	}
+
+	const props = defineProps({
+		data: { type: [Object, Array], default: null },
+		text: { type: String, default: '' },
+		height: { type: Number, default: 720 },
+		defaultExpandDepth: { type: Number, default: 1 }
+	})
+	const emit = defineEmits(['copy', 'toggle'])
+
+	const query = ref<string>('')
+	const expanded = ref<string[]>([])
+	const copiedAll = ref<boolean>(false)
+	const copiedTip = ref<string>('')
+	let tipTimer: number = 0
+
+	const parseResult = computed<ParseResult>(() => {
+		if (props.text.length > 0) {
+			try {
+				const v: any = JSON.parse(props.text)
+				// 蒸汽运行时 JSON.parse 失败可能只打日志返回 null 不抛错，按结果兜底判错
+				if (v == null && props.text.trim() != 'null') {
+					return { value: null, error: '格式不正确，请检查引号、逗号与括号是否配对' } as ParseResult
+				}
+				return { value: v, error: '' } as ParseResult
+			} catch (e: any) {
+				const msg = e != null && e.message != null ? (e.message as string) : '格式不正确'
+				return { value: null, error: msg } as ParseResult
+			}
+		}
+		return { value: props.data, error: '' } as ParseResult
+	})
+	const parsed = computed<any>(() => parseResult.value.value)
+	const errorText = computed<string>(() => parseResult.value.error)
+
+	function typeOf(v: any): string {
+		if (v == null) return 'null'
+		if (Array.isArray(v)) return 'array'
+		return typeof v as string
+	}
+	function isContainer(v: any): boolean {
+		return v != null && typeof v == 'object'
+	}
+	function childKeys(v: any): string[] {
+		if (Array.isArray(v)) {
+			const out: string[] = []
+			for (let i: number = 0; i < (v as any[]).length; i++) out.push(i.toString())
+			return out
+		}
+		return Object.keys(v as UTSJSONObject)
+	}
+	function childOf(v: any, key: string): any {
+		if (Array.isArray(v)) return (v as any[])[parseInt(key)]
+		return (v as UTSJSONObject)[key]
+	}
+	function childPath(parent: string, key: string, parentIsArray: boolean): string {
+		if (parentIsArray) return parent + '[' + key + ']'
+		if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key)) return parent + '.' + key
+		return parent + '["' + key + '"]'
+	}
+	function previewOf(v: any): string {
+		const t = typeOf(v)
+		if (t == 'string') {
+			const s = v as string
+			return '"' + (s.length > 60 ? s.substring(0, 60) + '…' : s) + '"'
+		}
+		if (t == 'array') return '[ ]'
+		if (t == 'object') return '{ }'
+		if (t == 'null') return 'null'
+		return (v as any).toString() as string
+	}
+	function segments(text: string): Seg[] {
+		const q = query.value.trim().toLowerCase()
+		if (q.length == 0) return [{ t: text, hit: false }]
+		const lower = text.toLowerCase()
+		const out: Seg[] = []
+		let i = 0
+		while (i < text.length) {
+			const idx = lower.indexOf(q, i)
+			if (idx < 0) { out.push({ t: text.substring(i), hit: false }); break }
+			if (idx > i) out.push({ t: text.substring(i, idx), hit: false })
+			out.push({ t: text.substring(idx, idx + q.length), hit: true })
+			i = idx + q.length
+		}
+		if (out.length == 0) out.push({ t: text, hit: false })
+		return out
+	}
+	function rowHit(key: string, v: any): boolean {
+		const q = query.value.trim().toLowerCase()
+		if (q.length == 0) return false
+		if (key.toLowerCase().indexOf(q) >= 0) return true
+		if (!isContainer(v) && previewOf(v).toLowerCase().indexOf(q) >= 0) return true
+		return false
+	}
+	// 搜索时自动展开命中节点的全部祖先
+	function searchAncestors(): string[] {
+		const out: string[] = []
+		if (query.value.trim().length == 0 || parsed.value == null) return out
+		function walk(v: any, path: string, ancestors: string[]): void {
+			if (!isContainer(v)) return
+			const keys = childKeys(v)
+			for (let i: number = 0; i < keys.length; i++) {
+				const cp = childPath(path, keys[i], Array.isArray(v))
+				const cv = childOf(v, keys[i])
+				if (rowHit(keys[i], cv)) {
+					for (let a: number = 0; a < ancestors.length; a++) if (out.indexOf(ancestors[a]) < 0) out.push(ancestors[a])
+					if (out.indexOf(path) < 0) out.push(path)
+				}
+				walk(cv, cp, ancestors.concat([path]))
+			}
+		}
+		walk(parsed.value, '$', [])
+		return out
+	}
+
+	const rows = computed<Row[]>(() => {
+		const out: Row[] = []
+		if (parsed.value == null || errorText.value.length > 0) return out
+		const openSet = expanded.value.concat(searchAncestors())
+		function walk(v: any, key: string, path: string, depth: number): void {
+			const t = typeOf(v)
+			const container = isContainer(v)
+			const open = container && openSet.indexOf(path) >= 0
+			out.push({
+				path: path, key: key, depth: depth, type: t,
+				expandable: container, open: open,
+				childCount: container ? childKeys(v).length : 0,
+				keySegs: segments(key), valSegs: segments(previewOf(v)),
+				hit: rowHit(key, v), raw: v
+			})
+			if (container && open) {
+				const keys = childKeys(v)
+				for (let i: number = 0; i < keys.length; i++) {
+					walk(childOf(v, keys[i]), keys[i], childPath(path, keys[i], Array.isArray(v)), depth + 1)
+				}
+			}
+		}
+		walk(parsed.value, '$', '$', 0)
+		return out
+	})
+	const totalNodes = computed<number>(() => {
+		if (parsed.value == null) return 0
+		let count = 0
+		function walk(v: any): void {
+			count++
+			if (isContainer(v)) {
+				const keys = childKeys(v)
+				for (let i: number = 0; i < keys.length; i++) walk(childOf(v, keys[i]))
+			}
+		}
+		walk(parsed.value)
+		return count
+	})
+	const hitCount = computed<number>(() => {
+		let c = 0
+		for (let i: number = 0; i < rows.value.length; i++) if (rows.value[i].hit) c++
+		return c
+	})
+
+	function resetExpanded(): void {
+		const out: string[] = []
+		if (parsed.value == null) { expanded.value = out; return }
+		function walk(v: any, path: string, depth: number): void {
+			if (!isContainer(v) || depth > props.defaultExpandDepth) return
+			out.push(path)
+			const keys = childKeys(v)
+			for (let i: number = 0; i < keys.length; i++) {
+				walk(childOf(v, keys[i]), childPath(path, keys[i], Array.isArray(v)), depth + 1)
+			}
+		}
+		walk(parsed.value, '$', 0)
+		expanded.value = out
+	}
+	watch((): string => props.text, (): void => { resetExpanded() })
+	resetExpanded()
+
+	function toggle(row: Row): void {
+		if (!row.expandable) return
+		const list = expanded.value.slice()
+		const idx = list.indexOf(row.path)
+		if (idx >= 0) list.splice(idx, 1)
+		else list.push(row.path)
+		expanded.value = list
+		emit('toggle', row.path, idx < 0)
+	}
+	function expandAll(): void {
+		const out: string[] = []
+		if (parsed.value == null) return
+		function walk(v: any, path: string): void {
+			if (!isContainer(v)) return
+			out.push(path)
+			const keys = childKeys(v)
+			for (let i: number = 0; i < keys.length; i++) {
+				walk(childOf(v, keys[i]), childPath(path, keys[i], Array.isArray(v)))
+			}
+		}
+		walk(parsed.value, '$')
+		expanded.value = out
+	}
+	function collapseAll(): void { expanded.value = ['$'] }
+	function onQuery(e: any): void { query.value = e.detail.value as string }
+	function showTip(t: string): void {
+		copiedTip.value = t
+		if (tipTimer != 0) clearTimeout(tipTimer)
+		tipTimer = setTimeout((): void => { copiedTip.value = ''; tipTimer = 0 }, 1800)
+	}
+	function copyPath(row: Row): void {
+		uni.setClipboardData({ data: row.path, showToast: false })
+		showTip('已复制路径 ' + row.path)
+		emit('copy', 'path', row.path)
+	}
+	function copyValue(row: Row): void {
+		const text = isContainer(row.raw) ? JSON.stringify(row.raw, null, 2) : previewOf(row.raw)
+		uni.setClipboardData({ data: text, showToast: false })
+		showTip('已复制 ' + row.path + ' 的值')
+		emit('copy', 'value', text)
+	}
+	function copyAll(): void {
+		if (parsed.value == null) return
+		uni.setClipboardData({ data: JSON.stringify(parsed.value, null, 2), showToast: false })
+		copiedAll.value = true
+		setTimeout((): void => { copiedAll.value = false }, 1500)
+		emit('copy', 'all', '')
+	}
+</script>
+
+<style>
+	.pjv { border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); border-radius: var(--lm-r6, 20rpx); background-color: var(--lm-box, #FFFFFF); overflow: hidden; }
+	.pjv-bar { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 20rpx; row-gap: 16rpx; padding: 20rpx 24rpx; background-color: var(--lm-soft, #F9FAFB); }
+	.pjv-search { flex-direction: row; align-items: center; column-gap: 12rpx; flex: 1; min-width: 320rpx; height: 64rpx; padding-left: 24rpx; padding-right: 16rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: 32rpx; background-color: var(--lm-box, #FFFFFF); }
+	.pjv-search-in { flex: 1; min-width: 0rpx; font-size: 26rpx; color: var(--lm-text, #303133); }
+	.pjv-clear { width: 44rpx; height: 44rpx; align-items: center; justify-content: center; flex-shrink: 0; }
+	.pjv-tools { flex-direction: row; flex-wrap: wrap; column-gap: 20rpx; row-gap: 16rpx; }
+	.pjv-chip { height: 56rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: 28rpx; background-color: var(--lm-gray100, #F2F4F5); align-items: center; justify-content: center; }
+	.pjv-chip-t { font-size: 25rpx; color: var(--lm-text2, #606266); }
+	.pjv-meta { flex-direction: row; flex-wrap: wrap; column-gap: 32rpx; row-gap: 8rpx; padding: 16rpx 24rpx 4rpx 24rpx; }
+	.pjv-meta-t { font-size: 24rpx; color: var(--lm-text3, #909399); }
+	.pjv-meta-hit { color: #B45309; }
+	.pjv-meta-ok { color: #0E9F6E; }
+	.pjv-error { flex-direction: row; align-items: center; column-gap: 16rpx; margin: 20rpx 24rpx 24rpx 24rpx; padding: 24rpx 28rpx; border-radius: var(--lm-r5, 16rpx); background-color: rgba(229,72,77,0.08); }
+	.pjv-error-t { flex: 1; min-width: 0rpx; font-size: 26rpx; line-height: 40rpx; color: #E5484D; word-break: break-all; }
+	.pjv-tree { padding: 12rpx 12rpx 20rpx 12rpx; overflow-y: auto; }
+	.pjv-row { flex-direction: row; align-items: center; min-height: 56rpx; padding-right: 12rpx; border-radius: var(--lm-r4, 12rpx); }
+	.pjv-row:hover { background-color: var(--lm-soft, #F9FAFB); }
+	.pjv-row-hit { background-color: rgba(245,169,127,0.16); }
+	.pjv-toggle { width: 44rpx; height: 44rpx; align-items: center; justify-content: center; flex-shrink: 0; }
+	.pjv-dot { width: 10rpx; height: 10rpx; border-radius: 5rpx; background-color: var(--lm-border, #DCDFE6); }
+	.pjv-main { flex: 1; min-width: 0rpx; flex-direction: row; flex-wrap: wrap; align-items: center; padding-top: 8rpx; padding-bottom: 8rpx; }
+	.pjv-key { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 26rpx; line-height: 40rpx; color: var(--lm-brand, #377DFF); font-weight: 600; word-break: break-all; }
+	.pjv-colon { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 26rpx; line-height: 40rpx; color: var(--lm-text3, #909399); }
+	.pjv-val { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 26rpx; line-height: 40rpx; word-break: break-all; }
+	.pjv-val-string { color: #16845B; }
+	.pjv-val-number { color: #C27824; }
+	.pjv-val-boolean { color: #7C3AED; }
+	.pjv-val-null { color: var(--lm-text3, #909399); }
+	.pjv-val-object { color: var(--lm-text2, #606266); }
+	.pjv-val-array { color: var(--lm-text2, #606266); }
+	.pjv-seg-hit { background-color: #FDE68A; color: #92400E; border-radius: 6rpx; }
+	.pjv-count { margin-left: 16rpx; font-size: 23rpx; color: var(--lm-text3, #909399); }
+	.pjv-acts { flex-direction: row; column-gap: 20rpx; flex-shrink: 0; margin-left: 16rpx; }
+	.pjv-act { height: 48rpx; padding-left: 20rpx; padding-right: 20rpx; border-radius: 24rpx; background-color: var(--lm-gray100, #F2F4F5); align-items: center; justify-content: center; }
+	.pjv-act-t { font-size: 23rpx; color: var(--lm-text2, #606266); }
+	.pjv-empty { padding: 48rpx; align-items: center; }
+	.pjv-empty-t { font-size: 26rpx; color: var(--lm-text3, #909399); }
+</style>

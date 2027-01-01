@@ -1,0 +1,287 @@
+<template>
+	<!-- 音频播放器：播放/暂停、进度条拖动、时长/当前时间、倍速、音量、
+	     上一首/下一首与播放列表、循环模式（列表循环/单曲循环/随机播放）、波形与封面唱片。
+	     tracks 为 [{title, artist, src, color}]，src 支持 http(s)/data 与站内 static 相对路径。
+	     底层 uni.createInnerAudioContext，事件 play/pause/ended/error/change(切歌序号) -->
+	<view class="pap">
+		<view class="pap-main">
+			<view :class="playing ? 'pap-disc pap-disc-spin' : 'pap-disc'" :style="'background-color:' + curTrack.color + ';'">
+				<view class="pap-disc-hole"><lm-icon name="music" :size="22" color="#FFFFFF"></lm-icon></view>
+			</view>
+			<view class="pap-info">
+				<text class="pap-title">{{ curTrack.title }}</text>
+				<text class="pap-artist">{{ curTrack.artist }} · 第 {{ idx + 1 }} / {{ tracks.length }} 首</text>
+				<view class="pap-wave">
+					<view v-for="(h, i) in bars" :key="i" class="pap-bar-wrap" @click="seekBar(i)">
+						<view :class="barPlayed(i) ? 'pap-bar pap-bar-on' : 'pap-bar'" :style="'height:' + h.toString() + 'rpx;'"></view>
+					</view>
+				</view>
+				<view class="pap-seek-row">
+					<text class="pap-time">{{ fmtTime(cur) }}</text>
+					<slider class="pap-seek" :min="0" :max="1000" :value="seekVal" active-color="#377DFF" background-color="#E2E8EE" block-size="14" @change="onSeek"></slider>
+					<text class="pap-time">{{ fmtTime(dur) }}</text>
+				</view>
+			</view>
+		</view>
+		<view class="pap-controls">
+			<view class="pap-btn" @click="prev"><lm-icon name="arrowLeft" :size="20" color="#606266"></lm-icon></view>
+			<view class="pap-play" @click="togglePlay">
+				<lm-icon :name="playing ? 'pause' : 'play'" :size="24" color="#FFFFFF"></lm-icon>
+			</view>
+			<view class="pap-btn" @click="next(false)"><lm-icon name="arrowRight" :size="20" color="#606266"></lm-icon></view>
+			<view class="pap-chip" @click="cycleMode"><text class="pap-chip-t">{{ modeLabel }}</text></view>
+			<view class="pap-rates">
+				<view v-for="r in rates" :key="r" :class="rateText == r ? 'pap-rate pap-rate-on' : 'pap-rate'" @click="setRate(r)">
+					<text :class="rateText == r ? 'pap-rate-t pap-rate-t-on' : 'pap-rate-t'">{{ r }}</text>
+				</view>
+			</view>
+			<view class="pap-vol">
+				<lm-icon name="music" :size="16" color="#909399"></lm-icon>
+				<slider class="pap-vol-slider" :min="0" :max="100" :value="volume" active-color="#377DFF" background-color="#E2E8EE" block-size="12" @change="onVolume"></slider>
+				<text class="pap-vol-t">{{ volume }}</text>
+			</view>
+		</view>
+		<view v-if="showList" class="pap-list">
+			<view v-for="(t, i) in tracks" :key="i" :class="i == idx ? 'pap-item pap-item-on' : 'pap-item'" @click="selectTrack(i, true)">
+				<text :class="i == idx ? 'pap-item-no pap-item-no-on' : 'pap-item-no'">{{ i + 1 }}</text>
+				<view class="pap-item-main">
+					<text :class="i == idx ? 'pap-item-title pap-item-title-on' : 'pap-item-title'">{{ t.title }}</text>
+					<text class="pap-item-artist">{{ t.artist }}</text>
+				</view>
+				<text v-if="i == idx" class="pap-item-state">{{ playing ? '播放中' : '已暂停' }}</text>
+				<lm-icon v-else name="play" :size="15" color="#C0C4CC"></lm-icon>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+
+	type Track = { title: string, artist: string, src: string, color: string }
+
+	const props = defineProps({
+		tracks: { type: Array, default: (): Track[] => [] as Track[] },
+		showList: { type: Boolean, default: true }
+	})
+	const emit = defineEmits(['play', 'pause', 'ended', 'error', 'change'])
+
+	const idx = ref<number>(0)
+	const playing = ref<boolean>(false)
+	const cur = ref<number>(0)
+	const dur = ref<number>(0)
+	const rate = ref<number>(1)
+	const volume = ref<number>(80)
+	const mode = ref<string>('sequence')
+	const rates: string[] = ['0.5x', '1x', '1.5x', '2x']
+	let ctx: any = null
+	let loadedIdx: number = -1
+
+	const trackList = computed<Track[]>(() => props.tracks as Track[])
+	const curTrack = computed<Track>(() => {
+		if (trackList.value.length == 0) return { title: '暂无音频', artist: '', src: '', color: '#377DFF' }
+		return trackList.value[Math.min(idx.value, trackList.value.length - 1)]
+	})
+	const seekVal = computed<number>(() => dur.value > 0 ? Math.round(cur.value / dur.value * 1000) : 0)
+	const rateText = computed<string>(() => rate.value.toString() + 'x')
+	const modeLabel = computed<string>(() => {
+		if (mode.value == 'loop') return '单曲循环'
+		if (mode.value == 'shuffle') return '随机播放'
+		return '列表循环'
+	})
+	// 波形：按曲名种子生成的伪随机柱高（同一首歌恒定）
+	const bars = computed<number[]>(() => {
+		const seedText = curTrack.value.title + curTrack.value.src
+		let seed = 7
+		for (let i: number = 0; i < seedText.length; i++) seed = (seed * 31 + seedText.charCodeAt(i)) % 100000
+		const out: number[] = []
+		for (let i: number = 0; i < 48; i++) {
+			seed = (seed * 1103515245 + 12345) % 2147483648
+			const wave = Math.abs(Math.sin(i / 5.2)) * 34
+			out.push(Math.round(16 + wave + (seed % 30)))
+		}
+		return out
+	})
+	function barPlayed(i: number): boolean {
+		if (dur.value <= 0) return false
+		return i / 48 <= cur.value / dur.value
+	}
+	function fmtTime(s: number): string {
+		if (s <= 0 || isNaN(s)) return '00:00'
+		const m = Math.floor(s / 60)
+		const sec = Math.floor(s % 60)
+		return (m < 10 ? '0' : '') + m.toString() + ':' + (sec < 10 ? '0' : '') + sec.toString()
+	}
+	// 站内 static 相对路径补部署 base（favicon href 形如 <base>static/logo.png）
+	function resolveSrc(src: string): string {
+		if (src.length == 0) return src
+		if (src.indexOf('http://') == 0 || src.indexOf('https://') == 0 || src.indexOf('data:') == 0) return src
+		const clean = src.indexOf('/') == 0 ? src.substring(1) : src
+		// #ifdef H5
+		try {
+			const link: any = document.querySelector('link[rel="icon"]')
+			if (link != null && link.href != null) {
+				const href = link.href as string
+				const pos = href.indexOf('static/logo.png')
+				if (pos >= 0) return href.substring(0, pos) + clean
+			}
+		} catch (e) {}
+		// #endif
+		return '/' + clean
+	}
+	function ensureCtx(): any {
+		if (ctx != null) return ctx
+		ctx = uni.createInnerAudioContext()
+		ctx.onPlay((): void => { playing.value = true; emit('play', idx.value) })
+		ctx.onPause((): void => { playing.value = false; emit('pause', idx.value) })
+		ctx.onCanplay((): void => { if (ctx.duration != null && ctx.duration > 0) dur.value = ctx.duration as number })
+		ctx.onTimeUpdate((): void => {
+			if (ctx.currentTime != null) cur.value = ctx.currentTime as number
+			if (ctx.duration != null && ctx.duration > 0) dur.value = ctx.duration as number
+		})
+		ctx.onEnded((): void => {
+			playing.value = false
+			emit('ended', idx.value)
+			if (mode.value == 'loop') {
+				ctx.seek(0)
+				ctx.play()
+			} else {
+				next(true)
+			}
+		})
+		ctx.onError((e: any): void => {
+			playing.value = false
+			uni.showToast({ title: '音频加载失败', icon: 'none' })
+			emit('error', e)
+		})
+		ctx.volume = volume.value / 100
+		ctx.playbackRate = rate.value
+		return ctx
+	}
+	function loadTrack(i: number, autoplay: boolean): void {
+		if (trackList.value.length == 0) return
+		idx.value = (i + trackList.value.length) % trackList.value.length
+		cur.value = 0
+		dur.value = 0
+		const c = ensureCtx()
+		c.src = resolveSrc(curTrack.value.src)
+		loadedIdx = idx.value
+		c.volume = volume.value / 100
+		c.playbackRate = rate.value
+		emit('change', idx.value)
+		if (autoplay) c.play()
+	}
+	function togglePlay(): void {
+		if (trackList.value.length == 0) {
+			uni.showToast({ title: '暂无可播放音频', icon: 'none' })
+			return
+		}
+		const c = ensureCtx()
+		if (loadedIdx != idx.value) { loadTrack(idx.value, true); return }
+		if (playing.value) c.pause()
+		else c.play()
+	}
+	function selectTrack(i: number, autoplay: boolean): void {
+		if (i == idx.value && loadedIdx == i) { togglePlay(); return }
+		loadTrack(i, autoplay)
+	}
+	function prev(): void { loadTrack(idx.value - 1, true) }
+	function next(auto: boolean): void {
+		if (mode.value == 'shuffle' && trackList.value.length > 1) {
+			let n = idx.value
+			while (n == idx.value) n = Math.floor(Math.random() * trackList.value.length)
+			loadTrack(n, true)
+			return
+		}
+		loadTrack(idx.value + 1, true)
+	}
+	function cycleMode(): void {
+		if (mode.value == 'sequence') mode.value = 'loop'
+		else if (mode.value == 'loop') mode.value = 'shuffle'
+		else mode.value = 'sequence'
+		uni.showToast({ title: modeLabel.value, icon: 'none' })
+	}
+	function onSeek(e: any): void {
+		const detail = (e as UTSJSONObject)['detail'] as UTSJSONObject | null
+		if (detail == null || detail['value'] == null || dur.value <= 0) return
+		const target = (detail['value'] as number) / 1000 * dur.value
+		cur.value = target
+		ensureCtx().seek(target)
+	}
+	function seekBar(i: number): void {
+		if (dur.value <= 0) return
+		const target = i / 48 * dur.value
+		cur.value = target
+		ensureCtx().seek(target)
+	}
+	function setRate(r: string): void {
+		rate.value = parseFloat(r)
+		if (ctx != null) ctx.playbackRate = rate.value
+	}
+	function onVolume(e: any): void {
+		const detail = (e as UTSJSONObject)['detail'] as UTSJSONObject | null
+		if (detail == null || detail['value'] == null) return
+		volume.value = detail['value'] as number
+		if (ctx != null) ctx.volume = volume.value / 100
+	}
+	watch((): number => trackList.value.length, (): void => {
+		idx.value = 0
+		loadedIdx = -1
+		cur.value = 0
+		dur.value = 0
+	})
+	onMounted((): void => {
+		// 预载第一首拿时长（不自动播放）
+		if (trackList.value.length > 0) loadTrack(0, false)
+	})
+	onUnmounted((): void => {
+		if (ctx != null) {
+			try { ctx.stop() } catch (e) {}
+			try { ctx.destroy() } catch (e) {}
+			ctx = null
+		}
+	})
+</script>
+
+<style>
+	.pap { border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); border-radius: var(--lm-r6, 20rpx); background-color: var(--lm-box, #FFFFFF); overflow: hidden; padding: 36rpx; }
+	.pap-main { flex-direction: row; column-gap: 36rpx; align-items: center; }
+	.pap-disc { width: 180rpx; height: 180rpx; border-radius: 90rpx; flex-shrink: 0; align-items: center; justify-content: center; }
+	.pap-disc-spin { animation: papSpin 6s linear infinite; }
+	@keyframes papSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+	.pap-disc-hole { width: 72rpx; height: 72rpx; border-radius: 36rpx; background-color: rgba(0,0,0,0.28); align-items: center; justify-content: center; }
+	.pap-info { flex: 1; min-width: 0rpx; }
+	.pap-title { font-size: 34rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.pap-artist { margin-top: 10rpx; font-size: 25rpx; color: var(--lm-text3, #909399); }
+	.pap-wave { flex-direction: row; align-items: center; height: 88rpx; margin-top: 20rpx; }
+	.pap-bar-wrap { flex: 1; min-width: 0rpx; height: 88rpx; align-items: center; justify-content: center; }
+	.pap-bar { width: 6rpx; border-radius: 4rpx; background-color: var(--lm-border, #DCDFE6); }
+	.pap-bar-on { background-color: var(--lm-brand, #377DFF); }
+	.pap-seek-row { flex-direction: row; align-items: center; column-gap: 20rpx; margin-top: 8rpx; }
+	.pap-time { font-size: 24rpx; color: var(--lm-text3, #909399); flex-shrink: 0; }
+	.pap-seek { flex: 1; min-width: 0rpx; }
+	.pap-controls { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 20rpx; row-gap: 20rpx; margin-top: 32rpx; }
+	.pap-btn { width: 80rpx; height: 80rpx; border-radius: 40rpx; background-color: var(--lm-gray100, #F2F4F5); align-items: center; justify-content: center; flex-shrink: 0; }
+	.pap-play { width: 104rpx; height: 104rpx; border-radius: 52rpx; background-color: var(--lm-brand, #377DFF); align-items: center; justify-content: center; flex-shrink: 0; }
+	.pap-chip { height: 64rpx; padding-left: 28rpx; padding-right: 28rpx; border-radius: 32rpx; background-color: var(--lm-gray100, #F2F4F5); align-items: center; justify-content: center; }
+	.pap-chip-t { font-size: 25rpx; color: var(--lm-text2, #606266); }
+	.pap-rates { flex-direction: row; column-gap: 20rpx; }
+	.pap-rate { height: 64rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: 32rpx; background-color: var(--lm-gray100, #F2F4F5); align-items: center; justify-content: center; }
+	.pap-rate-on { background-color: var(--lm-brand, #377DFF); }
+	.pap-rate-t { font-size: 25rpx; color: var(--lm-text2, #606266); }
+	.pap-rate-t-on { color: #FFFFFF; font-weight: 600; }
+	.pap-vol { flex-direction: row; align-items: center; column-gap: 16rpx; flex: 1; min-width: 300rpx; }
+	.pap-vol-slider { flex: 1; min-width: 0rpx; }
+	.pap-vol-t { font-size: 24rpx; color: var(--lm-text3, #909399); width: 56rpx; }
+	.pap-list { margin-top: 32rpx; border-top-width: 2rpx; border-top-style: solid; border-top-color: var(--lm-border-soft, #EDEFF2); padding-top: 16rpx; }
+	.pap-item { flex-direction: row; align-items: center; column-gap: 24rpx; padding: 20rpx 24rpx; border-radius: var(--lm-r5, 16rpx); }
+	.pap-item:hover { background-color: var(--lm-soft, #F9FAFB); }
+	.pap-item-on { background-color: rgba(55,125,255,0.08); }
+	.pap-item-no { width: 44rpx; text-align: center; font-size: 26rpx; color: var(--lm-text3, #909399); flex-shrink: 0; }
+	.pap-item-no-on { color: var(--lm-brand, #377DFF); font-weight: 700; }
+	.pap-item-main { flex: 1; min-width: 0rpx; }
+	.pap-item-title { font-size: 28rpx; color: var(--lm-text, #303133); }
+	.pap-item-title-on { color: var(--lm-brand, #377DFF); font-weight: 600; }
+	.pap-item-artist { margin-top: 6rpx; font-size: 24rpx; color: var(--lm-text3, #909399); }
+	.pap-item-state { font-size: 24rpx; color: var(--lm-brand, #377DFF); flex-shrink: 0; }
+</style>

@@ -6,7 +6,7 @@
 
 ```
 api/
-├── config.uts        后端地址（默认测试服 18000，storage lm_api_base 可切换）与 /api/v1 前缀拼接
+├── config.uts        后端地址（默认测试服 80 反代 18000，storage lm_api_base 可切换）与 /api/v1 前缀拼接
 ├── types.uts         请求/响应/上传下载类型
 ├── auth.uts          token 存储（lm_token 等）、401 刷新续期、错误类型、跳登录
 ├── request.uts       请求核心：拦截器、超时分级、GET 重试、loading 计数、toast 去重、上传下载
@@ -44,7 +44,7 @@ api/
 切换方式（优先级 URL > storage > 配置默认值）：
 1. 部署定版：改 `api/config.uts` 的 `DEFAULT_APP_MODE` 为 `'demo'` 或 `'api'` 后重新部署（GitHub Pages 现为 demo）。
 2. 运行时覆盖：URL 加 `?mode=api` / `?mode=demo`，或 storage 写 `lm_app_mode`（`setAppMode('api')`），刷新生效，联调免改代码。
-3. 后端地址：默认测试服 18000，storage `lm_api_base` 覆盖（见 config.uts）。
+3. 后端地址：默认测试服 80 反代 18000，storage `lm_api_base` 覆盖（见 config.uts）。
 
 已对接范围（如实）：登录主链路（验证码/登录/刷新/资料/我的权限/退出）、区域列表/详情、文件上传。其余业务域 modules 为占位，未对接页面接口模式下保持演示数据，不要当已接接口。
 

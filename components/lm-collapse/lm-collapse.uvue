@@ -1,0 +1,149 @@
+<template>
+	<!-- 折叠面板：items [{id,title,content,icon,disabled}]，v-model 展开项 id 数组
+	     （手风琴 accordion 时也可传单个 id 字符串）；多开/单开、禁用项、自定义标题图标、
+	     展开高度动画（实测内容高过渡）、标题插槽 title / 内容插槽 content 作用域 {item,index,open}、change 事件 -->
+	<view class="pcl-root">
+		<view v-for="(it, i) in itemList" :key="it.id" class="pcl-item" :class="i == itemList.length - 1 ? 'pcl-item-last' : ''">
+			<view :class="headCls(it)" @click="toggle(it)">
+				<slot name="title" :item="it.raw" :index="i" :open="isOpen(it)">
+					<lm-icon v-if="it.icon.length > 0" :name="it.icon" :size="18" color="#377DFF"></lm-icon>
+					<text class="pcl-title">{{ it.title }}</text>
+					<text v-if="it.disabled" class="pcl-dis-tag">已禁用</text>
+				</slot>
+				<view class="pcl-arrow" :style="isOpen(it) ? 'transform:rotate(180deg);' : ''">
+					<lm-icon name="chevD" :size="17" color="#909399"></lm-icon>
+				</view>
+			</view>
+			<view class="pcl-body" :style="bodyStyle(it)">
+				<view :id="bodyId(it.id)" class="pcl-body-in">
+					<slot name="content" :item="it.raw" :index="i" :open="isOpen(it)">
+						<text class="pcl-content">{{ it.content }}</text>
+					</slot>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, onMounted } from 'vue'
+
+	type Item = { id: string, title: string, content: string, icon: string, disabled: boolean, raw: any }
+
+	const props = defineProps({
+		modelValue: { type: [Array, String, Number], default: (): string[] => [] as string[] },
+		items: { type: Array, default: (): any[] => [] as any[] },
+		accordion: { type: Boolean, default: false }
+	})
+	const emit = defineEmits(['update:modelValue', 'change'])
+
+	const uid = 'lm-collapse-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	function bodyId(id: string): string { return uid + '-' + id }
+
+	const itemList = computed<Item[]>(() => {
+		const raw = props.items as any[]
+		const out: Item[] = []
+		for (let i: number = 0; i < raw.length; i++) {
+			const item: any = raw[i]
+			if (typeof item == 'string') {
+				out.push({ id: i.toString(), title: item as string, content: '', icon: '', disabled: false, raw: item })
+			} else {
+				const o = item as UTSJSONObject
+				out.push({
+					id: o['id'] != null ? o['id'].toString() : (o['name'] != null ? o['name'].toString() : i.toString()),
+					title: o['title'] != null ? o['title'] as string : '',
+					content: o['content'] != null ? o['content'] as string : '',
+					icon: o['icon'] != null ? o['icon'] as string : '',
+					disabled: o['disabled'] != null ? o['disabled'] as boolean : false,
+					raw: item
+				})
+			}
+		}
+		return out
+	})
+
+	const openIds = computed<string[]>(() => {
+		const v: any = props.modelValue
+		if (v == null) return [] as string[]
+		if (typeof v == 'string' || typeof v == 'number') return [v.toString()]
+		const arr = v as any[]
+		const out: string[] = []
+		for (let i: number = 0; i < arr.length; i++) out.push(arr[i].toString())
+		return out
+	})
+	function isOpen(it: Item): boolean {
+		return openIds.value.indexOf(it.id) >= 0
+	}
+	function headCls(it: Item): string {
+		let c = 'pcl-head'
+		if (it.disabled) c += ' pcl-head-dis'
+		if (isOpen(it)) c += ' pcl-head-on'
+		return c
+	}
+
+	// 内容实测高（布局 px）：展开动画从 0 过渡到实测值，未测到退回大值上限
+	const heights = ref<UTSJSONObject>({} as UTSJSONObject)
+	const heightTick = ref<number>(0)
+	function measureAll(): void {
+		let changed: boolean = false
+		// #ifdef H5
+		try {
+			const list = itemList.value
+			for (let i: number = 0; i < list.length; i++) {
+				const el: any = document.getElementById(bodyId(list[i].id))
+				if (el != null) {
+					const zoom = parseFloat(document.documentElement.style.zoom) || 1
+					const h = el.scrollHeight / zoom
+					if (h > 0 && heights.value[list[i].id] != h) {
+						heights.value[list[i].id] = h
+						changed = true
+					}
+				}
+			}
+		} catch (e) {}
+		// #endif
+		if (changed) heightTick.value = heightTick.value + 1
+	}
+	onMounted((): void => { setTimeout((): void => { measureAll() }, 60) })
+	function bodyStyle(it: Item): string {
+		const tick = heightTick.value
+		if (!isOpen(it)) return 'height:0px;opacity:0;'
+		const h = heights.value[it.id]
+		if (h != null) return 'height:' + (h as number).toString() + 'px;opacity:1;'
+		return 'height:640rpx;opacity:1;'
+	}
+
+	function toggle(it: Item): void {
+		if (it.disabled) return
+		measureAll()
+		let next: string[] = []
+		if (props.accordion) {
+			next = isOpen(it) ? [] as string[] : [it.id]
+		} else {
+			const cur = openIds.value
+			for (let i: number = 0; i < cur.length; i++) {
+				if (cur[i] != it.id) next.push(cur[i])
+			}
+			if (!isOpen(it)) next.push(it.id)
+		}
+		emit('update:modelValue', next)
+		emit('change', next)
+		setTimeout((): void => { measureAll() }, 80)
+	}
+</script>
+
+<style>
+	.pcl-root { width: 100%; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EEF0F3); border-radius: var(--lm-r7, 20rpx); background-color: var(--lm-box, #FFFFFF); overflow: hidden; }
+	.pcl-item { border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #F0F2F5); }
+	.pcl-item-last { border-bottom-width: 0rpx; }
+	.pcl-head { flex-direction: row; align-items: center; column-gap: 18rpx; padding-left: 36rpx; padding-right: 32rpx; padding-top: 32rpx; padding-bottom: 32rpx; cursor: pointer; transition: background-color 0.2s; }
+	.pcl-head:hover { background-color: var(--lm-soft, #F9FAFB); }
+	.pcl-head-on { background-color: var(--lm-soft, #F9FAFB); }
+	.pcl-head-dis { opacity: 0.5; cursor: not-allowed; }
+	.pcl-title { flex: 1; min-width: 0rpx; font-size: 29rpx; font-weight: 600; line-height: 42rpx; color: var(--lm-text, #303133); }
+	.pcl-dis-tag { font-size: 22rpx; color: var(--lm-text3, #909399); background-color: var(--lm-soft, #F2F4F5); border-radius: var(--lm-r3, 8rpx); padding-left: 14rpx; padding-right: 14rpx; padding-top: 4rpx; padding-bottom: 4rpx; }
+	.pcl-arrow { transition: transform 0.3s ease; }
+	.pcl-body { overflow: hidden; transition: height 0.35s cubic-bezier(0.22, 0.61, 0.36, 1), opacity 0.3s ease; }
+	.pcl-body-in { padding-left: 36rpx; padding-right: 36rpx; padding-top: 8rpx; padding-bottom: 36rpx; }
+	.pcl-content { font-size: 27rpx; line-height: 46rpx; color: var(--lm-text2, #606266); }
+</style>

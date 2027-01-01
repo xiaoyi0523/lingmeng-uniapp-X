@@ -1,0 +1,325 @@
+<template>
+	<!-- 组织架构图：data 树 [{id,label,sub,children}]，折线连线、展开收起（节点右下角按钮）、
+	     画布拖动平移 + 按钮/滚轮缩放、节点点击选中 v-model（节点 id）、
+	     direction=vertical 纵向（根在上）/ horizontal 横向（根在左）、节点插槽 node 作用域 {node} -->
+	<view class="porg-root" :style="rootStyle"
+		@touchstart="onPanStart($event)" @touchmove="onPanMove($event)" @touchend="onPanEnd" @touchcancel="onPanEnd"
+		@mousedown="onPanStart($event)" @mousemove="onPanMove($event)" @mouseup="onPanEnd" @wheel="onWheel($event)">
+		<view class="porg-canvas" :style="canvasStyle">
+			<view v-for="seg in segments" :key="seg.key" class="porg-line" :style="seg.style"></view>
+			<view v-for="n in placed" :key="n.key" :class="nodeCls(n)" :style="nodeStyle(n)" @click.stop="onNodeClick(n)">
+				<slot name="node" :node="n.raw">
+					<text class="porg-label">{{ n.label }}</text>
+					<text v-if="n.sub.length > 0" class="porg-sub">{{ n.sub }}</text>
+				</slot>
+				<view v-if="n.hasChildren" class="porg-toggle" @click.stop="toggle(n)">
+					<lm-icon :name="n.expanded ? 'chevD' : 'chevR'" :size="13" color="#FFFFFF"></lm-icon>
+				</view>
+			</view>
+		</view>
+		<view class="porg-tools">
+			<view class="porg-tool" @click.stop="zoomBy(1.2)"><lm-icon name="plus" :size="16" color="#606266"></lm-icon></view>
+			<text class="porg-zoom-t">{{ zoomText }}</text>
+			<view class="porg-tool" @click.stop="zoomBy(0.83)"><lm-icon name="chevD" :size="16" color="#606266"></lm-icon></view>
+			<view class="porg-tool" @click.stop="fitView"><lm-icon name="maximize" :size="15" color="#606266"></lm-icon></view>
+			<view class="porg-tool porg-tool-wide" @click.stop="expandAll(true)"><text class="porg-tool-t">展开</text></view>
+			<view class="porg-tool porg-tool-wide" @click.stop="expandAll(false)"><text class="porg-tool-t">收起</text></view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onMounted } from 'vue'
+
+	type OrgNode = { id: string, label: string, sub: string, children: OrgNode[], raw: any }
+	type Placed = { key: string, id: string, label: string, sub: string, raw: any, x: number, y: number, depth: number, hasChildren: boolean, expanded: boolean, parentKey: string }
+	type Seg = { key: string, style: string }
+
+	const props = defineProps({
+		data: { type: Array, default: (): any[] => [] as any[] },
+		modelValue: { type: [String, Number], default: '' },
+		direction: { type: String, default: 'vertical' },
+		height: { type: Number, default: 840 },
+		defaultExpandDepth: { type: Number, default: 99 }
+	})
+	const emit = defineEmits(['update:modelValue', 'select', 'toggle'])
+
+	// 布局常量（布局 px）：节点宽高、层间距
+	const NW: number = 118
+	const NH: number = 58
+	const GAP_MAIN: number = 72
+	const GAP_CROSS: number = 26
+
+	function parseNode(item: any, path: string): OrgNode {
+		const o = item as UTSJSONObject
+		const kids: OrgNode[] = []
+		const rawKids = o['children'] as any[] | null
+		if (rawKids != null) {
+			for (let i: number = 0; i < rawKids.length; i++) kids.push(parseNode(rawKids[i], path + '-' + i.toString()))
+		}
+		return {
+			id: o['id'] != null ? o['id'].toString() : path,
+			label: o['label'] != null ? o['label'] as string : (o['name'] != null ? o['name'] as string : ''),
+			sub: o['sub'] != null ? o['sub'] as string : '',
+			children: kids,
+			raw: item
+		}
+	}
+	const roots = computed<OrgNode[]>(() => {
+		const raw = props.data as any[]
+		const out: OrgNode[] = []
+		for (let i: number = 0; i < raw.length; i++) out.push(parseNode(raw[i], 'n' + i.toString()))
+		return out
+	})
+
+	// 展开状态：id -> bool，未登记按 defaultExpandDepth
+	const expandedMap = ref<UTSJSONObject>({} as UTSJSONObject)
+	const expandTick = ref<number>(0)
+	function isExpanded(node: OrgNode, depth: number): boolean {
+		const v = expandedMap.value[node.id]
+		if (v != null) return v as boolean
+		return depth < props.defaultExpandDepth
+	}
+	function toggle(n: Placed): void {
+		expandedMap.value[n.id] = !n.expanded
+		expandTick.value = expandTick.value + 1
+		emit('toggle', n.id, !n.expanded)
+	}
+	function expandAll(on: boolean): void {
+		const walk = (node: OrgNode): void => {
+			expandedMap.value[node.id] = on
+			for (let i: number = 0; i < node.children.length; i++) walk(node.children[i])
+		}
+		const list = roots.value
+		for (let i: number = 0; i < list.length; i++) walk(list[i])
+		expandTick.value = expandTick.value + 1
+	}
+
+	// 布局：叶子依次占交叉轴槽位，父节点居中于子节点范围
+	const placed = computed<Placed[]>(() => {
+		const tick = expandTick.value
+		const out: Placed[] = []
+		const vertical = props.direction != 'horizontal'
+		let slot: number = 0
+		const layout = (node: OrgNode, depth: number, parentKey: string): number => {
+			const expanded = isExpanded(node, depth)
+			const showKids = expanded && node.children.length > 0
+			let cross: number
+			if (!showKids) {
+				cross = slot * ((vertical ? NW : NH) + GAP_CROSS)
+				slot++
+			} else {
+				let first: number = -1
+				let last: number = -1
+				for (let i: number = 0; i < node.children.length; i++) {
+					const c = layout(node.children[i], depth + 1, node.id)
+					if (first < 0) first = c
+					last = c
+				}
+				cross = (first + last) / 2
+			}
+			const main = depth * ((vertical ? NH : NW) + GAP_MAIN)
+			out.push({
+				key: node.id, id: node.id, label: node.label, sub: node.sub, raw: node.raw,
+				x: vertical ? cross : main, y: vertical ? main : cross,
+				depth: depth, hasChildren: node.children.length > 0, expanded: expanded, parentKey: parentKey
+			})
+			return cross
+		}
+		const list = roots.value
+		for (let i: number = 0; i < list.length; i++) layout(list[i], 0, '')
+		return out
+	})
+	const contentSize = computed<number[]>(() => {
+		let w: number = 0
+		let h: number = 0
+		const list = placed.value
+		for (let i: number = 0; i < list.length; i++) {
+			if (list[i].x + NW > w) w = list[i].x + NW
+			if (list[i].y + NH > h) h = list[i].y + NH
+		}
+		return [w, h]
+	})
+
+	// 连线：父子之间三段折线（主轴出、交叉走、主轴入）
+	const segments = computed<Seg[]>(() => {
+		const out: Seg[] = []
+		const vertical = props.direction != 'horizontal'
+		const list = placed.value
+		const byKey: UTSJSONObject = {} as UTSJSONObject
+		for (let i: number = 0; i < list.length; i++) byKey[list[i].key] = list[i]
+		for (let i: number = 0; i < list.length; i++) {
+			const n = list[i]
+			if (n.parentKey.length == 0) continue
+			const p = byKey[n.parentKey] as Placed | null
+			if (p == null) continue
+			if (vertical) {
+				const px = p.x + NW / 2
+				const py = p.y + NH
+				const cx = n.x + NW / 2
+				const cy = n.y
+				const midY = py + GAP_MAIN / 2
+				out.push({ key: n.key + 'a', style: lineStyle(px, py, px, midY) })
+				out.push({ key: n.key + 'b', style: lineStyle(Math.min(px, cx), midY, Math.max(px, cx), midY) })
+				out.push({ key: n.key + 'c', style: lineStyle(cx, midY, cx, cy) })
+			} else {
+				const px = p.x + NW
+				const py = p.y + NH / 2
+				const cx = n.x
+				const cy = n.y + NH / 2
+				const midX = px + GAP_MAIN / 2
+				out.push({ key: n.key + 'a', style: lineStyle(px, py, midX, py) })
+				out.push({ key: n.key + 'b', style: lineStyle(midX, Math.min(py, cy), midX, Math.max(py, cy)) })
+				out.push({ key: n.key + 'c', style: lineStyle(midX, cy, cx, cy) })
+			}
+		}
+		return out
+	})
+	function lineStyle(x1: number, y1: number, x2: number, y2: number): string {
+		const w = Math.max(1.5, Math.abs(x2 - x1))
+		const h = Math.max(1.5, Math.abs(y2 - y1))
+		return 'left:' + x1.toString() + 'px;top:' + y1.toString() + 'px;width:' + w.toString() + 'px;height:' + h.toString() + 'px;'
+	}
+	function nodeStyle(n: Placed): string {
+		return 'left:' + n.x.toString() + 'px;top:' + n.y.toString() + 'px;width:' + NW.toString() + 'px;height:' + NH.toString() + 'px;'
+	}
+	function nodeCls(n: Placed): string {
+		let c = 'porg-node'
+		if (n.depth == 0) c += ' porg-node-root'
+		if (props.modelValue.toString() == n.id && n.id.length > 0) c += ' porg-node-on'
+		return c
+	}
+
+	// 画布平移缩放
+	const rootId = 'lm-org-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const scale = ref<number>(1)
+	const panX = ref<number>(24)
+	const panY = ref<number>(24)
+	const rootStyle = computed<string>(() => 'height:' + props.height.toString() + 'rpx;')
+	const canvasStyle = computed<string>(() => {
+		const size = contentSize.value
+		return 'width:' + size[0].toString() + 'px;height:' + size[1].toString() + 'px;transform:translate(' +
+			panX.value.toString() + 'px,' + panY.value.toString() + 'px) scale(' + scale.value.toString() + ');'
+	})
+	const zoomText = computed<string>(() => Math.round(scale.value * 100).toString() + '%')
+	function zoomBy(f: number): void {
+		let s = scale.value * f
+		if (s < 0.3) s = 0.3
+		if (s > 2) s = 2
+		scale.value = s
+	}
+	function fitView(): void {
+		// 按容器宽高与内容尺寸算适配缩放并居中（H5 实测，其余端退回 1）
+		let cw: number = 0
+		let ch: number = 0
+		// #ifdef H5
+		try {
+			const els: any = document.querySelectorAll('.porg-root')
+			for (let i: number = 0; i < els.length; i++) {
+				const r: any = els[i].getBoundingClientRect()
+				const zoom = parseFloat(document.documentElement.style.zoom) || 1
+				if (r.width > 0) { cw = r.width / zoom; ch = r.height / zoom }
+			}
+		} catch (e) {}
+		// #endif
+		const size = contentSize.value
+		if (cw > 0 && size[0] > 0 && size[1] > 0) {
+			let s = Math.min((cw - 32) / size[0], (ch - 32) / size[1])
+			if (s > 1) s = 1
+			if (s < 0.3) s = 0.3
+			scale.value = s
+			panX.value = (cw - size[0] * s) / 2
+			panY.value = 20
+		} else {
+			scale.value = 1
+			panX.value = 24
+			panY.value = 24
+		}
+	}
+	onMounted((): void => { setTimeout((): void => { fitView() }, 80) })
+	watch((): string => props.direction, (): void => { setTimeout((): void => { fitView() }, 60) })
+
+	let panning: boolean = false
+	let panStartX: number = 0
+	let panStartY: number = 0
+	let panBaseX: number = 0
+	let panBaseY: number = 0
+	let panMoved: number = 0
+	function eventXY(e: any): number[] {
+		const ev = e as UTSJSONObject
+		const touches = ev['touches'] as any[] | null
+		if (touches != null && touches.length > 0) {
+			const t = touches[0] as UTSJSONObject
+			return [t['clientX'] as number, t['clientY'] as number]
+		}
+		return [ev['clientX'] != null ? ev['clientX'] as number : 0, ev['clientY'] != null ? ev['clientY'] as number : 0]
+	}
+	function zoomFactor(): number {
+		let z: number = 1
+		// #ifdef H5
+		try {
+			const v = parseFloat(document.documentElement.style.zoom) || 1
+			if (v > 0) z = v
+		} catch (e) {}
+		// #endif
+		return z
+	}
+	function onPanStart(e: any): void {
+		const xy = eventXY(e)
+		panning = true
+		panMoved = 0
+		panStartX = xy[0]
+		panStartY = xy[1]
+		panBaseX = panX.value
+		panBaseY = panY.value
+	}
+	function onPanMove(e: any): void {
+		if (!panning) return
+		const ev = e as UTSJSONObject
+		if (ev['buttons'] != null && (ev['buttons'] as number) == 0 && ev['touches'] == null) {
+			panning = false
+			return
+		}
+		const xy = eventXY(e)
+		const z = zoomFactor()
+		const dx = (xy[0] - panStartX) / z
+		const dy = (xy[1] - panStartY) / z
+		panMoved = Math.abs(dx) + Math.abs(dy)
+		panX.value = panBaseX + dx
+		panY.value = panBaseY + dy
+	}
+	function onPanEnd(): void {
+		panning = false
+	}
+	function onWheel(e: any): void {
+		const ev = e as UTSJSONObject
+		const dy = ev['deltaY'] != null ? ev['deltaY'] as number : 0
+		if (dy < 0) zoomBy(1.1)
+		else if (dy > 0) zoomBy(0.9)
+	}
+	function onNodeClick(n: Placed): void {
+		if (panMoved > 6) return
+		emit('update:modelValue', n.id)
+		emit('select', n.id, n.raw)
+	}
+</script>
+
+<style>
+	.porg-root { position: relative; width: 100%; overflow: hidden; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EEF0F3); border-radius: var(--lm-r7, 20rpx); background-color: var(--lm-soft, #F9FAFB); cursor: grab; touch-action: none; }
+	.porg-canvas { position: absolute; left: 0rpx; top: 0rpx; transform-origin: 0 0; transition: transform 0.25s ease; }
+	.porg-line { position: absolute; background-color: #C3CAD6; }
+	.porg-node { position: absolute; align-items: center; justify-content: center; padding-left: 12rpx; padding-right: 12rpx; border-radius: var(--lm-r6, 18rpx); background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); box-shadow: 0rpx 4rpx 16rpx rgba(20, 30, 60, 0.06); cursor: pointer; transition: border-color 0.2s, box-shadow 0.2s; }
+	.porg-node:hover { border-color: var(--lm-brand, #377DFF); }
+	.porg-node-root { background-color: var(--lm-brand, #377DFF); border-color: var(--lm-brand, #377DFF); }
+	.porg-node-on { border-color: var(--lm-brand, #377DFF); box-shadow: 0rpx 0rpx 0rpx 4rpx rgba(55, 125, 255, 0.22); }
+	.porg-label { font-size: 27rpx; font-weight: 600; line-height: 36rpx; color: var(--lm-text, #303133); text-align: center; }
+	.porg-node-root .porg-label { color: #FFFFFF; }
+	.porg-sub { font-size: 22rpx; line-height: 30rpx; color: var(--lm-text3, #909399); text-align: center; }
+	.porg-node-root .porg-sub { color: rgba(255, 255, 255, 0.85); }
+	.porg-toggle { position: absolute; right: -18rpx; bottom: -18rpx; width: 40rpx; height: 40rpx; border-radius: 20rpx; background-color: var(--lm-brand, #377DFF); align-items: center; justify-content: center; border-width: 3rpx; border-style: solid; border-color: var(--lm-box, #FFFFFF); cursor: pointer; z-index: 2; }
+	.porg-tools { position: absolute; right: 24rpx; top: 24rpx; flex-direction: row; align-items: center; column-gap: 12rpx; z-index: 3; }
+	.porg-tool { width: 56rpx; height: 56rpx; border-radius: var(--lm-r5, 16rpx); background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EEF0F3); align-items: center; justify-content: center; cursor: pointer; }
+	.porg-tool-wide { width: auto; padding-left: 20rpx; padding-right: 20rpx; }
+	.porg-tool-t { font-size: 25rpx; color: var(--lm-text2, #606266); }
+	.porg-zoom-t { font-size: 25rpx; color: var(--lm-text2, #606266); min-width: 72rpx; text-align: center; }
+</style>

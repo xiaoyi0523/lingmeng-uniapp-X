@@ -1,0 +1,280 @@
+<template>
+	<!-- 轮播：items [{image,title,sub,color}] 数据驱动，或 slide 作用域插槽自定义每张；
+	     自动播放 autoplay+interval、指示器 indicator=dot/bar/none、左右箭头 arrows、
+	     触摸/鼠标拖动、无限循环 loop、竖向 vertical、卡片模式 card（邻张缩小露出）、
+	     悬停暂停 pause-on-hover、v-model 当前索引、change 事件。拖动坐标除 zoom 换布局 px，与 lm-slider 同口径 -->
+	<view :id="rootId" class="pcr-root" :style="rootStyle"
+		@mouseenter="onHover(true)" @mouseleave="onHover(false)"
+		@touchstart="onDragStart($event)" @touchmove="onDragMove($event)" @touchend="onDragEnd" @touchcancel="onDragEnd"
+		@mousedown="onDragStart($event)" @mousemove="onDragMove($event)" @mouseup="onDragEnd">
+		<view :class="trackCls" :style="trackStyle">
+			<view v-for="(it, i) in slideList" :key="'s' + i.toString()" class="pcr-slide" :style="slideStyle(i)">
+				<slot name="slide" :item="it" :index="i">
+					<image v-if="it.image.length > 0" class="pcr-img" :src="it.image" mode="aspectFill"></image>
+					<view v-else class="pcr-fill" :style="'background-image:linear-gradient(135deg,' + it.color + ',' + it.color2 + ');'"></view>
+					<view v-if="it.title.length > 0" class="pcr-cap">
+						<text class="pcr-cap-t">{{ it.title }}</text>
+						<text v-if="it.sub.length > 0" class="pcr-cap-s">{{ it.sub }}</text>
+					</view>
+				</slot>
+			</view>
+		</view>
+		<view v-if="arrows && slideList.length > 1" class="pcr-arrow pcr-arrow-prev" :style="prevArrowStyle" @click.stop="go(cur - 1)">
+			<lm-icon :name="vertical ? 'chevD' : 'chevL'" :size="18" color="#FFFFFF"></lm-icon>
+		</view>
+		<view v-if="arrows && slideList.length > 1" class="pcr-arrow pcr-arrow-next" :style="nextArrowStyle" @click.stop="go(cur + 1)">
+			<lm-icon :name="vertical ? 'chevD' : 'chevR'" :size="18" color="#FFFFFF"></lm-icon>
+		</view>
+		<view v-if="indicator != 'none' && slideList.length > 1" class="pcr-ind" :class="vertical ? 'pcr-ind-v' : ''">
+			<view v-for="(it, i) in slideList" :key="'d' + i.toString()" :class="indCls(i)" @click.stop="go(i)"></view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+
+	type Slide = { image: string, title: string, sub: string, color: string, color2: string }
+
+	const props = defineProps({
+		modelValue: { type: Number, default: 0 },
+		items: { type: Array, default: (): Slide[] => [] as Slide[] },
+		autoplay: { type: Boolean, default: false },
+		interval: { type: Number, default: 3000 },
+		indicator: { type: String, default: 'dot' },
+		arrows: { type: Boolean, default: true },
+		loop: { type: Boolean, default: true },
+		vertical: { type: Boolean, default: false },
+		card: { type: Boolean, default: false },
+		pauseOnHover: { type: Boolean, default: true },
+		height: { type: Number, default: 420 }
+	})
+	const emit = defineEmits(['update:modelValue', 'change'])
+
+	const rootId = 'lm-carousel-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const COLORS: string[][] = [
+		['#377DFF', '#13DEB9'], ['#FF8A3D', '#F0527A'], ['#8B5CF6', '#377DFF'],
+		['#12B5A5', '#377DFF'], ['#F0527A', '#FF8A3D'], ['#22A06B', '#13DEB9']
+	]
+
+	const slideList = computed<Slide[]>(() => {
+		const raw = props.items as any[]
+		const out: Slide[] = []
+		for (let i: number = 0; i < raw.length; i++) {
+			const item: any = raw[i]
+			if (typeof item == 'string') {
+				out.push({ image: '', title: item as string, sub: '', color: COLORS[i % COLORS.length][0], color2: COLORS[i % COLORS.length][1] })
+			} else {
+				const o = item as UTSJSONObject
+				out.push({
+					image: o['image'] != null ? o['image'] as string : '',
+					title: o['title'] != null ? o['title'] as string : '',
+					sub: o['sub'] != null ? o['sub'] as string : '',
+					color: o['color'] != null ? o['color'] as string : COLORS[i % COLORS.length][0],
+					color2: o['color2'] != null ? o['color2'] as string : (o['color'] != null ? o['color'] as string : COLORS[i % COLORS.length][1])
+				})
+			}
+		}
+		return out
+	})
+
+	const cur = computed<number>(() => {
+		const n = slideList.value.length
+		if (n == 0) return 0
+		let v = props.modelValue
+		if (v < 0) v = 0
+		if (v > n - 1) v = n - 1
+		return v
+	})
+
+	function go(i: number): void {
+		const n = slideList.value.length
+		if (n == 0) return
+		let v = i
+		if (props.loop) v = ((i % n) + n) % n
+		else {
+			if (v < 0) v = 0
+			if (v > n - 1) v = n - 1
+		}
+		if (v == cur.value) return
+		emit('update:modelValue', v)
+		emit('change', v)
+		restart()
+	}
+
+	// 自动播放：悬停/拖动时暂停，切换后重置计时
+	const hovered = ref<boolean>(false)
+	const dragging = ref<boolean>(false)
+	let timer: number = 0
+	function stopTimer(): void {
+		if (timer != 0) { clearInterval(timer); timer = 0 }
+	}
+	function restart(): void {
+		stopTimer()
+		if (!props.autoplay || slideList.value.length <= 1) return
+		const ms = props.interval > 400 ? props.interval : 400
+		timer = setInterval((): void => {
+			if (hovered.value && props.pauseOnHover) return
+			if (dragging.value) return
+			if (!props.loop && cur.value >= slideList.value.length - 1) { stopTimer(); return }
+			go(cur.value + 1)
+		}, ms)
+	}
+	watch((): boolean => props.autoplay, (): void => { restart() })
+	watch((): number => props.interval, (): void => { restart() })
+	onMounted((): void => { measure(); restart() })
+	onUnmounted((): void => { stopTimer() })
+
+	function onHover(on: boolean): void {
+		hovered.value = on
+	}
+
+	// 尺寸实测（布局 px）：卡片模式与拖动偏移要用真实宽高；未测到时退回百分比位移
+	const boxW = ref<number>(0)
+	const boxH = ref<number>(0)
+	function measure(): void {
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(rootId)
+			if (el != null) {
+				const r: any = el.getBoundingClientRect()
+				const zoom = parseFloat(document.documentElement.style.zoom) || 1
+				boxW.value = r.width / zoom
+				boxH.value = r.height / zoom
+			}
+		} catch (e) {}
+		// #endif
+	}
+
+	const rootStyle = computed<string>(() => 'height:' + props.height.toString() + 'rpx;')
+	const trackCls = computed<string>(() => {
+		let c = props.vertical ? 'pcr-track pcr-track-v' : 'pcr-track pcr-track-h'
+		if (dragging.value) c += ' pcr-track-drag'
+		return c
+	})
+
+	// 每张占位：普通 100%；卡片模式 78% + 间距，轨道居中当前张
+	function slideRatio(): number { return props.card && !props.vertical ? 0.78 : 1 }
+	const dragOff = ref<number>(0)
+	const trackStyle = computed<string>(() => {
+		const ratio = slideRatio()
+		const size = props.vertical ? boxH.value : boxW.value
+		if (size > 0) {
+			const step = size * ratio + (props.card && !props.vertical ? 12 : 0)
+			const center = props.card && !props.vertical ? (size - size * ratio) / 2 : 0
+			const off = center - cur.value * step + dragOff.value
+			return props.vertical
+				? 'transform:translateY(' + off.toString() + 'px);'
+				: 'transform:translateX(' + off.toString() + 'px);'
+		}
+		const pct = -cur.value * 100
+		return props.vertical
+			? 'transform:translateY(' + pct.toString() + '%);'
+			: 'transform:translateX(' + pct.toString() + '%);'
+	})
+	function slideStyle(i: number): string {
+		let s = ''
+		if (props.vertical) s += 'width:100%;height:100%;'
+		else if (props.card) s += 'width:78%;height:100%;margin-right:24rpx;'
+		else s += 'width:100%;height:100%;'
+		if (props.card && i != cur.value) s += 'transform:scale(0.92);opacity:0.65;'
+		return s
+	}
+	const prevArrowStyle = computed<string>(() => props.vertical
+		? 'left:50%;top:20rpx;margin-left:-32rpx;transform:rotate(180deg);'
+		: 'left:24rpx;top:50%;margin-top:-32rpx;')
+	const nextArrowStyle = computed<string>(() => props.vertical
+		? 'left:50%;bottom:20rpx;margin-left:-32rpx;'
+		: 'right:24rpx;top:50%;margin-top:-32rpx;')
+	function indCls(i: number): string {
+		const base = props.indicator == 'bar' ? 'pcr-bar' : 'pcr-dot'
+		return i == cur.value ? base + ' pcr-ind-on' : base
+	}
+
+	// 拖动滑动：位移超过阈值（宽高 18% 或 40px）切张，否则回弹
+	let startX: number = 0
+	let startY: number = 0
+	function eventXY(e: any): number[] {
+		const ev = e as UTSJSONObject
+		const touches = ev['touches'] as any[] | null
+		if (touches != null && touches.length > 0) {
+			const t = touches[0] as UTSJSONObject
+			return [t['clientX'] as number, t['clientY'] as number]
+		}
+		const changed = ev['changedTouches'] as any[] | null
+		if (changed != null && changed.length > 0) {
+			const t = changed[0] as UTSJSONObject
+			return [t['clientX'] as number, t['clientY'] as number]
+		}
+		return [ev['clientX'] != null ? ev['clientX'] as number : 0, ev['clientY'] != null ? ev['clientY'] as number : 0]
+	}
+	function zoomFactor(): number {
+		let z: number = 1
+		// #ifdef H5
+		try {
+			const v = parseFloat(document.documentElement.style.zoom) || 1
+			if (v > 0) z = v
+		} catch (e) {}
+		// #endif
+		return z
+	}
+	function onDragStart(e: any): void {
+		measure()
+		const xy = eventXY(e)
+		startX = xy[0]
+		startY = xy[1]
+		dragging.value = true
+		dragOff.value = 0
+	}
+	function onDragMove(e: any): void {
+		if (!dragging.value) return
+		const ev = e as UTSJSONObject
+		if (ev['buttons'] != null && (ev['buttons'] as number) == 0 && ev['touches'] == null) {
+			onDragEnd()
+			return
+		}
+		const xy = eventXY(e)
+		const z = zoomFactor()
+		const d = props.vertical ? (xy[1] - startY) / z : (xy[0] - startX) / z
+		// 非循环到头时阻尼
+		const n = slideList.value.length
+		if (!props.loop && ((cur.value == 0 && d > 0) || (cur.value == n - 1 && d < 0))) dragOff.value = d * 0.35
+		else dragOff.value = d
+	}
+	function onDragEnd(): void {
+		if (!dragging.value) return
+		dragging.value = false
+		const size = props.vertical ? boxH.value : boxW.value
+		const threshold = size > 0 ? Math.max(40, size * 0.18) : 40
+		const d = dragOff.value
+		dragOff.value = 0
+		if (d <= -threshold) go(cur.value + 1)
+		else if (d >= threshold) go(cur.value - 1)
+	}
+</script>
+
+<style>
+	.pcr-root { position: relative; width: 100%; overflow: hidden; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-soft, #F2F4F5); }
+	.pcr-track { width: 100%; height: 100%; transition: transform 0.45s cubic-bezier(0.22, 0.61, 0.36, 1); touch-action: pan-y; cursor: grab; }
+	.pcr-track-drag { transition: none; cursor: grabbing; }
+	.pcr-track-h { flex-direction: row; }
+	.pcr-track-v { flex-direction: column; touch-action: pan-x; }
+	.pcr-slide { position: relative; flex-shrink: 0; overflow: hidden; border-radius: var(--lm-r8, 24rpx); transition: transform 0.45s ease, opacity 0.45s ease; }
+	.pcr-img { width: 100%; height: 100%; pointer-events: none; }
+	.pcr-fill { width: 100%; height: 100%; }
+	.pcr-cap { pointer-events: none; position: absolute; left: 0rpx; right: 0rpx; bottom: 0rpx; padding-left: 40rpx; padding-right: 40rpx; padding-bottom: 56rpx; padding-top: 80rpx; background-image: linear-gradient(180deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.45)); }
+	.pcr-cap-t { font-size: 36rpx; font-weight: 600; line-height: 48rpx; color: #FFFFFF; }
+	.pcr-cap-s { margin-top: 8rpx; font-size: 26rpx; line-height: 38rpx; color: rgba(255, 255, 255, 0.85); }
+	.pcr-arrow { position: absolute; width: 64rpx; height: 64rpx; border-radius: 32rpx; background-color: rgba(20, 24, 40, 0.42); align-items: center; justify-content: center; cursor: pointer; transition: background-color 0.2s; z-index: 3; }
+	.pcr-arrow:hover { background-color: rgba(20, 24, 40, 0.68); }
+	.pcr-ind { position: absolute; left: 0rpx; right: 0rpx; bottom: 24rpx; flex-direction: row; align-items: center; justify-content: center; column-gap: 12rpx; z-index: 3; }
+	.pcr-ind-v { left: auto; right: 24rpx; top: 0rpx; bottom: 0rpx; flex-direction: column; row-gap: 12rpx; }
+	.pcr-dot { width: 14rpx; height: 14rpx; border-radius: 7rpx; background-color: rgba(255, 255, 255, 0.55); cursor: pointer; transition: all 0.3s; }
+	.pcr-bar { width: 36rpx; height: 8rpx; border-radius: 4rpx; background-color: rgba(255, 255, 255, 0.45); cursor: pointer; transition: all 0.3s; }
+	.pcr-ind-v .pcr-bar { width: 8rpx; height: 36rpx; }
+	.pcr-ind-on { background-color: #FFFFFF; }
+	.pcr-dot.pcr-ind-on { width: 36rpx; }
+	.pcr-ind-v .pcr-dot.pcr-ind-on { width: 14rpx; height: 36rpx; }
+	.pcr-bar.pcr-ind-on { width: 56rpx; }
+	.pcr-ind-v .pcr-bar.pcr-ind-on { width: 8rpx; height: 56rpx; }
+</style>

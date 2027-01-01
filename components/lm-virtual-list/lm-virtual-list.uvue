@@ -1,0 +1,222 @@
+<template>
+	<!-- 虚拟列表：万级数据只渲染可视窗口（上下各 buffer 行回收复用）；
+	     固定行高 item-height，或 dynamic 动态行高（item.height 估算 + 渲染后实测回填修正）；
+	     scroll-to 变化滚到指定项（defineExpose scrollToIndex 同效）、触底 reach-bottom、
+	     空状态、行插槽 row 作用域 {item,index}、点击行 select、滚动 scroll {start,end}。
+	     高度入参均为 rpx，内部 uni.upx2px 换布局 px 与 scroll-top 同口径 -->
+	<view class="pvl-root" :style="rootStyle">
+		<scroll-view v-if="rows.length > 0" class="pvl-scroll" scroll-y="true" :show-scrollbar="false"
+			:scroll-top="scrollTopVal" :scroll-with-animation="scrollAnim" @scroll="onScroll">
+			<view class="pvl-spacer" :style="'height:' + totalPx.toString() + 'px;'">
+				<view v-for="r in visibleRows" :key="'r' + r.index.toString()" :id="rowId(r.index)"
+					class="pvl-row" :style="rowStyle(r)" @click="onRowClick(r)">
+					<slot name="row" :item="r.raw" :index="r.index">
+						<view class="pvl-def">
+							<view class="pvl-def-main">
+								<text class="pvl-def-t">{{ r.title }}</text>
+								<text v-if="r.sub.length > 0" class="pvl-def-s">{{ r.sub }}</text>
+							</view>
+							<text v-if="r.value.length > 0" class="pvl-def-v">{{ r.value }}</text>
+						</view>
+					</slot>
+				</view>
+			</view>
+		</scroll-view>
+		<view v-else class="pvl-empty">
+			<slot name="empty"><lm-empty :text="emptyText"></lm-empty></slot>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onMounted } from 'vue'
+
+	type Row = { index: number, raw: any, title: string, sub: string, value: string, estH: number, top: number, h: number }
+
+	const props = defineProps({
+		items: { type: Array, default: (): any[] => [] as any[] },
+		itemHeight: { type: Number, default: 112 },
+		dynamic: { type: Boolean, default: false },
+		estimatedHeight: { type: Number, default: 112 },
+		height: { type: Number, default: 720 },
+		buffer: { type: Number, default: 6 },
+		scrollTo: { type: Number, default: -1 },
+		emptyText: { type: String, default: '暂无数据' }
+	})
+	const emit = defineEmits(['reach-bottom', 'scroll', 'select'])
+
+	const uid = 'lm-vl-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	function rowId(i: number): string { return uid + '-row-' + i.toString() }
+	function rpx(v: number): number {
+		try { return uni.upx2px(v) } catch (e) { return v / 2 }
+	}
+
+	// 实测高度缓存（动态模式）：index -> px，渲染后量 DOM 回填
+	const measured = ref<UTSJSONObject>({} as UTSJSONObject)
+	const measureTick = ref<number>(0)
+
+	const rows = computed<Row[]>(() => {
+		const raw = props.items as any[]
+		const out: Row[] = []
+		const fixedPx = rpx(props.itemHeight)
+		const estPx = rpx(props.estimatedHeight)
+		let top: number = 0
+		// 引用 measureTick 使实测回填后重算前缀和
+		const tick = measureTick.value
+		for (let i: number = 0; i < raw.length; i++) {
+			const item: any = raw[i]
+			let title: string = ''
+			let sub: string = ''
+			let value: string = ''
+			let estH: number = estPx
+			if (typeof item == 'string') {
+				title = item as string
+			} else if (typeof item == 'number') {
+				title = (item as number).toString()
+			} else {
+				const o = item as UTSJSONObject
+				title = o['title'] != null ? o['title'] as string : (o['name'] != null ? o['name'] as string : '')
+				sub = o['sub'] != null ? o['sub'] as string : ''
+				value = o['value'] != null ? o['value'].toString() : ''
+				if (o['height'] != null) estH = rpx(o['height'] as number)
+			}
+			let h: number = fixedPx
+			if (props.dynamic) {
+				const m = measured.value[i.toString()]
+				h = m != null ? m as number : estH
+			}
+			out.push({ index: i, raw: item, title: title, sub: sub, value: value, estH: estH, top: top, h: h })
+			top += h
+		}
+		return out
+	})
+	const totalPx = computed<number>(() => {
+		const list = rows.value
+		if (list.length == 0) return 0
+		const last = list[list.length - 1]
+		return last.top + last.h
+	})
+	const viewPx = computed<number>(() => rpx(props.height))
+	const rootStyle = computed<string>(() => 'height:' + props.height.toString() + 'rpx;')
+
+	const scrollTopNow = ref<number>(0)
+	const startIdx = computed<number>(() => {
+		const list = rows.value
+		if (list.length == 0) return 0
+		const st = scrollTopNow.value
+		// 二分找 top <= st 的最后一行
+		let lo: number = 0
+		let hi: number = list.length - 1
+		while (lo < hi) {
+			const mid = Math.floor((lo + hi + 1) / 2)
+			if (list[mid].top <= st) lo = mid
+			else hi = mid - 1
+		}
+		const s = lo - props.buffer
+		return s > 0 ? s : 0
+	})
+	const visibleRows = computed<Row[]>(() => {
+		const list = rows.value
+		const out: Row[] = []
+		const limit = scrollTopNow.value + viewPx.value
+		let i = startIdx.value
+		let extra: number = 0
+		while (i < list.length) {
+			out.push(list[i])
+			if (list[i].top > limit) {
+				extra++
+				if (extra > props.buffer) break
+			}
+			i++
+		}
+		return out
+	})
+	function rowStyle(r: Row): string {
+		let s = 'top:' + r.top.toString() + 'px;'
+		if (!props.dynamic) s += 'height:' + r.h.toString() + 'px;'
+		else s += 'min-height:' + r.h.toString() + 'px;'
+		return s
+	}
+
+	let bottomFiredAt: number = -1
+	function onScroll(e: any): void {
+		const detail = (e as UTSJSONObject)['detail'] as UTSJSONObject
+		const st = detail != null && detail['scrollTop'] != null ? detail['scrollTop'] as number : 0
+		scrollTopNow.value = st
+		const list = visibleRows.value
+		emit('scroll', { start: startIdx.value, end: list.length > 0 ? list[list.length - 1].index : 0, scrollTop: st })
+		// 触底：距底不足一屏半触发，每次数据长度变化后可再触发
+		if (totalPx.value > 0 && st + viewPx.value >= totalPx.value - viewPx.value * 0.5) {
+			if (bottomFiredAt != rows.value.length) {
+				bottomFiredAt = rows.value.length
+				emit('reach-bottom')
+			}
+		}
+		if (props.dynamic) measureVisible()
+	}
+
+	// 动态行高实测回填：量当前渲染行真实高度，与估算差 >2px 才修正（防抖动循环）
+	let measuring: boolean = false
+	function measureVisible(): void {
+		if (measuring) return
+		measuring = true
+		setTimeout((): void => {
+			measuring = false
+			let changed: boolean = false
+			// #ifdef H5
+			try {
+				const list = visibleRows.value
+				for (let i: number = 0; i < list.length; i++) {
+					const el: any = document.getElementById(rowId(list[i].index))
+					if (el != null) {
+						const zoom = parseFloat(document.documentElement.style.zoom) || 1
+						const h = el.getBoundingClientRect().height / zoom
+						if (h > 0 && Math.abs(h - list[i].h) > 2) {
+							measured.value[list[i].index.toString()] = h
+							changed = true
+						}
+					}
+				}
+			} catch (e) {}
+			// #endif
+			if (changed) measureTick.value = measureTick.value + 1
+		}, 60)
+	}
+
+	const scrollTopVal = ref<number>(0)
+	const scrollAnim = ref<boolean>(false)
+	function scrollToIndex(index: number, animated: boolean = true): void {
+		const list = rows.value
+		if (index < 0 || index >= list.length) return
+		scrollAnim.value = animated
+		// 同值不触发滚动：先写 -1 再写目标（下一帧）
+		const target = list[index].top
+		scrollTopVal.value = target + 0.5
+		setTimeout((): void => { scrollTopVal.value = target }, 30)
+		scrollTopNow.value = target
+	}
+	watch((): number => props.scrollTo, (v: number): void => {
+		if (v >= 0) scrollToIndex(v, true)
+	})
+	onMounted((): void => {
+		if (props.scrollTo >= 0) scrollToIndex(props.scrollTo, false)
+		if (props.dynamic) measureVisible()
+	})
+	function onRowClick(r: Row): void {
+		emit('select', r.index, r.raw)
+	}
+	defineExpose({ scrollToIndex })
+</script>
+
+<style>
+	.pvl-root { width: 100%; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EEF0F3); border-radius: var(--lm-r7, 20rpx); background-color: var(--lm-box, #FFFFFF); overflow: hidden; }
+	.pvl-scroll { width: 100%; height: 100%; }
+	.pvl-spacer { position: relative; width: 100%; }
+	.pvl-row { position: absolute; left: 0rpx; right: 0rpx; }
+	.pvl-def { flex-direction: row; align-items: center; height: 100%; padding-left: 32rpx; padding-right: 32rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #F0F2F5); }
+	.pvl-def-main { flex: 1; min-width: 0rpx; }
+	.pvl-def-t { font-size: 28rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.pvl-def-s { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.pvl-def-v { margin-left: 24rpx; font-size: 26rpx; color: var(--lm-text2, #606266); }
+	.pvl-empty { height: 100%; align-items: center; justify-content: center; }
+</style>

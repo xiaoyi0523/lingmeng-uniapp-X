@@ -21,11 +21,11 @@
 						<view class="lm-ml16"><lm-btn cls="primary" text="刷新" @click="onRefresh"></lm-btn></view>
 					</view>
 				</view>
-				<text class="lm-desc">按关键词搜索并浏览当前应用前缀下的键；键数量较多时请收窄关键词（需平台管理员或超级管理员）。平台缓存与各区域缓存按归属独立展示，清理只作用于当前筛选范围。</text>
+				<text class="lm-desc">按关键词搜索并浏览当前应用前缀下的键；键数量较多时请收窄关键词（需平台管理员或超级管理员）。系统缓存为平台级，一键清理删除前缀下的全部键。</text>
 				<view class="sy-prefix">
 					<text class="sy-prefix-label">前缀</text>
 					<text class="sy-prefix-val">{{ cachePrefix }}</text>
-					<text class="lm-meta">共 {{ scopedTotal }} 个键</text>
+					<text class="lm-meta">共 {{ totalKeys }} 个键</text>
 				</view>
 				<view class="sy-switch-row">
 					<lm-switch v-model="includeVals" :label="includeVals ? '含值预览' : '不含值'"></lm-switch>
@@ -33,7 +33,7 @@
 				</view>
 			</lm-card>
 
-			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			<lm-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="缓存键" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
@@ -51,7 +51,6 @@
 			<view class="ct-form">
 				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">键</text><text class="lm-kv-v sy-mono">{{ previewItem.key }}</text></view>
 				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">类型</text><text class="lm-kv-v">{{ typeLabel(previewItem.type) }}</text></view>
-				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">所属区域</text><text class="lm-kv-v">{{ regionLabel(previewItem.regionId) }}</text></view>
 				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">存活时间</text><text class="lm-kv-v">{{ ttlText(previewItem.ttlSec) }}</text></view>
 				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">长度</text><text class="lm-kv-v">{{ previewItem.valueLen.toString() }}</text></view>
 				<text class="sy-sec-title">内容</text>
@@ -79,32 +78,30 @@
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptAct, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { FilterOption } from '../../utils/types.uts'
-	import { regionName, rowInScope } from '../../utils/scope.uts'
 
-	// 字段对照源 system/redis-cache.uvue：prefix/key/type/ttl_sec/value_len/value_preview/payload；
-	// 区域归属为演示层补充（平台与区域缓存独立，清理不跨范围）
+	// 字段对照源 system/redis-cache.uvue：prefix/key/type/ttl_sec/value_len/value_preview/payload；平台级无区域维度
 	type CacheKey = {
 		id: number, key: string, type: string, ttlSec: number, valueLen: number,
-		preview: string, payload: string, regionId: number
+		preview: string, payload: string
 	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 
 	const cachePrefix = ref('lm:')
 	const items = ref<CacheKey[]>([
-		{ id: 1, key: 'lm:config:site', type: 'string', ttlSec: -1, valueLen: 1842, preview: '{"name":"灵萌","version":"2.1.7"}', payload: '{\n  "name": "灵萌",\n  "version": "2.1.7",\n  "maintenance": false\n}', regionId: 0 },
-		{ id: 2, key: 'lm:session:u10086', type: 'hash', ttlSec: 6420, valueLen: 6, preview: 'user_id=10086, region_id=1', payload: 'user_id: 10086\nregion_id: 1\nlogin_at: 2027-01-01 07:12\ndevice: iPhone', regionId: 1 },
-		{ id: 3, key: 'lm:note:hot:wh', type: 'zset', ttlSec: 298, valueLen: 120, preview: 'note:8841 score 9821.5', payload: 'note:8841  9821.5\nnote:8790  9102.0\nnote:8702  8644.5', regionId: 1 },
-		{ id: 4, key: 'lm:rate:login:ip', type: 'string', ttlSec: 412, valueLen: 2, preview: '3', payload: '3', regionId: 0 },
-		{ id: 5, key: 'lm:queue:notify', type: 'list', ttlSec: -1, valueLen: 37, preview: 'notify:comment:5521', payload: 'notify:comment:5521\nnotify:order_paid:5522\nnotify:coupon:5523', regionId: 0 },
-		{ id: 6, key: 'lm:circle:members:42', type: 'set', ttlSec: 86400, valueLen: 1286, preview: '10086, 10092, 10117 …', payload: '10086\n10092\n10117\n10240\n… 共 1286 个成员', regionId: 1 },
-		{ id: 7, key: 'lm:coupon:stock:9001', type: 'string', ttlSec: 3600, valueLen: 3, preview: '486', payload: '486', regionId: 2 },
-		{ id: 8, key: 'lm:shop:cart:u2048', type: 'hash', ttlSec: 172800, valueLen: 4, preview: 'sku:771 x2, sku:902 x1', payload: 'sku:771: 2\nsku:902: 1\nupdated_at: 2027-01-01 08:03', regionId: 2 },
-		{ id: 9, key: 'lm:stream:events', type: 'stream', ttlSec: -1, valueLen: 90210, preview: 'event=order_paid id=1735…', payload: '1735689600000-0  event=order_paid\n1735689601000-0  event=note_liked', regionId: 0 },
-		{ id: 10, key: 'lm:takeaway:riders:zz', type: 'zset', ttlSec: 120, valueLen: 86, preview: 'rider:331 geo 在线', payload: 'rider:331  在线\nrider:402  在线\nrider:517  忙碌', regionId: 3 },
-		{ id: 11, key: 'lm:captcha:8f3a', type: 'string', ttlSec: 168, valueLen: 4, preview: '****', payload: '（验证码内容已脱敏展示）', regionId: 0 },
-		{ id: 12, key: 'lm:ai:quota:u10086', type: 'hash', ttlSec: 43200, valueLen: 3, preview: 'used=128, limit=1000', payload: 'used: 128\nlimit: 1000\nreset_at: 2027-01-02 00:00', regionId: 1 },
-		{ id: 13, key: 'lm:region:config:cs', type: 'string', ttlSec: -1, valueLen: 967, preview: '{"region_id":2,"open":true}', payload: '{\n  "region_id": 2,\n  "open": true,\n  "independent": true\n}', regionId: 2 },
-		{ id: 14, key: 'lm:lock:schema-repair', type: 'string', ttlSec: 95, valueLen: 36, preview: 'job:9c21…', payload: 'job:9c21f0a4-治理任务锁', regionId: 0 }
+		{ id: 1, key: 'lm:config:site', type: 'string', ttlSec: -1, valueLen: 1842, preview: '{"name":"灵萌","version":"2.1.7"}', payload: '{\n  "name": "灵萌",\n  "version": "2.1.7",\n  "maintenance": false\n}' },
+		{ id: 2, key: 'lm:session:u10086', type: 'hash', ttlSec: 6420, valueLen: 6, preview: 'user_id=10086', payload: 'user_id: 10086\nlogin_at: 2027-01-01 07:12\ndevice: iPhone' },
+		{ id: 3, key: 'lm:note:hot', type: 'zset', ttlSec: 298, valueLen: 120, preview: 'note:8841 score 9821.5', payload: 'note:8841  9821.5\nnote:8790  9102.0\nnote:8702  8644.5' },
+		{ id: 4, key: 'lm:rate:login:ip', type: 'string', ttlSec: 412, valueLen: 2, preview: '3', payload: '3' },
+		{ id: 5, key: 'lm:queue:notify', type: 'list', ttlSec: -1, valueLen: 37, preview: 'notify:comment:5521', payload: 'notify:comment:5521\nnotify:order_paid:5522\nnotify:coupon:5523' },
+		{ id: 6, key: 'lm:circle:members:42', type: 'set', ttlSec: 86400, valueLen: 1286, preview: '10086, 10092, 10117 …', payload: '10086\n10092\n10117\n10240\n… 共 1286 个成员' },
+		{ id: 7, key: 'lm:coupon:stock:9001', type: 'string', ttlSec: 3600, valueLen: 3, preview: '486', payload: '486' },
+		{ id: 8, key: 'lm:shop:cart:u2048', type: 'hash', ttlSec: 172800, valueLen: 4, preview: 'sku:771 x2, sku:902 x1', payload: 'sku:771: 2\nsku:902: 1\nupdated_at: 2027-01-01 08:03' },
+		{ id: 9, key: 'lm:stream:events', type: 'stream', ttlSec: -1, valueLen: 90210, preview: 'event=order_paid id=1735…', payload: '1735689600000-0  event=order_paid\n1735689601000-0  event=note_liked' },
+		{ id: 10, key: 'lm:takeaway:riders', type: 'zset', ttlSec: 120, valueLen: 86, preview: 'rider:331 geo 在线', payload: 'rider:331  在线\nrider:402  在线\nrider:517  忙碌' },
+		{ id: 11, key: 'lm:captcha:8f3a', type: 'string', ttlSec: 168, valueLen: 4, preview: '****', payload: '（验证码内容已脱敏展示）' },
+		{ id: 12, key: 'lm:ai:quota:u10086', type: 'hash', ttlSec: 43200, valueLen: 3, preview: 'used=128, limit=1000', payload: 'used: 128\nlimit: 1000\nreset_at: 2027-01-02 00:00' },
+		{ id: 13, key: 'lm:config:feature', type: 'string', ttlSec: -1, valueLen: 967, preview: '{"open":true}', payload: '{\n  "open": true,\n  "feature": "hot_note"\n}' },
+		{ id: 14, key: 'lm:lock:schema-repair', type: 'string', ttlSec: 95, valueLen: 36, preview: 'job:9c21…', payload: 'job:9c21f0a4-治理任务锁' }
 	])
 	const includeVals = ref(true)
 	const hasSearched = ref(true)
@@ -120,9 +117,6 @@
 			if (items.value[i].id == id) return items.value[i]
 		}
 		return null
-	}
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
 	}
 	function typeLabel(t: string): string {
 		if (t == 'string') return '字符串'
@@ -153,10 +147,9 @@
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
 	const keyword = ref('lm:')
 	const typeFilter = ref('')
-	const regionFilter = ref('')
 	const page = ref(1)
 	const pageSize = ref(20)
-	watch([keyword, typeFilter, regionFilter], () => { page.value = 1 })
+	watch([keyword, typeFilter], () => { page.value = 1 })
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
@@ -169,13 +162,11 @@
 	function onFilterChange(key: string, value: string): void {
 		if (key == 'kw') keyword.value = value
 		else if (key == 'type') typeFilter.value = value
-		else if (key == 'region') regionFilter.value = value
 	}
 	function onReset(): void {
 		filterState.value = {}
 		keyword.value = 'lm:'
 		typeFilter.value = ''
-		regionFilter.value = ''
 		selectedIds.value = []
 		page.value = 1
 	}
@@ -229,18 +220,11 @@
 			const r: CacheKey = items.value[i]
 			if (kw.length > 0 && r.key.indexOf(kw) < 0) continue
 			if (typeFilter.value.length > 0 && r.type != typeFilter.value) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
 			out.push(r)
 		}
 		return out
 	})
-	const scopedTotal = computed<number>(() => {
-		let n: number = 0
-		for (let i: number = 0; i < items.value.length; i++) {
-			if (rowInScope(items.value[i].regionId, regionFilter.value)) n = n + 1
-		}
-		return n
-	})
+	const totalKeys = computed<number>(() => items.value.length)
 	const statCards = computed<StatCard[]>(() => {
 		let total: number = 0
 		let permanent: number = 0
@@ -248,15 +232,13 @@
 		let bytes: number = 0
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: CacheKey = items.value[i]
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
 			total = total + 1
 			if (r.ttlSec < 0) permanent = permanent + 1
 			else if (r.ttlSec <= 3600) expiring = expiring + 1
 			bytes = bytes + r.valueLen
 		}
-		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
 		return [
-			{ key: 'total', label: '缓存键', value: total.toString(), sub: scope + ' · 前缀 ' + cachePrefix.value, icon: 'database', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'total', label: '缓存键', value: total.toString(), sub: '平台缓存 · 前缀 ' + cachePrefix.value, icon: 'database', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
 			{ key: 'perm', label: '永久键', value: permanent.toString(), sub: '无过期时间', icon: 'shield', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
 			{ key: 'soon', label: '1 小时内过期', value: expiring.toString(), sub: '含验证码/限流键', icon: 'clock', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)' },
 			{ key: 'len', label: '值总长度', value: bytes.toString(), sub: '按 value_len 合计', icon: 'layers', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' }
@@ -264,7 +246,7 @@
 	})
 
 	const cols: PtCol[] = [
-		ptCol('key', '键', 340), ptCol('region', '所属区域', 110), ptCol('type', '类型', 120),
+		ptCol('key', '键', 340), ptCol('type', '类型', 120),
 		ptCol('ttl', '存活', 150), ptCol('len', '长度', 110), ptCol('preview', '值预览', 380), ptCol('ops', '操作', 130)
 	]
 	const rows = computed<PtRow[]>(() => {
@@ -277,7 +259,6 @@
 				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')]
 			const row: PtRow = ptRow(r.id, [
 				ptCell('key', 'mono', r.key),
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
 				ptPill('type', typeLabel(r.type), typeColor(r.type)),
 				ptCell('ttl', 'text', ttlText(r.ttlSec)),
 				ptCell('len', 'text', r.valueLen.toString()),
@@ -308,7 +289,7 @@
 	const confirmBtn = computed<string>(() => confirmMode.value == 'flush' ? '清理' : '删除')
 	const confirmText = computed<string>(() => {
 		if (confirmMode.value == 'flush') {
-			return '将删除前缀 ' + cachePrefix.value + ' 下当前范围的全部缓存键（共 ' + scopedTotal.value.toString() + ' 个），不可恢复，确定继续？'
+			return '将删除前缀 ' + cachePrefix.value + ' 下的全部缓存键（共 ' + totalKeys.value.toString() + ' 个），不可恢复，确定继续？'
 		}
 		if (confirmMode.value == 'batch') {
 			return '确定删除已选的 ' + selectedIds.value.length.toString() + ' 个缓存键？删除后不可恢复。'
@@ -331,7 +312,7 @@
 		confirmOpen.value = true
 	}
 	function askFlush(): void {
-		if (scopedTotal.value == 0) {
+		if (totalKeys.value == 0) {
 			uni.showToast({ title: '没有可清理的键', icon: 'none' })
 			return
 		}
@@ -346,7 +327,7 @@
 			let drop: boolean = false
 			if (confirmMode.value == 'single' && r.id == confirmId.value) drop = true
 			if (confirmMode.value == 'batch' && selectedIds.value.indexOf(r.id) >= 0) drop = true
-			if (confirmMode.value == 'flush' && rowInScope(r.regionId, regionFilter.value)) drop = true
+			if (confirmMode.value == 'flush') drop = true
 			if (drop) removed = removed + 1
 			else out.push(r)
 		}

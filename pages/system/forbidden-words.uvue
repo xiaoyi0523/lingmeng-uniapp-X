@@ -3,7 +3,7 @@
 	     全局策略折叠卡：启用检测·默认处置·掩码字符·最短词长/搜索+启用状态筛选/词条列表
 	     编辑·清零·删除/新增编辑弹窗 word·action·启用·备注），UI 用 Pro X 组件重构，
 	     模拟数据不对接接口，增删改/清零/保存策略均真实作用于本地数据。
-	     平台与区域策略/词库完全独立、无兜底继承，区域未配置为内置默认关，只能显式从平台复制 -->
+	     全站平台级：策略与词库只有平台一份，不受区域影响 -->
 	<lm-shell title="全局违禁词" crumb="系统设置" active-module="settings" active-page="/system/forbidden-words">
 		<view class="ct-page">
 			<view class="ct-row lm-mb8">
@@ -14,26 +14,18 @@
 				</view>
 			</view>
 
-			<!-- 全局策略（对照源折叠卡 + 配置范围独立化） -->
+			<!-- 全局策略（对照源折叠卡，平台级一份） -->
 			<lm-card cls="lm-pad-card lm-pad-card--mb32">
 				<view class="lm-card-head">
 					<text class="lm-card-title lm-card-title--w700 lm-card-title--mr24">全局策略</text>
 					<view class="lm-btn-row">
-						<lm-btn v-if="canCopyFromPlatform" text="从平台复制" @click="copyFromPlatform"></lm-btn>
 						<view class="lm-ml16"><lm-btn text="刷新" @click="onRefresh"></lm-btn></view>
 						<view class="lm-ml16"><lm-btn cls="primary" text="保存全局策略" @click="savePolicy"></lm-btn></view>
 					</view>
 				</view>
-				<text class="lm-desc">策略与词库以数据库为准，保存后引擎会重新加载。平台策略与区域策略完全独立，不存在兜底继承；区域未配置时检测为内置默认关，可显式从平台复制。</text>
-				<text class="lm-scope-state">{{ policyStateText }}</text>
+				<text class="lm-desc">策略与词库以数据库为准，保存后引擎会重新加载。全站共用一份平台策略与词库。</text>
 				<view class="ct-form lm-mt24">
 					<view class="ct-form-row">
-						<view class="ct-form-col ct-w50">
-							<view class="ct-ffield">
-								<text class="ct-ffield-label">配置范围</text>
-								<view class="lm-flex-1"><lm-select v-model="policyScope" :options="scopeOptions" placeholder="平台"></lm-select></view>
-							</view>
-						</view>
 						<view class="ct-form-col ct-w50">
 							<view class="ct-ffield">
 								<text class="ct-ffield-label">启用检测</text>
@@ -75,12 +67,12 @@
 					<view v-for="(hit, hi) in topHits" :key="hit.id" class="sy-hit-row">
 						<text class="sy-hit-rank">{{ hi + 1 }}</text>
 						<text class="sy-hit-word">{{ hit.word }}</text>
-						<text class="lm-meta">{{ hit.hitCount }} 次 · {{ hit.lastHitAt }} · {{ regionLabel(hit.regionId) }}</text>
+						<text class="lm-meta">{{ hit.hitCount }} 次 · {{ hit.lastHitAt }}</text>
 					</view>
 				</view>
 			</lm-card>
 
-			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			<lm-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="违禁词列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
@@ -101,7 +93,7 @@
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>违禁词</text>
 							<view class="lm-flex-1"><lm-input v-model="fWord" placeholder="输入词或短语"></lm-input></view>
 						</view>
-						<text class="lm-hint sy-hint-indent">word（必填，同一配置范围内唯一）</text>
+						<text class="lm-hint sy-hint-indent">word（必填，全站唯一）</text>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
@@ -109,12 +101,6 @@
 							<view class="lm-flex-1"><lm-select v-model="fAction" :options="wordActionOptions" placeholder="请选择"></lm-select></view>
 						</view>
 						<text class="lm-hint sy-hint-indent">action</text>
-					</view>
-					<view class="ct-form-col ct-w50">
-						<view class="ct-ffield">
-							<text class="ct-ffield-label">所属区域</text>
-							<view class="lm-flex-1"><lm-select v-model="fRegion" :options="scopeOptions" placeholder="平台"></lm-select></view>
-						</view>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
@@ -146,40 +132,27 @@
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptAct, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
-	import { defaultRegionIdForNew, effectiveRegionId, regionName, rowInScope, scopeIdentity, scopeIdentityRegionId } from '../../utils/scope.uts'
 
 	// 字段对照源 settings/forbidden-words.uvue：策略 enabled/default_action/mask_char/min_word_len；
 	// 词条 word/action(inherit/reject/mask/log_only)/enabled/remark/hit_count/last_hit_at；
 	// 统计 total_words/enabled_words/total_hits/words_with_hits/filter_enabled/top_hits
-	type Policy = { regionId: number, configured: boolean, enabled: boolean, action: string, maskChar: string, minLen: number }
+	type Policy = { enabled: boolean, action: string, maskChar: string, minLen: number }
 	type WordItem = {
 		id: number, word: string, action: string, enabled: boolean, remark: string,
-		hitCount: number, lastHitAt: string, regionId: number
+		hitCount: number, lastHitAt: string
 	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 
-	const policies = ref<Policy[]>([
-		{ regionId: 0, configured: true, enabled: true, action: 'mask', maskChar: '*', minLen: 1 },
-		{ regionId: 1, configured: true, enabled: true, action: 'reject', maskChar: '*', minLen: 2 },
-		{ regionId: 2, configured: false, enabled: false, action: 'mask', maskChar: '*', minLen: 1 },
-		{ regionId: 3, configured: true, enabled: false, action: 'log_only', maskChar: '#', minLen: 1 }
-	])
+	const policy = ref<Policy>({ enabled: true, action: 'mask', maskChar: '*', minLen: 1 })
 	const items = ref<WordItem[]>([
-		{ id: 1, word: '加微信私聊', action: 'mask', enabled: true, remark: '引流类', hitCount: 1286, lastHitAt: '2026-12-31 21:14', regionId: 0 },
-		{ id: 2, word: '刷单返利', action: 'reject', enabled: true, remark: '诈骗类', hitCount: 964, lastHitAt: '2026-12-31 20:47', regionId: 0 },
-		{ id: 3, word: '代开发票', action: 'reject', enabled: true, remark: '', hitCount: 431, lastHitAt: '2026-12-30 16:02', regionId: 0 },
-		{ id: 4, word: '兼职日结', action: 'inherit', enabled: true, remark: '观察中', hitCount: 287, lastHitAt: '2026-12-30 11:38', regionId: 0 },
-		{ id: 5, word: '免费领取', action: 'log_only', enabled: true, remark: '误伤率高先记录', hitCount: 195, lastHitAt: '2026-12-29 09:20', regionId: 0 },
-		{ id: 6, word: '内部渠道', action: 'mask', enabled: false, remark: '活动期停用', hitCount: 58, lastHitAt: '2026-12-20 15:44', regionId: 0 },
-		{ id: 7, word: '线下交易', action: 'reject', enabled: true, remark: '武汉区域单独处置', hitCount: 342, lastHitAt: '2026-12-31 18:26', regionId: 1 },
-		{ id: 8, word: '扫码进群', action: 'mask', enabled: true, remark: '', hitCount: 176, lastHitAt: '2026-12-31 10:05', regionId: 1 },
-		{ id: 9, word: '低价代充', action: 'inherit', enabled: true, remark: '', hitCount: 89, lastHitAt: '2026-12-28 22:51', regionId: 1 },
-		{ id: 10, word: '博彩平台', action: 'reject', enabled: true, remark: '长沙区域词库', hitCount: 64, lastHitAt: '2026-12-27 13:17', regionId: 2 },
-		{ id: 11, word: '贷款秒批', action: 'mask', enabled: false, remark: '', hitCount: 0, lastHitAt: '-', regionId: 2 },
-		{ id: 12, word: '高薪招聘', action: 'log_only', enabled: true, remark: '郑州区域仅记录', hitCount: 121, lastHitAt: '2026-12-30 08:33', regionId: 3 },
-		{ id: 13, word: '私下转账', action: 'reject', enabled: true, remark: '', hitCount: 203, lastHitAt: '2026-12-31 19:58', regionId: 3 },
-		{ id: 14, word: '限时秒杀价', action: 'inherit', enabled: false, remark: '待复核', hitCount: 0, lastHitAt: '-', regionId: 0 }
+		{ id: 1, word: '加微信私聊', action: 'mask', enabled: true, remark: '引流类', hitCount: 1286, lastHitAt: '2026-12-31 21:14' },
+		{ id: 2, word: '刷单返利', action: 'reject', enabled: true, remark: '诈骗类', hitCount: 964, lastHitAt: '2026-12-31 20:47' },
+		{ id: 3, word: '代开发票', action: 'reject', enabled: true, remark: '', hitCount: 431, lastHitAt: '2026-12-30 16:02' },
+		{ id: 4, word: '兼职日结', action: 'inherit', enabled: true, remark: '观察中', hitCount: 287, lastHitAt: '2026-12-30 11:38' },
+		{ id: 5, word: '免费领取', action: 'log_only', enabled: true, remark: '误伤率高先记录', hitCount: 195, lastHitAt: '2026-12-29 09:20' },
+		{ id: 6, word: '内部渠道', action: 'mask', enabled: false, remark: '活动期停用', hitCount: 58, lastHitAt: '2026-12-20 15:44' },
+		{ id: 14, word: '限时秒杀价', action: 'inherit', enabled: false, remark: '待复核', hitCount: 0, lastHitAt: '-' }
 	])
 	let nextId: number = 15
 
@@ -187,24 +160,13 @@
 		const list: WordItem[] = []
 		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
 		items.value = list
-		const ps: Policy[] = []
-		for (let i: number = 0; i < policies.value.length; i++) ps.push(policies.value[i])
-		policies.value = ps
+		policy.value = { enabled: policy.value.enabled, action: policy.value.action, maskChar: policy.value.maskChar, minLen: policy.value.minLen }
 	}
 	function findItem(id: number): WordItem | null {
 		for (let i: number = 0; i < items.value.length; i++) {
 			if (items.value[i].id == id) return items.value[i]
 		}
 		return null
-	}
-	function findPolicy(regionId: number): Policy {
-		for (let i: number = 0; i < policies.value.length; i++) {
-			if (policies.value[i].regionId == regionId) return policies.value[i]
-		}
-		return policies.value[0]
-	}
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
 	}
 	function actionLabel(a: string): string {
 		if (a == 'inherit') return '继承全局'
@@ -220,16 +182,6 @@
 		return 'blue'
 	}
 
-	// 配置范围选项：平台身份可切平台/各区域，区域身份锁定本区域
-	const scopeOptions = computed<FilterOption[]>(() => {
-		if (scopeIdentity.value == 'region') {
-			return [{ label: regionLabel(scopeIdentityRegionId.value), value: scopeIdentityRegionId.value.toString() }] as FilterOption[]
-		}
-		return [
-			{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
-			{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-		] as FilterOption[]
-	})
 	const globalActionOptions: FilterOption[] = [
 		{ label: '拒绝 reject', value: 'reject' }, { label: '掩码 mask', value: 'mask' },
 		{ label: '仅记录 log_only', value: 'log_only' }
@@ -239,47 +191,20 @@
 		{ label: '掩码 mask', value: 'mask' }, { label: '仅记录 log_only', value: 'log_only' }
 	]
 
-	// 全局策略表单（按配置范围加载，未配置区域为内置默认关）
-	const policyScope = ref(effectiveRegionId() > 0 ? effectiveRegionId().toString() : '0')
+	// 全局策略表单（平台一份）
 	const pEnabled = ref(false)
 	const pAction = ref('mask')
 	const pMaskChar = ref('*')
 	const pMinLen = ref('1')
 	function loadPolicyForm(): void {
-		const p: Policy = findPolicy(parseInt(policyScope.value))
-		pEnabled.value = p.configured ? p.enabled : false
+		const p: Policy = policy.value
+		pEnabled.value = p.enabled
 		pAction.value = p.action
 		pMaskChar.value = p.maskChar
 		pMinLen.value = p.minLen.toString()
 	}
 	loadPolicyForm()
-	watch(policyScope, () => { loadPolicyForm() })
-	const policyStateText = computed<string>(() => {
-		const rid: number = parseInt(policyScope.value)
-		const p: Policy = findPolicy(rid)
-		if (rid == 0) return '平台策略：检测' + (p.enabled ? '已开启' : '已关闭') + ' · 默认' + actionLabel(p.action) + ' · 最短词长 ' + p.minLen.toString() + ' · 掩码「' + p.maskChar + '」'
-		if (!p.configured) return regionLabel(rid) + '尚未配置策略，当前检测为内置默认关（不继承平台），可从平台复制或直接保存本区域策略'
-		return regionLabel(rid) + '已配置独立策略：检测' + (p.enabled ? '已开启' : '已关闭') + ' · 默认' + actionLabel(p.action) + ' · 最短词长 ' + p.minLen.toString() + ' · 掩码「' + p.maskChar + '」'
-	})
-	const canCopyFromPlatform = computed<boolean>(() => {
-		const rid: number = parseInt(policyScope.value)
-		return rid > 0 && !findPolicy(rid).configured
-	})
-	function copyFromPlatform(): void {
-		const rid: number = parseInt(policyScope.value)
-		const src: Policy = findPolicy(0)
-		const dst: Policy = findPolicy(rid)
-		dst.configured = true
-		dst.enabled = src.enabled
-		dst.action = src.action
-		dst.maskChar = src.maskChar
-		dst.minLen = src.minLen
-		loadPolicyForm()
-		refresh()
-		uni.showToast({ title: '已从平台复制策略到' + regionLabel(rid) + '，引擎已重新加载', icon: 'none' })
-	}
 	function savePolicy(): void {
-		const rid: number = parseInt(policyScope.value)
 		const n: number = parseInt(pMinLen.value.trim())
 		if (isNaN(n) || n < 0) {
 			uni.showToast({ title: '最短词长须为不小于 0 的整数', icon: 'none' })
@@ -289,14 +214,13 @@
 			uni.showToast({ title: '掩码字符不能为空', icon: 'none' })
 			return
 		}
-		const p: Policy = findPolicy(rid)
-		p.configured = true
+		const p: Policy = policy.value
 		p.enabled = pEnabled.value
 		p.action = pAction.value
 		p.maskChar = pMaskChar.value.trim()
 		p.minLen = n
 		refresh()
-		uni.showToast({ title: regionLabel(rid) + '策略已保存，引擎已重新加载', icon: 'none' })
+		uni.showToast({ title: '全局策略已保存，引擎已重新加载', icon: 'none' })
 	}
 
 	// 筛选与列表
@@ -304,10 +228,9 @@
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
 	const keyword = ref('')
 	const enabledFilter = ref('')
-	const regionFilter = ref('')
 	const page = ref(1)
 	const pageSize = ref(20)
-	watch([keyword, enabledFilter, regionFilter], () => { page.value = 1 })
+	watch([keyword, enabledFilter], () => { page.value = 1 })
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
 		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索违禁词文本', value: keyword.value, options: [] as FilterOption[] },
@@ -318,13 +241,11 @@
 	function onFilterChange(key: string, value: string): void {
 		if (key == 'kw') keyword.value = value
 		else if (key == 'enabled') enabledFilter.value = value
-		else if (key == 'region') regionFilter.value = value
 	}
 	function onReset(): void {
 		filterState.value = {}
 		keyword.value = ''
 		enabledFilter.value = ''
-		regionFilter.value = ''
 		page.value = 1
 	}
 	function onQuery(): void {
@@ -347,7 +268,6 @@
 			if (kw.length > 0 && r.word.indexOf(kw) < 0 && r.remark.indexOf(kw) < 0) continue
 			if (enabledFilter.value == 'on' && !r.enabled) continue
 			if (enabledFilter.value == 'off' && r.enabled) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
 			out.push(r)
 		}
 		return out
@@ -359,20 +279,19 @@
 		let withHits: number = 0
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: WordItem = items.value[i]
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
 			total = total + 1
 			if (r.enabled) enabled = enabled + 1
 			hits = hits + r.hitCount
 			if (r.hitCount > 0) withHits = withHits + 1
 		}
-		const p: Policy = findPolicy(parseInt(policyScope.value))
-		const polOn: boolean = p.configured && p.enabled
+		const p: Policy = policy.value
+		const polOn: boolean = p.enabled
 		return [
-			{ key: 'words', label: '词表合计', value: total.toString(), sub: '当前筛选范围', icon: 'list', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'words', label: '词表合计', value: total.toString(), sub: '全站词库', icon: 'list', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
 			{ key: 'enabled', label: '已启用词条', value: enabled.toString(), sub: 'enabled_words', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
 			{ key: 'hits', label: '累计命中', value: hits.toString(), sub: 'Σ hit_count', icon: 'flame', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.12)' },
 			{ key: 'wh', label: '有命中词条', value: withHits.toString(), sub: 'words_with_hits', icon: 'trend', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
-			{ key: 'pol', label: '检测策略', value: polOn ? '已开启' : '已关闭', sub: regionLabel(parseInt(policyScope.value)) + ' · filter_enabled', icon: 'shield', color: '#D97706', bg: 'rgba(245, 158, 11, 0.14)' }
+			{ key: 'pol', label: '检测策略', value: polOn ? '已开启' : '已关闭', sub: '全站 · filter_enabled', icon: 'shield', color: '#D97706', bg: 'rgba(245, 158, 11, 0.14)' }
 		]
 	})
 	const topHits = computed<WordItem[]>(() => {
@@ -380,7 +299,6 @@
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: WordItem = items.value[i]
 			if (r.hitCount <= 0) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
 			out.push(r)
 		}
 		out.sort((a: WordItem, b: WordItem): number => b.hitCount - a.hitCount)
@@ -388,7 +306,7 @@
 	})
 
 	const cols: PtCol[] = [
-		ptCol('word', '违禁词', 240), ptCol('region', '所属区域', 110), ptCol('action', '处置', 120),
+		ptCol('word', '违禁词', 240), ptCol('action', '处置', 120),
 		ptCol('enabled', '状态', 100), ptCol('hits', '命中次数', 110), ptCol('last', '最近命中', 190),
 		ptCol('remark', '备注', 260), ptCol('ops', '操作', 170)
 	]
@@ -405,7 +323,6 @@
 			]
 			out.push(ptRow(r.id, [
 				ptCell('word', 'bold', r.word),
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
 				ptPill('action', actionLabel(r.action), actionColor(r.action)),
 				ptPill('enabled', r.enabled ? '启用' : '停用', r.enabled ? 'green' : 'gray'),
 				ptCell('hits', 'text', r.hitCount.toString()),
@@ -424,14 +341,12 @@
 	const fAction = ref('inherit')
 	const fEnabled = ref(true)
 	const fRemark = ref('')
-	const fRegion = ref('0')
 	function openCreate(): void {
 		editingId.value = 0
 		fWord.value = ''
 		fAction.value = 'inherit'
 		fEnabled.value = true
 		fRemark.value = ''
-		fRegion.value = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
 		formOpen.value = true
 	}
 	function openEdit(r: WordItem): void {
@@ -440,7 +355,6 @@
 		fAction.value = r.action
 		fEnabled.value = r.enabled
 		fRemark.value = r.remark
-		fRegion.value = r.regionId.toString()
 		formOpen.value = true
 	}
 	function submitForm(): void {
@@ -449,11 +363,10 @@
 			uni.showToast({ title: '违禁词不能为空', icon: 'none' })
 			return
 		}
-		const rid: number = parseInt(fRegion.value)
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: WordItem = items.value[i]
-			if (r.id != editingId.value && r.regionId == rid && r.word == word) {
-				uni.showToast({ title: '该配置范围内已存在相同违禁词', icon: 'none' })
+			if (r.id != editingId.value && r.word == word) {
+				uni.showToast({ title: '已存在相同违禁词', icon: 'none' })
 				return
 			}
 		}
@@ -464,10 +377,9 @@
 			r.action = fAction.value
 			r.enabled = fEnabled.value
 			r.remark = fRemark.value.trim()
-			r.regionId = rid
 			uni.showToast({ title: '违禁词已保存，引擎已重新加载', icon: 'none' })
 		} else {
-			items.value.unshift({ id: nextId, word: word, action: fAction.value, enabled: fEnabled.value, remark: fRemark.value.trim(), hitCount: 0, lastHitAt: '-', regionId: rid })
+			items.value.unshift({ id: nextId, word: word, action: fAction.value, enabled: fEnabled.value, remark: fRemark.value.trim(), hitCount: 0, lastHitAt: '-' })
 			nextId = nextId + 1
 			uni.showToast({ title: '违禁词已新增，引擎已重新加载', icon: 'none' })
 		}

@@ -126,6 +126,10 @@
 	import type { SelOpt } from '../../utils/types.uts'
 	import { toast } from '../../utils/feedback.uts'
 	import { useWindow } from '../../utils/use-window.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import aiApi, { toolCardMeta } from '../../api/modules/ai.uts'
+	import type { AssistantChatData } from '../../api/modules/ai.uts'
+	import { effectiveRegionId, viewLabel } from '../../utils/scope.uts'
 
 	type AgentMsg = { me: boolean, text: string, time: string, status: string, duration: string, streaming: boolean, blocks: AgentBlock[] }
 	type AgentSession = { id: number, title: string, desc: string, time: string, msgs: AgentMsg[] }
@@ -332,15 +336,49 @@
 		blocks[bi].state = state
 		refreshSessions()
 	}
-	function onApprove(mi: number, bi: number): void {
+	function blockRef(mi: number, bi: number): string {
+		const msgs = realMsgs()
+		if (mi < 0 || mi >= msgs.length || bi < 0 || bi >= msgs[mi].blocks.length) return ''
+		return msgs[mi].blocks[bi].ref
+	}
+	async function onApprove(mi: number, bi: number): Promise<void> {
+		const id = blockRef(mi, bi)
+		if (isApiMode() && id.length > 0) {
+			try {
+				const res: any = await aiApi.assistantActionConfirm(id)
+				setBlockState(mi, bi, 'approved')
+				toast(res != null && res.message != null ? String(res.message) : '已批准并执行')
+			} catch (e: any) { toast('批准失败：' + errText(e)) }
+			return
+		}
 		setBlockState(mi, bi, 'approved')
 		toast('已批准，开始执行（演示）')
 	}
-	function onReject(mi: number, bi: number): void {
+	async function onReject(mi: number, bi: number): Promise<void> {
+		const id = blockRef(mi, bi)
+		if (isApiMode() && id.length > 0) {
+			try {
+				await aiApi.assistantActionCancel(id)
+				setBlockState(mi, bi, 'rejected')
+				toast('已拒绝，该操作不会执行')
+			} catch (e: any) { toast('拒绝失败：' + errText(e)) }
+			return
+		}
 		setBlockState(mi, bi, 'rejected')
 		toast('已拒绝，该操作不会执行')
 	}
+	function errText(e: any): string {
+		if (e != null && e.message != null && String(e.message).length > 0) return String(e.message)
+		return '请求失败'
+	}
 	function onRetry(mi: number, bi: number): void {
+		if (isApiMode()) {
+			const msgs = realMsgs()
+			for (let i: number = msgs.length - 1; i >= 0; i--) {
+				if (msgs[i].me) { sendText(msgs[i].text); return }
+			}
+			return
+		}
 		toast('正在重试连接（演示）')
 	}
 	function onSend(): void {
@@ -355,7 +393,7 @@
 	}
 	// 蒸汽模式下嵌套对象原地变更不触发渲染，刷新时把当前会话的消息/块逐层复制成新对象
 	function copyBlock(b: AgentBlock): AgentBlock {
-		return { kind: b.kind, icon: b.icon, title: b.title, desc: b.desc, meta: b.meta, body: b.body, code: b.code, state: b.state, add: b.add, del: b.del, percent: b.percent }
+		return { kind: b.kind, icon: b.icon, title: b.title, desc: b.desc, meta: b.meta, body: b.body, code: b.code, state: b.state, add: b.add, del: b.del, percent: b.percent, ref: b.ref }
 	}
 	function refreshSessions(): void {
 		const next: AgentSession[] = []
@@ -439,7 +477,104 @@
 		msgs.push(runMsg)
 		refreshSessions()
 		settleBottom()
-		streamReply()
+		if (isApiMode()) { void apiReply(text) } else { streamReply() }
+	}
+	// 接口模式：后端非流式一轮返回，工具轨迹渲染模板卡片，正文模拟打字
+	async function apiReply(text: string): Promise<void> {
+		const started = Date.now()
+		try {
+			const history: any[] = []
+			const msgs0 = realMsgs()
+			for (let i: number = 0; i < msgs0.length - 2; i++) {
+				if (msgs0[i].text.length > 0) history.push({ role: msgs0[i].me ? 'user' : 'assistant', content: msgs0[i].text })
+			}
+			const body: any = { message: text, history: history }
+			const rid = effectiveRegionId()
+			if (rid > 0) body.region_id = rid.toString()
+			const data: AssistantChatData = await aiApi.assistantChat(body)
+			const msgs = realMsgs()
+			const cur = msgs[msgs.length - 1]
+			const blocks: AgentBlock[] = []
+			const ctx = blk('context', '', (data.scope != null && data.scope.length > 0 ? data.scope : viewLabel()), '')
+			blocks.push(ctx)
+			const trace = data.tool_trace != null ? data.tool_trace : []
+			for (let i: number = 0; i < trace.length; i++) {
+				const t = trace[i]
+				const meta = toolCardMeta(t.tool, t.action != null ? t.action : '')
+				const dur = t.duration_ms != null && t.duration_ms > 0 ? (t.duration_ms / 1000).toFixed(1) + ' 秒' : '—'
+				if (t.status == 'error' || t.status == 'failed') {
+					const eb = blk('error', meta.title + '失败', t.detail != null && t.detail.length > 0 ? t.detail : '工具执行失败', '')
+					blocks.push(eb)
+				} else {
+					const tb = blk('tool', meta.title, meta.domain + (t.target != null && t.target.length > 0 ? ' · ' + t.target : ''), dur)
+					tb.icon = meta.icon
+					const lines: string[] = []
+					if (t.args_summary != null && t.args_summary.length > 0) lines.push(t.args_summary)
+					if (t.detail != null && t.detail.length > 0) lines.push(t.detail)
+					if (t.scope != null && t.scope.length > 0) lines.push('范围：' + t.scope)
+					tb.code = lines.join('\n')
+					blocks.push(tb)
+				}
+			}
+			if (data.pending_action != null) {
+				const pa = data.pending_action
+				const ap = blk('approval', '', pa.summary != null && pa.summary.length > 0 ? pa.summary : pa.title, '')
+				ap.ref = pa.id
+				const lines: string[] = []
+				if (pa.title != null && pa.title.length > 0) lines.push(pa.title)
+				const details = pa.details != null ? pa.details : []
+				for (let i: number = 0; i < details.length; i++) lines.push(details[i].label + '：' + details[i].value)
+				if (pa.expires_at != null && pa.expires_at.length > 0) lines.push('过期时间：' + pa.expires_at)
+				ap.code = lines.join('\n')
+				blocks.push(ap)
+			}
+			if (trace.length > 0) {
+				const names: string[] = []
+				for (let i: number = 0; i < trace.length; i++) {
+					const n = toolCardMeta(trace[i].tool, '').domain
+					if (!names.includes(n)) names.push(n)
+				}
+				const src = blk('sources', '', '', '')
+				src.body = names.join('|')
+				blocks.push(src)
+			}
+			cur.blocks = blocks
+			cur.duration = ((Date.now() - started) / 1000).toFixed(1) + ' 秒'
+			if (data.model != null && data.model.length > 0) cur.duration = cur.duration + ' · ' + data.model
+			refreshSessions()
+			typeAnswer(data.content != null && data.content.length > 0 ? data.content : '（模型未返回文本）')
+		} catch (e: any) {
+			const msgs = realMsgs()
+			const cur = msgs[msgs.length - 1]
+			cur.blocks = [blk('error', '请求失败', errText(e) + '（接口模式真实请求，检查登录与后端）', '')]
+			cur.status = 'done'
+			cur.duration = ((Date.now() - started) / 1000).toFixed(1) + ' 秒'
+			refreshSessions()
+			if (stickBottom) scrollToBottom(false)
+		}
+	}
+	function typeAnswer(full: string): void {
+		let pos = 0
+		stopStream()
+		const tick = (): void => {
+			const msgs = realMsgs()
+			const cur = msgs[msgs.length - 1]
+			pos += 3
+			if (pos >= full.length) {
+				cur.text = full
+				cur.streaming = false
+				cur.status = 'done'
+				refreshSessions()
+				if (stickBottom) scrollToBottom(false)
+				return
+			}
+			cur.text = full.substring(0, pos)
+			cur.streaming = true
+			refreshSessions()
+			if (stickBottom) scrollToBottom(false)
+			streamTimer = setTimeout(tick, 30)
+		}
+		streamTimer = setTimeout(tick, 30)
 	}
 </script>
 

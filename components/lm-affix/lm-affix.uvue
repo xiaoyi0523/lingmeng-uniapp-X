@@ -1,0 +1,126 @@
+<template>
+	<!-- 固钉：吸顶（offset-top）/ 吸底（offset-bottom >= 0 时）/ 偏移量 / 容器内固钉。
+	     实现走 position:sticky（壳子内容 scroll-view 与演示容器内均原生吸附），
+	     sticky 自带占位防抖动（不脱离文档流）；滚动时实测位置判定固钉态，
+	     变化 emit change(affixed)，固钉态加阴影类。target 为滚动容器 id，留空向上找
+	     最近可滚动祖先（壳子内容区）。注意：父级高度决定吸附范围，父级越界自动跟随离开；
+	     uni scroll-view 内容层高度等于视口，容器内使用时请把滚动内容包一层随内容撑高的 view，
+	     lm-affix 放包裹层内且包裹层 overflow:visible（uni view 默认 hidden 会让 sticky 失效，演示页即此结构），直接作 scroll-view 子级吸附范围只有一屏 -->
+	<view :id="rootId" :class="affixed ? 'paf-root paf-on' : 'paf-root'" :style="rootStyle">
+		<slot></slot>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, onMounted, onUnmounted } from 'vue'
+
+	const props = defineProps({
+		target: { type: String, default: '' },
+		offsetTop: { type: Number, default: 0 },
+		offsetBottom: { type: Number, default: -1 },
+		zIndex: { type: Number, default: 30 }
+	})
+	const emit = defineEmits(['change'])
+
+	const rootId = 'lm-affix-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const affixed = ref<boolean>(false)
+	const isBottom = computed<boolean>(() => props.offsetBottom >= 0)
+	const rootStyle = computed<string>(() => {
+		let s = 'position:sticky;z-index:' + props.zIndex.toString() + ';'
+		if (isBottom.value) s += 'bottom:' + props.offsetBottom.toString() + 'rpx;'
+		else s += 'top:' + props.offsetTop.toString() + 'rpx;'
+		return s
+	})
+
+	function rpxPx(v: number): number {
+		try { return uni.upx2px(v) } catch (e) { return v / 2 }
+	}
+	function isScrollable(el: any): boolean {
+		try {
+			const oy = getComputedStyle(el).overflowY as string
+			return (oy == 'auto' || oy == 'scroll') && (el.scrollHeight as number) > (el.clientHeight as number) + 1
+		} catch (e) { return false }
+	}
+	function scrollerOf(t: any): any {
+		if (isScrollable(t)) return t
+		try {
+			const all = t.querySelectorAll('*') as any[]
+			for (let i: number = 0; i < all.length; i++) {
+				if (isScrollable(all[i])) return all[i]
+			}
+		} catch (e) {}
+		return t
+	}
+	let cached: any = null
+	function findScroller(): any {
+		let found: any = null
+		// #ifdef H5
+		try {
+			if (props.target.length > 0) {
+				const t: any = document.getElementById(props.target)
+				if (t != null) found = scrollerOf(t)
+			}
+			if (found == null) {
+				const root: any = document.getElementById(rootId)
+				let el: any = root != null ? root.parentElement : null
+				while (el != null && found == null) {
+					if (isScrollable(el)) found = el
+					el = el.parentElement
+				}
+			}
+			if (found == null) found = document.scrollingElement
+		} catch (e) {}
+		// #endif
+		cached = found
+		return found
+	}
+	// 固钉判定：吸顶时元素顶边贴住滚动区顶边+偏移；吸底时底边贴住滚动区底边-偏移。
+	// rect 为 zoom 后坐标，除 zoom 换回布局 px 与 upx2px 同口径
+	function update(): void {
+		// #ifdef H5
+		try {
+			const root: any = document.getElementById(rootId)
+			if (root == null) return
+			const sc: any = cached != null && cached.isConnected != false ? cached : findScroller()
+			if (sc == null) return
+			const zoom = parseFloat(document.documentElement.style.zoom) || 1
+			const r: any = root.getBoundingClientRect()
+			const sr: any = sc.getBoundingClientRect()
+			// 贴合判定用绝对差：元素被滚出吸附区上方/下方（释放跟随离开）时差值为负大值，不算固钉
+			let on: boolean = false
+			if (isBottom.value) {
+				on = Math.abs((sr.bottom - r.bottom) / zoom - rpxPx(props.offsetBottom)) <= 1.5
+					&& (sc.scrollTop as number) + (sc.clientHeight as number) < (sc.scrollHeight as number) - 1
+			} else {
+				on = Math.abs((r.top - sr.top) / zoom - rpxPx(props.offsetTop)) <= 1.5 && (sc.scrollTop as number) > 0
+			}
+			if (on != affixed.value) {
+				affixed.value = on
+				emit('change', on)
+			}
+		} catch (e) {}
+		// #endif
+	}
+	let ticking: boolean = false
+	function onScroll(): void {
+		if (ticking) return
+		ticking = true
+		setTimeout((): void => { ticking = false; update() }, 16)
+	}
+	onMounted((): void => {
+		// #ifdef H5
+		try { document.addEventListener('scroll', onScroll, true) } catch (e) {}
+		// #endif
+		setTimeout((): void => { update() }, 80)
+	})
+	onUnmounted((): void => {
+		// #ifdef H5
+		try { document.removeEventListener('scroll', onScroll, true) } catch (e) {}
+		// #endif
+	})
+</script>
+
+<style>
+	.paf-root { transition: box-shadow 0.25s ease; }
+	.paf-on { box-shadow: 0 12rpx 32rpx rgba(16, 24, 40, 0.14); }
+</style>

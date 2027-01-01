@@ -1,0 +1,209 @@
+<template>
+	<!-- 分割面板：direction horizontal 左右 / vertical 上下，v-model 第一栏占比(%，0-100)。
+	     拖动分隔条调比例（min/max 限制，鼠标+触摸）、双击分隔条复位 default-size、
+	     collapsible 时分隔条带折叠钮（一侧收起/恢复，恢复回折叠前比例）。
+	     插槽 first / second，可嵌套（栏内再放 lm-split-pane）。
+	     height rpx 定高，0 时占满父级（嵌套时用）。事件 resize(pct) 拖动中 / change(pct) 松手与折叠复位 -->
+	<view :id="rootId" :class="rootCls" :style="rootStyle">
+		<view :class="dragging ? 'psp-pane' : 'psp-pane psp-anim'" :style="firstStyle">
+			<slot name="first"></slot>
+		</view>
+		<view :class="barCls"
+			@touchstart.stop.prevent="onBarStart($event)" @touchmove.stop.prevent="onBarMove($event)" @touchend.stop="onBarEnd" @touchcancel.stop="onBarEnd"
+			@mousedown="onBarStart($event)" @mousemove="onBarMove($event)" @mouseup="onBarEnd" @dblclick="reset">
+			<view v-if="collapsible" class="psp-collapse" @click.stop="toggleCollapse" @mousedown.stop="noop" @touchstart.stop="noop">
+				<lm-icon :name="collapseIcon" :size="13" color="#909399"></lm-icon>
+			</view>
+			<view class="psp-grip">
+				<view class="psp-grip-dot"></view>
+				<view class="psp-grip-dot"></view>
+				<view class="psp-grip-dot"></view>
+			</view>
+		</view>
+		<view class="psp-pane psp-second">
+			<slot name="second"></slot>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+
+	const props = defineProps({
+		modelValue: { type: Number, default: 50 },
+		direction: { type: String, default: 'horizontal' },
+		min: { type: Number, default: 15 },
+		max: { type: Number, default: 85 },
+		defaultSize: { type: Number, default: 50 },
+		collapsible: { type: Boolean, default: false },
+		height: { type: Number, default: 640 }
+	})
+	const emit = defineEmits(['update:modelValue', 'resize', 'change'])
+
+	const rootId = 'lm-split-pane-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const size = ref<number>(clamp(props.modelValue))
+	const dragging = ref<boolean>(false)
+	const collapsed = ref<boolean>(false)
+	let beforeCollapse: number = clamp(props.modelValue)
+	watch((): number => props.modelValue, (v: number): void => {
+		if (!dragging.value && v != size.value) {
+			size.value = v <= 0 ? 0 : clamp(v)
+			collapsed.value = v <= 0
+		}
+	})
+
+	const isH = computed<boolean>(() => props.direction != 'vertical')
+	const rootCls = computed<string>(() => isH.value ? 'psp-root psp-h' : 'psp-root psp-v')
+	const barCls = computed<string>(() => {
+		let c = isH.value ? 'psp-bar psp-bar-h' : 'psp-bar psp-bar-v'
+		if (dragging.value) c += ' psp-bar-on'
+		return c
+	})
+	const rootStyle = computed<string>(() => props.height > 0
+		? 'height:' + props.height.toString() + 'rpx;'
+		: 'height:100%;flex:1;min-height:0rpx;')
+	const firstStyle = computed<string>(() => {
+		const v = size.value.toString() + '%'
+		return isH.value ? 'width:' + v + ';' : 'height:' + v + ';'
+	})
+	const collapseIcon = computed<string>(() => {
+		if (isH.value) return collapsed.value ? 'chevR' : 'chevL'
+		return collapsed.value ? 'chevD' : 'caretUp'
+	})
+
+	function clamp(v: number): number {
+		return Math.max(props.min, Math.min(props.max, v))
+	}
+	function apply(v: number, done: boolean): void {
+		size.value = v
+		emit('update:modelValue', Math.round(v * 10) / 10)
+		emit('resize', Math.round(v * 10) / 10)
+		if (done) emit('change', Math.round(v * 10) / 10)
+	}
+	function noop(): void {}
+	function toggleCollapse(): void {
+		if (collapsed.value) {
+			collapsed.value = false
+			apply(clamp(beforeCollapse > 0 ? beforeCollapse : props.defaultSize), true)
+		} else {
+			beforeCollapse = size.value
+			collapsed.value = true
+			apply(0, true)
+		}
+	}
+	function reset(): void {
+		collapsed.value = false
+		apply(clamp(props.defaultSize), true)
+	}
+
+	// 拖动：实测根矩形，client 坐标除 zoom 换回布局 px（同 lm-slider 口径）
+	let rectL: number = 0
+	let rectT: number = 0
+	let rectW: number = 0
+	let rectH: number = 0
+	function measure(): boolean {
+		let ok = false
+		// #ifdef H5
+		try {
+			const el: any = document.getElementById(rootId)
+			if (el != null) {
+				const r: any = el.getBoundingClientRect()
+				const zoom = parseFloat(document.documentElement.style.zoom) || 1
+				rectL = r.left / zoom
+				rectT = r.top / zoom
+				rectW = r.width / zoom
+				rectH = r.height / zoom
+				ok = rectW > 0 && rectH > 0
+			}
+		} catch (e) {}
+		// #endif
+		return ok
+	}
+	function eventXY(e: any): number[] {
+		const ev = e as UTSJSONObject
+		const touches = ev['touches'] as any[] | null
+		if (touches != null && touches.length > 0) {
+			const t = touches[0] as UTSJSONObject
+			return [t['clientX'] as number, t['clientY'] as number]
+		}
+		const changed = ev['changedTouches'] as any[] | null
+		if (changed != null && changed.length > 0) {
+			const t = changed[0] as UTSJSONObject
+			return [t['clientX'] as number, t['clientY'] as number]
+		}
+		return [ev['clientX'] != null ? ev['clientX'] as number : 0, ev['clientY'] != null ? ev['clientY'] as number : 0]
+	}
+	function zoomFactor(): number {
+		let z: number = 1
+		// #ifdef H5
+		try {
+			const v = parseFloat(document.documentElement.style.zoom) || 1
+			if (v > 0) z = v
+		} catch (e) {}
+		// #endif
+		return z
+	}
+	function dragTo(e: any): void {
+		const xy = eventXY(e)
+		const z = zoomFactor()
+		let ratio: number
+		if (isH.value) ratio = rectW > 0 ? (xy[0] / z - rectL) / rectW : 0.5
+		else ratio = rectH > 0 ? (xy[1] / z - rectT) / rectH : 0.5
+		collapsed.value = false
+		apply(clamp(ratio * 100), false)
+	}
+	// 分隔条很窄，鼠标拖出条外也要跟随：拖动期间挂 document 级 move/up
+	function onDocMove(e: any): void { if (dragging.value) dragTo(e) }
+	function onDocUp(): void { onBarEnd() }
+	function onBarStart(e: any): void {
+		if (!measure()) return
+		dragging.value = true
+		// #ifdef H5
+		try {
+			document.addEventListener('mousemove', onDocMove)
+			document.addEventListener('mouseup', onDocUp)
+		} catch (err) {}
+		// #endif
+		dragTo(e)
+	}
+	function onBarMove(e: any): void {
+		if (!dragging.value) return
+		const ev = e as UTSJSONObject
+		if (ev['buttons'] != null && (ev['buttons'] as number) == 0 && ev['touches'] == null) {
+			onBarEnd()
+			return
+		}
+		dragTo(e)
+	}
+	function onBarEnd(): void {
+		if (!dragging.value) return
+		dragging.value = false
+		// #ifdef H5
+		try {
+			document.removeEventListener('mousemove', onDocMove)
+			document.removeEventListener('mouseup', onDocUp)
+		} catch (err) {}
+		// #endif
+		emit('change', Math.round(size.value * 10) / 10)
+	}
+</script>
+
+<style>
+	.psp-root { width: 100%; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EEF0F3); border-radius: var(--lm-r7, 20rpx); overflow: hidden; background-color: var(--lm-box, #FFFFFF); }
+	.psp-h { flex-direction: row; }
+	.psp-v { flex-direction: column; }
+	.psp-pane { overflow: hidden; min-width: 0rpx; min-height: 0rpx; flex-shrink: 0; }
+	.psp-anim { transition: width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), height 0.28s cubic-bezier(0.22, 0.61, 0.36, 1); }
+	.psp-second { flex: 1; }
+	.psp-bar { position: relative; flex-shrink: 0; align-items: center; justify-content: center; background-color: var(--lm-soft, #F2F4F5); touch-action: none; transition: background-color 0.2s; }
+	.psp-bar:hover { background-color: var(--lm-soft, #EEF4FF); }
+	.psp-bar-on { background-color: var(--lm-soft, #EEF4FF); }
+	.psp-bar-h { width: 20rpx; cursor: col-resize; }
+	.psp-bar-v { height: 20rpx; cursor: row-resize; }
+	.psp-grip { align-items: center; justify-content: center; row-gap: 8rpx; column-gap: 8rpx; }
+	.psp-bar-v .psp-grip { flex-direction: row; }
+	.psp-grip-dot { width: 8rpx; height: 8rpx; border-radius: 999rpx; background-color: var(--lm-text3, #909399); }
+	.psp-collapse { position: absolute; z-index: 2; width: 36rpx; height: 36rpx; border-radius: 999rpx; background-color: var(--lm-box, #FFFFFF); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EEF0F3); align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4rpx 14rpx rgba(16, 24, 40, 0.12); }
+	.psp-bar-h .psp-collapse { top: 24rpx; left: -10rpx; }
+	.psp-bar-v .psp-collapse { left: 24rpx; top: -10rpx; }
+</style>

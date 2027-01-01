@@ -1,0 +1,163 @@
+<template>
+	<!-- 回到顶部：滚动超过 visibilityHeight(rpx) 显隐（淡入+上移）、点击平滑回顶。
+	     target 为滚动容器元素 id（scroll-view 的 id 亦可，内部自动找真滚动层）；
+	     留空则向上找最近可滚动祖先（壳子内容区 scroll-view），再退回页面滚动。
+	     placement fixed 贴视口 / absolute 贴最近定位祖先（容器内演示）。
+	     show-progress 显示滚动百分比进度环（SVG data-URI，整数变化才重绘）+ 百分比文字；
+	     icon/text 自定义图标与文字，默认插槽可完全自定义内容。事件 click / change(visible,pct) -->
+	<view :id="rootId" :class="visible ? 'pbt-root pbt-on' : 'pbt-root'" :style="rootStyle" @click="toTop">
+		<slot>
+			<image v-if="showProgress" class="pbt-ring" :src="ringSrc" :style="ringStyle" mode="aspectFit"></image>
+			<view class="pbt-in">
+				<lm-icon :name="icon" :size="iconSize" color="#FFFFFF"></lm-icon>
+				<text v-if="text.length > 0" class="pbt-text">{{ text }}</text>
+				<text v-else-if="showProgress" class="pbt-pct">{{ pct }}%</text>
+			</view>
+		</slot>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, onMounted, onUnmounted } from 'vue'
+
+	const props = defineProps({
+		target: { type: String, default: '' },
+		visibilityHeight: { type: Number, default: 600 },
+		right: { type: Number, default: 80 },
+		bottom: { type: Number, default: 80 },
+		size: { type: Number, default: 96 },
+		icon: { type: String, default: 'arrowUp' },
+		text: { type: String, default: '' },
+		showProgress: { type: Boolean, default: false },
+		placement: { type: String, default: 'fixed' },
+		color: { type: String, default: '#377DFF' }
+	})
+	const emit = defineEmits(['click', 'change'])
+
+	const rootId = 'lm-back-top-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const visible = ref<boolean>(false)
+	const pct = ref<number>(0)
+	const iconSize = computed<number>(() => props.showProgress && props.text.length == 0 ? 15 : 19)
+
+	const rootStyle = computed<string>(() => {
+		let s = 'position:' + (props.placement == 'absolute' ? 'absolute' : 'fixed') + ';'
+		s += 'right:' + props.right.toString() + 'rpx;bottom:' + props.bottom.toString() + 'rpx;'
+		s += 'width:' + props.size.toString() + 'rpx;height:' + props.size.toString() + 'rpx;'
+		s += 'background-color:' + props.color + ';'
+		if (!visible.value) s += 'opacity:0;transform:translateY(24rpx);pointer-events:none;'
+		return s
+	})
+	const ringStyle = computed<string>(() => 'width:' + props.size.toString() + 'rpx;height:' + props.size.toString() + 'rpx;')
+	// 进度环：92 viewBox、半径 42、线宽 6，弧长随 pct；只在整数 pct 变化时重算（computed 缓存）
+	const ringSrc = computed<string>(() => {
+		const c = 2 * Math.PI * 42
+		const arc = c * pct.value / 100
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 92 92">'
+			+ '<circle cx="46" cy="46" r="42" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="6"/>'
+			+ '<circle cx="46" cy="46" r="42" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round"'
+			+ ' stroke-dasharray="' + arc.toFixed(1) + ' ' + c.toFixed(1) + '" transform="rotate(-90 46 46)"/></svg>'
+		return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg)
+	})
+
+	function rpxPx(v: number): number {
+		try { return uni.upx2px(v) } catch (e) { return v / 2 }
+	}
+	// 真滚动层判定：overflow 可滚且内容超高（uni scroll-view 的内层 div 即此类）
+	function isScrollable(el: any): boolean {
+		try {
+			const oy = getComputedStyle(el).overflowY as string
+			return (oy == 'auto' || oy == 'scroll') && (el.scrollHeight as number) > (el.clientHeight as number) + 1
+		} catch (e) { return false }
+	}
+	function scrollerOf(t: any): any {
+		if (isScrollable(t)) return t
+		try {
+			const all = t.querySelectorAll('*') as any[]
+			for (let i: number = 0; i < all.length; i++) {
+				if (isScrollable(all[i])) return all[i]
+			}
+		} catch (e) {}
+		return t
+	}
+	let cached: any = null
+	function findScroller(): any {
+		let found: any = null
+		// #ifdef H5
+		try {
+			if (props.target.length > 0) {
+				const t: any = document.getElementById(props.target)
+				if (t != null) found = scrollerOf(t)
+			}
+			if (found == null) {
+				const root: any = document.getElementById(rootId)
+				let el: any = root != null ? root.parentElement : null
+				while (el != null && found == null) {
+					if (isScrollable(el)) found = el
+					el = el.parentElement
+				}
+			}
+			if (found == null) found = document.scrollingElement
+		} catch (e) {}
+		// #endif
+		cached = found
+		return found
+	}
+	function update(): void {
+		const sc: any = cached != null && cached.isConnected != false ? cached : findScroller()
+		if (sc == null) return
+		const st = sc.scrollTop as number
+		const max = (sc.scrollHeight as number) - (sc.clientHeight as number)
+		const p = max > 0 ? Math.max(0, Math.min(100, Math.round(st / max * 100))) : 0
+		const vis = st > rpxPx(props.visibilityHeight)
+		if (p != pct.value) pct.value = p
+		if (vis != visible.value) {
+			visible.value = vis
+			emit('change', vis, p)
+		}
+	}
+	let ticking: boolean = false
+	function onScroll(): void {
+		if (ticking) return
+		ticking = true
+		setTimeout((): void => { ticking = false; update() }, 16)
+	}
+	function toTop(): void {
+		emit('click')
+		let done: boolean = false
+		// #ifdef H5
+		try {
+			const sc: any = cached != null ? cached : findScroller()
+			if (sc != null) {
+				const opt: any = { top: 0, behavior: 'smooth' }
+				sc.scrollTo(opt)
+				done = true
+			}
+		} catch (e) {}
+		// #endif
+		if (!done) {
+			try { uni.pageScrollTo({ scrollTop: 0, duration: 300 }) } catch (e) {}
+		}
+	}
+	onMounted((): void => {
+		// #ifdef H5
+		try { document.addEventListener('scroll', onScroll, true) } catch (e) {}
+		// #endif
+		// #ifndef H5
+		visible.value = true
+		// #endif
+		setTimeout((): void => { update() }, 80)
+	})
+	onUnmounted((): void => {
+		// #ifdef H5
+		try { document.removeEventListener('scroll', onScroll, true) } catch (e) {}
+		// #endif
+	})
+</script>
+
+<style>
+	.pbt-root { z-index: 90; border-radius: 999rpx; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 16rpx 40rpx rgba(16, 24, 40, 0.28); transition: opacity 0.25s ease, transform 0.25s ease; }
+	.pbt-ring { position: absolute; left: 0rpx; top: 0rpx; }
+	.pbt-in { align-items: center; justify-content: center; }
+	.pbt-text { font-size: 22rpx; line-height: 28rpx; color: #FFFFFF; font-weight: 600; }
+	.pbt-pct { font-size: 20rpx; line-height: 26rpx; color: #FFFFFF; font-weight: 600; }
+</style>

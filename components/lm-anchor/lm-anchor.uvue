@@ -1,0 +1,214 @@
+<template>
+	<!-- 锚点导航：items [{id,title,children:[{id,title}]}]，章节元素以 id 标记。
+	     点击平滑滚动到章节（offset rpx 预留吸顶条高度），滚动联动高亮当前章节
+	     （scroll-spy：章节顶边越过滚动区顶边+offset 即激活，取最后一个）；
+	     direction vertical 左侧竖线+圆点、嵌套子锚点缩进；horizontal 横向胶囊横滑。
+	     target 为滚动容器 id，留空向上找最近可滚动祖先（壳子内容区）。
+	     v-model 当前激活 id；事件 click(item) / change(id) -->
+	<view :id="rootId" :class="direction == 'horizontal' ? 'pan-root pan-h' : 'pan-root'">
+		<scroll-view v-if="direction == 'horizontal'" class="pan-hscroll" direction="horizontal" :show-scrollbar="false">
+			<view class="pan-hrow">
+				<view v-for="it in flatList" :key="it.id" :class="chipCls(it)" @click="go(it)">
+					<text :class="it.id == activeId ? 'pan-chip-t pan-chip-t-on' : 'pan-chip-t'">{{ it.title }}</text>
+				</view>
+			</view>
+		</scroll-view>
+		<view v-else class="pan-vlist">
+			<view v-for="it in flatList" :key="it.id" :class="rowCls(it)" @click="go(it)">
+				<view :class="it.id == activeId ? 'pan-dot pan-dot-on' : 'pan-dot'"></view>
+				<text :class="it.id == activeId ? 'pan-t pan-t-on' : 'pan-t'">{{ it.title }}</text>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+
+	type AnchorItem = { id: string, title: string, level: number }
+
+	const props = defineProps({
+		modelValue: { type: String, default: '' },
+		items: { type: Array, default: (): any[] => [] as any[] },
+		target: { type: String, default: '' },
+		offset: { type: Number, default: 0 },
+		direction: { type: String, default: 'vertical' }
+	})
+	const emit = defineEmits(['update:modelValue', 'click', 'change'])
+
+	const rootId = 'lm-anchor-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000).toString()
+	const activeId = ref<string>(props.modelValue)
+	watch((): string => props.modelValue, (v: string): void => {
+		if (v.length > 0 && v != activeId.value) activeId.value = v
+	})
+
+	const flatList = computed<AnchorItem[]>(() => {
+		const out: AnchorItem[] = []
+		const raw = props.items as any[]
+		for (let i: number = 0; i < raw.length; i++) {
+			const o = raw[i] as UTSJSONObject
+			out.push({
+				id: o['id'] != null ? o['id'].toString() : i.toString(),
+				title: o['title'] != null ? o['title'] as string : '',
+				level: 0
+			})
+			const kids = o['children'] as any[] | null
+			if (kids != null) {
+				for (let j: number = 0; j < kids.length; j++) {
+					const k = kids[j] as UTSJSONObject
+					out.push({
+						id: k['id'] != null ? k['id'].toString() : i.toString() + '-' + j.toString(),
+						title: k['title'] != null ? k['title'] as string : '',
+						level: 1
+					})
+				}
+			}
+		}
+		return out
+	})
+	function rowCls(it: AnchorItem): string {
+		let c = 'pan-row'
+		if (it.level > 0) c += ' pan-row-sub'
+		if (it.id == activeId.value) c += ' pan-row-on'
+		return c
+	}
+	function chipCls(it: AnchorItem): string {
+		let c = 'pan-chip'
+		if (it.level > 0) c += ' pan-chip-sub'
+		if (it.id == activeId.value) c += ' pan-chip-on'
+		return c
+	}
+
+	function rpxPx(v: number): number {
+		try { return uni.upx2px(v) } catch (e) { return v / 2 }
+	}
+	function isScrollable(el: any): boolean {
+		try {
+			const oy = getComputedStyle(el).overflowY as string
+			return (oy == 'auto' || oy == 'scroll') && (el.scrollHeight as number) > (el.clientHeight as number) + 1
+		} catch (e) { return false }
+	}
+	function scrollerOf(t: any): any {
+		if (isScrollable(t)) return t
+		try {
+			const all = t.querySelectorAll('*') as any[]
+			for (let i: number = 0; i < all.length; i++) {
+				if (isScrollable(all[i])) return all[i]
+			}
+		} catch (e) {}
+		return t
+	}
+	let cached: any = null
+	function findScroller(): any {
+		let found: any = null
+		// #ifdef H5
+		try {
+			if (props.target.length > 0) {
+				const t: any = document.getElementById(props.target)
+				if (t != null) found = scrollerOf(t)
+			}
+			if (found == null) {
+				const root: any = document.getElementById(rootId)
+				let el: any = root != null ? root.parentElement : null
+				while (el != null && found == null) {
+					if (isScrollable(el)) found = el
+					el = el.parentElement
+				}
+			}
+			if (found == null) found = document.scrollingElement
+		} catch (e) {}
+		// #endif
+		cached = found
+		return found
+	}
+	function setActive(id: string): void {
+		if (id == activeId.value) return
+		activeId.value = id
+		emit('update:modelValue', id)
+		emit('change', id)
+	}
+	// 点击跳转后平滑滚动途中 scroll-spy 会连跳（滚到底还会误激活末节），
+	// 锁定以点击目标为准：滚动未停就续期，停稳 300ms 后解锁，最长锁 2.5s
+	let spyLockUntil: number = 0
+	let spyLockCap: number = 0
+	function go(it: AnchorItem): void {
+		emit('click', it.id)
+		setActive(it.id)
+		spyLockUntil = Date.now() + 700
+		spyLockCap = Date.now() + 2500
+		// #ifdef H5
+		try {
+			const sec: any = document.getElementById(it.id)
+			const sc: any = cached != null && cached.isConnected != false ? cached : findScroller()
+			if (sec != null && sc != null) {
+				const zoom = parseFloat(document.documentElement.style.zoom) || 1
+				const delta = (sec.getBoundingClientRect().top - sc.getBoundingClientRect().top) / zoom - rpxPx(props.offset)
+				const opt: any = { top: (sc.scrollTop as number) + delta, behavior: 'smooth' }
+				sc.scrollTo(opt)
+			}
+		} catch (e) {}
+		// #endif
+	}
+	function spy(): void {
+		if (Date.now() < spyLockUntil) return
+		// #ifdef H5
+		try {
+			const sc: any = cached != null && cached.isConnected != false ? cached : findScroller()
+			if (sc == null) return
+			const zoom = parseFloat(document.documentElement.style.zoom) || 1
+			const line = (sc.getBoundingClientRect().top as number) / zoom + rpxPx(props.offset) + 8
+			const list = flatList.value
+			let cur: string = list.length > 0 ? list[0].id : ''
+			for (let i: number = 0; i < list.length; i++) {
+				const sec: any = document.getElementById(list[i].id)
+				if (sec != null && (sec.getBoundingClientRect().top as number) / zoom <= line) cur = list[i].id
+			}
+			// 滚到底时最后一节可能够不到判定线，直接激活最后一节
+			if ((sc.scrollTop as number) + (sc.clientHeight as number) >= (sc.scrollHeight as number) - 2 && list.length > 0) {
+				cur = list[list.length - 1].id
+			}
+			if (cur.length > 0) setActive(cur)
+		} catch (e) {}
+		// #endif
+	}
+	let ticking: boolean = false
+	function onScroll(): void {
+		if (Date.now() < spyLockUntil && Date.now() < spyLockCap) {
+			spyLockUntil = Math.min(Date.now() + 300, spyLockCap)
+		}
+		if (ticking) return
+		ticking = true
+		setTimeout((): void => { ticking = false; spy() }, 16)
+	}
+	onMounted((): void => {
+		// #ifdef H5
+		try { document.addEventListener('scroll', onScroll, true) } catch (e) {}
+		// #endif
+		setTimeout((): void => { spy() }, 100)
+	})
+	onUnmounted((): void => {
+		// #ifdef H5
+		try { document.removeEventListener('scroll', onScroll, true) } catch (e) {}
+		// #endif
+	})
+</script>
+
+<style>
+	.pan-root { width: 100%; }
+	.pan-vlist { border-left-width: 4rpx; border-left-style: solid; border-left-color: var(--lm-border-soft, #EEF0F3); padding-top: 8rpx; padding-bottom: 8rpx; }
+	.pan-row { flex-direction: row; align-items: center; column-gap: 20rpx; padding-left: 28rpx; padding-right: 24rpx; padding-top: 18rpx; padding-bottom: 18rpx; margin-left: -4rpx; border-left-width: 4rpx; border-left-style: solid; border-left-color: transparent; border-radius: 0rpx var(--lm-r5, 16rpx) var(--lm-r5, 16rpx) 0rpx; cursor: pointer; transition: background-color 0.2s; }
+	.pan-row:hover { background-color: var(--lm-soft, #F9FAFB); }
+	.pan-row-sub { padding-left: 64rpx; }
+	.pan-row-on { border-left-color: var(--lm-brand, #377DFF); background-color: var(--lm-soft, #EEF4FF); }
+	.pan-dot { width: 14rpx; height: 14rpx; border-radius: 999rpx; background-color: var(--lm-border, #D8DCE3); flex-shrink: 0; transition: background-color 0.2s, transform 0.2s; }
+	.pan-dot-on { background-color: var(--lm-brand, #377DFF); transform: scale(1.35); }
+	.pan-t { flex: 1; min-width: 0rpx; font-size: 28rpx; line-height: 40rpx; color: var(--lm-text2, #606266); }
+	.pan-t-on { color: var(--lm-brand, #377DFF); font-weight: 700; }
+	.pan-hscroll { width: 100%; }
+	.pan-hrow { flex-direction: row; column-gap: 16rpx; padding-top: 4rpx; padding-bottom: 4rpx; }
+	.pan-chip { flex-shrink: 0; padding-left: 32rpx; padding-right: 32rpx; padding-top: 16rpx; padding-bottom: 16rpx; border-radius: 999rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EEF0F3); background-color: var(--lm-box, #FFFFFF); cursor: pointer; transition: background-color 0.2s, border-color 0.2s; }
+	.pan-chip-sub { padding-left: 24rpx; padding-right: 24rpx; }
+	.pan-chip-on { background-color: var(--lm-brand, #377DFF); border-color: var(--lm-brand, #377DFF); }
+	.pan-chip-t { font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); white-space: nowrap; }
+	.pan-chip-t-on { color: #FFFFFF; font-weight: 700; }
+</style>

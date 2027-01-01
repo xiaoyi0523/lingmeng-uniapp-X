@@ -1,0 +1,139 @@
+// 开发直达参数（仅开发模式生效，防后门）：
+// - 生效范围：仅本地/内网预览主机（localhost、127.0.0.1、::1、*.local、私有网段 IP）。
+//   生产域名（GitHub Pages 等公网域名）带参数一律无效，token 参数还会从地址栏抹掉。
+// - 演示模式：?dev=1 免登录预置超级管理员演示态直达；可带目标页
+//   ?dev=1&page=/pages/mall/order（page 只接受 /pages/ 开头的站内路径）。
+// - 接口模式：?mode=api&token=<令牌> 携带 token 直接进入，token 写入会话存储走真实接口，
+//   随后拉资料/权限校正身份；token 无效时 401 承接清态回登录页，不崩。
+//   token 只进 storage，不进日志、不进仓库，读完立即从地址栏抹掉。
+// - ?mode=api|demo 无论是否直达都会写入 storage 保留，登录 reLaunch 丢查询串也不回落。
+// 用法详见 README「开发直达参数」。
+
+import { setAppMode, getAppMode } from '../api/config.uts'
+import { loginWithToken } from '../api/session.uts'
+import { checkLogin, applyLogin } from './scope.uts'
+
+// 开发主机判定：本地回环、.local 内网域名、私有网段（10/8、172.16/12、192.168/16）
+export function isDevHostName(host: string): boolean {
+	const h = host != null ? String(host).toLowerCase() : ''
+	if (h == 'localhost' || h == '127.0.0.1' || h == '::1' || h == '[::1]') return true
+	if (h.endsWith('.local')) return true
+	const parts = h.split('.')
+	if (parts.length != 4) return false
+	const nums: number[] = [] as number[]
+	for (let i = 0; i < 4; i++) {
+		if (!/^\d+$/.test(parts[i])) return false
+		const n = parseInt(parts[i])
+		if (n < 0 || n > 255) return false
+		nums.push(n)
+	}
+	if (nums[0] == 10) return true
+	if (nums[0] == 192 && nums[1] == 168) return true
+	if (nums[0] == 172 && nums[1] >= 16 && nums[1] <= 31) return true
+	return false
+}
+
+function isDevHost(): boolean {
+	// #ifdef WEB
+	try { return isDevHostName(window.location.hostname) } catch (_e: any) { return false }
+	// #endif
+	return false
+}
+
+// 参数来源：地址栏查询串 + hash 路由查询串（#/pages/xxx?dev=1），查询串优先
+function readParams(): Map<string, string> {
+	const out = new Map<string, string>()
+	// #ifdef WEB
+	try {
+		const hash = window.location.hash != null ? String(window.location.hash) : ''
+		const hashQ = hash.indexOf('?')
+		if (hashQ >= 0) {
+			const hp = new URLSearchParams(hash.substring(hashQ + 1))
+			hp.forEach((v: string, k: string): void => { out.set(k, v) })
+		}
+		const sp = new URLSearchParams(window.location.search)
+		sp.forEach((v: string, k: string): void => { out.set(k, v) })
+	} catch (_e: any) {}
+	// #endif
+	return out
+}
+
+// 读完参数抹掉地址栏里的 dev/token/page/mode，避免 token 留在历史记录与分享链接里
+function stripParamsFromUrl(): void {
+	// #ifdef WEB
+	try {
+		const loc = window.location
+		let hash = loc.hash != null ? String(loc.hash) : ''
+		const hashQ = hash.indexOf('?')
+		if (hashQ >= 0) hash = hash.substring(0, hashQ)
+		const url = loc.pathname + hash
+		;(window.history as any).replaceState(null, '', url)
+	} catch (_e: any) {}
+	// #endif
+}
+
+// 目标页：page 参数优先（只接受站内 /pages/ 路径，防开放重定向），
+// 其次 hash 路由本身（非登录页时），兜底 Agent 页
+function resolveTarget(pageParam: string): string {
+	let p = pageParam != null ? String(pageParam).trim() : ''
+	if (p.length > 0 && !p.startsWith('/')) p = '/' + p
+	if (/^\/pages\/[a-z0-9\-\/]+$/i.test(p) && p != '/pages/auth/login') return p
+	// #ifdef WEB
+	try {
+		let hash = window.location.hash != null ? String(window.location.hash) : ''
+		if (hash.startsWith('#')) hash = hash.substring(1)
+		const hashQ = hash.indexOf('?')
+		if (hashQ >= 0) hash = hash.substring(0, hashQ)
+		if (/^\/pages\/[a-z0-9\-\/]+$/i.test(hash) && hash != '/pages/auth/login') return hash
+	} catch (_e: any) {}
+	// #endif
+	return '/pages/agent/index'
+}
+
+// 应用启动时调用（App.uvue onLaunch）。返回 true 表示已直达接管跳转。
+export function initDevEntry(): boolean {
+	const params = readParams()
+	const modeParam = params.get('mode')
+	// 模式参数写入 storage 保留：登录 reLaunch 后查询串丢失也不回落演示
+	if (modeParam == 'api' || modeParam == 'demo') setAppMode(modeParam)
+
+	const dev = params.get('dev')
+	const token = params.get('token')
+	const wantDev = dev == '1' || dev == 'true'
+	const wantToken = token != null && String(token).trim().length > 0
+	if (!wantDev && !wantToken) return false
+
+	if (!isDevHost()) {
+		// 生产域名带参数无效；token 仍抹掉，防误分享泄露
+		stripParamsFromUrl()
+		return false
+	}
+
+	const target = resolveTarget(params.get('page') != null ? String(params.get('page')) : '')
+	stripParamsFromUrl()
+
+	if (wantToken) {
+		// 接口模式携带 token 直达：先预置平台身份进入，异步拉资料/权限校正；
+		// token 无效时请求层 401 清态回登录页，这里再兜底提示一次
+		setAppMode('api')
+		const demo = checkLogin('super', '123456')
+		if (demo.info != null) applyLogin(demo.info, 0)
+		uni.reLaunch({ url: target })
+		loginWithToken(String(token).trim()).then((res): void => {
+			if (!res.ok) {
+				uni.showToast({ title: 'token 无效，请重新登录', icon: 'none' })
+				uni.reLaunch({ url: '/pages/auth/login' })
+			}
+		})
+		return true
+	}
+
+	// 演示直达：接口模式无 token 时不免登录，留在登录页走真实登录
+	if (getAppMode() == 'api') return false
+	setAppMode('demo')
+	const res = checkLogin('super', '123456')
+	if (res.info == null) return false
+	applyLogin(res.info, 0)
+	uni.reLaunch({ url: target })
+	return true
+}

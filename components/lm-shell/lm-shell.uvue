@@ -3,7 +3,7 @@
 	     数值对照复刻版 03-shell.css + 32-calibrate.css（校准层覆盖值优先） -->
 	<view :class="rootCls" :style="shellStyle">
 		<!-- 一级导航 rail：宽80、内距16/8、项64x60圆角5、图标20、文字12、间距8 -->
-		<view v-if="showRail && showLeftChrome" class="rail" :style="'background-color:' + cMenuBg + ';border-right-color:' + cBorder + ';'">
+		<view v-if="showRail && showLeftChrome" class="rail" :style="railStyle">
 			<view v-if="!isLeft" class="rail-logo-wrap">
 				<lm-scope-logo :region-id="scopeLogoRegionId" :size="26" :brand="brand"></lm-scope-logo>
 			</view>
@@ -40,7 +40,7 @@
 				</view>
 			</scroll-view>
 			<!-- 侧栏折叠把手（复刻版 .side-handle：12x36，hover 品牌色，箭头随折叠旋转） -->
-			<view v-if="tier == 'desktop' && layoutMode != 'float'" class="side-handle" :style="sideHandleStyle" @click="toggleCollapsed">
+			<view v-if="tier == 'desktop' && layoutMode != 'float' && !useWindows" class="side-handle" :style="sideHandleStyle" @click="toggleCollapsed">
 				<view :class="effCollapsed ? 'side-handle-ic side-handle-ic-open' : 'side-handle-ic'">
 					<view class="side-handle-ic-normal"><lm-icon name="chevL" :size="10" :color="cMenuText2"></lm-icon></view>
 					<view class="side-handle-ic-hover"><lm-icon name="chevL" :size="10" :color="menuStyle == 'brand' ? '#FFFFFF' : brand"></lm-icon></view>
@@ -300,6 +300,22 @@
 				<text v-for="n in 24" :key="n" class="watermark-text" :style="watermarkStyle(n)">{{ scopeUserName }} · 2026-12-19</text>
 			</view>
 		</view>
+
+		<!-- 分栏窗体折叠把手：主窗渲染 fixed 骑左窗右缘（左窗内探出会被窗体边界裁）；
+		     Teleport 到全局宿主脱离主窗层级（uni-page z1 压不过左窗 z61，左半会被盖）；
+		     点击 toggleCollapsed 经跨窗快照广播，左/顶窗同步折叠 -->
+		<!-- #ifdef H5 -->
+		<Teleport to="#lm-teleport-host">
+		<!-- #endif -->
+		<view v-if="showWinHandle" class="side-handle side-handle-win" :style="winHandleStyle" @click="toggleCollapsed">
+			<view :class="effCollapsed ? 'side-handle-ic side-handle-ic-open' : 'side-handle-ic'">
+				<view class="side-handle-ic-normal"><lm-icon name="chevL" :size="10" :color="cMenuText2"></lm-icon></view>
+				<view class="side-handle-ic-hover"><lm-icon name="chevL" :size="10" :color="menuStyle == 'brand' ? '#FFFFFF' : brand"></lm-icon></view>
+			</view>
+		</view>
+		<!-- #ifdef H5 -->
+		</Teleport>
+		<!-- #endif -->
 
 		<!-- #ifdef H5 -->
 		<Teleport to="#lm-teleport-host">
@@ -1341,7 +1357,6 @@
 	// 运行时改窗宽窗高：探针实测改 uni-left-window style.width + --window-left 主窗立即重排。
 	// 写 px 须除 zoom（生产 zoom 压回设计 px，开发 zoom≈1），与 rpx 内容同进同出。
 	// 只顶窗实例执行；手机档 matchMedia 已隐藏窗体不干预；登录/注册关窗页不干预（路由守卫）。
-	let winGeomTimer: number = 0
 	function applyWindowGeometry(): void {
 		if (!isTop) { return }
 		// #ifdef H5
@@ -1384,9 +1399,9 @@
 	}
 	function scheduleWindowGeometry(): void {
 		if (!isTop) { return }
+		// 只写一次目标几何：外层/内层窗体与侧栏/把手同 0.2s ease 过渡同步动画，
+		// 不再延时重写（重写同值不重启过渡，但与动画错拍时会跳变）
 		applyWindowGeometry()
-		if (winGeomTimer != 0) { clearTimeout(winGeomTimer) }
-		winGeomTimer = setTimeout((): void => { winGeomTimer = 0; applyWindowGeometry() }, 90)
 	}
 	watch((): string => leftWinW.value.toString() + '/' + topWinH.value.toString() + '/' + winW.value.toString() + '/' + tier.value, (): void => { scheduleWindowGeometry() })
 	const railScrollTop = computed<number>(() => showRail.value ? readScrollCache(railScrollKey) : 0)
@@ -1700,12 +1715,24 @@
 		return out
 	})
 
-	// 顶窗品牌区与页签行 spacer：宽=左窗宽，抵消顶栏/页签条左内距16，底色随菜单风格与左窗连成一列
-	const winBrandStyle = computed<string>(() => 'width:' + (leftWinW.value * 2).toString() + 'rpx;margin-left:' + (topCompact.value ? '-24rpx;' : '-32rpx;')
+	// 顶窗品牌区与页签行 spacer：宽=左窗宽，抵消顶栏/页签条左内距16，底色随菜单风格与左窗连成一列；
+	// margin-right 补回被负边距吃掉的 16px 呼吸间距，首签/汉堡不贴左窗右缘（改前主列内距同值）
+	const winBrandStyle = computed<string>(() => 'width:' + (leftWinW.value * 2).toString() + 'rpx;margin-left:' + (topCompact.value ? '-24rpx;' : '-32rpx;') + 'margin-right:32rpx;'
 		+ (layoutMode.value == 'float' ? '' : 'background-color:' + cMenuBg.value + ';border-right-width:2rpx;border-right-style:solid;border-right-color:' + cBorder.value + ';'))
-	const winSpacerStyle = computed<string>(() => 'width:' + (leftWinW.value * 2).toString() + 'rpx;margin-left:-32rpx;'
+	const winSpacerStyle = computed<string>(() => 'width:' + (leftWinW.value * 2).toString() + 'rpx;margin-left:-32rpx;margin-right:32rpx;'
 		+ (layoutMode.value == 'float' ? '' : 'background-color:' + cMenuBg.value + ';border-right-width:2rpx;border-right-style:solid;border-right-color:' + cBorder.value + ';'))
 	// 动态样式拼接
+	// 左窗在顶窗下方才开始（顶高=顶栏60+页签48），品牌只占顶栏60，页签条旁对应一块空白列；
+	// 左窗内容上移顶高-60 填满空白，菜单第一项回到改前 y≈68。页签隐藏时顶高=60 不移。
+	// 上移后左窗内容压过顶窗 spacer（index.html 左窗 z-index 高于顶窗），层级不盖页签本体。
+	const leftShift = computed<number>(() => isLeft ? Math.max(0, topWinH.value - 60) : 0)
+	const railStyle = computed<string>(() => {
+		let s = 'background-color:' + cMenuBg.value + ';border-right-color:' + cBorder.value + ';'
+		if (leftShift.value > 0) {
+			s += 'margin-top:-' + (leftShift.value * 2).toString() + 'rpx;height:calc(100% + ' + (leftShift.value * 2).toString() + 'rpx);'
+		}
+		return s
+	})
 	const sidebarStyle = computed<string>(() => {
 		let w = effCollapsed.value ? 64 : menuWidth.value
 		if (layoutMode.value == 'sidebar' && !effCollapsed.value && menuWidth.value == 230) { w = 264 }
@@ -1713,8 +1740,21 @@
 		if (layoutMode.value == 'float') {
 			s += 'margin-top:24rpx;margin-bottom:24rpx;margin-left:24rpx;border-radius:var(--lm-r14, 42rpx);border-width:2rpx;border-style:solid;border-color:' + cBorder.value + ';box-shadow:0rpx 24rpx 64rpx rgba(31,45,61,0.12);'
 		}
+		if (leftShift.value > 0) {
+			if (layoutMode.value == 'float') {
+				// 悬浮卡原 margin-top12，上移后卡顶贴近页签条下沿，高度少补 margin 占的 12 保底边不变
+				s += 'margin-top:' + (24 - leftShift.value * 2).toString() + 'rpx;height:calc(100% + ' + (leftShift.value * 2 - 48).toString() + 'rpx);'
+			} else {
+				s += 'margin-top:-' + (leftShift.value * 2).toString() + 'rpx;height:calc(100% + ' + (leftShift.value * 2).toString() + 'rpx);'
+			}
+		}
 		return s
 	})
+	// 分栏把手显隐与位置：主窗 fixed 骑左窗右缘 x=leftWinW-6，left 过渡与侧栏同曲线
+	const showWinHandle = computed<boolean>(() => isMain && useWindows.value && tier.value == 'desktop'
+		&& layoutMode.value != 'float' && leftWinW.value > 0 && !effImmersive.value
+		&& !(focusMode.value && focusHideSide.value))
+	const winHandleStyle = computed<string>(() => 'left:' + ((leftWinW.value - 6) * 2).toString() + 'rpx;' + sideHandleStyle.value)
 	// 折叠把手底色/边框随菜单风格（复刻版 .menu-dark/.menu-brand .side-handle）
 	const sideHandleStyle = computed<string>(() => {
 		if (menuStyle.value == 'dark') { return 'background-color:#17171C;border-color:#26272F;' }
@@ -2509,7 +2549,8 @@
 		}
 		const sideW = tier.value == 'phone' ? 0 : leftWinW.value
 		const toolsW = tier.value == 'phone' ? 56 : 96
-		const contRpx = Math.max(200, (winW.value - sideW - toolsW) * 2)
+		// spacer 后补的 16px 间距占滚动容器宽，滚入计算同步扣除
+		const contRpx = Math.max(200, (winW.value - sideW - (sideW > 0 ? 16 : 0) - toolsW) * 2)
 		const targetRpx = Math.max(0, off + chipW + 16 - contRpx)
 		let poff = 0
 		let pchipW = 0
@@ -3901,8 +3942,10 @@
 	.shell-role-top { height: 100%; width: 100%; flex-direction: column; overflow: visible; }
 	.shell-role-top .main-col { flex: 1; min-height: 0rpx; width: 100%; }
 	.shell-main-win { height: 100%; }
-	.shell-role-left .rail { padding-top: 32rpx; }
-	.shell-role-left .side-handle { right: 4rpx; }
+	.shell-role-left .rail { padding-top: 32rpx; transition: margin-top 0.2s ease, height 0.2s ease, background-color 0.3s ease, border-color 0.3s ease; }
+	.shell-role-left .sidebar { transition: width 0.2s ease, margin 0.2s ease, height 0.2s ease, border-radius 0.2s ease, background-color 0.3s ease, border-color 0.3s ease; }
+	/* 主窗 fixed 把手：骑左窗右缘，left 与侧栏 width 同 0.2s ease 同步滑动 */
+	.side-handle-win { position: fixed; right: auto; top: 50%; z-index: 65; transition: left 0.2s ease, background-color 0.15s ease, color 0.15s ease; }
 	.win-brand { flex-direction: row; align-items: center; height: 120rpx; padding-left: 40rpx; padding-right: 24rpx; flex-shrink: 0; box-sizing: border-box; }
 	.win-brand-center { justify-content: center; padding-left: 0rpx; padding-right: 0rpx; }
 	.win-spacer { flex-shrink: 0; box-sizing: border-box; }

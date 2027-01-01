@@ -394,12 +394,19 @@
 				</view>
 			</view>
 		</view>
-		<!-- 锁屏 -->
-		<view v-if="locked" :class="lockClosing ? 'lock-mask mask-out' : 'lock-mask'">
+		<!-- 锁屏：全屏遮罩盖住内容，密码解锁/切换账号，状态持久化刷新仍锁 -->
+		<view v-if="locked" :class="lockClosing ? 'lock-mask mask-out' : 'lock-mask'" @touchmove.stop="noop" @click.stop="noop">
+			<text class="lock-clock">{{ lockClock }}</text>
+			<text class="lock-date">{{ lockDate }}</text>
 			<lm-avatar :name="scopeUserName" :size="72"></lm-avatar>
 			<text class="lock-name">{{ scopeUserName }}</text>
-			<input class="lock-input" v-model="lockPwd" password="true" placeholder="输入密码解锁" placeholder-style="color:#8B8B98;font-size:28rpx;" @confirm="unlock" />
-			<view class="lock-btn" :style="'background-color:' + brand + ';'" @click="unlock"><text class="lock-btn-text">解锁</text></view>
+			<text class="lock-role">{{ scopeRoleName }} · 已锁定</text>
+			<view :class="lockShake ? 'lock-form lock-shake' : 'lock-form'">
+				<input class="lock-input" v-model="lockPwd" :password="true" placeholder="输入当前账号密码解锁" placeholder-style="color:#8B8B98;font-size:28rpx;" @confirm="unlock" />
+				<text v-if="lockError.length > 0" class="lock-error">{{ lockError }}</text>
+				<view class="lock-btn" :style="'background-color:' + brand + ';'" @click="unlock"><text class="lock-btn-text">解锁</text></view>
+			</view>
+			<text class="lock-switch" @click="lockSwitchAccount">切换账号 / 退出登录</text>
 		</view>
 
 		<!-- 主题配置面板（复刻版 theme-panel：整体风格/外观/基础/高级/颜色微调） -->
@@ -531,6 +538,12 @@
 					</view>
 					<text class="tp-hint" :style="'color:' + cText3 + ';'">手机上表格默认显示方式，卡片按每行数据自适应排版</text>
 
+					<text class="tp-sec" :style="'color:' + cText3 + ';'">安全 · 自动锁屏</text>
+					<view class="tp-seg" :style="'background-color:' + cSegBg + ';'">
+						<view v-for="o in autoLockOpts" :key="o.value" class="tp-seg-item" :style="segStyle(autoLockMin == o.value) + (o.value == 30 ? 'margin-right:0rpx;' : '')" @click="setAutoLock(o.value)"><text class="tp-seg-text" :style="'color:' + segTextColor(autoLockMin == o.value) + ';'">{{ o.label }}</text></view>
+					</view>
+					<text class="tp-hint" :style="'color:' + cText3 + ';'">闲置达到时长自动锁定，活动自动重置计时；头像菜单或 Ctrl+Shift+L 手动锁屏</text>
+
 					<text class="tp-sec" :style="'color:' + cText3 + ';'">颜色微调</text>
 					<view v-for="t in tuneList" :key="t.key" class="tp-tune">
 						<text class="tp-tune-label" :style="'color:' + cText2 + ';'">{{ t.label }}</text>
@@ -642,7 +655,7 @@
 <script setup lang="uts">
 	import { onMounted, onUnmounted, watch } from 'vue'
 	import { useWindow } from '../../utils/use-window.uts'
-	import { scopeIdentity, scopeTier, scopeView, scopeVersion, scopeUserName, scopeRoleName, scopeIdentityRegionId, viewLabel, regionName, currentScopeLogoRegionId, currentScopeBrandName } from '../../utils/scope.uts'
+	import { scopeIdentity, scopeTier, scopeView, scopeVersion, scopeUserName, scopeRoleName, scopeIdentityRegionId, viewLabel, regionName, currentScopeLogoRegionId, currentScopeBrandName, checkUnlock } from '../../utils/scope.uts'
 	import { canAccessPage, setCurrentPage } from '../../utils/permission.uts'
 	import { mobileTableMode, setMobileTableMode } from '../../utils/table-mode.uts'
 	// 壳子 props：页面标题、面包屑前段、当前模块 id、当前页 path（与复刻版 MODULES 的 id/path 对应）
@@ -1177,8 +1190,15 @@
 	const showLogout = ref<boolean>(false)
 	const pwdOld = ref<string>('')
 	const pwdNew = ref<string>('')
-	const locked = ref<boolean>(false)
+	const locked = ref<boolean>(uni.getStorageSync('lm_locked') == true || uni.getStorageSync('lm_locked') == '1')
 	const lockPwd = ref<string>('')
+	const lockError = ref<string>('')
+	const lockFails = ref<number>(0)
+	const lockShake = ref<boolean>(false)
+	const lockClock = ref<string>('')
+	const lockDate = ref<string>('')
+	const autoLockMin = ref<number>(parseInt(uni.getStorageSync('lm_auto_lock') as string) || 0)
+	const autoLockOpts = [{ label: '关', value: 0 }, { label: '1分钟', value: 1 }, { label: '5分钟', value: 5 }, { label: '10分钟', value: 10 }, { label: '30分钟', value: 30 }]
 	// 动画状态：页面过渡重播 key、刷新图标旋转、深浅圆形扩散进行中、自建 toast 队列
 	const pageKey = ref<number>(0)
 	const refreshSpin = ref<boolean>(false)
@@ -1204,6 +1224,9 @@
 	let searchTimer: number = 0
 	let dlgTimer: number = 0
 	let lockTimer: number = 0
+	let lockClockTimer: number = 0
+	let idleTimer: number = 0
+	let lockShakeTimer: number = 0
 	let themeTimer: number = 0
 	let layoutTimer: number = 0
 	let tpSecTimer: number = 0
@@ -1883,17 +1906,72 @@
 		closeDlgs()
 		showToast('密码已修改', '下次登录请使用新密码', 'success')
 	}
+	function lockNowText(): void {
+		const d = new Date()
+		const pad = (n: number): string => n < 10 ? '0' + n.toString() : n.toString()
+		lockClock.value = pad(d.getHours()) + ':' + pad(d.getMinutes())
+		const weeks = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+		lockDate.value = d.getFullYear().toString() + '年' + (d.getMonth() + 1).toString() + '月' + d.getDate().toString() + '日 ' + weeks[d.getDay()]
+	}
+	function startLockClock(): void {
+		lockNowText()
+		if (lockClockTimer != 0) { clearInterval(lockClockTimer) }
+		lockClockTimer = setInterval((): void => { lockNowText() }, 10000)
+	}
+	function stopLockClock(): void {
+		if (lockClockTimer != 0) { clearInterval(lockClockTimer); lockClockTimer = 0 }
+	}
+	function resetIdleTimer(): void {
+		if (idleTimer != 0) { clearTimeout(idleTimer); idleTimer = 0 }
+		if (autoLockMin.value <= 0 || locked.value) { return }
+		idleTimer = setTimeout((): void => { doLock() }, autoLockMin.value * 60000)
+	}
+	function setAutoLock(v: number): void {
+		autoLockMin.value = v
+		uni.setStorageSync('lm_auto_lock', v.toString())
+		resetIdleTimer()
+		showToast(v == 0 ? '自动锁屏已关闭' : '闲置 ' + v.toString() + ' 分钟自动锁屏', '', 'success')
+	}
 	function doLock(): void {
-		if (popClosing.value) { return }
+		if (locked.value) { return }
 		closePop()
 		if (lockTimer != 0) { clearTimeout(lockTimer); lockTimer = 0 }
+		if (idleTimer != 0) { clearTimeout(idleTimer); idleTimer = 0 }
 		lockClosing.value = false
+		lockPwd.value = ''
+		lockError.value = ''
 		locked.value = true
+		uni.setStorageSync('lm_locked', '1')
+		startLockClock()
 	}
 	function unlock(): void {
 		if (!locked.value || lockClosing.value) { return }
+		if (lockPwd.value.length == 0) {
+			lockError.value = '请输入密码'
+			return
+		}
+		if (!checkUnlock(lockPwd.value)) {
+			lockFails.value = lockFails.value + 1
+			lockError.value = '密码不正确，已错误 ' + lockFails.value.toString() + ' 次'
+			lockPwd.value = ''
+			lockShake.value = false
+			if (lockShakeTimer != 0) { clearTimeout(lockShakeTimer) }
+			lockShakeTimer = setTimeout((): void => { lockShake.value = true }, 20)
+			return
+		}
+		lockError.value = ''
+		lockFails.value = 0
 		lockClosing.value = true
-		lockTimer = setTimeout((): void => { locked.value = false; lockPwd.value = ''; lockClosing.value = false; lockTimer = 0 }, 180)
+		uni.removeStorageSync('lm_locked')
+		stopLockClock()
+		lockTimer = setTimeout((): void => { locked.value = false; lockPwd.value = ''; lockClosing.value = false; lockTimer = 0; resetIdleTimer() }, 180)
+	}
+	function lockSwitchAccount(): void {
+		uni.removeStorageSync('lm_locked')
+		stopLockClock()
+		locked.value = false
+		lockPwd.value = ''
+		uni.redirectTo({ url: '/pages/auth/login' })
 	}
 	// 页签：持久化 path|pinned，当前页自动入签
 	function saveTabs(): void {
@@ -2256,6 +2334,21 @@
 	// 窗口宽度监听：回调重读 getWindowInfo（不依赖 res 结构），卸载注销
 	watch(winW, (w: number): void => { if (w > 1180) { closeDrawer() } })
 	onMounted((): void => {
+		if (locked.value) { startLockClock() }
+		resetIdleTimer()
+		// #ifdef H5
+		document.addEventListener('pointerdown', (): void => { resetIdleTimer() })
+		document.addEventListener('keydown', (ev: any): void => {
+			if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key == 'L' || ev.key == 'l')) {
+				ev.preventDefault()
+				doLock()
+				return
+			}
+			resetIdleTimer()
+		})
+		document.addEventListener('wheel', (): void => { resetIdleTimer() }, { passive: true } as any)
+		document.addEventListener('touchstart', (): void => { resetIdleTimer() }, { passive: true } as any)
+		// #endif
 		syncThemeVarsToHtml()
 		setTimeout((): void => { shellBoot.value = false }, 60)
 		scrollActiveTab()
@@ -2269,6 +2362,8 @@
 		if (searchTimer != 0) { clearTimeout(searchTimer) }
 		if (dlgTimer != 0) { clearTimeout(dlgTimer) }
 		if (lockTimer != 0) { clearTimeout(lockTimer) }
+		stopLockClock()
+		if (idleTimer != 0) { clearTimeout(idleTimer) }
 		if (themeTimer != 0) { clearTimeout(themeTimer) }
 		if (layoutTimer != 0) { clearTimeout(layoutTimer) }
 		if (tpSecTimer != 0) { clearTimeout(tpSecTimer) }
@@ -3017,10 +3112,18 @@
 	.dlg-btn-main { border-color: transparent; }
 	.dlg-btn-text { font-size: 28rpx; }
 	.dlg-btn-main-text { color: #FFFFFF; }
-	.lock-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; background-color: #101014; z-index: 300; align-items: center; justify-content: center; }
+	.lock-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; background-color: rgba(13,14,20,0.92); z-index: 9999; align-items: center; justify-content: center; padding-left: 40rpx; padding-right: 40rpx; box-sizing: border-box; }
+	.lock-clock { color: #FFFFFF; font-size: 96rpx; font-weight: 700; line-height: 1.1; }
+	.lock-date { color: #A6A8B5; font-size: 28rpx; margin-top: 8rpx; margin-bottom: 56rpx; }
+	.lock-role { color: #8B8B98; font-size: 24rpx; margin-top: 10rpx; }
+	.lock-form { align-items: center; width: 560rpx; max-width: 100%; }
+	.lock-error { color: #FF7A7C; font-size: 24rpx; margin-top: 16rpx; }
+	.lock-switch { color: #A6A8B5; font-size: 26rpx; margin-top: 48rpx; cursor: pointer; }
+	.lock-shake { animation: lmLockShake 0.4s ease; }
+	@keyframes lmLockShake { 0%,100% { transform: translateX(0); } 20% { transform: translateX(-14rpx); } 40% { transform: translateX(14rpx); } 60% { transform: translateX(-10rpx); } 80% { transform: translateX(10rpx); } }
 	.lock-name { color: #ECECF1; font-size: 32rpx; font-weight: 600; margin-top: 32rpx; }
-	.lock-input { width: 560rpx; height: 84rpx; border-width: 2rpx; border-style: solid; border-color: #3A3B46; border-radius: var(--lm-r7, 20rpx); padding-left: 28rpx; padding-right: 28rpx; color: #ECECF1; font-size: 28rpx; margin-top: 44rpx; }
-	.lock-btn { width: 560rpx; height: 84rpx; border-radius: var(--lm-r7, 20rpx); align-items: center; justify-content: center; margin-top: 28rpx; }
+	.lock-input { width: 100%; box-sizing: border-box; height: 84rpx; border-width: 2rpx; border-style: solid; border-color: #3A3B46; border-radius: var(--lm-r7, 20rpx); padding-left: 28rpx; padding-right: 28rpx; color: #ECECF1; font-size: 28rpx; margin-top: 44rpx; }
+	.lock-btn { width: 100%; box-sizing: border-box; height: 84rpx; border-radius: var(--lm-r7, 20rpx); align-items: center; justify-content: center; margin-top: 28rpx; }
 
 	/* 主题/布局面板补齐 */
 	.tp-preview { flex-direction: row; height: 184rpx; border-width: 2rpx; border-style: solid; border-radius: var(--lm-r9, 28rpx); overflow: hidden; margin-top: 8rpx; }

@@ -18,6 +18,9 @@
 		<view class="pbc-body">
 			<view :id="plotId" class="pbc-plot" :style="plotStyle" @click="onPlotTap" @mousemove="onPlotMove" @mouseleave="onPlotLeave">
 				<image :class="'pbc-img ' + animCls" :src="src" mode="scaleToFill"></image>
+				<view v-if="guideStyle.length > 0" class="pbc-guide" :style="guideStyle"></view>
+				<view v-if="guideHStyle.length > 0" class="pbc-guide-h" :style="guideHStyle"></view>
+				<view v-for="(m, i) in markers" :key="i" class="pbc-marker" :style="m"></view>
 				<view v-if="tooltip" class="pbc-hits">
 					<view v-for="h in hits" :key="h.key" :class="hitCls(h.idx)" :style="h.style"
 						@mouseenter="onHover(h.idx)" @mouseleave="onLeave(h.idx)"
@@ -200,8 +203,9 @@
 		emit('point', pinIdx.value)
 	}
 	function hitCls(idx: number): string {
-		if (pinIdx.value >= 0) return idx == pinIdx.value ? 'pbc-hit pbc-hit-on lm-chart-hit' : 'pbc-hit pbc-hit-dim lm-chart-hit'
-		if (idx == hoverIdx.value) return 'pbc-hit pbc-hit-hover lm-chart-hit'
+		// 选中指示不用长方形背景块：直角坐标走虚线+圆点，漏斗/树图/热力走格子描边
+		const outline: boolean = props.type == 'funnel' || props.type == 'treemap' || props.type == 'heatmap'
+		if (outline && idx == activeIdx.value) return 'pbc-hit pbc-hit-outline lm-chart-hit'
 		return 'pbc-hit lm-chart-hit'
 	}
 	// 点击页面任何空白处收起固定提示（热区/提示框/图例带 lm-chart-hit 不触发）
@@ -1351,6 +1355,100 @@
 		const top: number = tipBelow.value ? Math.min(96, cy + 3) : Math.max(4, cy - 3)
 		return 'left:' + pct1(left) + '%;top:' + pct1(top) + '%;'
 	})
+	// ---- 选中指示器：竖/横虚线对齐类目中心 + 数据点圆点（不用背景块） ----
+	function hitCenter(idx: number): number[] {
+		for (let i: number = 0; i < hits.value.length; i++) {
+			if (hits.value[i].idx == idx) return [hits.value[i].cx, hits.value[i].cy]
+		}
+		return [] as number[]
+	}
+	const guideStyle = computed<string>(() => {
+		const idx: number = activeIdx.value
+		const t: string = props.type
+		const vert: boolean = t == 'bar' || t == 'groupedBar' || t == 'stackedBar' || t == 'line' || t == 'area'
+			|| t == 'multiLine' || t == 'diverging' || t == 'mixed' || t == 'candlestick'
+		if (idx < 0 || !vert) return ''
+		const c: number[] = hitCenter(idx)
+		if (c.length < 2) return ''
+		const top: number = 18 / svgH.value * 100
+		const h: number = (svgH.value - 48) / svgH.value * 100
+		return 'left:' + pct1(c[0]) + '%;top:' + pct1(top) + '%;height:' + pct1(h) + '%;'
+	})
+	const guideHStyle = computed<string>(() => {
+		const idx: number = activeIdx.value
+		if (idx < 0) return ''
+		const g: Geom = geom()
+		if (horizontal.value) {
+			const c: number[] = hitCenter(idx)
+			if (c.length < 2) return ''
+			return 'top:' + pct1(c[1]) + '%;left:' + pct1(g.l / W * 100) + '%;width:' + pct1(g.pw / W * 100) + '%;'
+		}
+		if (props.type == 'candlestick') {
+			// K线十字虚线：横线对齐选中蜡烛收盘价
+			const bars: number[][] = candleBars()
+			if (bars.length == 0) return ''
+			let mn: number = 1000000
+			let mx: number = -1000000
+			let close: number = -1
+			for (let i: number = 0; i < bars.length; i++) {
+				if (bars[i][3] < mn) mn = bars[i][3]
+				if (bars[i][4] > mx) mx = bars[i][4]
+				if (bars[i][0] == idx) close = bars[i][2]
+			}
+			if (close < 0) return ''
+			mn = Math.floor(mn / 10) * 10
+			mx = Math.ceil(mx / 10) * 10
+			if (mx <= mn) mx = mn + 10
+			const y: number = (g.b - (close - mn) / (mx - mn) * g.ph) / svgH.value * 100
+			return 'top:' + pct1(y) + '%;left:' + pct1(g.l / W * 100) + '%;width:' + pct1(g.pw / W * 100) + '%;'
+		}
+		return ''
+	})
+	const markers = computed<string[]>(() => {
+		const out: string[] = []
+		const idx: number = activeIdx.value
+		if (idx < 0) return out
+		const t: string = props.type
+		const g: Geom = geom()
+		const vis: Colored[] = visible.value
+		function dot(x: number, y: number, color: string, scale: string): void {
+			out.push('left:' + pct1(x / W * 100) + '%;top:' + pct1(y / svgH.value * 100)
+				+ '%;border-color:' + color + ';transform:translate(-50%,-50%) scale(' + scale + ');')
+		}
+		if (t == 'line' || t == 'area' || t == 'multiLine') {
+			const range: number[] = rangeOf()
+			const band: number = g.pw / Math.max(1, labs.value.length)
+			for (let j: number = 0; j < vis.length; j++) {
+				if (idx >= vis[j].data.length) continue
+				dot(g.l + band * (idx + 0.5), g.b - (vis[j].data[idx] - range[0]) / (range[1] - range[0]) * g.ph, vis[j].color, '1.5')
+			}
+		} else if (t == 'mixed') {
+			const band: number = g.pw / Math.max(1, labs.value.length)
+			for (let j: number = 0; j < vis.length; j++) {
+				if (vis[j].kind != 'line' || idx >= vis[j].data.length) continue
+				let lraw: number = 1
+				for (let i: number = 0; i < vis[j].data.length; i++) if (vis[j].data[i] > lraw) lraw = vis[j].data[i]
+				const lmax: number = niceMax(lraw * 1.15)
+				dot(g.l + band * (idx + 0.5), g.b - vis[j].data[idx] / lmax * g.ph, vis[j].color, '1.5')
+			}
+		} else if (t == 'radar') {
+			const cx: number = W / 2
+			const cy: number = svgH.value / 2 + 2
+			const R: number = Math.min(W, svgH.value) / 2 - 44
+			const n: number = Math.max(1, labs.value.length)
+			const a: number = -Math.PI / 2 + idx * 2 * Math.PI / n
+			for (let j: number = 0; j < vis.length; j++) {
+				if (idx >= vis[j].data.length) continue
+				const frac: number = Math.min(100, vis[j].data[idx]) / 100
+				dot(cx + Math.cos(a) * R * frac, cy + Math.sin(a) * R * frac, vis[j].color, '1.6')
+			}
+		} else if (t == 'scatter') {
+			const c: number[] = hitCenter(idx)
+			const j: number = Math.floor(idx / 100000)
+			if (c.length >= 2 && j < vis.length) dot(c[0] / 100 * W, c[1] / 100 * svgH.value, vis[j].color, '2.1')
+		}
+		return out
+	})
 </script>
 
 <style>
@@ -1379,12 +1477,12 @@
 	@keyframes pbc-fade-zoom { from { transform: scale(0.92); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 	/* 热区高亮（复刻版 cx-dim 只降图形 opacity 无灰罩；仅选中列浅色指示，过渡 .28s） */
 	.pbc-hits { position: absolute; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; }
-	.pbc-hit { position: absolute; border-radius: var(--lm-r4, 12rpx); transition: background-color 0.28s ease; }
-	.pbc-hit:hover { background-color: rgba(55, 125, 255, 0.08); }
-	.pbc-hit-hover { background-color: rgba(55, 125, 255, 0.08); }
-	.pbc-hit-on { background-color: rgba(55, 125, 255, 0.13); }
-	.pbc-hit-dim { background-color: rgba(0, 0, 0, 0); }
-	.pbc-hit-dim:hover { background-color: rgba(55, 125, 255, 0.08); }
+	.pbc-hit { position: absolute; border-radius: var(--lm-r4, 12rpx); box-sizing: border-box; }
+	.pbc-hit-outline { border-width: 3rpx; border-style: solid; border-color: rgba(20, 24, 34, 0.85); }
+	/* 虚线指示器 + 数据点圆点（统一口径，同 lm-chart） */
+	.pbc-guide { position: absolute; width: 0rpx; border-left-width: 2rpx; border-left-style: dashed; border-left-color: rgba(55, 125, 255, 0.65); pointer-events: none; }
+	.pbc-guide-h { position: absolute; height: 0rpx; border-top-width: 2rpx; border-top-style: dashed; border-top-color: rgba(55, 125, 255, 0.65); pointer-events: none; }
+	.pbc-marker { position: absolute; width: 15rpx; height: 15rpx; border-radius: 50%; background-color: #FFFFFF; border-width: 4rpx; border-style: solid; pointer-events: none; }
 	/* 唯一信息框 .cx-pop：深底圆角15(--r10) 内距10/12 字12.5 lh1.65 阴影，cxPop .26s 弹性 */
 	.pbc-tip { position: absolute; z-index: 40; min-width: 304rpx; max-width: 528rpx; background-color: rgba(20, 24, 34, 0.93); border-radius: var(--lm-r10, 30rpx); padding-top: 20rpx; padding-bottom: 18rpx; padding-left: 24rpx; padding-right: 24rpx; box-shadow: 0rpx 24rpx 60rpx rgba(15, 23, 42, 0.3); transform: translate(-50%, -100%); animation: pbc-pop 0.26s cubic-bezier(0.34, 1.4, 0.64, 1); pointer-events: none; flex-direction: column; }
 	.pbc-tip-below { transform: translate(-50%, 0%); animation: pbc-pop-below 0.26s cubic-bezier(0.34, 1.4, 0.64, 1); }

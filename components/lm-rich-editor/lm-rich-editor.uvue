@@ -1,14 +1,36 @@
 <template>
 	<!-- 富文本编辑器（对照原版 wangEditor 完整/简化工具栏与模板样式）：
+     variant full/simple＝块模型富文本（HTML 输出）；markdown＝原 lm-editor（标记追加、正文 string）；
+     mall＝原 lm-mall-rich-editor（工具钮追加标记 + lm-textarea + 50000 计数），后两者第四批收编、皮肤数值原样。
 	     蒸汽无 contenteditable，采用块模型 + 选区标记：点击块进入编辑，
 	     在输入框内选中文字后点工具栏只格式化选区（marks），未选区作用整块；
 	     非编辑态以 rich-text 渲染标记效果。v-model 输出 HTML。 -->
 	<!-- H5 传送到壳子根：全屏/链接弹窗原在内容 scroll-view 内，iOS 滚动容器层级陷阱下
-	     fixed+z-index 仍被顶栏/页签条盖住（与 lm-dialog 同病）；非全屏时 disabled 原地渲染 -->
+	     fixed+z-index 仍被顶栏/页签条盖住（与 lm-form-dialog 同病）；非全屏时 disabled 原地渲染 -->
 	<!-- #ifdef H5 -->
 	<Teleport to="#lm-teleport-host" :disabled="!full">
 	<!-- #endif -->
-	<view :class="'pre-root' + (full ? ' pre-full' : '')">
+	<view v-if="variant == 'markdown'" class="ped">
+		<view class="ped-bar">
+			<view v-for="t in mdTools" :key="t.label" class="ped-tool" @click="mdInsert(t.mark)">
+				<text class="ped-tool-t">{{ t.label }}</text>
+			</view>
+		</view>
+		<textarea class="ped-area" :value="modelValue" :placeholder="phText" @input="onPlainInput"></textarea>
+	</view>
+	<view v-else-if="variant == 'mall'" class="pmre">
+		<view class="pmre-bar">
+			<view v-for="t in mallTools" :key="t" class="pmre-tool" @click="onMallTool(t)">
+				<text class="pmre-tool-t">{{ t }}</text>
+			</view>
+		</view>
+		<lm-textarea :model-value="modelValue" :rows="12" :placeholder="phText" @update:model-value="onPlainValue"></lm-textarea>
+		<view class="pmre-counter">
+			<text class="pmre-hint">支持富文本，最多 50000 字符</text>
+			<text :class="modelValue.length > 50000 ? 'pmre-cnt pmre-over' : 'pmre-cnt'">{{ modelValue.length }} / 50000</text>
+		</view>
+	</view>
+	<view v-else :class="'pre-root' + (full ? ' pre-full' : '')">
 		<view v-if="menu.length > 0" class="pre-menu-mask" @click="closeMenu"></view>
 		<view class="pre-bar">
 			<template v-if="variant == 'full'">
@@ -153,7 +175,7 @@
 		</view>
 		<scroll-view class="pre-body" direction="vertical" :show-scrollbar="false">
 			<view v-if="blocks.length == 0" class="pre-empty" @click="insertBlock('p', '')">
-				<text class="pre-ph">{{ placeholder }}</text>
+				<text class="pre-ph">{{ phText }}</text>
 			</view>
 			<view v-for="(b, i) in blocks" :key="i" :class="'pre-block' + (sel == i ? ' pre-sel' : '')" @click="pickBlock(i)">
 				<view v-if="b.type == 'divider'" class="pre-divider"></view>
@@ -189,11 +211,11 @@
 						<lm-icon v-if="b.checked" name="check" :size="11" color="#FFFFFF"></lm-icon>
 					</view>
 					<input v-if="editIdx == i" class="pre-input" :style="blockStyle(b)" :value="b.text"
-						:placeholder="blocks.length == 1 ? placeholder : ''" :focus="true"
+						:placeholder="blocks.length == 1 ? phText : ''" :focus="true"
 						@input="onInput(i, $event)" @focus="sel = i" @select="onSelect(i, $event)" @confirm="addAfter(i)" />
 					<view v-else class="pre-rich" @click="editIdx = i">
 						<rich-text :nodes="richHtml(b)"></rich-text>
-						<text v-if="b.text.length == 0" class="pre-ph">{{ blocks.length == 1 ? placeholder : ' ' }}</text>
+						<text v-if="b.text.length == 0" class="pre-ph">{{ blocks.length == 1 ? phText : ' ' }}</text>
 					</view>
 					<view v-if="sel == i" class="pre-del" @click.stop="removeBlock(i)">
 						<lm-icon name="x" :size="13" color="#FF4D4F"></lm-icon>
@@ -246,11 +268,24 @@
 	const props = defineProps({
 		modelValue: { type: String, default: '' },
 		variant: { type: String, default: 'full' },
-		placeholder: { type: String, default: '请输入内容...' },
+		placeholder: { type: String, default: '' },
 		blocks: { type: Array, default: (): EdBlock[] => [] as EdBlock[] },
 		resetKey: { type: Number, default: 0 }
 	})
 	const emit = defineEmits(['update:modelValue'])
+	// placeholder 未传时按 variant 取原各件默认值（full/simple 请输入内容...、markdown 请输入内容正文、mall 支持富文本…）
+	const phText = computed<string>(() => props.placeholder.length > 0 ? props.placeholder : (props.variant == 'markdown' ? '请输入内容正文' : (props.variant == 'mall' ? '支持富文本，最多 50000 字符' : '请输入内容...')))
+	type MdTool = { label: string, mark: string }
+	const mdTools: MdTool[] = [
+		{ label: 'B', mark: '**加粗**' }, { label: 'I', mark: '*斜体*' }, { label: 'H2', mark: '## 二级标题' },
+		{ label: '引用', mark: '> 引用' }, { label: '列表', mark: '- 列表项' }, { label: '链接', mark: '[链接](https://)' },
+		{ label: '图片', mark: '![图片](https://)' }, { label: '分割线', mark: '---' }
+	]
+	const mallTools: string[] = ['加粗', '标题', '列表', '图片', '链接', '表格']
+	function onPlainInput(e: any): void { emit('update:modelValue', e.detail.value as string) }
+	function onPlainValue(v: string): void { emit('update:modelValue', v) }
+	function mdInsert(mark: string): void { emit('update:modelValue', (props.modelValue.length > 0 ? props.modelValue + '\n' : '') + mark) }
+	function onMallTool(t: string): void { emit('update:modelValue', props.modelValue + (t == '列表' ? '\n· ' : '[' + t + ']')) }
 
 	const blocks = ref<EdBlock[]>([])
 	const sel = ref(0)
@@ -334,8 +369,9 @@
 		redoStack.value = []
 		emitHtml()
 	}
-	loadFromProps()
-	watch((): number => props.resetKey, (): void => { loadFromProps() })
+	// markdown/mall 为纯文本模型，不走块初始化（否则 emitHtml 会把 v-model 覆盖成空 HTML）
+	if (props.variant != 'markdown' && props.variant != 'mall') loadFromProps()
+	watch((): number => props.resetKey, (): void => { if (props.variant != 'markdown' && props.variant != 'mall') loadFromProps() })
 
 	const cur = computed<EdBlock | null>(() => sel.value >= 0 && sel.value < blocks.value.length ? blocks.value[sel.value] : null)
 	const curType = computed<string>(() => { const b: EdBlock | null = cur.value; return b != null ? b.type : '' })
@@ -833,4 +869,21 @@
 	.pre-panel-out { animation: prePopOut 0.16s ease forwards; }
 	.pre-menu-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 55; }
 	.pre-panel-blocker { position: absolute; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 1; }
+
+	/* variant markdown（原 lm-editor .ped 数值） */
+	.ped { border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r6, 18rpx); overflow: hidden; background-color: var(--lm-box, #FFFFFF); }
+	.ped-bar { flex-direction: row; flex-wrap: wrap; padding-top: 12rpx; padding-bottom: 12rpx; padding-left: 16rpx; padding-right: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border-soft, #EDEFF2); background-color: var(--lm-gray200, #F2F4F5); }
+	.ped-tool { min-width: 60rpx; height: 60rpx; padding-left: 14rpx; padding-right: 14rpx; border-radius: var(--lm-r6, 18rpx); align-items: center; justify-content: center; margin-right: 4rpx; }
+	.ped-tool-t { font-size: 26rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.ped-area { width: 100%; height: 640rpx; padding-top: 28rpx; padding-bottom: 28rpx; padding-left: 32rpx; padding-right: 32rpx; font-size: 28rpx; line-height: 50rpx; color: var(--lm-text, #303133); }
+	/* variant mall（原 lm-mall-rich-editor .pmre 数值） */
+	.pmre { flex-direction: column; }
+	.pmre-bar { flex-direction: row; flex-wrap: wrap; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-bottom-width: 0rpx; border-top-left-radius: var(--lm-r5, 16rpx); border-top-right-radius: var(--lm-r5, 16rpx); padding: 16rpx; background-color: var(--lm-muted, #F7F9FC); }
+	.pmre-tool { height: 64rpx; padding-left: 22rpx; padding-right: 22rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #E2E8EE); border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-box, #FFFFFF); align-items: center; justify-content: center; margin-right: 12rpx; margin-bottom: 8rpx; transition: all 0.15s; }
+	.pmre-tool:hover { border-color: var(--lm-brand, #377DFF); }
+	.pmre-tool-t { font-size: 26rpx; color: var(--lm-text2, #606266); }
+	.pmre-counter { flex-direction: row; justify-content: space-between; margin-top: 20rpx; }
+	.pmre-hint { font-size: 24rpx; color: var(--lm-text3, #909399); }
+	.pmre-cnt { font-size: 24rpx; color: var(--lm-text3, #909399); }
+	.pmre-over { color: #FF4D4F; }
 </style>

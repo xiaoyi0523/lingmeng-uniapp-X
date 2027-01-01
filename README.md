@@ -4,7 +4,7 @@
 
 **基于 uni-app x 蒸汽模式的现代化后台管理平台**
 
-一套代码，Web / App / 小程序多端运行 · 196 个页面全部落地 · 105 个自研组件
+一套代码，Web / App / 小程序多端运行 · 196 个页面全部落地 · 101 个自研组件
 
 ### 🌐 在线站点：[https://xiaoyi0523.github.io/lingmeng-uniapp-X/](https://xiaoyi0523.github.io/lingmeng-uniapp-X/)
 
@@ -15,7 +15,7 @@
 ![HBuilderX](https://img.shields.io/badge/HBuilderX-5.42-FFAE1F)
 
 ![Pages](https://img.shields.io/badge/页面-196-377DFF)
-![Components](https://img.shields.io/badge/组件-105-13DEB9)
+![Components](https://img.shields.io/badge/组件-101-13DEB9)
 ![Charts](https://img.shields.io/badge/图表-21类-FFAE1F)
 ![Responsive](https://img.shields.io/badge/响应式-手机%20%2F%20平板%20%2F%20桌面-377DFF)
 
@@ -29,7 +29,7 @@
 
 **在线演示站点**：https://xiaoyi0523.github.io/lingmeng-uniapp-X/ （推送 `main` 分支后由 GitHub Actions 自动编译部署，手机与桌面浏览器均可直接打开体验）
 
-项目包含 AI Agent、仪表盘、系统管理、监控、商城、审批、通知、任务、内容等完整业务模块，共 **196 个页面，全部真实落地、无占位页**；内置主题系统（深浅色、19 种主题色、六种菜单布局、圆角档位）、**105 个自研 `lm-*` 组件**与 **21 类图表**。所有页面适配手机、平板、桌面三档布局，拖动浏览器窗口实时切换；弹窗、抽屉、表格、图表等交互均完整实现展开与关闭动画、内部滚动与点外部关闭。
+项目包含 AI Agent、仪表盘、系统管理、监控、商城、审批、通知、任务、内容等完整业务模块，共 **196 个页面，全部真实落地、无占位页**；内置主题系统（深浅色、19 种主题色、六种菜单布局、圆角档位）、**101 个自研 `lm-*` 组件**与 **21 类图表**。所有页面适配手机、平板、桌面三档布局，拖动浏览器窗口实时切换；弹窗、抽屉、表格、图表等交互均完整实现展开与关闭动画、内部滚动与点外部关闭。
 
 ## 核心亮点
 
@@ -39,7 +39,7 @@
 | **196 页全量** | 登录注册、AI Agent、仪表盘 12 页、系统 13 页、商城 22 页、组件菜单 20 页、灵萌业务 100 页（区域管理/内容治理/AI中台/财务管理/社交圈子/用户体系/通知控制台/系统设置等）全部落地，无占位页 |
 | **平台+多区域双模式** | 登录查权限决定范围：超级管理员/管理员平台级可看全部数据（混排可按区域筛选）/仅平台/自由进入任意区域并可直接修改；区域负责人只能进入自己管的区域，管多个时登录后弹窗选择、只管一个直接进入；切范围清页签 |
 | **三档权限框架** | 超级管理员全放行、管理员无系统设置与系统更新、区域负责人无平台专属页且系统类无删除/导出/授权；`utils/permission.uts` 注册表登记 193 页全部按钮操作，菜单/守卫/按钮/表格行操作自动识别（`lm-btn perm`），菜单管理与角色权限树同源派生，接接口换后端权限返回即可 |
-| **105 个组件** | 壳子、表格、图表、弹窗、抽屉、富文本、表单控件统一组件库，页面只拼装、不自写卡片 |
+| **101 个组件** | 壳子、表格、图表、弹窗、抽屉、富文本、表单控件统一组件库，页面只拼装、不自写卡片 |
 | **主题系统** | 浅色 / 深色 / 跟随系统、19 种主题色、16 种整体风格、六种菜单布局、圆角六档全局生效，设置持久化 |
 | **三端响应式** | 手机抽屉菜单与单栏、平板折叠侧栏、桌面完整双栏；窗口缩放实时切档 |
 | **完整交互** | 展开 / 关闭动画、页签横滑与右键菜单、弹窗内部滚动、表格全功能、图表悬停与触摸提示、AI 流式输出模拟 |
@@ -74,14 +74,14 @@ AI Agent ── 仪表盘(12) ── 商城(22) ── 系统管理(13) ── �
 
 ## 组件库
 
-105 个 `lm-*` 组件经 easycom 自动注册，页面统一拼装、不自写：
+101 个 `lm-*` 组件经 easycom 自动注册，页面统一拼装、不自写：
 
 | 类别 | 代表组件 |
 | --- | --- |
 | 壳子与导航 | `lm-shell`（侧边栏 / 顶栏 / 页签条 / 主题面板）、菜单、面包屑、页签 |
-| 数据展示 | `lm-table`（勾选 / 排序 / 筛选 / 列设置 / 密度 / 全屏 / 导出 / 分页）、`lm-chart`（21 类图表）、卡片、统计块 |
+| 数据展示 | `lm-table`（勾选 / 排序 / 筛选 / 列设置 / 密度 / 全屏 / 导出 / 分页）、`lm-base-chart`（21 类图表）/ `lm-chart`（8 类）、卡片、统计块 |
 | 表单控件 | 输入、下拉、日期选择 `lm-date-picker`（单日 / 范围快捷项 / 日期时间 / 时间）、开关、单选多选、文件与图片选择、富文本编辑器 |
-| 反馈浮层 | `lm-dialog`（Teleport 宿主，移动端全宽贴底）、抽屉、确认框、上下文菜单、提示 |
+| 反馈浮层 | `lm-form-dialog`（含 variant=dialog 原普通弹窗，Teleport 宿主，移动端全宽贴底）、抽屉、确认框、上下文菜单、提示 |
 | AI 与媒体 | `lm-agent-process`（工具调用过程）、聊天面板、图标 `lm-icon`（125 个 SVG 路径） |
 
 通用逻辑沉淀在 `utils/` 14 个文件：类型、选项、提示反馈、格式化、日期、SVG、校验、窗口响应式、分页、确认框、平台+多区域数据范围、三档权限注册表、图表提示全局收起（点任何空白处消失）、移动端表格模式（主题设置可选卡片/表格，默认卡片）。
@@ -94,6 +94,7 @@ AI Agent ── 仪表盘(12) ── 商城(22) ── 系统管理(13) ── �
 - **统一类清单**在 `styles/lm-common.css`（85 个）：文字（`lm-hint` / `lm-meta` / `lm-card-title` / `lm-sec-title` / `lm-person-name` / `lm-block-label` / `lm-block-value` / `lm-desc` / `lm-kv*` / `lm-status-*`）、布局行（`lm-head-row` / `lm-card-head` / `lm-btn-row` / `lm-pill-row` / `lm-wrap-row` / `lm-row-center` / `lm-row-between`）、人物与头像（`lm-person` / `lm-person-body` / `lm-avatar` / `lm-avatar-ph` / `lm-thumb`）、小节与内距（`lm-sec` / `lm-block` / `lm-pad-card`）、芯片与灰底盒（`lm-chip` / `lm-sec-box` / `lm-step-box`）、间距（`lm-ml16` / `lm-ml24` / `lm-mt*` / `lm-mb*`）。数值与现行口径一致：间距 20/24rpx、内距 `var(--lm-pad)`、字号色阶原样。
 - **引入方式**：页面 `<style>` 内 `@import` 本文件，放在领域共享 css（`content.css` / `system.css` 等）之后、页面自有规则之前。统一类胜过共享 css、负于页面自有规则，页面微调用自有类叠加覆盖。注意 `App.uvue` 全局样式会被编译器加作用域属性、页面元素不带该属性，全局类在页面内不生效，所以统一类必须逐页 `@import`，不能只挂 App 全局。
 - **领域共享 css**（`pages/*/*.css`）只保留该领域专属骨架（栅格列宽、筛选表单、抽屉、预览等），与统一类重复的定义已合并删除；新页面的领域专属样式仍可进共享 css，通用重复样式进 `lm-common.css`。
+- **近似件边界（第四批逐件核对，防误并）**：图表 `lm-base-chart`（21 类多系列 BcSeries+卡壳+图例显隐+K线缩放）≠ `lm-chart`（8 类 data/data2+逐图形入场）≠ `lm-chart-card`（lm-chart 卡片包装）≠ `lm-dashboard-bars/donut/heat/kline`（仪表盘专用小图）；表格 `lm-table`（PtCell 全功能，variant=sub/items 为原商城子表/明细表）≠ `lm-rich-table`（RtCell flowinfo/pills/ibtns）≠ `lm-content-table`（CcRow 封面富行）≠ `lm-dashboard-table`（DashCell 简表），`lm-table-cell` 是 lm-table 共用单元格渲染器；编辑器 `lm-rich-editor` variant=full/simple（块模型 HTML）/markdown（原 lm-editor 标记追加）/mall（原商城简化版+计数）；弹窗统一 `lm-form-dialog` variant=dialog（原 lm-dialog）/legacy/u；`lm-date-picker`（表单选日期弹层）≠ `lm-calendar`（整月事件视图）。硬并上述保留件会丢单元格形态/数据模型/原皮肤，不要再提合并。
 - **状态色/选中底等单属性修饰类**（`lm-status-*`、`lm-chip-on-*`、`lm-ph`）与基础类同元素叠加时，统一类负于页面自有规则：若基础类是页面自写且自带颜色/底色，修饰类会被盖住，这类组合保留页面原类或把基础类也换成统一类，不要强行替换。
 
 ## 主题与响应式
@@ -111,7 +112,7 @@ AI Agent ── 仪表盘(12) ── 商城(22) ── 系统管理(13) ── �
 | 框架 | uni-app x（蒸汽模式 Vapor） |
 | 脚本 | UTS |
 | 样式 | ucss，rpx 单位（750 基准，1 设计 px = 2rpx） |
-| 组件 | 自研 `lm-*` 组件库（105 件，easycom 自动注册） |
+| 组件 | 自研 `lm-*` 组件库（101 件，easycom 自动注册） |
 | 图表 | 自研 SVG / Canvas 图表组件（21 类） |
 | 图标 | 自研 `lm-icon`（125 个 SVG 路径，data-URI 渲染） |
 | 构建 | HBuilderX 5.42 uni 编译器 |
@@ -186,11 +187,11 @@ location / {
 
 ```
 ├── .github/workflows/     GitHub Actions 自动部署
-├── components/            lm-* 组件库（105 件）
+├── components/            lm-* 组件库（101 件）
 │   ├── lm-shell/        壳子（侧边栏 / 顶栏 / 页签条 / 主题面板）
 │   ├── lm-table/        表格（勾选 / 排序 / 筛选 / 列设置 / 导出 / 分页）
 │   ├── lm-chart/        图表
-│   ├── lm-dialog/       弹窗（Teleport 宿主，移动端全宽贴底）
+│   ├── lm-form-dialog/  弹窗（variant dialog/legacy/u，Teleport 宿主，移动端全宽贴底）
 │   └── ...
 ├── pages/                 196 个业务页面
 │   ├── agent/             AI Agent

@@ -1,0 +1,650 @@
+// 请求核心：基于官方 uni.request / uni.uploadFile / uni.downloadFile 封装
+// 移植自灵萌 utils/network/request.uts（1220 行），保留其成熟口径，适配点：
+// - 去掉灵萌 C 端专属依赖（本地文件 Blob 读取、上传错误文案映射、设备头），
+//   H5 Blob 上传路径本批未移植：uni.uploadFile 在 Web 蒸汽下可直接传临时路径；
+//   后续资源选择器拿到 Blob 对象时再补 fetch FormData 路径。
+// - 后台 403 不重复弹 toast 的判断简化：本工程全是后台，403 一律由页面承接提示。
+// - 区域选择必需（42201）合并通知保留，事件名换 lm 前缀（见 auth.uts）。
+// 保留口径：超时分级、GET 失败重试一次、loading 引用计数、错误 toast 只弹一处且
+// 相同文案 1.5s 去重、401 先 refresh 再重试原请求、传输失败映射「后端服务未启动」。
+
+import { resolveApiPath, getHttpBaseUrl, isDemoMode } from './config.uts'
+import {
+	handleAuthUnauthorized,
+	redirectToLoginOnUnauthorized,
+	isAuthUnauthorizedError,
+	isAuthUnauthorizedStatus,
+	isRegionSelectionRequiredError,
+	REGION_SELECTION_REQUIRED_EVENT,
+	getToken
+} from './auth.uts'
+import type { RequestOptions, UploadOptions, DownloadOptions, DefaultConfig } from './types.uts'
+
+const defaultConfig: DefaultConfig = {
+	baseURL: '',
+	timeout: 0,
+	header: { 'Content-Type': 'application/json' },
+	showLoading: false,
+	loadingText: '加载中...',
+	showError: true,
+	// -1 表示未显式设置：GET 默认重试 1 次、写请求不重试；显式 retry（含 0）优先
+	retry: -1,
+	retryDelay: 400
+} as DefaultConfig
+
+let config: DefaultConfig = { ...defaultConfig } as DefaultConfig
+
+type RequestInterceptor = {
+	fulfilled: (config: RequestOptions) => RequestOptions | Promise<RequestOptions>
+	rejected: ((error: any) => any) | null
+}
+type ResponseInterceptor = {
+	fulfilled: (response: any) => any
+	rejected: ((error: any) => any) | null
+}
+
+const requestInterceptors: (RequestInterceptor | null)[] = [] as (RequestInterceptor | null)[]
+const responseInterceptors: (ResponseInterceptor | null)[] = [] as (ResponseInterceptor | null)[]
+const errorInterceptors: ((error: any) => void)[] = [] as ((error: any) => void)[]
+
+type QueueItem = { task: any, config: RequestOptions }
+const requestQueue = new Map<string, QueueItem>()
+
+// 42201 合并通知，避免并行接口各自触发区域选择弹窗风暴
+let regionEmitScheduled = false
+let regionEmitPayload: any = null
+function scheduleRegionSelectionNotify(error: any): void {
+	const payload = error != null ? error.payload : null
+	if (payload != null) regionEmitPayload = payload
+	if (regionEmitScheduled) return
+	regionEmitScheduled = true
+	setTimeout((): void => {
+		regionEmitScheduled = false
+		const pending = regionEmitPayload
+		regionEmitPayload = null
+		try { uni.$emit(REGION_SELECTION_REQUIRED_EVENT, pending) } catch (_e: any) {}
+	}, 0)
+}
+
+function generateRequestId(): string {
+	return Date.now().toString() + '_' + Math.random().toString(36).substring(2, 11)
+}
+
+// 拼接完整地址：已是绝对地址原样返回；否则业务路径补 /api/v1 前缀再拼 baseURL
+function buildURL(url: string, baseURL: string): string {
+	const normalized = resolveApiPath(url)
+	if (normalized.startsWith('http://') || normalized.startsWith('https://') || normalized.startsWith('//')) {
+		return normalized
+	}
+	const base = baseURL.length > 0 ? baseURL : (config.baseURL.length > 0 ? config.baseURL : getHttpBaseUrl())
+	let cleanBase = base
+	while (cleanBase.endsWith('/')) cleanBase = cleanBase.substring(0, cleanBase.length - 1)
+	let cleanUrl = normalized
+	while (cleanUrl.startsWith('/')) cleanUrl = cleanUrl.substring(1)
+	return cleanBase + '/' + cleanUrl
+}
+
+function delay(ms: number): Promise<void> {
+	return new Promise<void>((resolve) => { setTimeout((): void => { resolve() }, ms) })
+}
+
+// 超时分级毫秒数：普通接口 / 文件上传 / AI 与导出等长任务
+function timeoutTierMs(tier: string): number {
+	if (tier == 'upload') return 120000
+	if (tier == 'long') return 90000
+	return 20000
+}
+
+// 解析单次请求超时：显式 timeout > timeoutTier > 全局 config.timeout > normal 分级。
+// 必须保证正数，避免运行时按 0ms 执行并 abort。
+function resolveTimeoutMs(options: RequestOptions): number {
+	if (options.timeout != null && options.timeout > 0) return options.timeout
+	if (options.timeoutTier != null && options.timeoutTier.length > 0) return timeoutTierMs(options.timeoutTier)
+	if (config.timeout > 0) return config.timeout
+	return timeoutTierMs('normal')
+}
+
+// 全局 loading 引用计数：并发请求共享一次 showLoading，计数归零才 hide，防闪烁
+let loadingRefCount = 0
+function acquireLoading(title: string): void {
+	loadingRefCount++
+	if (loadingRefCount == 1) {
+		uni.showLoading({ title: title.length > 0 ? title : '加载中...', mask: true })
+	}
+}
+function releaseLoading(): void {
+	if (loadingRefCount <= 0) return
+	loadingRefCount--
+	if (loadingRefCount == 0) uni.hideLoading()
+}
+
+// 错误 toast 去重：相同文案 1.5s 内只弹一次，并给 error 打 _toastShown 标记
+let lastErrorToastText = ''
+let lastErrorToastAt = 0
+function showRequestErrorToast(error: any, title: string): void {
+	if (title.length == 0) return
+	const now = Date.now()
+	if (title == lastErrorToastText && now - lastErrorToastAt < 1500) {
+		if (error != null) error._toastShown = true
+		return
+	}
+	lastErrorToastText = title
+	lastErrorToastAt = now
+	if (error != null) error._toastShown = true
+	uni.showToast({ title: title, icon: 'none', duration: 2000 })
+}
+
+// 判断请求层是否已经弹过该错误的 toast，页面 catch 据此决定是否再弹
+export function isErrorToastShown(error: any): boolean {
+	return error != null && error._toastShown == true
+}
+
+export const TRANSPORT_FAIL_MESSAGE = '后端服务未启动'
+export const REQUEST_ABORTED_MESSAGE = '请求已取消'
+
+function rawErrorText(error: any): string {
+	if (error == null) return ''
+	if (error.errMsg != null && String(error.errMsg).length > 0) return String(error.errMsg)
+	if (error.message != null && String(error.message).length > 0) return String(error.message)
+	return ''
+}
+
+export function isRequestAbortedRawMessage(raw: string): boolean {
+	if (raw.length == 0) return false
+	const lower = raw.toLowerCase()
+	if (lower.indexOf('fail') < 0) return false
+	return lower.indexOf('abort') >= 0 || lower.indexOf('interrupt') >= 0 || lower.indexOf('cancel') >= 0
+}
+
+export function isRequestAbortedError(error: any): boolean {
+	if (error == null) return false
+	const message = error.message != null ? String(error.message) : ''
+	if (message == REQUEST_ABORTED_MESSAGE) return true
+	return isRequestAbortedRawMessage(rawErrorText(error))
+}
+
+export function isTransportRequestError(error: any): boolean {
+	if (error == null) return false
+	const message = error.message != null ? String(error.message) : ''
+	if (message == TRANSPORT_FAIL_MESSAGE) return true
+	const raw = rawErrorText(error)
+	if (isRequestAbortedRawMessage(raw)) return false
+	const lower = raw.toLowerCase()
+	return lower.indexOf('request:fail') >= 0 || lower.indexOf('uploadfile:fail') >= 0 || lower.indexOf('downloadfile:fail') >= 0
+}
+
+// 将运行时网络错误转为产品文案；前端代码缺陷的英文堆栈不直接弹给用户
+function formatTransportFailMessage(error: any): string {
+	const raw = rawErrorText(error)
+	if (raw.length == 0) return '请求失败'
+	if (raw.indexOf('Cannot read properties') >= 0 || raw.indexOf('undefined is not an object') >= 0 || raw.indexOf('null is not an object') >= 0) {
+		return '请求失败'
+	}
+	if (isRequestAbortedRawMessage(raw)) return REQUEST_ABORTED_MESSAGE
+	if (isTransportRequestError(error)) return TRANSPORT_FAIL_MESSAGE
+	return raw
+}
+
+// 注册请求拦截器（发起 uni.request 前执行，可异步），返回 id 供注销
+function addRequestInterceptor(fulfilled: (config: RequestOptions) => RequestOptions | Promise<RequestOptions>, rejected: ((error: any) => any) | null = null): number {
+	requestInterceptors.push({ fulfilled: fulfilled, rejected: rejected } as RequestInterceptor)
+	return requestInterceptors.length - 1
+}
+
+// 注册响应拦截器（success 回调里、resolve 之前执行），返回值作为业务数据
+function addResponseInterceptor(fulfilled: (response: any) => any, rejected: ((error: any) => any) | null = null): number {
+	responseInterceptors.push({ fulfilled: fulfilled, rejected: rejected } as ResponseInterceptor)
+	return responseInterceptors.length - 1
+}
+
+// 注册全局错误回调，请求最终失败且不再重试时依次调用
+function addErrorInterceptor(handler: (error: any) => void): number {
+	errorInterceptors.push(handler)
+	return errorInterceptors.length - 1
+}
+
+function ejectInterceptor(type: string, id: number): void {
+	const list = type == 'request' ? requestInterceptors : responseInterceptors
+	if (id >= 0 && id < list.length) list[id] = null
+}
+
+async function runRequestInterceptors(requestConfig: RequestOptions): Promise<RequestOptions> {
+	let conf = requestConfig
+	for (let i = 0; i < requestInterceptors.length; i++) {
+		const interceptor = requestInterceptors[i]
+		if (interceptor != null) {
+			try {
+				conf = await interceptor.fulfilled(conf)
+			} catch (error) {
+				if (interceptor.rejected != null) return interceptor.rejected(error) as RequestOptions
+				throw error
+			}
+		}
+	}
+	return conf
+}
+
+async function runResponseInterceptors(response: any): Promise<any> {
+	let res: any = response
+	for (let i = 0; i < responseInterceptors.length; i++) {
+		const interceptor = responseInterceptors[i]
+		if (interceptor != null) {
+			try {
+				res = await interceptor.fulfilled(res)
+			} catch (error) {
+				if (interceptor.rejected != null) return interceptor.rejected(error)
+				throw error
+			}
+		}
+	}
+	return res
+}
+
+// 401 且可刷新时续期并重试一次；失败清登录态（silentAuth 时不跳登录）
+async function retryAfterAuthRefresh(options: RequestOptions, error: any): Promise<any> {
+	if (!isAuthUnauthorizedError(error)) return null
+	const suppressRedirect = options.silentAuth == true
+	if (options.skipAuthRefresh == true) {
+		if (!suppressRedirect) redirectToLoginOnUnauthorized()
+		return null
+	}
+	const statusCode = error.statusCode != null ? Number(error.statusCode) : 401
+	const bizCode = error.bizCode != null ? Number(error.bizCode) : 0
+	const action = await handleAuthUnauthorized(statusCode, bizCode, options._authRetried == true, suppressRedirect)
+	if (action == 'retry') {
+		const next: RequestOptions = { ...options, _authRetried: true } as RequestOptions
+		return await request(next)
+	}
+	return null
+}
+
+function runErrorInterceptors(error: any): void {
+	for (let i = 0; i < errorInterceptors.length; i++) {
+		errorInterceptors[i](error)
+	}
+}
+
+// 发起 HTTP 请求（合并全局 config 与单次 options）
+async function request(options: RequestOptions): Promise<any> {
+	if (isDemoMode()) throw new Error('演示模式不发请求')
+	const requestId = generateRequestId()
+	let requestConfig: RequestOptions = { ...config, ...options } as RequestOptions
+	// header 一层合并，避免单次 header 覆盖掉全局 Content-Type
+	const mergedHeader: Record<string, string> = {} as Record<string, string>
+	for (const key in config.header) mergedHeader[key] = config.header[key]
+	if (options.header != null) {
+		for (const key in options.header) mergedHeader[key] = options.header[key]
+	}
+	requestConfig.header = mergedHeader
+	requestConfig.timeout = resolveTimeoutMs(options)
+	requestConfig.url = buildURL(requestConfig.url, requestConfig.baseURL != null ? requestConfig.baseURL : '')
+
+	let loadingAcquired = false
+	const releaseLoadingOnce = (): void => {
+		if (loadingAcquired) {
+			loadingAcquired = false
+			releaseLoading()
+		}
+	}
+
+	requestConfig = await runRequestInterceptors(requestConfig)
+
+	if (requestConfig.showLoading == true && requestConfig._loadingHeld != true) {
+		loadingAcquired = true
+		acquireLoading(requestConfig.loadingText != null ? requestConfig.loadingText : '')
+	}
+
+	const requestPromise = new Promise<any>((resolve, reject) => {
+		const task: any = uni.request({
+			url: requestConfig.url,
+			method: requestConfig.method != null ? requestConfig.method : 'GET',
+			data: requestConfig.data,
+			header: requestConfig.header,
+			// 204 无 body 时默认 json 会在运行时 JSON.parse('') 抛错，统一 text 后在拦截器解析
+			dataType: 'text',
+			success: async (res: any): Promise<void> => {
+				try {
+					const response = await runResponseInterceptors(res)
+					resolve(response)
+				} catch (error) {
+					reject(error)
+				}
+			},
+			fail: (error: any): void => {
+				reject(error)
+			},
+			complete: (): void => {
+				requestQueue.delete(requestId)
+			}
+		} as any)
+		requestQueue.set(requestId, { task: task, config: requestConfig } as QueueItem)
+	})
+
+	// 与真实请求竞态：先到时则 abort 并视为超时；请求结束后清理计时器
+	let settled = false
+	let timeoutTimer: number = 0
+	const timeoutPromise = new Promise<any>((_resolve, reject) => {
+		timeoutTimer = setTimeout((): void => {
+			if (settled) return
+			const item = requestQueue.get(requestId)
+			if (item != null) {
+				item.task.abort()
+				requestQueue.delete(requestId)
+			}
+			reject(new Error('请求超时'))
+		}, requestConfig.timeout) as number
+	})
+
+	try {
+		const response = await Promise.race([requestPromise, timeoutPromise])
+		settled = true
+		clearTimeout(timeoutTimer)
+		releaseLoadingOnce()
+		return response
+	} catch (error: any) {
+		settled = true
+		clearTimeout(timeoutTimer)
+		if (isRequestAbortedError(error)) {
+			releaseLoadingOnce()
+			throw new Error(REQUEST_ABORTED_MESSAGE)
+		}
+
+		const authRetry = await retryAfterAuthRefresh(options, error)
+		if (authRetry != null) {
+			releaseLoadingOnce()
+			return authRetry
+		}
+		if (isAuthUnauthorizedError(error)) {
+			releaseLoadingOnce()
+			throw error
+		}
+
+		if (isRegionSelectionRequiredError(error)) {
+			releaseLoadingOnce()
+			if (requestConfig.showError != false) {
+				showRequestErrorToast(error, rawErrorText(error))
+			}
+			scheduleRegionSelectionNotify(error)
+			throw error
+		}
+
+		// GET 默认重试一次：仅传输失败/超时/5xx（幂等安全）；写请求默认不重试防重复提交
+		const method = requestConfig.method != null ? String(requestConfig.method).toUpperCase() : 'GET'
+		let retryLimit = method == 'GET' ? 1 : 0
+		if (options.retry != null) retryLimit = options.retry
+		else if (config.retry >= 0) retryLimit = config.retry
+		const retryDelay = requestConfig.retryDelay != null && requestConfig.retryDelay > 0 ? requestConfig.retryDelay : 400
+		const errStatus = error != null && error.statusCode != null ? Number(error.statusCode) : 0
+		const retryable = isTransportRequestError(error) || rawErrorText(error) == '请求超时' || errStatus >= 500
+		const retryCount = requestConfig._retryCount != null ? requestConfig._retryCount : 0
+		if (retryable && retryCount < retryLimit) {
+			requestConfig._retryCount = retryCount + 1
+			// 重试期间保持 loading 遮罩：引用转交内层递归，结束时由外层统一释放
+			requestConfig._loadingHeld = loadingAcquired
+			await delay(retryDelay)
+			try {
+				const retried = await request(requestConfig)
+				releaseLoadingOnce()
+				return retried
+			} catch (retryError: any) {
+				releaseLoadingOnce()
+				throw retryError
+			}
+		}
+		releaseLoadingOnce()
+
+		const friendlyMessage = formatTransportFailMessage(error)
+		const rejection: any = new Error(friendlyMessage)
+		// 保留状态码与业务码，页面 catch 可据此判断（如 403 作用域错误）
+		if (errStatus > 0) rejection.statusCode = errStatus
+		const rawBizCode = error != null && error.bizCode != null ? Number(error.bizCode) : 0
+		if (rawBizCode > 0) rejection.bizCode = rawBizCode
+
+		runErrorInterceptors(rejection)
+
+		// 后台 403 由页面统一提示（catch toast / 表格失败态），请求层不重复弹
+		const isForbidden = errStatus == 403 || rawBizCode == 403 || rawBizCode == 40300
+		if (requestConfig.showError == true && !isForbidden) {
+			showRequestErrorToast(rejection, friendlyMessage)
+		}
+		throw rejection
+	}
+}
+
+function get(url: string, params: any = null, options: Partial<RequestOptions> = {} as Partial<RequestOptions>): Promise<any> {
+	return request({ url: url, method: 'GET', data: params, ...options } as RequestOptions)
+}
+
+function post(url: string, data: any = null, options: Partial<RequestOptions> = {} as Partial<RequestOptions>): Promise<any> {
+	return request({ url: url, method: 'POST', data: data, ...options } as RequestOptions)
+}
+
+function put(url: string, data: any = null, options: Partial<RequestOptions> = {} as Partial<RequestOptions>): Promise<any> {
+	return request({ url: url, method: 'PUT', data: data, ...options } as RequestOptions)
+}
+
+function del(url: string, data: any = null, options: Partial<RequestOptions> = {} as Partial<RequestOptions>): Promise<any> {
+	return request({ url: url, method: 'DELETE', data: data, ...options } as RequestOptions)
+}
+
+function patch(url: string, data: any = null, options: Partial<RequestOptions> = {} as Partial<RequestOptions>): Promise<any> {
+	return request({ url: url, method: 'PATCH', data: data, ...options } as RequestOptions)
+}
+
+// 将 scene / regionId 合并进 formData，避免 spread 覆盖导致 scene 丢失（与灵萌一致）
+function mergeUploadFormData(options: UploadOptions): Record<string, any> {
+	const formData: Record<string, any> = {} as Record<string, any>
+	if (options.formData != null) {
+		for (const key in options.formData) formData[key] = options.formData[key]
+	}
+	const scene = options.scene != null ? String(options.scene).trim() : ''
+	if (scene.length > 0 && (formData['scene'] == null || String(formData['scene']).trim().length == 0)) {
+		formData['scene'] = scene
+	}
+	const regionId = options.regionId != null ? String(options.regionId).trim() : ''
+	if (regionId.length > 0 && (formData['region_id'] == null || String(formData['region_id']).trim().length == 0)) {
+		formData['region_id'] = regionId
+	}
+	return formData
+}
+
+// 上传本地文件：uni.uploadFile，自动拼 baseURL、注入 token、移除 Content-Type 走 multipart；
+// 401 时先 refresh 再重试一次。返回 { statusCode, data }，data 为解析后的统一响应体。
+function upload(url: string, filePath: string, options: UploadOptions = {} as UploadOptions, authRetried: boolean = false): Promise<any> {
+	if (isDemoMode()) return Promise.reject(new Error('演示模式不发请求'))
+	const normalizedPath = filePath != null ? String(filePath).trim() : ''
+	if (normalizedPath.length == 0) {
+		return Promise.reject(new Error('文件路径无效，请重新选择'))
+	}
+	const showLoading = options.showLoading != false
+	const showError = options.showError != false
+	return new Promise<any>((resolve, reject) => {
+		if (showLoading) acquireLoading(options.loadingText != null ? options.loadingText : '上传中...')
+		const header: Record<string, string> = {} as Record<string, string>
+		for (const key in config.header) {
+			if (key != 'Content-Type') header[key] = config.header[key]
+		}
+		if (options.header != null) {
+			for (const key in options.header) header[key] = options.header[key]
+		}
+		const token = getToken()
+		if (token.length > 0) header['Authorization'] = 'Bearer ' + token
+
+		const task: any = uni.uploadFile({
+			url: buildURL(url, ''),
+			filePath: normalizedPath,
+			name: options.name != null ? options.name : 'file',
+			formData: mergeUploadFormData(options),
+			header: header,
+			timeout: options.timeout != null && options.timeout > 0 ? options.timeout : timeoutTierMs('upload'),
+			success: async (res: any): Promise<void> => {
+				if (showLoading) releaseLoading()
+				let data: any = null
+				try {
+					const raw = res.data
+					if (raw != null && typeof raw == 'string' && String(raw).trim().length > 0) {
+						data = JSON.parse(String(raw))
+					} else if (raw != null && typeof raw != 'string') {
+						data = raw
+					}
+				} catch (_e: any) {
+					data = null
+				}
+				const bizCode = data != null && data.code != null ? Number(data.code) : -1
+				if (isAuthUnauthorizedStatus(Number(res.statusCode), bizCode)) {
+					const action = await handleAuthUnauthorized(Number(res.statusCode), bizCode, authRetried, false)
+					if (action == 'retry') {
+						try {
+							resolve(await upload(url, filePath, options, true))
+						} catch (retryErr: any) {
+							reject(retryErr)
+						}
+						return
+					}
+					reject(new Error(data != null && data.message != null ? String(data.message) : '未授权，请重新登录'))
+					return
+				}
+				if (data == null) {
+					const msg = Number(res.statusCode) >= 400 ? '上传失败（HTTP ' + String(res.statusCode) + '），请重试' : '上传响应为空，请重试'
+					if (showError) showRequestErrorToast(null, msg)
+					reject(new Error(msg))
+					return
+				}
+				if (bizCode != -1 && bizCode != 200 && bizCode != 0) {
+					const msg = data.message != null ? String(data.message) : '上传失败'
+					if (showError) showRequestErrorToast(null, msg)
+					reject(new Error(msg))
+					return
+				}
+				if (Number(res.statusCode) >= 400) {
+					const msg = data.message != null ? String(data.message) : '上传失败（HTTP ' + String(res.statusCode) + '）'
+					if (showError) showRequestErrorToast(null, msg)
+					reject(new Error(msg))
+					return
+				}
+				resolve({ statusCode: res.statusCode, data: data })
+			},
+			fail: (error: any): void => {
+				if (showLoading) releaseLoading()
+				if (isRequestAbortedError(error)) {
+					reject(new Error(REQUEST_ABORTED_MESSAGE))
+					return
+				}
+				const title = formatTransportFailMessage(error)
+				if (showError) showRequestErrorToast(null, title)
+				reject(new Error(title))
+			}
+		} as any)
+		if (options.onProgress != null) {
+			task.onProgressUpdate(options.onProgress)
+		}
+	})
+}
+
+// 下载文件：uni.downloadFile，401 时 refresh 重试；仅 statusCode 200 时 resolve
+function download(url: string, options: DownloadOptions = {} as DownloadOptions, authRetried: boolean = false): Promise<any> {
+	if (isDemoMode()) return Promise.reject(new Error('演示模式不发请求'))
+	const showLoading = options.showLoading != false
+	const showError = options.showError != false
+	return new Promise<any>((resolve, reject) => {
+		if (showLoading) acquireLoading(options.loadingText != null ? options.loadingText : '下载中...')
+		const header: Record<string, string> = {} as Record<string, string>
+		for (const key in config.header) header[key] = config.header[key]
+		if (options.header != null) {
+			for (const key in options.header) header[key] = options.header[key]
+		}
+		const token = getToken()
+		if (token.length > 0) header['Authorization'] = 'Bearer ' + token
+		const task: any = uni.downloadFile({
+			url: buildURL(url, ''),
+			header: header,
+			success: async (res: any): Promise<void> => {
+				if (showLoading) releaseLoading()
+				if (isAuthUnauthorizedStatus(Number(res.statusCode), 0)) {
+					const action = await handleAuthUnauthorized(Number(res.statusCode), 0, authRetried, false)
+					if (action == 'retry') {
+						try {
+							resolve(await download(url, options, true))
+						} catch (retryErr: any) {
+							reject(retryErr)
+						}
+						return
+					}
+					reject(new Error('未授权，请重新登录'))
+					return
+				}
+				if (Number(res.statusCode) == 200) {
+					resolve(res)
+				} else {
+					reject(new Error('下载失败'))
+				}
+			},
+			fail: (error: any): void => {
+				if (showLoading) releaseLoading()
+				if (isRequestAbortedError(error)) {
+					reject(new Error(REQUEST_ABORTED_MESSAGE))
+					return
+				}
+				const title = formatTransportFailMessage(error)
+				if (showError) showRequestErrorToast(null, title)
+				reject(new Error(title))
+			}
+		} as any)
+		if (options.onProgress != null) {
+			task.onProgressUpdate(options.onProgress)
+		}
+	})
+}
+
+function cancelAllRequests(): void {
+	requestQueue.forEach((item: QueueItem, id: string): void => {
+		item.task.abort()
+		requestQueue.delete(id)
+	})
+}
+
+function getPendingRequestsCount(): number {
+	return requestQueue.size
+}
+
+function setConfig(newConfig: Partial<DefaultConfig>): void {
+	const next: DefaultConfig = { ...config, ...newConfig } as DefaultConfig
+	if (newConfig.header != null) {
+		const header: Record<string, string> = {} as Record<string, string>
+		for (const key in config.header) header[key] = config.header[key]
+		for (const key in newConfig.header) header[key] = newConfig.header[key]
+		next.header = header
+	}
+	config = next
+}
+
+function getConfig(): DefaultConfig {
+	return { ...config } as DefaultConfig
+}
+
+function setBaseURL(baseURL: string): void {
+	config.baseURL = baseURL
+}
+
+// 聚合导出：业务代码一般用 client.uts 的默认导出（已装拦截器），本文件供 client 组装
+const requestInstance = {
+	request: request,
+	get: get,
+	post: post,
+	put: put,
+	delete: del,
+	patch: patch,
+	upload: upload,
+	download: download,
+	addRequestInterceptor: addRequestInterceptor,
+	addResponseInterceptor: addResponseInterceptor,
+	addErrorInterceptor: addErrorInterceptor,
+	ejectInterceptor: ejectInterceptor,
+	cancelAllRequests: cancelAllRequests,
+	getPendingRequestsCount: getPendingRequestsCount,
+	setConfig: setConfig,
+	getConfig: getConfig,
+	setBaseURL: setBaseURL
+}
+
+export default requestInstance as any

@@ -1,0 +1,117 @@
+// 登录 / 用户信息 / 权限菜单接口（主链路，路径参数对照灵萌后端路由与 admin 分包调用核实）
+// 来源对照：
+// - 登录/刷新/资料/退出：灵萌 uniapp/api/modules/user.uts
+// - 验证码：灵萌 uniapp/pages_user/api/modules/captcha.uts（GET /system/captcha）
+// - 我的权限/权限目录：灵萌 uniapp/components/admin-layout/adminPermissionApi.uts
+//   （GET /admin/me/permissions、GET /system/admin-permissions/catalog）
+// 业务路径不带 /api/v1 前缀，client 自动补（见 config.uts）。
+
+import api from '../client.uts'
+
+// 验证码：kind=image 图片数字 / math 图片算术题，base64_image 为 data URI
+export type CaptchaData = {
+	kind: string
+	captcha_id: string
+	base64_image?: string
+}
+
+export type LoginParams = {
+	username: string
+	password: string
+	captcha_id: string
+	captcha_code: string
+}
+
+// 登录响应（拦截器解包后的 data）：mfa_required 为 true 时需走二次验证（本批未接，见 session.uts 说明）
+export type LoginResponse = {
+	token: string
+	refresh_token?: string
+	expires_at?: string
+	session_id?: number
+	user: UserProfile
+	home_route?: string
+	mfa_required?: boolean
+	mfa_challenge_token?: string
+	mfa_challenge_expires_at?: number
+}
+
+// 当前用户资料（只列后台衔接用到的字段，其余字段后端返回但本批不消费；
+// type 口径：5 超级管理员 / 6 管理员 / 3 区域负责人，与后端 usertype 一致）
+export type UserProfile = {
+	id: string
+	username: string
+	nickname: string
+	avatar: string
+	type: number
+	status: number
+	region_id?: string | number | null
+}
+
+// 我的后台权限：permissions 操作权限码、menu_ids 菜单 id、region_id 区域负责人管辖区域（雪花 ID 字符串）
+export type AdminMePermissions = {
+	user_id: string
+	user_type: number
+	is_super_admin: boolean
+	region_id: string | null
+	legacy_full_access: boolean
+	permissions: string[]
+	menu_ids: string[]
+	identity_label?: string
+}
+
+export type AdminPermissionDefinition = {
+	code: string
+	name: string
+	module: string
+	menu_id: string
+	resource: string
+	action: string
+	scope: string
+	super_only: boolean
+	description: string
+}
+
+const authApi = {
+	// 获取验证码（公开接口，随机返回图片数字或图片算术题）；cacheBust 防浏览器缓存同一道题
+	getCaptcha(): Promise<CaptchaData> {
+		return api.get('/system/captcha', null, { cacheBust: true, showError: false }) as Promise<CaptchaData>
+	},
+
+	// 用户登录 POST /api/v1/user/login；showError:false 由登录页独占提示，401 不走 refresh
+	login(params: LoginParams): Promise<LoginResponse> {
+		return api.post('/user/login', params, {
+			showError: false,
+			skipAuthRefresh: true
+		}) as Promise<LoginResponse>
+	},
+
+	// 刷新访问令牌 POST /api/v1/user/token/refresh（请求核心 401 自动续期走 auth.uts 直连，此处供手动调用）
+	refreshToken(refreshToken: string): Promise<LoginResponse> {
+		return api.post('/user/token/refresh', { refresh_token: refreshToken }, {
+			showError: false,
+			skipAuthRefresh: true
+		}) as Promise<LoginResponse>
+	},
+
+	// 当前登录用户详情 GET /api/v1/user/profile
+	getProfile(): Promise<UserProfile> {
+		return api.get('/user/profile', null, { showError: false }) as Promise<UserProfile>
+	},
+
+	// 我的后台权限 GET /api/v1/admin/me/permissions（仅超管/管理员/区域负责人可访问）
+	mePermissions(): Promise<AdminMePermissions> {
+		return api.get('/admin/me/permissions', {}, { showError: false }) as Promise<AdminMePermissions>
+	},
+
+	// 权限目录 GET /api/v1/system/admin-permissions/catalog（菜单/角色页对接时用）
+	permissionCatalog(): Promise<any> {
+		return api.get('/system/admin-permissions/catalog', {}) as Promise<any>
+	},
+
+	// 退出登录 POST /api/v1/user/logout（失败也清本地登录态，见 session.uts）
+	logout(): Promise<any> {
+		return api.post('/user/logout', {}, { showError: false, silentAuth: true }) as Promise<any>
+	}
+}
+
+export default authApi as any

@@ -1,0 +1,114 @@
+// 后端地址配置（全工程唯一配置，移植自灵萌 uniapp/api/config.uts 并适配本工程）
+//
+// 适配点：
+// - 灵萌原版开发环境指向 localhost、生产 H5 跟随页面 origin；本工程是独立后台前端，
+//   默认指向测试服务器 lingmeng-dev 后端（18000），方便接口对接联调。
+// - 测试服务器 IP:80 已改指 Pro X 静态站、不是后端，不要用；8080 是已有 lingmeng 进程，不要动。
+// - 地址可切换：storage 里写 lm_api_base（完整 origin，如 http://134.175.244.238:18000）
+//   即覆盖默认值，联调换环境不用改代码；清空则回到默认。
+// - 接口前缀与灵萌一致为 /api/v1，业务代码只写 /user/login 这类业务路径，
+//   resolveApiPath 自动补前缀（已带前缀不重复补）。
+
+// 双模式：demo 演示模式（全模拟数据、零请求、演示账号登录）/ api 接口模式（真实请求、真实登录）
+// 部署切换只改这一行 DEFAULT_APP_MODE；运行时可用 storage lm_app_mode 或 URL ?mode=api|demo 覆盖（联调免改代码）
+export type AppMode = 'demo' | 'api'
+export const DEFAULT_APP_MODE: AppMode = 'demo'
+const MODE_STORAGE_KEY = 'lm_app_mode'
+export function getAppMode(): AppMode {
+	try {
+		// #ifdef WEB
+		const q = new URLSearchParams(window.location.search).get('mode')
+		if (q == 'api' || q == 'demo') return q as AppMode
+		// #endif
+		const saved = uni.getStorageSync(MODE_STORAGE_KEY) as string
+		if (saved == 'api' || saved == 'demo') return saved as AppMode
+	} catch (_e: any) {}
+	return DEFAULT_APP_MODE
+}
+export function isApiMode(): boolean { return getAppMode() == 'api' }
+export function isDemoMode(): boolean { return getAppMode() == 'demo' }
+export function setAppMode(mode: string): AppMode {
+	try {
+		if (mode == 'api' || mode == 'demo') uni.setStorageSync(MODE_STORAGE_KEY, mode)
+		else uni.removeStorageSync(MODE_STORAGE_KEY)
+	} catch (_e: any) {}
+	return getAppMode()
+}
+
+export const API_PATH_PREFIX = '/api/v1'
+
+// 默认后端：测试服务器 lingmeng-dev（独立端口 18000，连 lingmeng_dev 库）
+export const DEFAULT_API_BASE = 'http://134.175.244.238:18000'
+
+// 生产后端（正式部署时切换，storage 覆盖或改 DEFAULT_API_BASE）
+export const PROD_API_BASE = 'https://xiaoyi.lmxiaoyi.cn'
+
+const STORAGE_KEY = 'lm_api_base'
+
+// 读取当前生效的后端 origin：storage 覆盖优先，其次默认值
+export function getHttpBaseUrl(): string {
+	try {
+		const saved = uni.getStorageSync(STORAGE_KEY) as string
+		if (saved != null && String(saved).trim().length > 0) {
+			return normalizeOrigin(String(saved).trim())
+		}
+	} catch (_e: any) {}
+	return DEFAULT_API_BASE
+}
+
+// 切换后端地址（传空串恢复默认），返回生效后的 origin
+export function setHttpBaseUrl(base: string): string {
+	const v = base != null ? String(base).trim() : ''
+	try {
+		if (v.length == 0) {
+			uni.removeStorageSync(STORAGE_KEY)
+		} else {
+			uni.setStorageSync(STORAGE_KEY, normalizeOrigin(v))
+		}
+	} catch (_e: any) {}
+	return getHttpBaseUrl()
+}
+
+export function getApiPathPrefix(): string {
+	return API_PATH_PREFIX
+}
+
+// 将业务路径补齐为真实接口路径，例如 /user/login -> /api/v1/user/login
+export function resolveApiPath(raw: string): string {
+	let s = raw != null ? String(raw).trim() : ''
+	if (s.length == 0 || isAbsoluteUrl(s)) return s
+	if (!s.startsWith('/')) s = '/' + s
+	if (s == API_PATH_PREFIX || s.startsWith(API_PATH_PREFIX + '/') || s.startsWith(API_PATH_PREFIX + '?')) {
+		return s
+	}
+	return API_PATH_PREFIX + s
+}
+
+// 拼接完整请求地址，传业务路径即可
+export function buildApiUrl(path: string): string {
+	const resolved = resolveApiPath(path)
+	if (isAbsoluteUrl(resolved)) return resolved
+	return getHttpBaseUrl() + resolved
+}
+
+// WebSocket origin 由 HTTP 地址推导（http->ws / https->wss），后续实时通道对接时用
+export function getWsOrigin(): string {
+	const http = getHttpBaseUrl()
+	if (http.startsWith('https://')) return 'wss://' + http.substring(8)
+	if (http.startsWith('http://')) return 'ws://' + http.substring(7)
+	return http
+}
+
+function normalizeOrigin(raw: string): string {
+	let s = raw
+	if (s.startsWith('wss://')) s = 'https://' + s.substring(6)
+	else if (s.startsWith('ws://')) s = 'http://' + s.substring(5)
+	if (!s.startsWith('http://') && !s.startsWith('https://')) s = 'http://' + s
+	while (s.endsWith('/')) s = s.substring(0, s.length - 1)
+	return s
+}
+
+function isAbsoluteUrl(raw: string): boolean {
+	return raw.startsWith('http://') || raw.startsWith('https://') ||
+		raw.startsWith('ws://') || raw.startsWith('wss://') || raw.startsWith('//')
+}

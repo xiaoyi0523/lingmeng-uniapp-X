@@ -1,0 +1,242 @@
+// 登录态持久化与 Access Token 自动续期
+// 移植自灵萌 utils/auth/auth-session.uts + authRedirect.uts，适配点：
+// - storage key 统一加 lm_ 前缀（lm_token / lm_refresh_token / lm_token_expires_at /
+//   lm_session_id / lm_user_info / lm_permissions / lm_menu_ids），与本工程现有 lm_* 口径一致；
+//   灵萌原版是无前缀的 token/refreshToken 等。
+// - 401 跳登录改到本工程登录页 /pages/auth/login（灵萌原版跳 C 端登录页并断 WebSocket，
+//   本工程暂无 WS 通道，断开动作等实时通道对接时补）。
+// - 跨标签页刷新锁（灵萌 H5 多标签协调）本批未移植：并发刷新靠 inflight Promise 合并，
+//   多标签同时 401 时各自刷新一次、后写覆盖，不影响正确性；需要时再补锁。
+// - 本文件不依赖 client/request（刷新直接用 uni.request），避免循环依赖，与灵萌原版一致。
+
+import { buildApiUrl, isDemoMode } from './config.uts'
+import type { AuthSessionPayload } from './types.uts'
+
+export const TOKEN_KEY = 'lm_token'
+export const REFRESH_TOKEN_KEY = 'lm_refresh_token'
+export const TOKEN_EXPIRES_KEY = 'lm_token_expires_at'
+export const SESSION_ID_KEY = 'lm_session_id'
+export const USER_INFO_KEY = 'lm_user_info'
+export const PERMISSIONS_KEY = 'lm_permissions'
+export const MENU_IDS_KEY = 'lm_menu_ids'
+
+// 距过期不足该时长时主动刷新（毫秒），与灵萌一致为 6 小时
+const PROACTIVE_REFRESH_WINDOW_MS = 6 * 60 * 60 * 1000
+
+// 401 未授权业务错误（勿 extends Error，UTS 下继承 Error 有平台兼容问题，与灵萌一致用普通类）
+export class AuthUnauthorizedError {
+	message: string
+	statusCode: number
+	bizCode: number
+	constructor(message: string, statusCode: number = 401, bizCode: number = 40100) {
+		this.message = message
+		this.statusCode = statusCode
+		this.bizCode = bizCode
+	}
+}
+
+// 403 权限错误：保留 HTTP 状态与业务码，请求层据此决定是否弹 toast，避免与页面双弹
+export class ForbiddenError {
+	message: string
+	statusCode: number
+	bizCode: number
+	constructor(message: string, statusCode: number = 403, bizCode: number = 40300) {
+		this.message = message
+		this.statusCode = statusCode
+		this.bizCode = bizCode
+	}
+}
+
+// 区域选择必需错误（业务码 42201）：后端要求先选区域时抛出，页面监听事件弹选择器
+export const REGION_SELECTION_REQUIRED_CODE = 42201
+export const REGION_SELECTION_REQUIRED_EVENT = 'lmRegionSelectionRequired'
+export class RegionSelectionRequiredError {
+	message: string
+	payload: any
+	statusCode: number
+	bizCode: number
+	constructor(message: string, payload: any = null, statusCode: number = 422, bizCode: number = REGION_SELECTION_REQUIRED_CODE) {
+		this.message = message
+		this.payload = payload
+		this.statusCode = statusCode
+		this.bizCode = bizCode
+	}
+}
+
+export function isAuthUnauthorizedStatus(statusCode: number, bizCode: number): boolean {
+	return statusCode == 401 || bizCode == 401 || bizCode == 40100
+}
+
+export function isForbiddenStatus(statusCode: number, bizCode: number): boolean {
+	return statusCode == 403 || bizCode == 403 || bizCode == 40300
+}
+
+export function isAuthUnauthorizedError(error: any): boolean {
+	if (error == null) return false
+	if (error instanceof AuthUnauthorizedError) return true
+	const statusCode = error.statusCode != null ? Number(error.statusCode) : 0
+	const bizCode = error.bizCode != null ? Number(error.bizCode) : (error.code != null ? Number(error.code) : 0)
+	return isAuthUnauthorizedStatus(statusCode, bizCode)
+}
+
+export function isRegionSelectionRequiredError(error: any): boolean {
+	if (error == null) return false
+	if (error instanceof RegionSelectionRequiredError) return true
+	const bizCode = error.bizCode != null ? Number(error.bizCode) : (error.code != null ? Number(error.code) : 0)
+	return bizCode == REGION_SELECTION_REQUIRED_CODE
+}
+
+function readStorageString(key: string): string {
+	try {
+		const v = uni.getStorageSync(key) as string
+		return v == null ? '' : String(v).trim()
+	} catch (_e: any) { return '' }
+}
+
+export function getToken(): string {
+	return readStorageString(TOKEN_KEY)
+}
+
+export function getRefreshToken(): string {
+	return readStorageString(REFRESH_TOKEN_KEY)
+}
+
+export function isLoggedIn(): boolean {
+	return getToken().length > 0
+}
+
+// 登录 / 刷新成功后写入本地登录态
+export function persistAuthSession(res: AuthSessionPayload | null): void {
+	if (res == null) return
+	const token = res.token != null ? String(res.token).trim() : ''
+	if (token.length > 0) uni.setStorageSync(TOKEN_KEY, token)
+	const refreshToken = res.refresh_token != null ? String(res.refresh_token).trim() : ''
+	if (refreshToken.length > 0) uni.setStorageSync(REFRESH_TOKEN_KEY, refreshToken)
+	if (res.expires_at != null && String(res.expires_at).trim().length > 0) {
+		uni.setStorageSync(TOKEN_EXPIRES_KEY, String(res.expires_at).trim())
+	}
+	if (res.session_id != null && String(res.session_id).trim().length > 0) {
+		uni.setStorageSync(SESSION_ID_KEY, String(res.session_id).trim())
+	}
+}
+
+// 清理全部登录态（退出登录、401 续期失败时调用）
+export function clearAuthSession(): void {
+	const keys: string[] = [TOKEN_KEY, REFRESH_TOKEN_KEY, TOKEN_EXPIRES_KEY, SESSION_ID_KEY, USER_INFO_KEY, PERMISSIONS_KEY, MENU_IDS_KEY] as string[]
+	for (let i = 0; i < keys.length; i++) {
+		try { uni.removeStorageSync(keys[i]) } catch (_e: any) {}
+	}
+}
+
+function readTokenExpiresAtMs(): number {
+	const s = readStorageString(TOKEN_EXPIRES_KEY)
+	if (s.length == 0) return 0
+	// 服务端返回 unix 秒时间戳（纯数字），需转为毫秒；也兼容 ISO 日期字符串
+	if (/^\d+$/.test(s)) {
+		const sec = Number(s)
+		return sec > 0 ? sec * 1000 : 0
+	}
+	const ts = Date.parse(s)
+	return isNaN(ts) ? 0 : ts
+}
+
+let refreshInflight: Promise<boolean> | null = null
+
+function doRefreshAccessToken(): Promise<boolean> {
+	if (isDemoMode()) return Promise.resolve(false)
+	const refreshToken = getRefreshToken()
+	if (refreshToken.length == 0) return Promise.resolve(false)
+	return new Promise<boolean>((resolve) => {
+		uni.request({
+			url: buildApiUrl('/user/token/refresh'),
+			method: 'POST',
+			header: { 'Content-Type': 'application/json' },
+			data: { refresh_token: refreshToken },
+			dataType: 'text',
+			success: (res: any) => {
+				if (res.statusCode == 401 || res.statusCode == 403) {
+					resolve(false)
+					return
+				}
+				let raw: any = res.data
+				if (raw == null) {
+					resolve(false)
+					return
+				}
+				if (typeof raw == 'string') {
+					const trimmed = String(raw).trim()
+					if (trimmed.length == 0) {
+						resolve(false)
+						return
+					}
+					try {
+						raw = JSON.parse(trimmed)
+					} catch (_e: any) {
+						resolve(false)
+						return
+					}
+				}
+				const code = raw.code != null ? Number(raw.code) : -1
+				if (code != 0 && code != 200) {
+					resolve(false)
+					return
+				}
+				const payload = raw.data != null ? raw.data : raw
+				if (payload == null || payload.token == null || String(payload.token).trim().length == 0) {
+					resolve(false)
+					return
+				}
+				persistAuthSession(payload as AuthSessionPayload)
+				resolve(true)
+			},
+			fail: (_err: any) => {
+				resolve(false)
+			}
+		})
+	})
+}
+
+// 使用 Refresh Token 轮换新的 Access Token；并发请求共享同一刷新 Promise
+export function refreshAccessToken(): Promise<boolean> {
+	if (refreshInflight != null) return refreshInflight
+	refreshInflight = doRefreshAccessToken().finally((): void => {
+		refreshInflight = null
+	})
+	return refreshInflight
+}
+
+// 前台恢复等场景：临近过期时主动刷新，避免首个业务请求直接 401
+export async function ensureFreshAccessToken(): Promise<boolean> {
+	if (getToken().length == 0 || getRefreshToken().length == 0) return false
+	const expiresMs = readTokenExpiresAtMs()
+	if (expiresMs <= 0) return false
+	if (expiresMs - Date.now() > PROACTIVE_REFRESH_WINDOW_MS) return true
+	return await refreshAccessToken()
+}
+
+// 401 时清登录态并跳登录页；已在登录页不重复跳
+export function redirectToLoginOnUnauthorized(): void {
+	clearAuthSession()
+	try {
+		const pages = getCurrentPages()
+		const current = pages.length > 0 ? pages[pages.length - 1] : null
+		const route = current != null ? current.route : ''
+		if (route == 'pages/auth/login') return
+	} catch (_e: any) {}
+	uni.reLaunch({ url: '/pages/auth/login' })
+}
+
+// 401 时尝试 refresh；返回 retry 表示调用方可重试原请求，logout 表示已清态跳登录
+export async function handleAuthUnauthorized(statusCode: number, bizCode: number, authRetried: boolean, suppressRedirect: boolean): Promise<string> {
+	if (!isAuthUnauthorizedStatus(statusCode, bizCode)) return 'ignore'
+	if (authRetried) {
+		if (!suppressRedirect) redirectToLoginOnUnauthorized()
+		return 'logout'
+	}
+	const refreshed = await refreshAccessToken()
+	if (!refreshed) {
+		if (!suppressRedirect) redirectToLoginOnUnauthorized()
+		return 'logout'
+	}
+	return 'retry'
+}

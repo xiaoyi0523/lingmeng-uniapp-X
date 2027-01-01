@@ -46,20 +46,24 @@
 						<lm-input class="auth-input-anim" v-model="password" :size="isNarrow ? 'xl' : 'lg'" prefix-icon="lock" :password="true" placeholder="请输入密码" @confirm="doLogin"></lm-input>
 					</lm-field>
 
-					<!-- 验证码只展示不校验，点击刷新（字符框无对应组件，保留自写） -->
+					<!-- 验证码：真实登录走后端图片验证码（点击刷新）；演示模式只展示不校验 -->
 					<lm-field style="margin-bottom: 36rpx">
 						<view class="auth-captcha-row">
 							<view class="auth-captcha-input">
-								<lm-input class="auth-input-anim" v-model="captchaInput" :size="isNarrow ? 'xl' : 'lg'" prefix-icon="shield" placeholder="请输入验证码" :maxlength="5" @confirm="doLogin"></lm-input>
+								<lm-input class="auth-input-anim" v-model="captchaInput" :size="isNarrow ? 'xl' : 'lg'" prefix-icon="shield" placeholder="请输入验证码" :maxlength="8" @confirm="doLogin"></lm-input>
 							</view>
 							<view :class="isNarrow ? 'auth-captcha-img auth-captcha-img-m' : 'auth-captcha-img'" @click="refreshCaptcha">
-								<view class="auth-captcha-line-a"></view>
-								<view class="auth-captcha-line-b"></view>
-								<text
-									v-for="(ch, idx) in captchaChars"
-									:key="idx"
-									:class="isNarrow ? 'auth-captcha-char auth-captcha-char-m' : 'auth-captcha-char'"
-									:style="captchaCharStyle(idx)">{{ ch }}</text>
+								<image v-if="!demoMode && captchaImage.length > 0" class="auth-captcha-real" :src="captchaImage" mode="aspectFill"></image>
+								<text v-else-if="!demoMode" class="auth-captcha-loading">{{ captchaLoading ? '加载中' : '点击刷新' }}</text>
+								<template v-else>
+									<view class="auth-captcha-line-a"></view>
+									<view class="auth-captcha-line-b"></view>
+									<text
+										v-for="(ch, idx) in captchaChars"
+										:key="idx"
+										:class="isNarrow ? 'auth-captcha-char auth-captcha-char-m' : 'auth-captcha-char'"
+										:style="captchaCharStyle(idx)">{{ ch }}</text>
+								</template>
 							</view>
 						</view>
 					</lm-field>
@@ -76,6 +80,7 @@
 					<view class="auth-reg-row">
 						<text :class="isNarrow ? 'auth-reg-text auth-reg-text-m' : 'auth-reg-text'">还没有账号？</text>
 						<lm-btn class="auth-text-btn-anim" cls="text" text="注册" @click="goRegister"></lm-btn>
+						<lm-btn v-if="apiMode" class="auth-text-btn-anim" cls="text" :text="demoMode ? '真实账号登录' : '演示账号登录'" @click="toggleDemoMode"></lm-btn>
 					</view>
 				</view>
 
@@ -120,6 +125,9 @@
 	import { useWindow } from '../../utils/use-window.uts'
 	import { checkLogin, applyLogin, DEMO_REGIONS } from '../../utils/scope.uts'
 	import type { LoginAccount, RegionInfo } from '../../utils/scope.uts'
+	import authApi from '../../api/modules/auth.uts'
+	import { realLogin } from '../../api/session.uts'
+	import { isApiMode } from '../../api/config.uts'
 
 	// hero 轮播文案（对照复刻版 authSlides 三条）
 	type AuthSlide = {
@@ -143,12 +151,14 @@
 	const windowState = useWindow()
 	const isNarrow = computed<boolean>(() => windowState.winW.value <= 768)
 	const isTablet = computed<boolean>(() => windowState.winW.value > 768 && windowState.winW.value <= 1180)
-	onMounted(() : void => { windowState.check(); const m = uni.getStorageSync('lm_mode') as string; authDark.value = m == 'dark' || (m == 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches) })
+	onMounted(() : void => { windowState.check(); const m = uni.getStorageSync('lm_mode') as string; authDark.value = m == 'dark' || (m == 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches); loadCaptcha() })
 	onShow(() : void => { windowState.check() })
 
-	// 表单状态（账号/密码/记住我预填对照复刻版 authForm 默认值）
-	const account = ref<string>('super')
-	const password = ref<string>('123456')
+	// 双模式：演示模式默认演示账号零请求；接口模式默认真实登录，可切演示账号兜底
+	const apiMode = isApiMode()
+	const demoMode = ref<boolean>(!apiMode)
+	const account = ref<string>(apiMode ? '' : 'super')
+	const password = ref<string>(apiMode ? '' : '123456')
 	const captchaInput = ref<string>('')
 	const remember = ref<boolean>(true)
 	const forgot = ref<boolean>(false)
@@ -175,9 +185,44 @@
 		}
 		captchaChars.value = chars
 	}
+	// 真实验证码：后端 GET /system/captcha 返回图片（数字或算术题）+ captcha_id，登录时一并提交
+	const captchaId = ref<string>('')
+	const captchaImage = ref<string>('')
+	const captchaLoading = ref<boolean>(false)
+	async function loadCaptcha() : Promise<void> {
+		if (demoMode.value || captchaLoading.value) return
+		captchaLoading.value = true
+		try {
+			const data = await authApi.getCaptcha()
+			captchaId.value = data.captcha_id != null ? String(data.captcha_id) : ''
+			captchaImage.value = data.base64_image != null ? String(data.base64_image) : ''
+		} catch (_e : any) {
+			captchaId.value = ''
+			captchaImage.value = ''
+		}
+		captchaLoading.value = false
+	}
 	function refreshCaptcha() : void {
-		makeCaptcha()
 		captchaInput.value = ''
+		if (demoMode.value) {
+			makeCaptcha()
+		} else {
+			loadCaptcha()
+		}
+	}
+	// 演示/真实模式切换：演示预填 super/123456 走本地目录，真实模式清空并拉后端验证码
+	function toggleDemoMode() : void {
+		demoMode.value = !demoMode.value
+		captchaInput.value = ''
+		if (demoMode.value) {
+			account.value = 'super'
+			password.value = '123456'
+			makeCaptcha()
+		} else {
+			account.value = ''
+			password.value = ''
+			loadCaptcha()
+		}
 	}
 	// 字符旋转/上下错位对照复刻版内联 transform 公式
 	function captchaCharStyle(idx : number) : string {
@@ -187,12 +232,29 @@
 	}
 	makeCaptcha()
 
-	// 登录：先查权限（账号/密码/区域控制权），验证码不校验。
-	// 平台级与只管一个区域的直接进入；管多个区域的弹窗选一个再进。
-	function doLogin() : void {
+	// 登录分流：真实模式走后端接口（验证码校验、存 token、拉权限落身份，见 api/session.uts）；
+	// 演示模式走本地演示目录查权限，平台级与只管一个区域直接进入，管多个区域弹窗选一个再进。
+	async function doLogin() : Promise<void> {
 		if (logging.value) return
 		if (account.value.trim().length == 0 || password.value.length == 0) {
 			uni.showToast({ title: '请输入账号和密码', icon: 'none' })
+			return
+		}
+		if (!demoMode.value) {
+			if (captchaInput.value.trim().length == 0) {
+				uni.showToast({ title: '请输入验证码', icon: 'none' })
+				return
+			}
+			logging.value = true
+			const res = await realLogin(account.value.trim(), password.value, captchaId.value, captchaInput.value.trim())
+			logging.value = false
+			if (!res.ok) {
+				uni.showToast({ title: res.error, icon: 'none' })
+				refreshCaptcha()
+				return
+			}
+			uni.showToast({ title: '登录成功，欢迎回来，' + res.userName, icon: 'success' })
+			uni.reLaunch({ url: '/pages/agent/index' })
 			return
 		}
 		logging.value = true
@@ -254,6 +316,8 @@
 <style>
 	@import './auth.css';
 	@import '../../styles/lm-common.css';
+	.auth-captcha-real { width: 240rpx; height: 80rpx; }
+	.auth-captcha-loading { font-size: 26rpx; color: var(--lm-text3, #909399); }
 	.auth-pick-sub { font-size: 26rpx; color: var(--lm-text3, #909399); margin-bottom: 24rpx; }
 	.auth-pick-item { flex-direction: row; align-items: center; padding: 28rpx; margin-bottom: 20rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: var(--lm-r7, 20rpx); background-color: var(--lm-box, #FFFFFF); }
 	.auth-pick-item:hover { border-color: #377DFF; background-color: #EEF4FF; }

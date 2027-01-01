@@ -1,0 +1,150 @@
+// 真实登录会话衔接：把后端登录返回落到现有范围/权限框架（utils/scope.uts、utils/permission.uts）
+//
+// 衔接方式（本批）：
+// - token/refresh/过期时间走 auth.uts persistAuthSession（lm_token 等 key）。
+// - 用户资料、权限码、菜单 id 原样存 storage（lm_user_info / lm_permissions / lm_menu_ids），
+//   供后续页面对接时消费；permission.uts 注册表本批不动，hasPerm 仍按三档框架判断，
+//   下一批把注册表与真实 permissions/menu_ids 对齐时从这里读。
+// - 身份档位按后端 user_type 映射：5 超级管理员 super / 6 管理员 admin / 3 区域负责人 region，
+//   与 permission.uts 三档口径一致；非后台类型（普通用户等）拒绝进入后台。
+// - 区域控制权：区域负责人取 me/permissions 的 region_id；平台级取区域列表。
+//   已知限制：scope.uts 的 regionIds 是 number[]（演示层 1/2/3），真实雪花 ID 超出
+//   JS 安全整数时 parseInt 会丢精度。本批只把安全整数范围内的 id 落进 scope，
+//   完整区域列表（含字符串 id）存 lm_real_regions；下一批把 scope 区域 id 改字符串时
+//   以 lm_real_regions 为准，不要再用 number 承载雪花 ID。
+// - MFA：后端可能返回 mfa_required=true（主认证通过但需二次验证），本批未接二次验证页，
+//   遇到时明确报错提示，不假装登录成功。
+
+import authApi from './modules/auth.uts'
+import regionApi from './modules/region.uts'
+import type { LoginResponse, UserProfile, AdminMePermissions } from './modules/auth.uts'
+import { persistAuthSession, clearAuthSession, USER_INFO_KEY, PERMISSIONS_KEY, MENU_IDS_KEY } from './auth.uts'
+import { applyLogin } from '../utils/scope.uts'
+import type { LoginAccount } from '../utils/scope.uts'
+
+export const REAL_REGIONS_KEY = 'lm_real_regions'
+
+export type RealLoginResult = {
+	ok: boolean
+	error: string
+	userName: string
+	tier: string
+}
+
+// user_type -> 本工程档位；非后台类型返回空串
+function tierOf(userType: number): string {
+	if (userType == 5) return 'super'
+	if (userType == 6) return 'admin'
+	if (userType == 3) return 'region'
+	return ''
+}
+
+function roleNameOf(tier: string, identityLabel: string): string {
+	if (identityLabel.length > 0) return identityLabel
+	if (tier == 'super') return '超级管理员'
+	if (tier == 'admin') return '管理员'
+	return '区域负责人'
+}
+
+// 雪花 ID 字符串转 scope 可用的 number：仅安全整数才落，超限返回 0（见文件头限制说明）
+function safeRegionNumber(id: string): number {
+	const n = Number(id)
+	if (isNaN(n) || n <= 0 || n > 9007199254740991) return 0
+	return Math.floor(n)
+}
+
+// 真实登录全链路：登录 -> 存 token -> 拉资料/权限/区域 -> 落身份进范围框架。
+// 任一步失败清掉已存登录态并返回错误文案，由登录页独占提示。
+export async function realLogin(username: string, password: string, captchaId: string, captchaCode: string): Promise<RealLoginResult> {
+	let loginRes: LoginResponse
+	try {
+		loginRes = await authApi.login({
+			username: username,
+			password: password,
+			captcha_id: captchaId,
+			captcha_code: captchaCode
+		})
+	} catch (e: any) {
+		return { ok: false, error: e != null && e.message != null ? String(e.message) : '登录失败', userName: '', tier: '' } as RealLoginResult
+	}
+
+	if (loginRes.mfa_required == true) {
+		return { ok: false, error: '该账号已开启二次验证，后台二次验证页待对接', userName: '', tier: '' } as RealLoginResult
+	}
+	if (loginRes.token == null || String(loginRes.token).trim().length == 0) {
+		return { ok: false, error: '登录失败：后端未返回令牌', userName: '', tier: '' } as RealLoginResult
+	}
+
+	persistAuthSession({
+		token: loginRes.token,
+		refresh_token: loginRes.refresh_token,
+		expires_at: loginRes.expires_at != null ? String(loginRes.expires_at) : '',
+		session_id: loginRes.session_id
+	})
+
+	try {
+		// 资料以登录返回为准，缺失时再拉 profile；权限必须拉，拉不到说明无后台权限
+		let profile: UserProfile = loginRes.user != null ? loginRes.user : await authApi.getProfile() as UserProfile
+		const perms: AdminMePermissions = await authApi.mePermissions()
+		const tier = tierOf(perms.user_type)
+		if (tier.length == 0) {
+			clearAuthSession()
+			return { ok: false, error: '该账号无后台权限', userName: '', tier: '' } as RealLoginResult
+		}
+
+		uni.setStorageSync(USER_INFO_KEY, JSON.stringify(profile))
+		uni.setStorageSync(PERMISSIONS_KEY, JSON.stringify(perms.permissions != null ? perms.permissions : [] as string[]))
+		uni.setStorageSync(MENU_IDS_KEY, JSON.stringify(perms.menu_ids != null ? perms.menu_ids : [] as string[]))
+
+		// 区域控制权：区域负责人只管自己区域；平台级拉区域列表（拉不到不阻断登录，范围先按演示区域占位并注明）
+		let regionIds: number[] = [] as number[]
+		if (tier == 'region') {
+			const rid = perms.region_id != null ? safeRegionNumber(String(perms.region_id)) : 0
+			regionIds = rid > 0 ? [rid] as number[] : [1] as number[]
+			uni.setStorageSync(REAL_REGIONS_KEY, JSON.stringify(perms.region_id != null ? [String(perms.region_id)] : [] as string[]))
+		} else {
+			try {
+				const regions = await regionApi.listRegions()
+				const list = regions != null && regions.list != null ? regions.list : []
+				const realIds: string[] = [] as string[]
+				for (let i = 0; i < list.length; i++) {
+					const ridStr = list[i].region_id != null ? String(list[i].region_id) : ''
+					if (ridStr.length > 0 && ridStr != '0') realIds.push(ridStr)
+					const rid = safeRegionNumber(ridStr)
+					if (rid > 0 && regionIds.indexOf(rid) < 0) regionIds.push(rid)
+				}
+				uni.setStorageSync(REAL_REGIONS_KEY, JSON.stringify(realIds))
+			} catch (_e: any) {
+				// 区域列表拉取失败不阻断平台级登录，顶栏切换范围暂按演示区域，接口恢复后重新登录即刷新
+			}
+			if (regionIds.length == 0) regionIds = [1, 2, 3] as number[]
+		}
+
+		const userName = profile.nickname != null && String(profile.nickname).trim().length > 0
+			? String(profile.nickname)
+			: String(profile.username)
+		const info: LoginAccount = {
+			account: String(profile.username),
+			password: '',
+			identity: tier == 'region' ? 'region' : 'platform',
+			tier: tier,
+			userName: userName,
+			roleName: roleNameOf(tier, perms.identity_label != null ? String(perms.identity_label) : ''),
+			regionIds: regionIds
+		} as LoginAccount
+		applyLogin(info, tier == 'region' ? regionIds[0] : 0)
+		return { ok: true, error: '', userName: userName, tier: tier } as RealLoginResult
+	} catch (e: any) {
+		clearAuthSession()
+		return { ok: false, error: e != null && e.message != null ? String(e.message) : '登录后拉取权限失败', userName: '', tier: '' } as RealLoginResult
+	}
+}
+
+// 退出登录：先调后端注销会话（失败忽略），再清本地登录态；范围身份由调用方跳登录页后重登覆盖
+export async function realLogout(): Promise<void> {
+	try {
+		await authApi.logout()
+	} catch (_e: any) {}
+	clearAuthSession()
+	try { uni.removeStorageSync(REAL_REGIONS_KEY) } catch (_e: any) {}
+}

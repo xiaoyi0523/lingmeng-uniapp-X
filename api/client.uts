@@ -1,0 +1,153 @@
+// 已装配拦截器的请求客户端（业务代码统一从这里拿 api）
+// 移植自灵萌 api/client.uts，适配点：
+// - token 从 lm_token 读取（灵萌原版 key 为 token），见 auth.uts。
+// - 设备头简化为 X-Client: lm-pro-x（灵萌原版 buildClientDeviceHeaders 带设备指纹，
+//   后台前端不需要；后端如需区分来源再补）。
+// - baseURL 不写死进全局配置：request 核心每次按 config.getHttpBaseUrl() 解析，
+//   storage 切换地址后立即生效，不用重启。
+// 响应解包口径与灵萌一致：统一结构 { code, message, data }，code 0/200 返回 data；
+// 401 抛 AuthUnauthorizedError（请求核心据此 refresh 重试）；403 抛 ForbiddenError；
+// 42201 抛 RegionSelectionRequiredError；40310 模块未解锁直接抛 message。
+
+import request from './request.uts'
+import {
+	AuthUnauthorizedError,
+	ForbiddenError,
+	RegionSelectionRequiredError,
+	REGION_SELECTION_REQUIRED_CODE,
+	isAuthUnauthorizedStatus,
+	isForbiddenStatus,
+	getToken
+} from './auth.uts'
+import type { RequestOptions } from './types.uts'
+
+request.setConfig({
+	timeout: 0,
+	showLoading: false,
+	showError: true,
+	retry: -1,
+	retryDelay: 400,
+	header: { 'Content-Type': 'application/json' }
+})
+
+function parseResponseBody(response: any): any {
+	if (response == null) return null
+	let raw: any = response.data
+	if (raw == null) return null
+	if (typeof raw == 'string') {
+		const trimmed = String(raw).trim()
+		if (trimmed.length == 0) return null
+		try {
+			raw = JSON.parse(trimmed)
+		} catch (_e: any) {
+			throw new Error('响应解析失败')
+		}
+	}
+	if (raw == null || typeof raw != 'object') return null
+	return raw
+}
+
+function readBizCode(data: any): number {
+	if (data == null || data.code == null) return -1
+	return Number(data.code)
+}
+
+function readBizMessage(data: any, fallback: string): string {
+	if (data != null && data.message != null && String(data.message).trim().length > 0) {
+		return String(data.message)
+	}
+	return fallback
+}
+
+function resolveBusinessData(statusCode: number, data: any): any {
+	const bizCode = readBizCode(data)
+	if (bizCode == 200 || bizCode == 0) {
+		if (data.data !== undefined) return data.data
+		return data
+	}
+	if (isAuthUnauthorizedStatus(statusCode, bizCode)) {
+		throw new AuthUnauthorizedError(readBizMessage(data, '未授权，请重新登录'), statusCode, bizCode)
+	}
+	if (bizCode == 40310) {
+		throw new Error(readBizMessage(data, '模块/功能未解锁'))
+	}
+	if (bizCode == REGION_SELECTION_REQUIRED_CODE) {
+		throw new RegionSelectionRequiredError(readBizMessage(data, '请先选择区域'), data.data, statusCode, bizCode)
+	}
+	if (isForbiddenStatus(statusCode, bizCode)) {
+		// 保留 403 状态：请求层据此不重复弹 toast，由页面统一提示/表格失败态承接
+		throw new ForbiddenError(readBizMessage(data, '无权限访问'), statusCode, bizCode)
+	}
+	throw new Error(readBizMessage(data, '请求失败'))
+}
+
+function unwrapBusinessResponse(response: any): any {
+	const statusCode = response != null && response.statusCode != null ? Number(response.statusCode) : 0
+	if (statusCode == 401) {
+		const data = parseResponseBody(response)
+		const bizCode = data != null ? readBizCode(data) : 40100
+		throw new AuthUnauthorizedError(readBizMessage(data, '未授权，请重新登录'), statusCode, bizCode > 0 ? bizCode : 40100)
+	}
+	if (statusCode >= 200 && statusCode < 300) {
+		if (statusCode == 204 || statusCode == 205) return null
+		const data = parseResponseBody(response)
+		if (data == null) return null
+		return resolveBusinessData(statusCode, data)
+	}
+	const data = parseResponseBody(response)
+	if (data == null) throw new Error('响应数据为空')
+	return resolveBusinessData(statusCode, data)
+}
+
+// 请求拦截：注入 token 与来源头；cacheBust 的 GET 追加 _t 穿透缓存
+request.addRequestInterceptor((config: RequestOptions): RequestOptions => {
+	if (config.method == 'GET' && config.cacheBust == true) {
+		const stamp = Date.now()
+		if (config.data == null || typeof config.data != 'object') {
+			config.data = { _t: stamp }
+		} else {
+			config.data._t = stamp
+		}
+	}
+	if (config.header == null) config.header = {} as Record<string, string>
+	config.header['X-Client'] = 'lm-pro-x'
+	const token = getToken()
+	if (token.length > 0) {
+		config.header['Authorization'] = 'Bearer ' + token
+	}
+	return config
+}, (error: any): any => {
+	console.error('[请求拦截错误]', error)
+	throw error
+})
+
+// 响应拦截：解包统一响应结构；失败时按 HTTP 状态补默认文案
+request.addResponseInterceptor((response: any): any => {
+	return unwrapBusinessResponse(response)
+}, (error: any): any => {
+	const statusCode = error != null && error.statusCode != null ? Number(error.statusCode) : 0
+	if (statusCode > 0) {
+		const statusMessages: Record<number, string> = {
+			400: '请求参数错误',
+			401: '未授权，请登录',
+			403: '拒绝访问',
+			404: '请求地址不存在',
+			500: '服务器内部错误',
+			502: '网关错误',
+			503: '服务不可用',
+			504: '网关超时'
+		} as Record<number, string>
+		const fallback = statusMessages[statusCode]
+		const current = error != null && error.message != null ? String(error.message).trim() : ''
+		if (fallback != null && fallback.length > 0 && current.length == 0) {
+			error.message = fallback
+		}
+	}
+	throw error
+})
+
+request.addErrorInterceptor((error: any): void => {
+	console.error('[全局错误拦截]', error)
+})
+
+export default request

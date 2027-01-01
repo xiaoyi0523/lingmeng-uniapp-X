@@ -1,0 +1,631 @@
+<template>
+	<!-- 数据库同步：移植 lingmeng admin data-admin/index.uvue（全库模糊搜索、匹配模式
+	     包含/前缀/精确、可搜表多选、命中表/字段/主键/命中值勾选、全文替换全部/已选、
+	     批量修改字段赋值与清空字段设 NULL、预演确认含变更预览与风险提示、确认执行），
+	     UI 用 lm 组件重构，全模拟数据，搜索/替换/修改真实作用于本地命中数据 -->
+	<lm-shell title="数据库同步" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/system/data-sync">
+		<view class="ct-page">
+			<view class="ct-row sy-stats">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<view class="sy-kpi">
+							<view class="sy-kpi-ic" :style="'background-color:' + k.bg">
+								<lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon>
+							</view>
+							<text class="sy-kpi-val">{{ k.value }}</text>
+							<text class="sy-kpi-label">{{ k.label }}</text>
+							<text class="sy-kpi-sub">{{ k.sub }}</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 可搜表元数据（对照源表 pill 多选：全部 N / 各表名） -->
+			<lm-card cls="sy-card">
+				<view class="sy-card-head">
+					<text class="sy-card-title">全库模糊搜索</text>
+					<view class="sy-acts">
+						<lm-btn text="刷新元数据" @click="loadTables"></lm-btn>
+						<view class="sy-act-gap"><lm-btn cls="primary" :text="searching ? '搜索中' : '搜索'" @click="doSearch"></lm-btn></view>
+					</view>
+				</view>
+				<text class="sy-desc">全库模糊搜索 · 批量字段修改（仅超级管理员）。支持文本、数字、JSON、时间等字段；含主键的表均可搜可改，不选表时扫描全部可搜表。平台数据与区域数据按归属独立，替换只作用于当前范围命中。</text>
+				<text class="sy-sec-title">表（可多选）</text>
+				<view class="sy-chip-row">
+					<view :class="selectedTables.length == 0 ? 'sy-chip sy-chip-on' : 'sy-chip'" @click="selectedTables = []">
+						<text :class="selectedTables.length == 0 ? 'sy-chip-t sy-chip-t-on' : 'sy-chip-t'">全部 ({{ searchableTables.length.toString() }})</text>
+					</view>
+					<view v-for="t in searchableTables" :key="t.name"
+						:class="selectedTables.indexOf(t.name) >= 0 ? 'sy-chip sy-chip-on' : 'sy-chip'" @click="toggleTable(t.name)">
+						<text :class="selectedTables.indexOf(t.name) >= 0 ? 'sy-chip-t sy-chip-t-on' : 'sy-chip-t'">{{ t.name }}</text>
+					</view>
+				</view>
+				<text class="sy-hint sy-hint-top">{{ tablesHint }}</text>
+				<text v-if="searched" class="sy-scope-hint">{{ scopeHint }}</text>
+			</lm-card>
+
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="doSearch"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="命中记录" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					:empty-text="searched ? '无匹配结果，可切换匹配模式（精确/前缀/包含），或指定表名缩小范围' : '输入关键词后搜索，支持文本/JSON 字段'"
+					:total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggle" @toggle-all="onToggleAll" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="全文替换" @click="openReplace('all')"></lm-btn>
+					<view class="sy-tb-gap"><lm-btn text="替换已选" @click="openReplace('selected')"></lm-btn></view>
+					<view class="ct-foot-act"><lm-btn cls="primary" text="批量修改" @click="openEdit"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+
+			<!-- 已选操作条（对照源 action-bar） -->
+			<lm-card v-if="selectedIds.length > 0" cls="sy-card sy-card-top">
+				<view class="sy-card-head">
+					<text class="sy-card-title">已选 {{ selectedIds.length.toString() }} 条</text>
+					<view class="sy-acts">
+						<lm-btn text="取消" @click="selectedIds = []"></lm-btn>
+						<view class="sy-act-gap"><lm-btn text="替换已选" @click="openReplace('selected')"></lm-btn></view>
+						<view class="sy-act-gap"><lm-btn cls="primary" text="批量修改" @click="openEdit"></lm-btn></view>
+					</view>
+				</view>
+			</lm-card>
+		</view>
+
+		<!-- 批量修改弹窗（对照源：表/影响条数、字段赋值添加删除、清空字段） -->
+		<lm-form-dialog v-model="editOpen" title="批量修改" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<text class="sy-hint">表：{{ editTargetTable }} · 影响 {{ selectedIds.length.toString() }} 条</text>
+				<view class="sy-sec-head">
+					<text class="sy-sec-title sy-sec-inline">字段赋值</text>
+					<lm-btn text="+ 添加" @click="addEditItem"></lm-btn>
+				</view>
+				<view v-for="(item, idx) in editItems" :key="'ei' + idx" class="sy-edit-row">
+					<view class="sy-edit-field"><lm-select v-model="item.field" :options="editableFieldOpts" placeholder="选择字段"></lm-select></view>
+					<view class="sy-edit-val"><lm-input v-model="item.value" placeholder="新值"></lm-input></view>
+					<view class="sy-del" @click="removeEditItem(idx)"><text class="sy-del-t">×</text></view>
+				</view>
+				<text v-if="editItems.length == 0" class="sy-hint sy-hint-top">点击「添加」填写要修改的字段和新值</text>
+				<text class="sy-sec-title">清空字段（设为 NULL）</text>
+				<view class="sy-chip-row">
+					<view v-for="f in editableFields" :key="'cl' + f"
+						:class="clearFields.indexOf(f) >= 0 ? 'sy-chip sy-chip-on' : 'sy-chip'" @click="toggleClearField(f)">
+						<text :class="clearFields.indexOf(f) >= 0 ? 'sy-chip-t sy-chip-t-on' : 'sy-chip-t'">{{ f }}</text>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="editOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="预演修改" @click="previewEdit"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 全文替换弹窗 -->
+		<lm-form-dialog v-model="replaceOpen" title="全文替换" variant="legacy">
+			<view class="ct-form">
+				<text class="sy-hint">{{ replaceScopeHint }}</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">查找文本</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="replaceFrom" placeholder="要查找并替换的文本"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">替换为</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="replaceTo" placeholder="新文本（可留空表示删除）"></lm-input></view>
+						</view>
+					</view>
+				</view>
+				<text class="sy-hint sy-hint-top">将在命中字段值内把所有查找文本替换为替换文本，例如测试替换为奥特曼。</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="replaceOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="预演替换" @click="previewReplace"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 预演确认弹窗（对照源：汇总、变更预览修改前/后、风险提示、确认执行） -->
+		<lm-form-dialog v-model="previewOpen" title="预演结果 · 请确认" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view v-for="s in previewSummary" :key="s.label" class="sy-kv">
+					<text class="sy-kv-k">{{ s.label }}</text>
+					<text class="sy-kv-v">{{ s.value }}</text>
+				</view>
+				<text class="sy-sec-title">变更预览（前 {{ previewSamples.length.toString() }} 条）</text>
+				<view v-for="s in previewSamples" :key="'s' + s.id" class="sy-sample">
+					<text class="sy-sample-id">{{ s.table }} · 主键 #{{ s.pk }} · {{ s.field }}</text>
+					<view class="sy-sample-cols">
+						<view class="sy-sample-col">
+							<text class="sy-sample-head">修改前</text>
+							<text class="sy-sample-val">{{ s.before }}</text>
+						</view>
+						<view class="sy-sample-col">
+							<text class="sy-sample-head sy-sample-head-after">修改后</text>
+							<text class="sy-sample-val sy-sample-after">{{ s.after }}</text>
+						</view>
+					</view>
+				</view>
+				<view v-for="(w, wi) in previewWarnings" :key="'w' + wi" class="sy-risk">
+					<text class="sy-risk-t">⚠ {{ w }}</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="previewOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" :text="executing ? '执行中…' : '确认执行'" @click="executePreview"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 data-admin/index.uvue：表元数据 table_name/searchable/updatable_fields；
+	// 命中 table_name/column_name/primary_key_value/matched_value；匹配 contains/prefix/exact；
+	// 预演 affected_count/affected_groups/samples(before/after)/risk_warnings
+	type TableMeta = { name: string, pk: string, fields: string[], searchable: boolean, rowCount: number }
+	type Hit = { id: number, table: string, field: string, pk: string, value: string, regionId: number }
+	type EditItem = { field: string, value: string }
+	type Sample = { id: number, table: string, pk: string, field: string, before: string, after: string }
+	type SummaryRow = { label: string, value: string }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	const tables = ref<TableMeta[]>([
+		{ name: 'notes', pk: 'id', fields: ['title', 'content', 'remark', 'status'] as string[], searchable: true, rowCount: 128430 },
+		{ name: 'users', pk: 'id', fields: ['nickname', 'bio', 'remark'] as string[], searchable: true, rowCount: 86420 },
+		{ name: 'circles', pk: 'id', fields: ['name', 'intro', 'notice'] as string[], searchable: true, rowCount: 3210 },
+		{ name: 'mall_products', pk: 'id', fields: ['name', 'subtitle', 'detail'] as string[], searchable: true, rowCount: 15860 },
+		{ name: 'takeaway_shops', pk: 'id', fields: ['name', 'notice', 'address'] as string[], searchable: true, rowCount: 4280 },
+		{ name: 'system_configs', pk: 'id', fields: ['config_key', 'config_value', 'remark'] as string[], searchable: true, rowCount: 399 },
+		{ name: 'audit_logs', pk: 'id', fields: ['action', 'detail'] as string[], searchable: false, rowCount: 902100 }
+	])
+	const hits = ref<Hit[]>([
+		{ id: 1, table: 'notes', field: 'title', pk: '8841', value: '测试笔记：武汉江滩夜景打卡', regionId: 1 },
+		{ id: 2, table: 'notes', field: 'content', pk: '8841', value: '这是一篇测试内容，发布前请删除测试标记', regionId: 1 },
+		{ id: 3, table: 'users', field: 'bio', pk: '10086', value: '测试账号，勿扰', regionId: 1 },
+		{ id: 4, table: 'circles', field: 'intro', pk: '42', value: '武汉测试圈子，欢迎测试成员加入', regionId: 1 },
+		{ id: 5, table: 'mall_products', field: 'name', pk: '771', value: '测试商品-限时秒杀', regionId: 2 },
+		{ id: 6, table: 'takeaway_shops', field: 'notice', pk: '331', value: '测试门店公告：今日正常营业', regionId: 3 },
+		{ id: 7, table: 'system_configs', field: 'remark', pk: '18', value: '测试环境配置，生产勿用', regionId: 0 },
+		{ id: 8, table: 'notes', field: 'title', pk: '8790', value: '长沙五一广场美食测试合集', regionId: 2 },
+		{ id: 9, table: 'users', field: 'nickname', pk: '2048', value: '测试员小王', regionId: 2 },
+		{ id: 10, table: 'circles', field: 'notice', pk: '57', value: '郑州圈子测试公告', regionId: 3 },
+		{ id: 11, table: 'notes', field: 'remark', pk: '8702', value: '运营测试备注', regionId: 0 },
+		{ id: 12, table: 'mall_products', field: 'subtitle', pk: '902', value: '平台测试副标题', regionId: 0 }
+	])
+	const keyword = ref('测试')
+	const matchMode = ref('contains')
+	const selectedTables = ref<string[]>([])
+	const selectedIds = ref<number[]>([])
+	const searched = ref(true)
+	const searching = ref(false)
+	const tablesHint = ref('表元数据已加载：6 张可搜表（单主键且有可搜字段），1 张不可搜')
+
+	function refreshHits(): void {
+		const list: Hit[] = []
+		for (let i: number = 0; i < hits.value.length; i++) list.push(hits.value[i])
+		hits.value = list
+	}
+	function findHit(id: number): Hit | null {
+		for (let i: number = 0; i < hits.value.length; i++) {
+			if (hits.value[i].id == id) return hits.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function matchValue(value: string, kw: string): boolean {
+		if (matchMode.value == 'prefix') return value.indexOf(kw) == 0
+		if (matchMode.value == 'exact') return value == kw
+		return value.indexOf(kw) >= 0
+	}
+	const searchableTables = computed<TableMeta[]>(() => {
+		const out: TableMeta[] = []
+		for (let i: number = 0; i < tables.value.length; i++) {
+			if (tables.value[i].searchable) out.push(tables.value[i])
+		}
+		return out
+	})
+	function toggleTable(name: string): void {
+		const out: string[] = []
+		let removed: boolean = false
+		for (let i: number = 0; i < selectedTables.value.length; i++) {
+			if (selectedTables.value[i] == name) removed = true
+			else out.push(selectedTables.value[i])
+		}
+		if (!removed) out.push(name)
+		selectedTables.value = out
+	}
+	function loadTables(): void {
+		tablesHint.value = '表元数据已刷新：' + searchableTables.value.length.toString() + ' 张可搜表（单主键且有可搜字段），' +
+			(tables.value.length - searchableTables.value.length).toString() + ' 张不可搜'
+		uni.showToast({ title: '表元数据加载完成，共 ' + searchableTables.value.length.toString() + ' 张可搜表', icon: 'none' })
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, matchMode, regionFilter], () => { page.value = 1 })
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键词', key: 'kw', type: '', placeholder: '输入关键词（文本/JSON 字段）', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '匹配模式', key: 'match', type: 'select', placeholder: '包含', value: matchMode.value, options: [
+			{ label: '包含', value: 'contains' }, { label: '前缀', value: 'prefix' }, { label: '精确', value: 'exact' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'match') matchMode.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = '测试'
+		matchMode.value = 'contains'
+		regionFilter.value = ''
+		selectedTables.value = []
+		selectedIds.value = []
+		page.value = 1
+	}
+	function doSearch(): void {
+		if (keyword.value.trim().length == 0) {
+			uni.showToast({ title: '请输入关键词', icon: 'none' })
+			return
+		}
+		searching.value = true
+		setTimeout(() => {
+			searching.value = false
+			searched.value = true
+			selectedIds.value = []
+			page.value = 1
+			uni.showToast({ title: '搜索完成，共 ' + filtered.value.length.toString() + ' 条命中', icon: 'none' })
+		}, 350)
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+	function onToggle(id: number): void {
+		const list: number[] = []
+		let removed: boolean = false
+		for (let i: number = 0; i < selectedIds.value.length; i++) {
+			if (selectedIds.value[i] == id) removed = true
+			else list.push(selectedIds.value[i])
+		}
+		if (!removed) list.push(id)
+		selectedIds.value = list
+	}
+	function onToggleAll(on: boolean): void {
+		if (!on) { selectedIds.value = []; return }
+		const list: number[] = []
+		for (let i: number = 0; i < filtered.value.length; i++) list.push(filtered.value[i].id)
+		selectedIds.value = list
+	}
+
+	const filtered = computed<Hit[]>(() => {
+		const out: Hit[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < hits.value.length; i++) {
+			const r: Hit = hits.value[i]
+			if (selectedTables.value.length > 0 && selectedTables.value.indexOf(r.table) < 0) continue
+			if (kw.length > 0 && !matchValue(r.value, kw)) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const scopeHint = computed<string>(() => {
+		const scanned: number = selectedTables.value.length > 0 ? selectedTables.value.length : searchableTables.value.length
+		return '共 ' + filtered.value.length.toString() + ' 条命中 · 扫描 ' + scanned.toString() + ' 张表 · ' +
+			(tables.value.length - searchableTables.value.length).toString() + ' 张表不可搜'
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let groups: number = 0
+		const seen: string[] = []
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			const key: string = filtered.value[i].table + '|' + filtered.value[i].field
+			if (seen.indexOf(key) < 0) { seen.push(key); groups = groups + 1 }
+		}
+		return [
+			{ key: 'tables', label: '可搜表', value: searchableTables.value.length.toString(), sub: '单主键且有可搜字段', icon: 'database', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'hits', label: '命中记录', value: filtered.value.length.toString(), sub: '关键词 ' + keyword.value.trim(), icon: 'search', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'groups', label: '涉及字段', value: groups.toString(), sub: '表与字段组合数', icon: 'layers', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'sel', label: '已选', value: selectedIds.value.length.toString(), sub: '可批量修改/替换已选', icon: 'check', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)' }
+		]
+	})
+
+	const cols: PtCol[] = [
+		ptCol('table', '表', 220), ptCol('field', '字段', 180), ptCol('pk', '主键', 130),
+		ptCol('region', '所属区域', 110), ptCol('value', '命中值', 520), ptCol('ops', '操作', 130)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Hit = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptLabelAct('edit', '批量修改', '#377DFF')]
+			const row: PtRow = ptRow(r.id, [
+				ptCell('table', 'mono', r.table),
+				ptCell('field', 'mono', r.field),
+				ptCell('pk', 'mono', '#' + r.pk),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptCell('value', 'text', r.value),
+				ops
+			])
+			row.checked = selectedIds.value.indexOf(r.id) >= 0
+			out.push(row)
+		}
+		return out
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key != 'edit') return
+		if (selectedIds.value.indexOf(id) < 0) selectedIds.value = [id] as number[]
+		openEdit()
+	}
+
+	// 批量修改：目标表取首条已选命中的表，可编辑字段来自该表元数据
+	const editOpen = ref(false)
+	const editItems = ref<EditItem[]>([])
+	const clearFields = ref<string[]>([])
+	const editTargetTable = computed<string>(() => {
+		if (selectedIds.value.length == 0) return '—'
+		const r: Hit | null = findHit(selectedIds.value[0])
+		return r != null ? r.table : '—'
+	})
+	const editableFields = computed<string[]>(() => {
+		for (let i: number = 0; i < tables.value.length; i++) {
+			if (tables.value[i].name == editTargetTable.value) return tables.value[i].fields
+		}
+		return [] as string[]
+	})
+	const editableFieldOpts = computed<FilterOption[]>(() => {
+		const out: FilterOption[] = []
+		for (let i: number = 0; i < editableFields.value.length; i++) {
+			out.push({ label: editableFields.value[i], value: editableFields.value[i] })
+		}
+		return out
+	})
+	function openEdit(): void {
+		if (selectedIds.value.length == 0) {
+			uni.showToast({ title: '请先勾选要修改的记录', icon: 'none' })
+			return
+		}
+		editItems.value = []
+		clearFields.value = []
+		editOpen.value = true
+	}
+	function addEditItem(): void {
+		const list: EditItem[] = []
+		for (let i: number = 0; i < editItems.value.length; i++) list.push(editItems.value[i])
+		list.push({ field: editableFields.value.length > 0 ? editableFields.value[0] : '', value: '' })
+		editItems.value = list
+	}
+	function removeEditItem(idx: number): void {
+		const list: EditItem[] = []
+		for (let i: number = 0; i < editItems.value.length; i++) {
+			if (i != idx) list.push(editItems.value[i])
+		}
+		editItems.value = list
+	}
+	function toggleClearField(f: string): void {
+		const out: string[] = []
+		let removed: boolean = false
+		for (let i: number = 0; i < clearFields.value.length; i++) {
+			if (clearFields.value[i] == f) removed = true
+			else out.push(clearFields.value[i])
+		}
+		if (!removed) out.push(f)
+		clearFields.value = out
+	}
+
+	// 全文替换
+	const replaceOpen = ref(false)
+	const replaceScope = ref('all')
+	const replaceFrom = ref('测试')
+	const replaceTo = ref('')
+	const replaceScopeHint = computed<string>(() => replaceScope.value == 'selected'
+		? '仅替换已勾选的 ' + selectedIds.value.length.toString() + ' 条命中记录'
+		: '替换当前搜索条件下的全部命中记录（重新全库扫描，不受列表分页限制）')
+	function openReplace(scopeMode: string): void {
+		if (scopeMode == 'selected' && selectedIds.value.length == 0) {
+			uni.showToast({ title: '请先勾选要替换的记录', icon: 'none' })
+			return
+		}
+		if (scopeMode == 'all' && filtered.value.length == 0) {
+			uni.showToast({ title: '请先搜索并确保有命中结果', icon: 'none' })
+			return
+		}
+		replaceScope.value = scopeMode
+		replaceFrom.value = keyword.value.trim()
+		replaceOpen.value = true
+	}
+	function replaceTargets(): Hit[] {
+		if (replaceScope.value == 'selected') {
+			const out: Hit[] = []
+			for (let i: number = 0; i < selectedIds.value.length; i++) {
+				const r: Hit | null = findHit(selectedIds.value[i])
+				if (r != null) out.push(r)
+			}
+			return out
+		}
+		return filtered.value
+	}
+	function replaceAllText(value: string, from: string, to: string): string {
+		if (from.length == 0) return value
+		return value.split(from).join(to)
+	}
+
+	// 预演与执行（修改/替换共用确认弹窗）
+	const previewOpen = ref(false)
+	const previewMode = ref('edit')
+	const executing = ref(false)
+	const previewSummary = ref<SummaryRow[]>([])
+	const previewSamples = ref<Sample[]>([])
+	const previewWarnings = ref<string[]>([])
+	const previewAffectedIds = ref<number[]>([])
+
+	function previewEdit(): void {
+		let valid: number = 0
+		for (let i: number = 0; i < editItems.value.length; i++) {
+			if (editItems.value[i].field.length > 0) valid = valid + 1
+		}
+		if (valid == 0 && clearFields.value.length == 0) {
+			uni.showToast({ title: '请至少添加一个修改项', icon: 'none' })
+			return
+		}
+		const samples: Sample[] = []
+		const affected: number[] = []
+		for (let i: number = 0; i < selectedIds.value.length; i++) {
+			const r: Hit | null = findHit(selectedIds.value[i])
+			if (r == null || r.table != editTargetTable.value) continue
+			let after: string = r.value
+			let changed: boolean = false
+			for (let j: number = 0; j < editItems.value.length; j++) {
+				if (editItems.value[j].field == r.field) { after = editItems.value[j].value; changed = true }
+			}
+			if (clearFields.value.indexOf(r.field) >= 0) { after = 'NULL'; changed = true }
+			if (!changed) continue
+			affected.push(r.id)
+			if (samples.length < 5) samples.push({ id: r.id, table: r.table, pk: r.pk, field: r.field, before: r.value, after: after })
+		}
+		if (affected.length == 0) {
+			uni.showToast({ title: '所选字段与已选命中字段不匹配，无可修改记录', icon: 'none' })
+			return
+		}
+		previewMode.value = 'edit'
+		previewSummary.value = [
+			{ label: '目标表', value: editTargetTable.value },
+			{ label: '影响条数', value: affected.length.toString() + ' 条' },
+			{ label: '清空字段', value: clearFields.value.length > 0 ? clearFields.value.join(', ') : '无' }
+		] as SummaryRow[]
+		previewSamples.value = samples
+		previewAffectedIds.value = affected
+		const warnings: string[] = ['批量修改直接写入数据库，执行前请核对变更预览']
+		if (clearFields.value.length > 0) warnings.push('清空字段将设为 NULL，原值不可恢复')
+		if (editTargetTable.value == 'system_configs') warnings.push('目标为系统配置表，修改可能影响平台运行配置')
+		previewWarnings.value = warnings
+		editOpen.value = false
+		previewOpen.value = true
+	}
+	function previewReplace(): void {
+		if (replaceFrom.value.trim().length == 0) {
+			uni.showToast({ title: '请输入查找文本', icon: 'none' })
+			return
+		}
+		const targets: Hit[] = replaceTargets()
+		const samples: Sample[] = []
+		const affected: number[] = []
+		const groups: string[] = []
+		for (let i: number = 0; i < targets.length; i++) {
+			const r: Hit = targets[i]
+			if (r.value.indexOf(replaceFrom.value.trim()) < 0) continue
+			affected.push(r.id)
+			const g: string = r.table + '|' + r.field
+			if (groups.indexOf(g) < 0) groups.push(g)
+			if (samples.length < 5) {
+				samples.push({ id: r.id, table: r.table, pk: r.pk, field: r.field, before: r.value, after: replaceAllText(r.value, replaceFrom.value.trim(), replaceTo.value) })
+			}
+		}
+		if (affected.length == 0) {
+			uni.showToast({ title: '查找文本在目标记录中无命中', icon: 'none' })
+			return
+		}
+		previewMode.value = 'replace'
+		previewSummary.value = [
+			{ label: '查找', value: replaceFrom.value.trim() },
+			{ label: '替换为', value: replaceTo.value.length > 0 ? replaceTo.value : '（空）' },
+			{ label: '影响条数', value: affected.length.toString() + ' 条' },
+			{ label: '涉及字段', value: groups.length.toString() + ' 组' }
+		] as SummaryRow[]
+		previewSamples.value = samples
+		previewAffectedIds.value = affected
+		previewWarnings.value = replaceScope.value == 'all'
+			? ['全文替换将重新全库扫描当前搜索条件，不受列表分页限制'] as string[]
+			: ['仅替换已勾选记录，其余命中不受影响'] as string[]
+		replaceOpen.value = false
+		previewOpen.value = true
+	}
+	function executePreview(): void {
+		if (executing.value) return
+		executing.value = true
+		setTimeout(() => {
+			let changed: number = 0
+			for (let i: number = 0; i < previewAffectedIds.value.length; i++) {
+				const r: Hit | null = findHit(previewAffectedIds.value[i])
+				if (r == null) continue
+				if (previewMode.value == 'replace') {
+					r.value = replaceAllText(r.value, replaceFrom.value.trim(), replaceTo.value)
+				} else {
+					for (let j: number = 0; j < editItems.value.length; j++) {
+						if (editItems.value[j].field == r.field) r.value = editItems.value[j].value
+					}
+					if (clearFields.value.indexOf(r.field) >= 0) r.value = 'NULL'
+				}
+				changed = changed + 1
+			}
+			refreshHits()
+			executing.value = false
+			previewOpen.value = false
+			selectedIds.value = []
+			uni.showToast({
+				title: previewMode.value == 'replace' ? '已替换 ' + changed.toString() + ' 条记录' : '已修改 ' + changed.toString() + ' 条记录',
+				icon: 'none'
+			})
+		}, 450)
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 数据库同步页内补充（sy- 前缀）：统计卡、表 chips、编辑行、预演样本 */
+	.sy-stats { margin-bottom: 8rpx; }
+	.sy-kpi { flex-direction: column; }
+	.sy-kpi-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; margin-bottom: 20rpx; }
+	.sy-kpi-val { font-size: 44rpx; line-height: 56rpx; font-weight: 700; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.sy-kpi-label { margin-top: 8rpx; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.sy-kpi-sub { margin-top: 4rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.sy-card { margin-bottom: 32rpx; padding: var(--lm-pad, 40rpx); }
+	.sy-card-top { margin-top: 32rpx; margin-bottom: 0rpx; }
+	.sy-card-head { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; row-gap: 20rpx; }
+	.sy-card-title { font-size: 32rpx; line-height: 44rpx; font-weight: 700; color: var(--lm-text, #303133); margin-right: 24rpx; }
+	.sy-acts { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; }
+	.sy-act-gap { margin-left: 16rpx; }
+	.sy-tb-gap { margin-left: 16rpx; }
+	.sy-desc { margin-top: 8rpx; font-size: 25rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+	.sy-sec-title { margin-top: 28rpx; margin-bottom: 16rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.sy-sec-head { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; row-gap: 16rpx; margin-top: 28rpx; margin-bottom: 16rpx; }
+	.sy-sec-inline { margin-top: 0rpx; margin-bottom: 0rpx; }
+	.sy-chip-row { flex-direction: row; flex-wrap: wrap; row-gap: 16rpx; }
+	.sy-chip { height: 68rpx; padding-left: 26rpx; padding-right: 26rpx; margin-right: 16rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: 1998rpx; background-color: var(--lm-box, #FFFFFF); justify-content: center; }
+	.sy-chip-on { background-color: var(--lm-soft, #EEF4FF); border-color: var(--lm-brand, #377DFF); }
+	.sy-chip-t { font-size: 26rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.sy-chip-t-on { color: var(--lm-brand, #377DFF); }
+	.sy-hint { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.sy-hint-top { margin-top: 16rpx; }
+	.sy-scope-hint { margin-top: 16rpx; padding-top: 16rpx; padding-bottom: 16rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-soft, #EEF4FF); font-size: 25rpx; line-height: 38rpx; color: var(--lm-brand, #377DFF); }
+	.sy-edit-row { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; margin-top: 16rpx; }
+	.sy-edit-field { width: 300rpx; margin-right: 20rpx; }
+	.sy-edit-val { flex: 1; min-width: 260rpx; margin-right: 16rpx; }
+	.sy-del { width: 64rpx; height: 64rpx; border-radius: 1998rpx; background-color: rgba(229, 72, 77, 0.1); align-items: center; justify-content: center; }
+	.sy-del-t { font-size: 36rpx; line-height: 44rpx; color: #E5484D; }
+	.sy-kv { flex-direction: row; align-items: flex-start; min-height: 56rpx; }
+	.sy-kv-k { width: 180rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.sy-kv-v { flex: 1; min-width: 0rpx; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.sy-sample { margin-top: 16rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.sy-sample-id { font-size: 25rpx; line-height: 36rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.sy-sample-cols { flex-direction: row; flex-wrap: wrap; row-gap: 16rpx; margin-top: 14rpx; }
+	.sy-sample-col { flex: 1; min-width: 280rpx; margin-right: 24rpx; flex-direction: column; }
+	.sy-sample-head { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-bottom: 6rpx; }
+	.sy-sample-head-after { color: #0E9F6E; }
+	.sy-sample-val { font-size: 26rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.sy-sample-after { color: var(--lm-text, #303133); font-weight: 600; }
+	.sy-risk { margin-top: 16rpx; padding-top: 16rpx; padding-bottom: 16rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: rgba(245, 158, 11, 0.12); }
+	.sy-risk-t { font-size: 25rpx; line-height: 38rpx; color: #B45309; }
+</style>

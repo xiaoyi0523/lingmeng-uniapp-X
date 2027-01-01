@@ -1,0 +1,673 @@
+<template>
+	<!-- 小程序上传：复刻 lingmeng admin system/mp-upload.uvue 业务
+	     （运行状态/资源文件/编译设置/预览与上传/运行日志五页签，含环境与就绪状态、
+	     上传工具稳定版/新版切换与安装进度、发行 zip/密钥/Logo 上传替换、
+	     AppID/版本号/备注/CI 机器人与八项压缩编译开关、体验版预览码、
+	     上传到微信的步骤与进度、安装与执行日志倒序），UI 用 Pro X 组件重构，
+	     全模拟数据不接接口，安装/预览/上传以本地定时状态推进并真实改本地数据。
+	     本页为平台级发布配置，不随区域切换 -->
+	<lm-shell title="小程序上传" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/system/mp-upload">
+		<view class="ct-page">
+			<lm-card cls="sy-gap-b">
+				<view class="sy-head">
+					<text class="sy-desc sy-head-main">{{ currentTabDesc }}</text>
+					<view class="sy-acts">
+						<lm-btn text="刷新状态" @click="onRefresh"></lm-btn>
+						<view v-if="activeTab == 'compile'" class="sy-act-gap"><lm-btn cls="primary" :text="saving ? '保存中…' : '保存设置'" @click="saveSettings"></lm-btn></view>
+					</view>
+				</view>
+				<view class="sy-chips sy-chips-gap">
+					<view v-for="tab in tabs" :key="tab.key" :class="activeTab == tab.key ? 'sy-chip sy-chip-on' : 'sy-chip'" @click="activeTab = tab.key">
+						<text :class="activeTab == tab.key ? 'sy-chip-t sy-chip-t-on' : 'sy-chip-t'">{{ tab.label }}{{ tabBadge(tab.key) }}</text>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 运行状态 -->
+			<template v-if="activeTab == 'status'">
+				<lm-card>
+					<text class="sy-sec-title">当前环境</text>
+					<text class="sy-hint">{{ statusMessage }}</text>
+					<view class="sy-chips sy-chips-gap">
+						<view :class="zipPresent ? 'sy-chip sy-chip-on' : 'sy-chip'"><text :class="zipPresent ? 'sy-chip-t sy-chip-t-on' : 'sy-chip-t'">zip {{ zipPresent ? '已就绪' : '未就绪' }}</text></view>
+						<view :class="keyPresent ? 'sy-chip sy-chip-on' : 'sy-chip'"><text :class="keyPresent ? 'sy-chip-t sy-chip-t-on' : 'sy-chip-t'">密钥 {{ keyPresent ? '已就绪' : '未就绪' }}</text></view>
+						<view :class="ciInstalled ? 'sy-chip sy-chip-on' : 'sy-chip'"><text :class="ciInstalled ? 'sy-chip-t sy-chip-t-on' : 'sy-chip-t'">上传工具 {{ ciStatusText }}</text></view>
+						<view class="sy-chip sy-chip-on"><text class="sy-chip-t sy-chip-t-on">Node {{ nodeVersion }}</text></view>
+					</view>
+					<view class="sy-kv-row"><text class="sy-kv-k">运行目录</text><text class="sy-kv-v">{{ runtimeDir }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">mp-weixin.zip</text><text class="sy-kv-v">{{ zipPresent ? formatSize(zipSize) : '未就绪' }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">上传密钥</text><text class="sy-kv-v">{{ keyPresent ? keyName : '未就绪' }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">上传工具</text><text class="sy-kv-v">{{ selectedToolLabel }} · {{ ciStatusText }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">Node / npm</text><text class="sy-kv-v">{{ nodeVersion }} / npm {{ npmVersion }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">本地缓存</text><text class="sy-kv-v">{{ projectUnpacked ? '有缓存' : '无缓存' }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">上次上传成功</text><text class="sy-kv-v">{{ lastUploadLabel }}</text></view>
+				</lm-card>
+			</template>
+
+			<!-- 资源文件 -->
+			<template v-else-if="activeTab == 'assets'">
+				<lm-card cls="sy-gap-b">
+					<text class="sy-sec-title">上传资源</text>
+					<text class="sy-hint">发行 zip、密钥与 Logo（自动转 PNG 并压到约 30KB）；工具依赖 npm</text>
+					<view class="ct-form">
+						<view class="ct-form-row">
+							<view class="ct-form-col ct-w100">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">上传工具版本</text>
+									<view class="ct-ffield-ctl">
+										<view class="sy-chips">
+											<view v-for="tool in ciTools" :key="tool.id" :class="formCiTool == tool.id ? 'sy-chip sy-chip-on' : 'sy-chip'" @click="selectCiTool(tool.id)">
+												<text :class="formCiTool == tool.id ? 'sy-chip-t sy-chip-t-on' : 'sy-chip-t'">{{ tool.label }} {{ tool.packageVersion }}</text>
+											</view>
+										</view>
+										<text class="sy-hint">{{ ciToolCompareHint }}</text>
+									</view>
+								</view>
+							</view>
+						</view>
+					</view>
+					<view class="sy-acts sy-acts-wrap">
+						<lm-btn text="上传 zip" @click="uploadZip"></lm-btn>
+						<view class="sy-act-gap"><lm-btn text="上传密钥" @click="uploadKey"></lm-btn></view>
+						<view class="sy-act-gap"><lm-btn text="替换 Logo" @click="replaceLogo"></lm-btn></view>
+						<view class="sy-act-gap"><lm-btn cls="primary" :text="ciInstalling ? '安装中…' : '安装' + selectedToolLabel" @click="askInstall"></lm-btn></view>
+					</view>
+				</lm-card>
+
+				<lm-card cls="sy-gap-b">
+					<view class="sy-logo-row">
+						<image class="sy-logo-img" src="../../../static/logo.png" mode="aspectFit"></image>
+						<view class="sy-logo-main">
+							<text class="sy-sec-title">小程序 Logo 预览</text>
+							<text class="sy-hint">{{ logoPresent ? '已替换 · ' + formatSize(logoSize) + ' · 将写入 static/logo.png' : '未替换，上传时使用发行包内默认 Logo' }}</text>
+						</view>
+					</view>
+					<view class="sy-kv-row"><text class="sy-kv-k">zip 状态</text><text class="sy-kv-v">{{ zipPresent ? formatSize(zipSize) : '未上传' }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">密钥状态</text><text class="sy-kv-v">{{ keyPresent ? keyName : '未上传' }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">Logo</text><text class="sy-kv-v">{{ logoPresent ? formatSize(logoSize) : '未替换（用包内默认）' }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">当前工具</text><text class="sy-kv-v">{{ selectedToolLabel }} · {{ ciStatusText }}</text></view>
+					<view v-for="tool in ciTools" :key="'st-' + tool.id" class="sy-kv-row">
+						<text class="sy-kv-k">{{ tool.label }}</text>
+						<text class="sy-kv-v">{{ tool.installed ? '已装 ' + tool.installedVersion : '未安装' }}</text>
+					</view>
+				</lm-card>
+
+				<lm-card v-if="ciInstalling || installLogVisible">
+					<text class="sy-sec-title">安装进度</text>
+					<text class="sy-hint">{{ installProgressDesc }}</text>
+					<view class="sy-prog-head">
+						<text class="sy-prog-stage">{{ ciInstallStage.length > 0 ? ciInstallStage : '安装中' }}</text>
+						<text class="sy-prog-pct">{{ ciInstallPercent }}%</text>
+					</view>
+					<lm-progress :value="ciInstallPercent"></lm-progress>
+					<text class="sy-hint">{{ ciInstallMessage }}</text>
+					<view class="sy-log"><text class="sy-log-t">{{ installLogText.length > 0 ? installLogText : '等待 npm 输出…' }}</text></view>
+				</lm-card>
+			</template>
+
+			<!-- 编译设置 -->
+			<template v-else-if="activeTab == 'compile'">
+				<lm-card cls="sy-gap-b">
+					<text class="sy-sec-title">基础参数</text>
+					<text class="sy-hint">程序版本、备注及机器人编号</text>
+					<view class="ct-form">
+						<view class="ct-form-row">
+							<view class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">AppID</text>
+									<view class="ct-ffield-ctl"><lm-input v-model="formAppid" placeholder="wx…"></lm-input></view>
+								</view>
+							</view>
+							<view class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">版本号</text>
+									<view class="ct-ffield-ctl">
+										<lm-input v-model="formVersion" :disabled="true" placeholder="跟随程序版本"></lm-input>
+										<text class="sy-hint">上传版本强制跟随程序版本，此处仅展示</text>
+									</view>
+								</view>
+							</view>
+							<view class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">备注</text>
+									<view class="ct-ffield-ctl"><lm-input v-model="formDesc" placeholder="上传备注"></lm-input></view>
+								</view>
+							</view>
+							<view class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">CI 机器人</text>
+									<view class="ct-ffield-ctl"><lm-input v-model="formRobot" placeholder="1-30"></lm-input></view>
+								</view>
+							</view>
+						</view>
+					</view>
+				</lm-card>
+				<lm-card>
+					<text class="sy-sec-title">压缩与编译</text>
+					<text class="sy-hint">上传到微信时的编译选项</text>
+					<view class="ct-form">
+						<view class="ct-form-row">
+							<view v-for="item in toggleItems" :key="item.key" class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">{{ item.label }}</text>
+									<view class="ct-ffield-ctl">
+										<view class="ct-switches">
+											<lm-switch :model-value="isToggleOn(item.key)" :label="isToggleOn(item.key) ? '开' : '关'" @update:model-value="setToggle(item.key, $event)"></lm-switch>
+										</view>
+									</view>
+								</view>
+							</view>
+						</view>
+						<view class="sy-acts sy-acts-end">
+							<lm-btn cls="primary" :text="saving ? '保存中…' : '保存设置'" @click="saveSettings"></lm-btn>
+						</view>
+					</view>
+				</lm-card>
+			</template>
+
+			<!-- 预览与上传 -->
+			<template v-else-if="activeTab == 'run'">
+				<lm-card cls="sy-gap-b">
+					<text class="sy-sec-title">预览与上传</text>
+					<text class="sy-hint">{{ runProgressDesc }}</text>
+					<view class="sy-acts sy-acts-wrap">
+						<lm-btn :text="running && runMode == 'preview' ? '预览中…' : '生成体验版预览码'" @click="askRun('preview')"></lm-btn>
+						<view class="sy-act-gap"><lm-btn cls="primary" :text="running && runMode == 'upload' ? '上传中…' : '上传到微信'" @click="askRun('upload')"></lm-btn></view>
+					</view>
+					<view class="sy-kv-row"><text class="sy-kv-k">zip</text><text class="sy-kv-v">{{ zipPresent ? '已就绪' : '未就绪' }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">密钥</text><text class="sy-kv-v">{{ keyPresent ? '已就绪' : '未就绪' }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">上传工具</text><text class="sy-kv-v">{{ ciInstalled ? '已安装' : '未安装' }}</text></view>
+					<view class="sy-kv-row"><text class="sy-kv-k">Node</text><text class="sy-kv-v">{{ nodeVersion }} / npm {{ npmVersion }}</text></view>
+					<view v-if="lastUploadAt.length > 0" class="sy-banner">
+						<text class="sy-banner-k">上次上传成功</text>
+						<text class="sy-banner-v">{{ lastUploadLabel }}</text>
+					</view>
+				</lm-card>
+
+				<lm-card v-if="previewQrcodePresent" cls="sy-gap-b">
+					<view class="sy-logo-row">
+						<lm-qrcode text="https://mp.weixin.qq.com/" :size="120"></lm-qrcode>
+						<view class="sy-logo-main">
+							<text class="sy-sec-title">体验版预览码</text>
+							<text class="sy-hint">{{ previewQrcodeDesc }}</text>
+						</view>
+					</view>
+				</lm-card>
+
+				<lm-card v-if="running || runLogVisible">
+					<text class="sy-sec-title">{{ runMode == 'preview' ? '预览状态' : '上传状态' }}</text>
+					<text class="sy-hint">{{ runProgressDesc }}</text>
+					<view class="sy-prog-head">
+						<text class="sy-prog-stage">{{ runStage.length > 0 ? runStage : (running ? '执行中' : '已结束') }}</text>
+						<text class="sy-prog-pct">{{ runPercent }}%</text>
+					</view>
+					<lm-progress :value="runPercent"></lm-progress>
+					<text class="sy-hint">{{ runMessage.length > 0 ? runMessage : '等待 CI 输出…' }}</text>
+					<view v-for="step in runSteps" :key="step.id" class="sy-step-row">
+						<text :class="'sy-step-icon sy-step-' + step.status">{{ stepIcon(step.status) }}</text>
+						<view class="sy-step-main">
+							<text class="sy-step-label">{{ step.label }}</text>
+							<text v-if="step.detail.length > 0" class="sy-hint">{{ step.detail }}</text>
+						</view>
+					</view>
+					<view class="sy-log"><text class="sy-log-t">{{ runLogText.length > 0 ? runLogText : '等待 miniprogram-ci 输出…' }}</text></view>
+				</lm-card>
+			</template>
+
+			<!-- 运行日志 -->
+			<template v-else-if="activeTab == 'logs'">
+				<lm-card cls="sy-gap-b">
+					<text class="sy-sec-title">最近输出</text>
+					<text class="sy-hint">安装与上传的最新日志（最新在上）</text>
+				</lm-card>
+				<lm-card v-if="ciInstalling || installLogVisible" cls="sy-gap-b">
+					<view class="sy-prog-head">
+						<text class="sy-prog-stage">安装 · {{ ciInstallStage.length > 0 ? ciInstallStage : '进行中' }}</text>
+						<text class="sy-prog-pct">{{ ciInstallPercent }}%</text>
+					</view>
+					<lm-progress :value="ciInstallPercent"></lm-progress>
+					<view class="sy-log"><text class="sy-log-t">{{ installLogText.length > 0 ? installLogText : '暂无安装日志' }}</text></view>
+				</lm-card>
+				<lm-card v-if="running || runLogVisible" cls="sy-gap-b">
+					<text class="sy-prog-stage">上传 · {{ runStage.length > 0 ? runStage : (running ? '执行中' : '已结束') }}</text>
+					<text v-if="runMessage.length > 0" class="sy-hint">{{ runMessage }}</text>
+					<view v-for="step in runSteps" :key="'log-' + step.id" class="sy-step-row">
+						<text :class="'sy-step-icon sy-step-' + step.status">{{ stepIcon(step.status) }}</text>
+						<view class="sy-step-main">
+							<text class="sy-step-label">{{ step.label }}</text>
+							<text v-if="step.detail.length > 0" class="sy-hint">{{ step.detail }}</text>
+						</view>
+					</view>
+					<view class="sy-log"><text class="sy-log-t">{{ runLogText.length > 0 ? runLogText : '暂无执行日志' }}</text></view>
+				</lm-card>
+				<lm-card v-if="!hasAnyLog">
+					<text class="sy-empty-t">暂无日志，安装工具或执行上传后会出现在这里</text>
+				</lm-card>
+			</template>
+		</view>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref } from 'vue'
+	import type { ConfirmInfo } from '../../../utils/types.uts'
+
+	// 字段对照源 mp-upload.uvue：tabs(status/assets/compile/run/logs)、
+	// runtime_dir/zip_present/zip_size/key_present/key_name/logo_present/logo_size/
+	// preview_qrcode_present/project_unpacked/ci_installed/ci_installing/
+	// node_version/npm_version/status_message/last_upload_success_at/version、
+	// form(appid/version/desc/robot/ciTool/es6/es7/minify/minifyJS/minifyWXML/
+	// minifyWXSS/autoPrefixWXSS/codeProtect)、ciToolOptions(stable 1.9.16/modern 2.1.31)、
+	// run_steps(id/label/status/detail)、install/run 日志倒序
+	type MpTab = { key: string, label: string, desc: string }
+	type CiTool = { id: string, label: string, packageVersion: string, installed: boolean, installedVersion: string, hint: string }
+	type ToggleItem = { key: string, label: string }
+	type ToggleVal = { key: string, on: boolean }
+	type RunStep = { id: string, label: string, status: string, detail: string }
+
+	const tabs: MpTab[] = [
+		{ key: 'status', label: '运行状态', desc: '查看环境、zip、密钥与 CI 工具是否就绪' },
+		{ key: 'assets', label: '资源文件', desc: '上传发行包、密钥与 Logo，安装 miniprogram-ci' },
+		{ key: 'compile', label: '编译设置', desc: '程序版本、备注与压缩编译选项' },
+		{ key: 'run', label: '预览与上传', desc: '生成体验版二维码或正式发布到微信公众平台' },
+		{ key: 'logs', label: '运行日志', desc: '安装与执行过程的实时输出' }
+	]
+	const activeTab = ref('status')
+	const currentTabDesc = computed<string>(() => {
+		for (let i: number = 0; i < tabs.length; i++) if (tabs[i].key == activeTab.value) return tabs[i].desc
+		return ''
+	})
+
+	const runtimeDir = ref('/data/lingmeng/mp-weixin-ci')
+	const zipPresent = ref(true)
+	const zipSize = ref(18432000)
+	const keyPresent = ref(true)
+	const keyName = ref('private.wx8f3k2demo.key')
+	const logoPresent = ref(false)
+	const logoSize = ref(0)
+	const previewQrcodePresent = ref(false)
+	const previewQrcodeAt = ref('')
+	const projectUnpacked = ref(true)
+	const nodeVersion = ref('v22.14.0')
+	const npmVersion = ref('10.9.2')
+	const statusMessage = ref('环境就绪，可生成体验版预览码或上传到微信')
+	const lastUploadAt = ref('2026-12-31 18:20')
+	const lastUploadVersion = ref('2.1.7')
+	const saving = ref(false)
+
+	const ciTools = ref<CiTool[]>([
+		{ id: 'stable', label: '稳定版', packageVersion: '1.9.16', installed: true, installedVersion: '1.9.16', hint: '内存占用更低，适合小规格服务器，推荐默认使用' },
+		{ id: 'modern', label: '新版', packageVersion: '2.1.31', installed: false, installedVersion: '', hint: '功能更新，但更吃内存，建议先在系统状态页开启交换分区' }
+	])
+	const formCiTool = ref('stable')
+	const ciInstalling = ref(false)
+	const ciInstallStage = ref('')
+	const ciInstallMessage = ref('')
+	const ciInstallPercent = ref(0)
+	const ciInstallElapsed = ref(0)
+	const installLogVisible = ref(false)
+	const installLines = ref<string[]>([])
+
+	const formAppid = ref('wx8f3k2demo000001')
+	const formVersion = ref('2.1.7')
+	const formDesc = ref('2.1.7 正式版')
+	const formRobot = ref('1')
+	const toggleItems: ToggleItem[] = [
+		{ key: 'es6', label: 'ES6 转 ES5' }, { key: 'es7', label: '增强编译' },
+		{ key: 'minify', label: '压缩全部代码' }, { key: 'minifyJS', label: '压缩 JS' },
+		{ key: 'minifyWXML', label: '压缩 WXML' }, { key: 'minifyWXSS', label: '压缩 WXSS' },
+		{ key: 'autoPrefixWXSS', label: '样式自动补全' }, { key: 'codeProtect', label: '代码保护' }
+	]
+	const toggleVals = ref<ToggleVal[]>([
+		{ key: 'es6', on: true }, { key: 'es7', on: true }, { key: 'minify', on: true },
+		{ key: 'minifyJS', on: true }, { key: 'minifyWXML', on: true }, { key: 'minifyWXSS', on: true },
+		{ key: 'autoPrefixWXSS', on: true }, { key: 'codeProtect', on: false }
+	])
+
+	const running = ref(false)
+	const runMode = ref('')
+	const runStage = ref('')
+	const runMessage = ref('')
+	const runPercent = ref(0)
+	const runElapsed = ref(0)
+	const runLogVisible = ref(false)
+	const runSteps = ref<RunStep[]>([])
+	const runLines = ref<string[]>([])
+
+	const confirmOpen = ref(false)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'install') {
+			return { title: '安装' + selectedToolLabel.value, desc: installConfirmText(), okText: '安装', primary: true }
+		}
+		if (confirmKind.value == 'preview') {
+			return { title: '确认预览', desc: '将编译当前 zip 并生成体验版二维码，是否继续？', okText: '生成预览', primary: true }
+		}
+		return { title: '确认上传', desc: '将使用当前 zip 与编译设置上传到微信公众平台，是否继续？', okText: '上传', primary: true }
+	})
+
+	function formatSize(bytes: number): string {
+		if (bytes <= 0) return '0 B'
+		if (bytes < 1024) return bytes.toString() + ' B'
+		if (bytes < 1024 * 1024) return (Math.round(bytes / 102.4) / 10).toString() + ' KB'
+		return (Math.round(bytes / 104857.6) / 10).toString() + ' MB'
+	}
+	function tabBadge(key: string): string {
+		if (key == 'assets' && ciInstalling.value) return ' · 安装中'
+		if (key == 'run' && running.value) return runMode.value == 'preview' ? ' · 预览中' : ' · 上传中'
+		if (key == 'logs' && (ciInstalling.value || running.value)) return ' · 进行中'
+		return ''
+	}
+	const selectedTool = computed<CiTool>(() => {
+		for (let i: number = 0; i < ciTools.value.length; i++) if (ciTools.value[i].id == formCiTool.value) return ciTools.value[i]
+		return ciTools.value[0]
+	})
+	const selectedToolLabel = computed<string>(() => selectedTool.value.label)
+	const ciInstalled = computed<boolean>(() => selectedTool.value.installed)
+	const ciStatusText = computed<string>(() => {
+		if (ciInstalling.value) {
+			if (ciInstallStage.value.length > 0) return ciInstallStage.value + ' ' + ciInstallPercent.value.toString() + '%'
+			return '安装中…'
+		}
+		return ciInstalled.value ? '已安装' : '未安装'
+	})
+	const ciToolCompareHint = computed<string>(() => {
+		const parts: string[] = []
+		for (let i: number = 0; i < ciTools.value.length; i++) {
+			const tool: CiTool = ciTools.value[i]
+			let line: string = tool.label + '（软件包 ' + tool.packageVersion + '）：' + tool.hint
+			if (tool.id == formCiTool.value) line = line + '（当前选择）'
+			parts.push(line)
+		}
+		return parts.join('。') + '。两个版本分目录安装，互不影响。'
+	})
+	function installConfirmText(): string {
+		const lines: string[] = ['即将安装「' + selectedToolLabel.value + '」。']
+		for (let i: number = 0; i < ciTools.value.length; i++) {
+			const tool: CiTool = ciTools.value[i]
+			lines.push(tool.label + '（软件包 ' + tool.packageVersion + '）：' + tool.hint)
+		}
+		lines.push('两个版本分目录安装，互不影响。确认继续？')
+		return lines.join('\n')
+	}
+	const lastUploadLabel = computed<string>(() => {
+		if (lastUploadAt.value.length == 0) return '暂无记录'
+		if (lastUploadVersion.value.length > 0) return lastUploadAt.value + ' · 版本 ' + lastUploadVersion.value
+		return lastUploadAt.value
+	})
+	const installProgressDesc = computed<string>(() => {
+		if (ciInstalling.value) return '已用时 ' + ciInstallElapsed.value.toString() + 's · 本地模拟'
+		return ciInstallMessage.value.length > 0 ? ciInstallMessage.value : '最近一次安装日志'
+	})
+	const previewQrcodeDesc = computed<string>(() => {
+		if (previewQrcodeAt.value.length > 0) return '生成于 ' + previewQrcodeAt.value + ' · 用微信扫此码体验当前编译包'
+		return '用微信扫此码体验当前编译包（正式版请使用「上传到微信」）'
+	})
+	const runProgressDesc = computed<string>(() => {
+		if (running.value) {
+			const verb: string = runMode.value == 'preview' ? '预览' : '上传'
+			return verb + '后台执行中 · 已用时 ' + runElapsed.value.toString() + 's · 本地模拟'
+		}
+		if (runMessage.value.length > 0) return runMessage.value
+		return '发布前请确认 AppID、版本号与合法域名已配置'
+	})
+	const installLogText = computed<string>(() => reverseLines(installLines.value))
+	const runLogText = computed<string>(() => reverseLines(runLines.value))
+	const hasAnyLog = computed<boolean>(() => {
+		if (ciInstalling.value || installLogVisible.value) return true
+		if (running.value || runLogVisible.value) return true
+		return installLines.value.length > 0 || runLines.value.length > 0
+	})
+	function reverseLines(lines: string[]): string {
+		const out: string[] = []
+		for (let i: number = lines.length - 1; i >= 0; i--) out.push(lines[i])
+		return out.join('\n')
+	}
+	function stepIcon(status: string): string {
+		if (status == 'ok') return '✓'
+		if (status == 'warn') return '!'
+		if (status == 'error') return '×'
+		if (status == 'running') return '…'
+		if (status == 'skip') return '—'
+		return '○'
+	}
+	function isToggleOn(key: string): boolean {
+		for (let i: number = 0; i < toggleVals.value.length; i++) if (toggleVals.value[i].key == key) return toggleVals.value[i].on
+		return false
+	}
+	function setToggle(key: string, on: boolean): void {
+		const list: ToggleVal[] = []
+		for (let i: number = 0; i < toggleVals.value.length; i++) {
+			list.push({ key: toggleVals.value[i].key, on: toggleVals.value[i].key == key ? on : toggleVals.value[i].on })
+		}
+		toggleVals.value = list
+	}
+
+	function onRefresh(): void {
+		uni.showToast({ title: '状态已刷新：' + statusMessage.value, icon: 'none' })
+	}
+	function selectCiTool(id: string): void {
+		if (ciInstalling.value || running.value) return
+		if (id.length == 0 || id == formCiTool.value) return
+		formCiTool.value = id
+		uni.showToast({ title: '已切换上传工具版本，请确认该版本已安装', icon: 'none' })
+	}
+	function uploadZip(): void {
+		zipPresent.value = true
+		zipSize.value = 19243008
+		projectUnpacked.value = false
+		uni.showToast({ title: 'zip 已上传', icon: 'none' })
+	}
+	function uploadKey(): void {
+		keyPresent.value = true
+		keyName.value = 'private.' + formAppid.value.trim() + '.key'
+		uni.showToast({ title: '密钥已上传', icon: 'none' })
+	}
+	function replaceLogo(): void {
+		logoPresent.value = true
+		logoSize.value = 28672
+		uni.showToast({ title: 'Logo 已替换', icon: 'none' })
+	}
+	function saveSettings(): void {
+		if (saving.value) return
+		if (formAppid.value.trim().length == 0) {
+			uni.showToast({ title: '请填写 AppID', icon: 'none' })
+			return
+		}
+		const robot: number = parseInt(formRobot.value.trim())
+		if (isNaN(robot) || robot < 1 || robot > 30) {
+			uni.showToast({ title: 'CI 机器人编号须为 1-30', icon: 'none' })
+			return
+		}
+		saving.value = true
+		setTimeout(() => {
+			saving.value = false
+			formRobot.value = robot.toString()
+			uni.showToast({ title: '设置已保存', icon: 'none' })
+		}, 400)
+	}
+
+	function askInstall(): void {
+		if (ciInstalling.value || running.value) return
+		confirmKind.value = 'install'
+		confirmOpen.value = true
+	}
+	function askRun(mode: string): void {
+		if (running.value || ciInstalling.value) return
+		if (!zipPresent.value) {
+			uni.showToast({ title: '发行 zip 未就绪，请先在资源文件上传', icon: 'none' })
+			return
+		}
+		if (!keyPresent.value) {
+			uni.showToast({ title: '上传密钥未就绪，请先在资源文件上传', icon: 'none' })
+			return
+		}
+		if (!ciInstalled.value) {
+			uni.showToast({ title: selectedToolLabel.value + '上传工具未安装，请先安装', icon: 'none' })
+			return
+		}
+		confirmKind.value = mode
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		if (confirmKind.value == 'install') startInstall()
+		else startRun(confirmKind.value)
+	}
+
+	// 安装模拟：阶段与百分比定时推进，日志逐行追加
+	function startInstall(): void {
+		ciInstalling.value = true
+		installLogVisible.value = true
+		ciInstallPercent.value = 0
+		ciInstallElapsed.value = 0
+		installLines.value = ['npm install miniprogram-ci@' + selectedTool.value.packageVersion]
+		const stages: string[] = ['解析依赖', '下载软件包', '解压校验', '写入工具目录']
+		let tick: number = 0
+		const step = (): void => {
+			tick = tick + 1
+			ciInstallElapsed.value = tick
+			ciInstallPercent.value = Math.min(100, tick * 20)
+			const stageIdx: number = Math.min(stages.length - 1, Math.floor(tick / 2))
+			ciInstallStage.value = stages[stageIdx]
+			ciInstallMessage.value = '正在' + stages[stageIdx] + '（' + selectedToolLabel.value + ' ' + selectedTool.value.packageVersion + '）'
+			const lines: string[] = []
+			for (let i: number = 0; i < installLines.value.length; i++) lines.push(installLines.value[i])
+			lines.push(stages[stageIdx] + ' … ' + ciInstallPercent.value.toString() + '%')
+			installLines.value = lines
+			if (tick < 5) {
+				setTimeout(step, 500)
+				return
+			}
+			ciInstalling.value = false
+			ciInstallStage.value = '安装完成'
+			ciInstallMessage.value = selectedToolLabel.value + '上传工具已安装'
+			const tools: CiTool[] = []
+			for (let i: number = 0; i < ciTools.value.length; i++) {
+				const t: CiTool = ciTools.value[i]
+				tools.push({
+					id: t.id, label: t.label, packageVersion: t.packageVersion,
+					installed: t.id == formCiTool.value ? true : t.installed,
+					installedVersion: t.id == formCiTool.value ? t.packageVersion : t.installedVersion,
+					hint: t.hint
+				})
+			}
+			ciTools.value = tools
+			uni.showToast({ title: '安装完成', icon: 'none' })
+		}
+		setTimeout(step, 500)
+	}
+
+	// 预览/上传模拟：步骤 pending→running→ok 顺序推进
+	function startRun(mode: string): void {
+		running.value = true
+		runMode.value = mode
+		runLogVisible.value = true
+		runPercent.value = 0
+		runElapsed.value = 0
+		runStage.value = mode == 'preview' ? '编译预览包' : '编译上传包'
+		runMessage.value = '正在准备 ' + formVersion.value + '（机器人 ' + formRobot.value + '）'
+		runLines.value = ['miniprogram-ci ' + (mode == 'preview' ? 'preview' : 'upload') + ' --appid ' + formAppid.value.trim()]
+		const labels: string[] = mode == 'preview'
+			? ['解压发行包', '编译代码', '生成体验版二维码', '完成']
+			: ['解压发行包', '编译代码', '上传到微信', '等待微信处理', '完成']
+		const steps: RunStep[] = []
+		for (let i: number = 0; i < labels.length; i++) {
+			steps.push({ id: 's' + i.toString(), label: labels[i], status: 'pending', detail: '' })
+		}
+		runSteps.value = steps
+		let idx: number = 0
+		const advance = (): void => {
+			const next: RunStep[] = []
+			for (let i: number = 0; i < runSteps.value.length; i++) {
+				const s: RunStep = runSteps.value[i]
+				let status: string = s.status
+				if (i < idx) status = 'ok'
+				else if (i == idx) status = 'running'
+				next.push({ id: s.id, label: s.label, status: status, detail: i == idx ? runStage.value : s.detail })
+			}
+			runSteps.value = next
+			runElapsed.value = idx + 1
+			runPercent.value = Math.round((idx + 1) * 100 / labels.length)
+			runStage.value = labels[Math.min(idx, labels.length - 1)]
+			runMessage.value = '正在' + runStage.value + '（版本 ' + formVersion.value + '）'
+			const lines: string[] = []
+			for (let i: number = 0; i < runLines.value.length; i++) lines.push(runLines.value[i])
+			lines.push(runStage.value + ' … ' + runPercent.value.toString() + '%')
+			runLines.value = lines
+			idx = idx + 1
+			if (idx <= labels.length) {
+				setTimeout(advance, 600)
+				return
+			}
+			const done: RunStep[] = []
+			for (let i: number = 0; i < runSteps.value.length; i++) {
+				done.push({ id: runSteps.value[i].id, label: runSteps.value[i].label, status: 'ok', detail: runSteps.value[i].detail })
+			}
+			runSteps.value = done
+			running.value = false
+			runPercent.value = 100
+			projectUnpacked.value = true
+			if (mode == 'preview') {
+				previewQrcodePresent.value = true
+				previewQrcodeAt.value = '2027-01-01 08:56'
+				runStage.value = '预览码已生成'
+				runMessage.value = '体验版预览码已生成，用微信扫码体验'
+				uni.showToast({ title: '体验版预览码已生成', icon: 'none' })
+			} else {
+				lastUploadAt.value = '2027-01-01 08:56'
+				lastUploadVersion.value = formVersion.value
+				runStage.value = '上传成功'
+				runMessage.value = '已上传到微信公众平台，版本 ' + formVersion.value + '，请到公众平台提交审核'
+				uni.showToast({ title: '上传成功', icon: 'none' })
+			}
+		}
+		setTimeout(advance, 600)
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 小程序上传页内补充：页签 chips、状态行、Logo/预览码、进度步骤与日志（其余复用 ct- 类） */
+	.sy-gap-b { margin-bottom: 32rpx; padding: var(--lm-pad, 40rpx); }
+	.sy-head { flex-direction: row; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; row-gap: 20rpx; }
+	.sy-head-main { flex: 1; min-width: 0rpx; margin-right: 24rpx; }
+	.sy-desc { font-size: 27rpx; line-height: 42rpx; color: var(--lm-text2, #606266); }
+	.sy-hint { margin-top: 12rpx; font-size: 24rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.sy-acts { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; }
+	.sy-acts-wrap { margin-top: 24rpx; }
+	.sy-acts-end { justify-content: flex-end; margin-top: 24rpx; }
+	.sy-act-gap { margin-left: 16rpx; }
+	.sy-chips { flex-direction: row; flex-wrap: wrap; }
+	.sy-chips-gap { margin-top: 24rpx; }
+	.sy-chip { height: 64rpx; padding-left: 26rpx; padding-right: 26rpx; margin-right: 16rpx; margin-bottom: 16rpx; border-width: 2rpx; border-style: solid; border-color: var(--lm-input-border, #DCDFE6); border-radius: 1998rpx; background-color: var(--lm-box, #FFFFFF); justify-content: center; }
+	.sy-chip-on { background-color: var(--lm-soft, #EEF4FF); border-color: var(--lm-brand, #377DFF); }
+	.sy-chip-t { font-size: 26rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.sy-chip-t-on { color: var(--lm-brand, #377DFF); font-weight: 600; }
+	.sy-sec-title { font-size: 32rpx; line-height: 44rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.sy-kv-row { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; row-gap: 8rpx; padding-top: 20rpx; padding-bottom: 20rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.sy-kv-k { font-size: 27rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-right: 24rpx; }
+	.sy-kv-v { font-size: 27rpx; line-height: 38rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.sy-logo-row { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 20rpx; margin-bottom: 12rpx; }
+	.sy-logo-img { width: 160rpx; height: 160rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.sy-logo-main { flex: 1; min-width: 0rpx; flex-direction: column; margin-left: 28rpx; }
+	.sy-banner { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; row-gap: 8rpx; margin-top: 24rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: rgba(19, 185, 129, 0.12); }
+	.sy-banner-k { font-size: 26rpx; line-height: 38rpx; font-weight: 600; color: #0E9F6E; margin-right: 24rpx; }
+	.sy-banner-v { font-size: 26rpx; line-height: 38rpx; color: #0E9F6E; lines: 1; text-overflow: ellipsis; }
+	.sy-prog-head { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 24rpx; margin-bottom: 16rpx; }
+	.sy-prog-stage { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); margin-right: 20rpx; }
+	.sy-prog-pct { font-size: 28rpx; line-height: 40rpx; font-weight: 700; color: var(--lm-brand, #377DFF); lines: 1; text-overflow: ellipsis; }
+	.sy-step-row { flex-direction: row; align-items: flex-start; padding-top: 16rpx; padding-bottom: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.sy-step-icon { width: 48rpx; flex-shrink: 0; text-align: center; font-size: 28rpx; line-height: 40rpx; font-weight: 700; color: var(--lm-text3, #909399); }
+	.sy-step-ok { color: #0E9F6E; }
+	.sy-step-running { color: var(--lm-brand, #377DFF); }
+	.sy-step-error { color: #E5484D; }
+	.sy-step-warn { color: #D97706; }
+	.sy-step-main { flex: 1; min-width: 0rpx; flex-direction: column; }
+	.sy-step-label { font-size: 27rpx; line-height: 38rpx; color: var(--lm-text, #303133); }
+	.sy-log { margin-top: 20rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.sy-log-t { font-size: 24rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.sy-empty-t { font-size: 27rpx; line-height: 40rpx; color: var(--lm-text3, #909399); }
+</style>

@@ -1,0 +1,783 @@
+<template>
+	<!-- 库表治理：移植 lingmeng admin system/schema-governance.uvue（结构检查/版本迁移双页签；
+	     范围主库/分表/多库/全部、深度检查/含多余表/允许改列类型/允许删表/允许删列开关、
+	     漂移项勾选与全选可修复、预演计划、执行修复进度、删表删列二次确认；
+	     迁移当前版本/配置库版本/脏状态/待执行/结构检查、待执行与全部内嵌迁移、
+	     执行全部待迁移、回滚 1 个版本），UI 用 lm 组件重构，全模拟数据，
+	     检查/预演/修复/迁移/回滚均真实推进本地数据 -->
+	<lm-shell title="库表治理" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/system/schema-governance">
+		<view class="ct-page">
+			<view class="sy-seg-row">
+				<lm-seg v-model="activeTab" :options="tabOptions"></lm-seg>
+			</view>
+
+			<template v-if="activeTab == 'schema'">
+				<view class="ct-row sy-stats">
+					<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+						<lm-card>
+							<view class="sy-kpi">
+								<view class="sy-kpi-ic" :style="'background-color:' + k.bg">
+									<lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon>
+								</view>
+								<text class="sy-kpi-val">{{ k.value }}</text>
+								<text class="sy-kpi-label">{{ k.label }}</text>
+								<text class="sy-kpi-sub">{{ k.sub }}</text>
+							</view>
+						</lm-card>
+					</view>
+				</view>
+
+				<!-- 检查配置（对照源范围 pill + 检查选项 pill + 开始检查） -->
+				<lm-card cls="sy-card">
+					<view class="sy-card-head">
+						<text class="sy-card-title">结构检查</text>
+						<view class="sy-acts">
+							<lm-btn text="全选可修复项" @click="toggleAllRepairable"></lm-btn>
+							<view class="sy-act-gap"><lm-btn cls="primary" :text="checking ? '检查中…' : '开始检查'" @click="runCheck"></lm-btn></view>
+						</view>
+					</view>
+					<text class="sy-desc">对比期望库表结构与线上一致性，支持预演与自动修复（仅超级管理员）。删表/删列需单独开启开关并二次确认。生产环境跳过 AutoMigrate 时，新增列/索引漂移请选择「主库」并开启「深度检查」后修复。客户站选「全部」不含授权站表。</text>
+					<text class="sy-sec-title">检查范围</text>
+					<view class="sy-seg-wrap"><lm-seg v-model="scope" :options="scopeOptions"></lm-seg></view>
+					<text class="sy-sec-title">检查选项</text>
+					<view class="sy-switch-grid">
+						<view class="sy-switch-item"><lm-switch v-model="deepCheck" :label="deepCheck ? '深度检查' : '仅表名'"></lm-switch></view>
+						<view class="sy-switch-item"><lm-switch v-model="includeExtra" label="含多余表"></lm-switch></view>
+						<view class="sy-switch-item"><lm-switch v-model="allowColumnAlter" label="允许改列类型"></lm-switch></view>
+						<view class="sy-switch-item"><lm-switch v-model="allowDropTable" label="允许删表"></lm-switch></view>
+						<view class="sy-switch-item"><lm-switch v-model="allowDropColumn" label="允许删列"></lm-switch></view>
+					</view>
+					<view v-if="progressVisible" class="sy-progress">
+						<view class="sy-progress-head">
+							<text class="sy-progress-title">{{ progressTitle }}</text>
+							<text class="sy-progress-pct">{{ progressPercent.toString() }}%</text>
+						</view>
+						<view class="sy-track"><view class="sy-track-fill" :style="'width:' + progressPercent.toString() + '%;'"></view></view>
+						<text class="sy-hint">{{ progressMessage }}</text>
+					</view>
+				</lm-card>
+
+				<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+				<lm-card cls="ct-table-card">
+					<lm-table title="漂移项" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+						:empty-text="checkedOnce ? '结构一致，当前范围未发现漂移项' : '尚未检查，点击开始检查对比期望结构与线上库表'"
+						:total="filtered.length" :page="page" :size="pageSize"
+						@action="onRowAction" @toggle="onToggle" @toggle-all="onToggleAll" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+						<lm-btn text="预演计划" @click="dryRun"></lm-btn>
+						<view class="ct-foot-act"><lm-btn cls="primary" :text="repairing ? '修复中…' : '执行修复'" @click="askExecute"></lm-btn></view>
+					</lm-table>
+				</lm-card>
+
+				<!-- 修复计划预览 + 已选操作条（对照源 plan-card / action-bar） -->
+				<lm-card v-if="plannedDDLs.length > 0" cls="sy-card sy-card-top">
+					<view class="sy-card-head">
+						<text class="sy-card-title">修复计划预览</text>
+						<text class="sy-hint">{{ plannedDDLs.length.toString() }} 项步骤</text>
+					</view>
+					<text class="sy-desc">以下为操作说明，非完整 SQL；实际执行走 GORM Migrator（全文索引除外，会执行真实 DDL）。</text>
+					<view v-for="(ddl, di) in plannedDDLs" :key="'ddl' + di" class="sy-plan-line">
+						<text class="sy-plan-t">{{ ddl }}</text>
+					</view>
+				</lm-card>
+				<lm-card cls="sy-card sy-card-top">
+					<view class="sy-card-head">
+						<text class="sy-card-title">已选 {{ selectedIds.length.toString() }} 项可修复</text>
+						<view class="sy-acts">
+							<lm-btn text="预演计划" @click="dryRun"></lm-btn>
+							<view class="sy-act-gap"><lm-btn cls="primary" text="执行修复" @click="askExecute"></lm-btn></view>
+						</view>
+					</view>
+					<text class="sy-desc">默认只自动勾选安全可修复项；列类型不一致需开启「允许改列类型」，多余表/多余列需开启对应删除开关后人工勾选，正式删除前请先预演确认。</text>
+				</lm-card>
+			</template>
+
+			<template v-else>
+				<view class="ct-row sy-stats">
+					<view v-for="k in migStatCards" :key="k.key" class="ct-col ct-w25">
+						<lm-card>
+							<view class="sy-kpi">
+								<view class="sy-kpi-ic" :style="'background-color:' + k.bg">
+									<lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon>
+								</view>
+								<text class="sy-kpi-val">{{ k.value }}</text>
+								<text class="sy-kpi-label">{{ k.label }}</text>
+								<text class="sy-kpi-sub">{{ k.sub }}</text>
+							</view>
+						</lm-card>
+					</view>
+				</view>
+
+				<lm-card cls="sy-card">
+					<view class="sy-card-head">
+						<text class="sy-card-title">版本迁移</text>
+						<view class="sy-acts">
+							<lm-btn text="刷新" @click="loadMigration(false)"></lm-btn>
+							<view class="sy-act-gap"><lm-btn text="刷新并检查结构" @click="loadMigration(true)"></lm-btn></view>
+							<view class="sy-act-gap"><lm-btn text="回滚 1 个版本" @click="askDown"></lm-btn></view>
+							<view class="sy-act-gap"><lm-btn cls="primary" text="执行全部待迁移" @click="runMigrationUp"></lm-btn></view>
+						</view>
+					</view>
+					<text class="sy-desc">查看内嵌 SQL 迁移版本，执行待应用脚本并可选对比结构（仅超级管理员）。</text>
+					<text v-if="configMismatch" class="sy-notice">系统配置记录的数据库版本与当前应用版本不一致，请重启服务或执行迁移后刷新。</text>
+					<text v-if="dirtyHint.length > 0" class="sy-notice">{{ dirtyHint }}</text>
+					<view v-if="migProgressVisible" class="sy-progress">
+						<view class="sy-progress-head">
+							<text class="sy-progress-title">{{ migProgressTitle }}</text>
+							<text class="sy-progress-pct">{{ migProgressPercent.toString() }}%</text>
+						</view>
+						<view class="sy-track"><view class="sy-track-fill" :style="'width:' + migProgressPercent.toString() + '%;'"></view></view>
+						<text class="sy-hint">{{ migProgressMessage }}</text>
+					</view>
+				</lm-card>
+
+				<lm-card cls="ct-table-card">
+					<lm-table title="内嵌 SQL 迁移" :columns="migCols" :rows="migRows" :selectable="true" :has-search="true"
+						empty-text="无内嵌迁移" :total="migFiltered.length" :page="migPage" :size="migPageSize"
+						@action="onMigAction" @page="onMigPage" @size="onMigSize" @search-toggle="onSearchToggle">
+						<lm-btn :text="migFilter == 'pending' ? '看全部迁移' : '只看待执行'" @click="toggleMigFilter"></lm-btn>
+					</lm-table>
+				</lm-card>
+				<text class="sy-foot-hint">待执行迁移 {{ pendingCount.toString() }} 个 · 全部内嵌迁移 {{ migrations.length.toString() }} 个{{ pendingCount == 0 ? ' · 内嵌 SQL 已全部应用' : '' }}</text>
+			</template>
+		</view>
+
+		<!-- 开启删除开关 / 执行修复 / 回滚确认 -->
+		<lm-form-dialog v-model="confirmOpen" :title="confirmTitle" variant="legacy">
+			<text class="sy-confirm-t">{{ confirmText }}</text>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="cancelConfirm"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" :text="confirmBtn" @click="submitConfirm"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { FilterOption, SelOpt } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 system/schema-governance.uvue + schemaAdmin.labels：
+	// kind(missing_table/extra_table/missing_column/extra_column/column_type_mismatch/
+	// missing_index/missing_foreign_key/extra_foreign_key)/table/object/severity/scope/
+	// estimated_risk/hint；迁移 version/filename/pending/dirty/config_schema_version
+	type Drift = {
+		id: number, kind: string, table: string, object: string, severity: string,
+		dbScope: string, risk: string, hint: string, regionId: number
+	}
+	type Migration = { id: number, version: number, filename: string, applied: boolean }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	const activeTab = ref('schema')
+	const tabOptions: SelOpt[] = [
+		{ label: '结构检查', value: 'schema' }, { label: '版本迁移', value: 'migration' }
+	] as SelOpt[]
+	const scope = ref('primary')
+	// 非授权站 Host 不展示「授权站」范围（与源域名隔离一致），演示层固定客户站口径
+	const scopeOptions: SelOpt[] = [
+		{ label: '主库', value: 'primary' }, { label: '分表', value: 'shard' },
+		{ label: '多库', value: 'multidb' }, { label: '全部', value: 'all' }
+	] as SelOpt[]
+	const deepCheck = ref(true)
+	const includeExtra = ref(false)
+	const allowColumnAlter = ref(false)
+	const allowDropTable = ref(false)
+	const allowDropColumn = ref(false)
+	const checking = ref(false)
+	const repairing = ref(false)
+	const checkedOnce = ref(true)
+	const progressPercent = ref(0)
+	const progressTitle = ref('')
+	const progressMessage = ref('')
+	const plannedDDLs = ref<string[]>([])
+	const selectedIds = ref<number[]>([1, 2, 4, 6, 8, 10])
+
+	const items = ref<Drift[]>([
+		{ id: 1, kind: 'missing_column', table: 'notes', object: 'video_cover_url varchar(512)', severity: 'error', dbScope: 'primary', risk: '低', hint: '笔记视频封面列未创建，发布视频笔记会报错', regionId: 0 },
+		{ id: 2, kind: 'missing_index', table: 'orders', object: 'idx_orders_region_created', severity: 'warn', dbScope: 'primary', risk: '低', hint: '区域订单列表走全表扫描', regionId: 0 },
+		{ id: 3, kind: 'column_type_mismatch', table: 'users', object: 'balance_fen int → bigint', severity: 'error', dbScope: 'primary', risk: '中', hint: '余额字段类型与期望不一致，需开启允许改列类型', regionId: 0 },
+		{ id: 4, kind: 'missing_table', table: 'note_video_views', object: '', severity: 'error', dbScope: 'primary', risk: '低', hint: '视频播放统计表未创建', regionId: 0 },
+		{ id: 5, kind: 'extra_table', table: 'legacy_posts_backup_2025', object: '', severity: 'warn', dbScope: 'primary', risk: '高', hint: '多余表，删除后数据无法恢复，请确认已无用', regionId: 0 },
+		{ id: 6, kind: 'missing_column', table: 'mall_orders', object: 'refund_fen bigint default 0', severity: 'error', dbScope: 'primary', risk: '低', hint: '商城退款金额列缺失，售后退款会卡住', regionId: 0 },
+		{ id: 7, kind: 'extra_column', table: 'circles', object: 'old_notice_text', severity: 'warn', dbScope: 'primary', risk: '高', hint: '多余列，删除后该列数据无法恢复', regionId: 1 },
+		{ id: 8, kind: 'missing_foreign_key', table: 'circle_members', object: 'fk_circle_members_circle', severity: 'warn', dbScope: 'primary', risk: '中', hint: '圈子成员外键缺失，可能产生孤儿数据', regionId: 1 },
+		{ id: 9, kind: 'missing_index', table: 'notes_2026_12', object: 'idx_notes_shard_author', severity: 'warn', dbScope: 'shard', risk: '低', hint: '分表作者索引缺失', regionId: 0 },
+		{ id: 10, kind: 'missing_column', table: 'takeaway_orders', object: 'rider_tip_fen bigint default 0', severity: 'error', dbScope: 'multidb', risk: '低', hint: '外卖骑手小费列缺失', regionId: 2 },
+		{ id: 11, kind: 'extra_foreign_key', table: 'groupbuy_orders', object: 'fk_groupbuy_legacy_user', severity: 'warn', dbScope: 'multidb', risk: '中', hint: '多余外键指向旧用户表', regionId: 3 },
+		{ id: 12, kind: 'column_type_mismatch', table: 'wallets', object: 'frozen_fen int → bigint', severity: 'error', dbScope: 'multidb', risk: '中', hint: '冻结金额类型不一致，需开启允许改列类型', regionId: 0 }
+	])
+	const migrations = ref<Migration[]>([
+		{ id: 1, version: 2026120101, filename: '2026120101_create_notes_video.sql', applied: true },
+		{ id: 2, version: 2026120501, filename: '2026120501_mall_refund_fen.sql', applied: true },
+		{ id: 3, version: 2026121201, filename: '2026121201_smart_heat_agents.sql', applied: true },
+		{ id: 4, version: 2026122001, filename: '2026122001_region_config_independent.sql', applied: true },
+		{ id: 5, version: 2026122801, filename: '2026122801_note_video_views.sql', applied: false },
+		{ id: 6, version: 2026123101, filename: '2026123101_mall_favorites.sql', applied: false },
+		{ id: 7, version: 2027010101, filename: '2027010101_transfer_orders.sql', applied: false }
+	])
+	const configVersion = ref('2026122001')
+	const dirty = ref(false)
+	const dirtyHint = ref('')
+	const migFilter = ref('all')
+	const migProgressPercent = ref(0)
+	const migProgressTitle = ref('')
+	const migProgressMessage = ref('')
+
+	function refreshItems(): void {
+		const list: Drift[] = []
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		items.value = list
+	}
+	function findItem(id: number): Drift | null {
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (items.value[i].id == id) return items.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function kindLabel(kind: string): string {
+		if (kind == 'missing_table') return '缺失表'
+		if (kind == 'extra_table') return '多余表'
+		if (kind == 'missing_column') return '缺失列'
+		if (kind == 'extra_column') return '多余列'
+		if (kind == 'column_type_mismatch') return '列类型不一致'
+		if (kind == 'missing_index') return '缺失索引'
+		if (kind == 'missing_foreign_key') return '缺失外键'
+		if (kind == 'extra_foreign_key') return '多余外键'
+		return kind
+	}
+	function kindColor(kind: string): string {
+		if (kind.indexOf('missing') == 0) return 'red'
+		if (kind.indexOf('extra') == 0) return 'orange'
+		return 'purple'
+	}
+	function scopeLabel(s: string): string {
+		if (s == 'primary') return '主库'
+		if (s == 'shard') return '分表'
+		if (s == 'multidb') return '多库'
+		if (s == 'license') return '授权站'
+		return '全部'
+	}
+	function isRepairable(r: Drift): boolean {
+		if (r.kind == 'column_type_mismatch') return allowColumnAlter.value
+		if (r.kind == 'extra_table') return allowDropTable.value
+		if (r.kind == 'extra_column') return allowDropColumn.value
+		return true
+	}
+	function isDestructive(r: Drift): boolean {
+		return r.kind == 'extra_table' || r.kind == 'extra_column'
+	}
+	function planLine(r: Drift): string {
+		if (r.kind == 'missing_table') return '创建表 ' + r.table + '（按期望结构建表）'
+		if (r.kind == 'extra_table') return '删除表 ' + r.table + '（不可恢复）'
+		if (r.kind == 'missing_column') return '给表 ' + r.table + ' 新增列 ' + r.object
+		if (r.kind == 'extra_column') return '删除表 ' + r.table + ' 的列 ' + r.object + '（不可恢复）'
+		if (r.kind == 'column_type_mismatch') return '修改表 ' + r.table + ' 列类型 ' + r.object
+		if (r.kind == 'missing_index') return '给表 ' + r.table + ' 新增索引 ' + r.object
+		if (r.kind == 'missing_foreign_key') return '给表 ' + r.table + ' 新增外键 ' + r.object
+		return '删除表 ' + r.table + ' 的外键 ' + r.object
+	}
+
+	// 删除开关开启需二次确认（对照源 toggleAllowDropTable/Column）；关闭时取消对应已勾选
+	watch(allowDropTable, (on: boolean) => {
+		if (on) askConfirm('dropTable')
+		else pruneSelected('extra_table')
+	})
+	watch(allowDropColumn, (on: boolean) => {
+		if (on) askConfirm('dropColumn')
+		else pruneSelected('extra_column')
+	})
+	function pruneSelected(kind: string): void {
+		const out: number[] = []
+		for (let i: number = 0; i < selectedIds.value.length; i++) {
+			const r: Drift | null = findItem(selectedIds.value[i])
+			if (r != null && r.kind != kind) out.push(selectedIds.value[i])
+		}
+		selectedIds.value = out
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const kindFilter = ref('')
+	const severityFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	const migPage = ref(1)
+	const migPageSize = ref(20)
+	watch([keyword, kindFilter, severityFilter, regionFilter, scope, includeExtra, deepCheck], () => { page.value = 1 })
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索表名 / 字段 / 提示', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '问题类型', key: 'kind', type: 'select', placeholder: '全部类型', value: kindFilter.value, options: [
+			{ label: '全部类型', value: '' }, { label: '缺失表', value: 'missing_table' }, { label: '多余表', value: 'extra_table' },
+			{ label: '缺失列', value: 'missing_column' }, { label: '多余列', value: 'extra_column' },
+			{ label: '列类型不一致', value: 'column_type_mismatch' }, { label: '缺失索引', value: 'missing_index' },
+			{ label: '缺失外键', value: 'missing_foreign_key' }, { label: '多余外键', value: 'extra_foreign_key' }
+		] as FilterOption[] },
+		{ label: '级别', key: 'severity', type: 'select', placeholder: '全部级别', value: severityFilter.value, options: [
+			{ label: '全部级别', value: '' }, { label: '错误', value: 'error' }, { label: '警告', value: 'warn' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'kind') kindFilter.value = value
+		else if (key == 'severity') severityFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		kindFilter.value = ''
+		severityFilter.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 项漂移', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+	function onMigPage(p: number): void { migPage.value = p }
+	function onMigSize(s: number): void { migPageSize.value = s }
+
+	function inDbScope(r: Drift): boolean { return scope.value == 'all' || r.dbScope == scope.value }
+	const filtered = computed<Drift[]>(() => {
+		const out: Drift[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: Drift = items.value[i]
+			if (!inDbScope(r)) continue
+			if (!deepCheck.value && r.kind != 'missing_table' && r.kind != 'extra_table') continue
+			if (!includeExtra.value && !allowDropTable.value && r.kind == 'extra_table') continue
+			if (kw.length > 0 && r.table.indexOf(kw) < 0 && r.object.indexOf(kw) < 0 && r.hint.indexOf(kw) < 0) continue
+			if (kindFilter.value.length > 0 && r.kind != kindFilter.value) continue
+			if (severityFilter.value.length > 0 && r.severity != severityFilter.value) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let missingTables: number = 0
+		let columnIssues: number = 0
+		let indexIssues: number = 0
+		let fkIssues: number = 0
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			const k: string = filtered.value[i].kind
+			if (k == 'missing_table') missingTables = missingTables + 1
+			else if (k == 'missing_column' || k == 'extra_column' || k == 'column_type_mismatch') columnIssues = columnIssues + 1
+			else if (k == 'missing_index') indexIssues = indexIssues + 1
+			else if (k == 'missing_foreign_key' || k == 'extra_foreign_key') fkIssues = fkIssues + 1
+		}
+		const total: number = filtered.value.length
+		return [
+			{ key: 'consistent', label: '结构一致性', value: total == 0 ? '一致' : '不一致', sub: scopeLabel(scope.value) + ' · 共 ' + total.toString() + ' 项漂移', icon: 'shield', color: total == 0 ? '#0E9F6E' : '#E5484D', bg: total == 0 ? 'rgba(19, 185, 129, 0.12)' : 'rgba(229, 72, 77, 0.1)' },
+			{ key: 'tables', label: '缺失表', value: missingTables.toString(), sub: '期望结构有、线上无', icon: 'database', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'cols', label: '列问题', value: columnIssues.toString(), sub: '缺失/多余/类型不一致', icon: 'layers', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'idx', label: '索引/外键问题', value: (indexIssues + fkIssues).toString(), sub: '索引 ' + indexIssues.toString() + ' · 外键 ' + fkIssues.toString(), icon: 'activity', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)' }
+		]
+	})
+	const progressVisible = computed<boolean>(() => checking.value || repairing.value || progressPercent.value > 0)
+
+	function runCheck(): void {
+		if (checking.value || repairing.value) return
+		checking.value = true
+		progressTitle.value = '结构检查'
+		progressMessage.value = '正在对比期望结构与线上库表，请稍候…'
+		progressPercent.value = 10
+		setTimeout(() => { progressPercent.value = 55 }, 350)
+		setTimeout(() => { progressPercent.value = 85 }, 700)
+		setTimeout(() => {
+			progressPercent.value = 100
+			checking.value = false
+			checkedOnce.value = true
+			plannedDDLs.value = []
+			// 默认只自动勾选安全可修复项，删表/删列需人工勾选
+			const auto: number[] = []
+			for (let i: number = 0; i < filtered.value.length; i++) {
+				const r: Drift = filtered.value[i]
+				if (isRepairable(r) && !isDestructive(r)) auto.push(r.id)
+			}
+			selectedIds.value = auto
+			progressMessage.value = '检查完成：' + scopeLabel(scope.value) + '共 ' + filtered.value.length.toString() + ' 项漂移，已自动勾选 ' + auto.length.toString() + ' 项安全可修复'
+			uni.showToast({ title: '结构检查完成，共 ' + filtered.value.length.toString() + ' 项漂移', icon: 'none' })
+		}, 1050)
+	}
+	function toggleAllRepairable(): void {
+		const keys: number[] = []
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			if (isRepairable(filtered.value[i])) keys.push(filtered.value[i].id)
+		}
+		if (keys.length == 0) {
+			uni.showToast({ title: '当前没有可修复项，请先开启对应修复开关', icon: 'none' })
+			return
+		}
+		let allOn: boolean = true
+		for (let i: number = 0; i < keys.length; i++) {
+			if (selectedIds.value.indexOf(keys[i]) < 0) allOn = false
+		}
+		selectedIds.value = allOn ? [] as number[] : keys
+		uni.showToast({ title: allOn ? '已取消全选' : '已全选 ' + keys.length.toString() + ' 项可修复', icon: 'none' })
+	}
+	function onToggle(id: number): void {
+		const r: Drift | null = findItem(id)
+		if (r == null) return
+		if (!isRepairable(r)) { promptEnable(r); return }
+		const list: number[] = []
+		let removed: boolean = false
+		for (let i: number = 0; i < selectedIds.value.length; i++) {
+			if (selectedIds.value[i] == id) removed = true
+			else list.push(selectedIds.value[i])
+		}
+		if (!removed) list.push(id)
+		selectedIds.value = list
+	}
+	function onToggleAll(on: boolean): void {
+		if (!on) { selectedIds.value = []; return }
+		toggleAllRepairable()
+	}
+	function promptEnable(r: Drift): void {
+		if (r.kind == 'column_type_mismatch') {
+			pendingEnableId.value = r.id
+			askConfirm('alter')
+		} else if (r.kind == 'extra_table') {
+			pendingEnableId.value = r.id
+			allowDropTable.value = true
+		} else if (r.kind == 'extra_column') {
+			pendingEnableId.value = r.id
+			allowDropColumn.value = true
+		}
+	}
+	const pendingEnableId = ref(0)
+
+	function selectedItems(): Drift[] {
+		const out: Drift[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (selectedIds.value.indexOf(items.value[i].id) >= 0 && isRepairable(items.value[i])) out.push(items.value[i])
+		}
+		return out
+	}
+	function dryRun(): void {
+		if (checking.value || repairing.value) return
+		const sel: Drift[] = selectedItems()
+		if (sel.length == 0) {
+			uni.showToast({ title: '请先勾选要预演的修复项', icon: 'none' })
+			return
+		}
+		const lines: string[] = []
+		for (let i: number = 0; i < sel.length; i++) lines.push((i + 1).toString() + '. ' + planLine(sel[i]))
+		plannedDDLs.value = lines
+		uni.showToast({ title: '预演完成，共 ' + lines.length.toString() + ' 项步骤', icon: 'none' })
+	}
+	function askExecute(): void {
+		if (checking.value || repairing.value) return
+		const sel: Drift[] = selectedItems()
+		if (sel.length == 0) {
+			uni.showToast({ title: '请先勾选要修复的漂移项', icon: 'none' })
+			return
+		}
+		let destructive: boolean = false
+		for (let i: number = 0; i < sel.length; i++) {
+			if (isDestructive(sel[i])) destructive = true
+		}
+		askConfirm(destructive ? 'executeDrop' : 'execute')
+	}
+	function executeRepair(): void {
+		const sel: Drift[] = selectedItems()
+		repairing.value = true
+		progressTitle.value = '执行修复'
+		progressMessage.value = '修复任务已提交，正在排队执行…'
+		progressPercent.value = 15
+		setTimeout(() => { progressPercent.value = 60; progressMessage.value = '修复任务处理中，正在逐项修复…' }, 400)
+		setTimeout(() => {
+			const doneIds: number[] = []
+			for (let i: number = 0; i < sel.length; i++) doneIds.push(sel[i].id)
+			const out: Drift[] = []
+			for (let i: number = 0; i < items.value.length; i++) {
+				if (doneIds.indexOf(items.value[i].id) < 0) out.push(items.value[i])
+			}
+			items.value = out
+			selectedIds.value = []
+			plannedDDLs.value = []
+			progressPercent.value = 100
+			repairing.value = false
+			progressMessage.value = '修复完成：已修复 ' + sel.length.toString() + ' 项，剩余漂移 ' + filtered.value.length.toString() + ' 项'
+			uni.showToast({ title: '修复完成，共 ' + sel.length.toString() + ' 项', icon: 'none' })
+		}, 900)
+	}
+
+	const cols: PtCol[] = [
+		ptCol('kind', '问题类型', 170), ptCol('table', '表 / 字段', 360), ptCol('scope', '范围', 100),
+		ptCol('region', '所属区域', 110), ptCol('severity', '级别', 100), ptCol('risk', '修复风险', 110),
+		ptCol('hint', '提示', 380), ptCol('ops', '操作', 120)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Drift = filtered.value[i]
+			const selected: boolean = selectedIds.value.indexOf(r.id) >= 0
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptLabelAct('toggle', selected ? '取消勾选' : (isRepairable(r) ? '勾选修复' : '开启并选中'), selected ? '#909399' : '#377DFF')]
+			const row: PtRow = ptRow(r.id, [
+				ptPill('kind', kindLabel(r.kind), kindColor(r.kind)),
+				ptCell('table', 'bold', r.object.length > 0 ? r.table + ' · ' + r.object : r.table),
+				ptPill('scope', scopeLabel(r.dbScope), 'gray'),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('severity', r.severity == 'error' ? '错误' : '警告', r.severity == 'error' ? 'red' : 'orange'),
+				ptCell('risk', 'text', r.risk),
+				ptCell('hint', 'text', r.hint),
+				ops
+			])
+			row.checked = selected
+			out.push(row)
+		}
+		return out
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key == 'toggle') onToggle(id)
+	}
+
+	// 版本迁移
+	const currentVersion = computed<string>(() => {
+		let v: number = 0
+		for (let i: number = 0; i < migrations.value.length; i++) {
+			if (migrations.value[i].applied && migrations.value[i].version > v) v = migrations.value[i].version
+		}
+		return v > 0 ? v.toString() : '无'
+	})
+	const pendingCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < migrations.value.length; i++) {
+			if (!migrations.value[i].applied) n = n + 1
+		}
+		return n
+	})
+	const configMismatch = computed<boolean>(() => configVersion.value != currentVersion.value)
+	const migStatCards = computed<StatCard[]>(() => [
+		{ key: 'ver', label: '当前版本', value: currentVersion.value, sub: '已应用的最高迁移版本', icon: 'database', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+		{ key: 'cfg', label: '配置库版本', value: configVersion.value, sub: configMismatch.value ? '与当前版本不一致' : '与当前版本一致', icon: 'server', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+		{ key: 'dirty', label: '迁移状态', value: dirty.value ? '脏状态' : '正常', sub: dirty.value ? '上次迁移未完成' : '无未完成迁移', icon: 'shield', color: dirty.value ? '#E5484D' : '#0E9F6E', bg: dirty.value ? 'rgba(229, 72, 77, 0.1)' : 'rgba(19, 185, 129, 0.12)' },
+		{ key: 'pending', label: '待执行', value: pendingCount.value.toString(), sub: '结构检查：' + (items.value.length == 0 ? '一致' : items.value.length.toString() + ' 项漂移'), icon: 'clock', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)' }
+	])
+	const migProgressVisible = computed<boolean>(() => migProgressPercent.value > 0)
+	const migFiltered = computed<Migration[]>(() => {
+		const out: Migration[] = []
+		for (let i: number = 0; i < migrations.value.length; i++) {
+			if (migFilter.value == 'pending' && migrations.value[i].applied) continue
+			out.push(migrations.value[i])
+		}
+		return out
+	})
+	function toggleMigFilter(): void {
+		migFilter.value = migFilter.value == 'pending' ? 'all' : 'pending'
+		migPage.value = 1
+	}
+	function loadMigration(withSchemaCheck: boolean): void {
+		migProgressTitle.value = withSchemaCheck ? '刷新并检查结构' : '刷新迁移状态'
+		migProgressMessage.value = withSchemaCheck ? '正在刷新迁移状态并对比结构…' : '正在刷新迁移状态…'
+		migProgressPercent.value = 40
+		setTimeout(() => {
+			migProgressPercent.value = 100
+			migProgressMessage.value = '刷新完成：当前版本 ' + currentVersion.value + '，待执行 ' + pendingCount.value.toString() + ' 个' +
+				(withSchemaCheck ? '，结构漂移 ' + items.value.length.toString() + ' 项' : '')
+			uni.showToast({ title: withSchemaCheck ? '已刷新并检查结构' : '已刷新迁移状态', icon: 'none' })
+		}, 500)
+	}
+	function runMigrationUp(): void {
+		if (pendingCount.value == 0) {
+			uni.showToast({ title: '无待执行迁移，内嵌 SQL 已全部应用', icon: 'none' })
+			return
+		}
+		const total: number = pendingCount.value
+		migProgressTitle.value = '执行全部待迁移'
+		migProgressMessage.value = '正在逐个应用待执行迁移脚本…'
+		migProgressPercent.value = 20
+		setTimeout(() => { migProgressPercent.value = 65 }, 400)
+		setTimeout(() => {
+			for (let i: number = 0; i < migrations.value.length; i++) migrations.value[i].applied = true
+			const list: Migration[] = []
+			for (let i: number = 0; i < migrations.value.length; i++) list.push(migrations.value[i])
+			migrations.value = list
+			configVersion.value = currentVersion.value
+			dirty.value = false
+			dirtyHint.value = ''
+			migProgressPercent.value = 100
+			migProgressMessage.value = '迁移完成：已应用 ' + total.toString() + ' 个脚本，当前版本 ' + currentVersion.value
+			uni.showToast({ title: '已执行全部待迁移，共 ' + total.toString() + ' 个', icon: 'none' })
+		}, 900)
+	}
+	function askDown(): void {
+		let applied: number = 0
+		for (let i: number = 0; i < migrations.value.length; i++) {
+			if (migrations.value[i].applied) applied = applied + 1
+		}
+		if (applied == 0) {
+			uni.showToast({ title: '没有可回滚的迁移版本', icon: 'none' })
+			return
+		}
+		askConfirm('down')
+	}
+	function runMigrationDown(): void {
+		let target: Migration | null = null
+		for (let i: number = 0; i < migrations.value.length; i++) {
+			if (migrations.value[i].applied && (target == null || migrations.value[i].version > target.version)) target = migrations.value[i]
+		}
+		if (target == null) return
+		target.applied = false
+		const list: Migration[] = []
+		for (let i: number = 0; i < migrations.value.length; i++) list.push(migrations.value[i])
+		migrations.value = list
+		migProgressTitle.value = '回滚迁移'
+		migProgressPercent.value = 100
+		migProgressMessage.value = '已回滚 1 个版本：' + target.filename + '，当前版本 ' + currentVersion.value
+		uni.showToast({ title: '已回滚 1 个版本，当前版本 ' + currentVersion.value, icon: 'none' })
+	}
+	const migCols: PtCol[] = [
+		ptCol('version', '版本', 200), ptCol('filename', '迁移文件', 520),
+		ptCol('state', '状态', 130), ptCol('ops', '操作', 140)
+	]
+	const migRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (migPage.value - 1) * migPageSize.value
+		for (let i: number = start; i < migFiltered.value.length && i < start + migPageSize.value; i++) {
+			const m: Migration = migFiltered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptLabelAct(m.applied ? 'down' : 'up', m.applied ? '回滚此版' : '执行迁移', m.applied ? '#E5484D' : '#377DFF')]
+			out.push(ptRow(m.id, [
+				ptCell('version', 'mono', m.version.toString()),
+				ptCell('filename', 'mono', m.filename),
+				ptPill('state', m.applied ? '已应用' : '待执行', m.applied ? 'green' : 'orange'),
+				ops
+			]))
+		}
+		return out
+	})
+	function onMigAction(id: number, key: string): void {
+		for (let i: number = 0; i < migrations.value.length; i++) {
+			if (migrations.value[i].id != id) continue
+			if (key == 'up' && !migrations.value[i].applied) {
+				migrations.value[i].applied = true
+				configVersion.value = currentVersion.value
+				uni.showToast({ title: '已执行迁移 ' + migrations.value[i].filename, icon: 'none' })
+			} else if (key == 'down' && migrations.value[i].applied) {
+				askDown()
+			}
+		}
+		const list: Migration[] = []
+		for (let i: number = 0; i < migrations.value.length; i++) list.push(migrations.value[i])
+		migrations.value = list
+	}
+
+	const confirmOpen = ref(false)
+	const confirmMode = ref('')
+	const confirmTitle = computed<string>(() => {
+		if (confirmMode.value == 'dropTable') return '开启允许删表'
+		if (confirmMode.value == 'dropColumn') return '开启允许删列'
+		if (confirmMode.value == 'alter') return '需开启改列类型'
+		if (confirmMode.value == 'executeDrop') return '确认删除表或列'
+		if (confirmMode.value == 'down') return '确认回滚'
+		return '确认执行修复'
+	})
+	const confirmBtn = computed<string>(() => {
+		if (confirmMode.value == 'executeDrop') return '确认删除'
+		if (confirmMode.value == 'alter') return '开启并选中'
+		if (confirmMode.value == 'down') return '确认回滚'
+		if (confirmMode.value == 'dropTable' || confirmMode.value == 'dropColumn') return '确认开启'
+		return '执行修复'
+	})
+	const confirmText = computed<string>(() => {
+		if (confirmMode.value == 'dropTable') return '开启后可将「多余表」纳入修复选区。正式删除会永久清空该表数据，请先预演确认。'
+		if (confirmMode.value == 'dropColumn') return '开启后可将「多余列」纳入修复选区。正式删除会永久丢失该列数据，请先预演确认。'
+		if (confirmMode.value == 'alter') {
+			const r: Drift | null = findItem(pendingEnableId.value)
+			return '「' + (r != null ? r.table + '.' + r.object : '') + '」为列类型不一致，需先开启「允许改列类型」才能选中修复。'
+		}
+		if (confirmMode.value == 'executeDrop') return '所选修复包含删除表或删除列，数据将无法恢复。请确认已预演且目标正确后再继续。'
+		if (confirmMode.value == 'down') return '将回滚 1 个 SQL 迁移版本，可能导致结构回退，是否继续？'
+		return '将执行已选 ' + selectedItems().length.toString() + ' 项结构修复，建议先预演计划确认步骤无误。'
+	})
+	function askConfirm(mode: string): void {
+		confirmMode.value = mode
+		confirmOpen.value = true
+	}
+	function cancelConfirm(): void {
+		// 取消开启删除开关时回退开关状态（watch 关闭分支只清勾选，不再弹确认）
+		if (confirmMode.value == 'dropTable') allowDropTable.value = false
+		if (confirmMode.value == 'dropColumn') allowDropColumn.value = false
+		pendingEnableId.value = 0
+		confirmOpen.value = false
+	}
+	function submitConfirm(): void {
+		const mode: string = confirmMode.value
+		confirmOpen.value = false
+		if (mode == 'dropTable' || mode == 'dropColumn') {
+			if (pendingEnableId.value > 0 && selectedIds.value.indexOf(pendingEnableId.value) < 0) {
+				const list: number[] = []
+				for (let i: number = 0; i < selectedIds.value.length; i++) list.push(selectedIds.value[i])
+				list.push(pendingEnableId.value)
+				selectedIds.value = list
+			}
+			pendingEnableId.value = 0
+			uni.showToast({ title: mode == 'dropTable' ? '已开启允许删表' : '已开启允许删列', icon: 'none' })
+		} else if (mode == 'alter') {
+			allowColumnAlter.value = true
+			if (pendingEnableId.value > 0 && selectedIds.value.indexOf(pendingEnableId.value) < 0) {
+				const list: number[] = []
+				for (let i: number = 0; i < selectedIds.value.length; i++) list.push(selectedIds.value[i])
+				list.push(pendingEnableId.value)
+				selectedIds.value = list
+			}
+			pendingEnableId.value = 0
+			uni.showToast({ title: '已开启允许改列类型并选中该项', icon: 'none' })
+		} else if (mode == 'execute' || mode == 'executeDrop') {
+			executeRepair()
+		} else if (mode == 'down') {
+			runMigrationDown()
+		}
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 库表治理页内补充（sy- 前缀）：统计卡、配置卡、开关组、进度条、计划行 */
+	.sy-seg-row { flex-direction: row; margin-bottom: 24rpx; flex-wrap: wrap; }
+	.sy-stats { margin-bottom: 8rpx; }
+	.sy-kpi { flex-direction: column; }
+	.sy-kpi-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; margin-bottom: 20rpx; }
+	.sy-kpi-val { font-size: 44rpx; line-height: 56rpx; font-weight: 700; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.sy-kpi-label { margin-top: 8rpx; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.sy-kpi-sub { margin-top: 4rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.sy-card { margin-bottom: 32rpx; padding: var(--lm-pad, 40rpx); }
+	.sy-card-top { margin-top: 32rpx; }
+	.sy-card-head { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; row-gap: 20rpx; }
+	.sy-card-title { font-size: 32rpx; line-height: 44rpx; font-weight: 700; color: var(--lm-text, #303133); margin-right: 24rpx; }
+	.sy-acts { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; }
+	.sy-act-gap { margin-left: 16rpx; }
+	.sy-desc { margin-top: 8rpx; font-size: 25rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+	.sy-sec-title { margin-top: 28rpx; margin-bottom: 16rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.sy-seg-wrap { flex-direction: row; flex-wrap: wrap; }
+	.sy-switch-grid { flex-direction: row; flex-wrap: wrap; row-gap: 20rpx; }
+	.sy-switch-item { margin-right: 36rpx; }
+	.sy-progress { margin-top: 28rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.sy-progress-head { flex-direction: row; align-items: center; justify-content: space-between; }
+	.sy-progress-title { font-size: 27rpx; line-height: 38rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.sy-progress-pct { font-size: 27rpx; line-height: 38rpx; font-weight: 700; color: var(--lm-brand, #377DFF); }
+	.sy-track { height: 16rpx; margin-top: 16rpx; margin-bottom: 14rpx; border-radius: 1998rpx; background-color: var(--lm-input-border, #DCDFE6); overflow: hidden; }
+	.sy-track-fill { height: 16rpx; border-radius: 1998rpx; background-color: var(--lm-brand, #377DFF); }
+	.sy-hint { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.sy-notice { margin-top: 20rpx; padding-top: 18rpx; padding-bottom: 18rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: rgba(245, 158, 11, 0.12); font-size: 25rpx; line-height: 38rpx; color: #B45309; }
+	.sy-plan-line { margin-top: 14rpx; padding-top: 16rpx; padding-bottom: 16rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.sy-plan-t { font-size: 25rpx; line-height: 38rpx; font-family: monospace; color: var(--lm-text2, #606266); }
+	.sy-foot-hint { margin-top: 20rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.sy-confirm-t { font-size: 28rpx; line-height: 44rpx; color: var(--lm-text, #303133); }
+</style>

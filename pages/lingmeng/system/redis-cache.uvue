@@ -1,0 +1,404 @@
+<template>
+	<!-- 系统缓存：移植 lingmeng admin system/redis-cache.uvue（按关键词搜索应用前缀下的键、
+	     含值预览开关、键类型/存活/长度/值预览、内容预览弹窗、删除单键、一键清理全部），
+	     UI 用 lm 组件重构，全模拟数据不接接口，删除/清理/刷新真实作用于本地数据 -->
+	<lm-shell title="系统缓存" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/system/redis-cache">
+		<view class="ct-page">
+			<view class="ct-row sy-stats">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<view class="sy-kpi">
+							<view class="sy-kpi-ic" :style="'background-color:' + k.bg">
+								<lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon>
+							</view>
+							<text class="sy-kpi-val">{{ k.value }}</text>
+							<text class="sy-kpi-label">{{ k.label }}</text>
+							<text class="sy-kpi-sub">{{ k.sub }}</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 前缀与操作（对照源说明行 + 前缀条 + 一键清理/刷新） -->
+			<lm-card cls="sy-card">
+				<view class="sy-card-head">
+					<text class="sy-card-title">缓存键浏览</text>
+					<view class="sy-acts">
+						<lm-btn text="一键清理" @click="askFlush"></lm-btn>
+						<view class="sy-act-gap"><lm-btn cls="primary" text="刷新" @click="onRefresh"></lm-btn></view>
+					</view>
+				</view>
+				<text class="sy-desc">按关键词搜索并浏览当前应用前缀下的键；键数量较多时请收窄关键词（需平台管理员或超级管理员）。平台缓存与各区域缓存按归属独立展示，清理只作用于当前筛选范围。</text>
+				<view class="sy-prefix">
+					<text class="sy-prefix-label">前缀</text>
+					<text class="sy-prefix-val">{{ cachePrefix }}</text>
+					<text class="sy-prefix-sub">共 {{ scopedTotal }} 个键</text>
+				</view>
+				<view class="sy-switch-row">
+					<lm-switch v-model="includeVals" :label="includeVals ? '含值预览' : '不含值'"></lm-switch>
+					<text class="sy-hint">开启后列表展示值预览，关闭时仅展示键元信息</text>
+				</view>
+			</lm-card>
+
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="缓存键" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					:empty-text="hasSearched ? '暂无键，调整关键词后重新搜索' : '请输入关键词搜索，键数量较多时需输入键名关键词后再搜索'"
+					:total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggle" @toggle-all="onToggleAll" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="批量删除" @click="askBatchDelete"></lm-btn>
+					<view class="ct-foot-act"><lm-btn cls="primary" text="搜索" @click="onQuery"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 缓存内容预览（对照源弹窗：键/类型/存活时间/内容） -->
+		<lm-form-dialog v-model="previewOpen" title="缓存内容预览" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="sy-kv"><text class="sy-kv-k">键</text><text class="sy-kv-v sy-mono">{{ previewItem.key }}</text></view>
+				<view class="sy-kv"><text class="sy-kv-k">类型</text><text class="sy-kv-v">{{ typeLabel(previewItem.type) }}</text></view>
+				<view class="sy-kv"><text class="sy-kv-k">所属区域</text><text class="sy-kv-v">{{ regionLabel(previewItem.regionId) }}</text></view>
+				<view class="sy-kv"><text class="sy-kv-k">存活时间</text><text class="sy-kv-v">{{ ttlText(previewItem.ttlSec) }}</text></view>
+				<view class="sy-kv"><text class="sy-kv-k">长度</text><text class="sy-kv-v">{{ previewItem.valueLen.toString() }}</text></view>
+				<text class="sy-sec-title">内容</text>
+				<view class="sy-code"><text class="sy-code-t">{{ previewItem.payload }}</text></view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="删除该键" @click="askDelete(previewItem.id)"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="关闭" @click="previewOpen = false"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 删除 / 一键清理确认 -->
+		<lm-form-dialog v-model="confirmOpen" :title="confirmTitle" variant="legacy">
+			<text class="sy-confirm-t">{{ confirmText }}</text>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="confirmOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" :text="confirmBtn" @click="submitConfirm"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../../utils/types.uts'
+	import { regionName, rowInScope } from '../../../utils/scope.uts'
+
+	// 字段对照源 system/redis-cache.uvue：prefix/key/type/ttl_sec/value_len/value_preview/payload；
+	// 区域归属为演示层补充（平台与区域缓存独立，清理不跨范围）
+	type CacheKey = {
+		id: number, key: string, type: string, ttlSec: number, valueLen: number,
+		preview: string, payload: string, regionId: number
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	const cachePrefix = ref('lm:')
+	const items = ref<CacheKey[]>([
+		{ id: 1, key: 'lm:config:site', type: 'string', ttlSec: -1, valueLen: 1842, preview: '{"name":"灵萌","version":"2.1.7"}', payload: '{\n  "name": "灵萌",\n  "version": "2.1.7",\n  "maintenance": false\n}', regionId: 0 },
+		{ id: 2, key: 'lm:session:u10086', type: 'hash', ttlSec: 6420, valueLen: 6, preview: 'user_id=10086, region_id=1', payload: 'user_id: 10086\nregion_id: 1\nlogin_at: 2027-01-01 07:12\ndevice: iPhone', regionId: 1 },
+		{ id: 3, key: 'lm:note:hot:wh', type: 'zset', ttlSec: 298, valueLen: 120, preview: 'note:8841 score 9821.5', payload: 'note:8841  9821.5\nnote:8790  9102.0\nnote:8702  8644.5', regionId: 1 },
+		{ id: 4, key: 'lm:rate:login:ip', type: 'string', ttlSec: 412, valueLen: 2, preview: '3', payload: '3', regionId: 0 },
+		{ id: 5, key: 'lm:queue:notify', type: 'list', ttlSec: -1, valueLen: 37, preview: 'notify:comment:5521', payload: 'notify:comment:5521\nnotify:order_paid:5522\nnotify:coupon:5523', regionId: 0 },
+		{ id: 6, key: 'lm:circle:members:42', type: 'set', ttlSec: 86400, valueLen: 1286, preview: '10086, 10092, 10117 …', payload: '10086\n10092\n10117\n10240\n… 共 1286 个成员', regionId: 1 },
+		{ id: 7, key: 'lm:coupon:stock:9001', type: 'string', ttlSec: 3600, valueLen: 3, preview: '486', payload: '486', regionId: 2 },
+		{ id: 8, key: 'lm:shop:cart:u2048', type: 'hash', ttlSec: 172800, valueLen: 4, preview: 'sku:771 x2, sku:902 x1', payload: 'sku:771: 2\nsku:902: 1\nupdated_at: 2027-01-01 08:03', regionId: 2 },
+		{ id: 9, key: 'lm:stream:events', type: 'stream', ttlSec: -1, valueLen: 90210, preview: 'event=order_paid id=1735…', payload: '1735689600000-0  event=order_paid\n1735689601000-0  event=note_liked', regionId: 0 },
+		{ id: 10, key: 'lm:takeaway:riders:zz', type: 'zset', ttlSec: 120, valueLen: 86, preview: 'rider:331 geo 在线', payload: 'rider:331  在线\nrider:402  在线\nrider:517  忙碌', regionId: 3 },
+		{ id: 11, key: 'lm:captcha:8f3a', type: 'string', ttlSec: 168, valueLen: 4, preview: '****', payload: '（验证码内容已脱敏展示）', regionId: 0 },
+		{ id: 12, key: 'lm:ai:quota:u10086', type: 'hash', ttlSec: 43200, valueLen: 3, preview: 'used=128, limit=1000', payload: 'used: 128\nlimit: 1000\nreset_at: 2027-01-02 00:00', regionId: 1 },
+		{ id: 13, key: 'lm:region:config:cs', type: 'string', ttlSec: -1, valueLen: 967, preview: '{"region_id":2,"open":true}', payload: '{\n  "region_id": 2,\n  "open": true,\n  "independent": true\n}', regionId: 2 },
+		{ id: 14, key: 'lm:lock:schema-repair', type: 'string', ttlSec: 95, valueLen: 36, preview: 'job:9c21…', payload: 'job:9c21f0a4-治理任务锁', regionId: 0 }
+	])
+	const includeVals = ref(true)
+	const hasSearched = ref(true)
+	const selectedIds = ref<number[]>([])
+
+	function refresh(): void {
+		const list: CacheKey[] = []
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		items.value = list
+	}
+	function findItem(id: number): CacheKey | null {
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (items.value[i].id == id) return items.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function typeLabel(t: string): string {
+		if (t == 'string') return '字符串'
+		if (t == 'hash') return '哈希'
+		if (t == 'list') return '列表'
+		if (t == 'set') return '集合'
+		if (t == 'zset') return '有序集合'
+		if (t == 'stream') return '流'
+		return t
+	}
+	function typeColor(t: string): string {
+		if (t == 'string') return 'blue'
+		if (t == 'hash') return 'purple'
+		if (t == 'list') return 'green'
+		if (t == 'set') return 'orange'
+		if (t == 'zset') return 'red'
+		return 'gray'
+	}
+	function ttlText(ttl: number): string {
+		if (ttl < 0) return '永久'
+		if (ttl >= 86400) return Math.floor(ttl / 86400).toString() + ' 天 ' + Math.floor(ttl % 86400 / 3600).toString() + ' 小时'
+		if (ttl >= 3600) return Math.floor(ttl / 3600).toString() + ' 小时 ' + Math.floor(ttl % 3600 / 60).toString() + ' 分'
+		if (ttl >= 60) return Math.floor(ttl / 60).toString() + ' 分 ' + (ttl % 60).toString() + ' 秒'
+		return ttl.toString() + ' 秒'
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('lm:')
+	const typeFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, typeFilter, regionFilter], () => { page.value = 1 })
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '键名关键词', key: 'kw', type: '', placeholder: '搜索键名关键词', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '类型', key: 'type', type: 'select', placeholder: '全部类型', value: typeFilter.value, options: [
+			{ label: '全部类型', value: '' }, { label: '字符串', value: 'string' }, { label: '哈希', value: 'hash' },
+			{ label: '列表', value: 'list' }, { label: '集合', value: 'set' }, { label: '有序集合', value: 'zset' }, { label: '流', value: 'stream' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'type') typeFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = 'lm:'
+		typeFilter.value = ''
+		regionFilter.value = ''
+		selectedIds.value = []
+		page.value = 1
+	}
+	function onQuery(): void {
+		if (keyword.value.trim().length == 0) {
+			uni.showToast({ title: '请输入键名关键词后再搜索', icon: 'none' })
+			return
+		}
+		hasSearched.value = true
+		page.value = 1
+		uni.showToast({ title: '搜索完成，共 ' + filtered.value.length.toString() + ' 个键', icon: 'none' })
+	}
+	function onRefresh(): void {
+		// 刷新模拟存活时间流逝：有 TTL 的键扣减 60 秒，到期自动消失
+		const out: CacheKey[] = []
+		let expired: number = 0
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: CacheKey = items.value[i]
+			if (r.ttlSec > 0 && r.ttlSec <= 60) expired = expired + 1
+			else {
+				if (r.ttlSec > 60) r.ttlSec = r.ttlSec - 60
+				out.push(r)
+			}
+		}
+		items.value = out
+		uni.showToast({ title: expired > 0 ? '已刷新，' + expired.toString() + ' 个键已过期' : '已刷新缓存键，共 ' + items.value.length.toString() + ' 个', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+	function onToggle(id: number): void {
+		const list: number[] = []
+		let removed: boolean = false
+		for (let i: number = 0; i < selectedIds.value.length; i++) {
+			if (selectedIds.value[i] == id) removed = true
+			else list.push(selectedIds.value[i])
+		}
+		if (!removed) list.push(id)
+		selectedIds.value = list
+	}
+	function onToggleAll(on: boolean): void {
+		if (!on) { selectedIds.value = []; return }
+		const list: number[] = []
+		for (let i: number = 0; i < filtered.value.length; i++) list.push(filtered.value[i].id)
+		selectedIds.value = list
+	}
+
+	const filtered = computed<CacheKey[]>(() => {
+		const out: CacheKey[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: CacheKey = items.value[i]
+			if (kw.length > 0 && r.key.indexOf(kw) < 0) continue
+			if (typeFilter.value.length > 0 && r.type != typeFilter.value) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const scopedTotal = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (rowInScope(items.value[i].regionId, regionFilter.value)) n = n + 1
+		}
+		return n
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let permanent: number = 0
+		let expiring: number = 0
+		let bytes: number = 0
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: CacheKey = items.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			total = total + 1
+			if (r.ttlSec < 0) permanent = permanent + 1
+			else if (r.ttlSec <= 3600) expiring = expiring + 1
+			bytes = bytes + r.valueLen
+		}
+		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
+		return [
+			{ key: 'total', label: '缓存键', value: total.toString(), sub: scope + ' · 前缀 ' + cachePrefix.value, icon: 'database', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'perm', label: '永久键', value: permanent.toString(), sub: '无过期时间', icon: 'shield', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'soon', label: '1 小时内过期', value: expiring.toString(), sub: '含验证码/限流键', icon: 'clock', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)' },
+			{ key: 'len', label: '值总长度', value: bytes.toString(), sub: '按 value_len 合计', icon: 'layers', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' }
+		]
+	})
+
+	const cols: PtCol[] = [
+		ptCol('key', '键', 340), ptCol('region', '所属区域', 110), ptCol('type', '类型', 120),
+		ptCol('ttl', '存活', 150), ptCol('len', '长度', 110), ptCol('preview', '值预览', 380), ptCol('ops', '操作', 130)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: CacheKey = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('preview', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')]
+			const row: PtRow = ptRow(r.id, [
+				ptCell('key', 'mono', r.key),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('type', typeLabel(r.type), typeColor(r.type)),
+				ptCell('ttl', 'text', ttlText(r.ttlSec)),
+				ptCell('len', 'text', r.valueLen.toString()),
+				ptCell('preview', 'mono', includeVals.value ? r.preview : '—'),
+				ops
+			])
+			row.checked = selectedIds.value.indexOf(r.id) >= 0
+			out.push(row)
+		}
+		return out
+	})
+
+	const previewOpen = ref(false)
+	const previewId = ref(1)
+	const previewItem = computed<CacheKey>(() => {
+		const r: CacheKey | null = findItem(previewId.value)
+		return r != null ? r : items.value[0]
+	})
+
+	const confirmOpen = ref(false)
+	const confirmMode = ref('')
+	const confirmId = ref(0)
+	const confirmTitle = computed<string>(() => {
+		if (confirmMode.value == 'flush') return '一键清理全部缓存'
+		if (confirmMode.value == 'batch') return '批量删除缓存键'
+		return '删除缓存键'
+	})
+	const confirmBtn = computed<string>(() => confirmMode.value == 'flush' ? '清理' : '删除')
+	const confirmText = computed<string>(() => {
+		if (confirmMode.value == 'flush') {
+			return '将删除前缀 ' + cachePrefix.value + ' 下当前范围的全部缓存键（共 ' + scopedTotal.value.toString() + ' 个），不可恢复，确定继续？'
+		}
+		if (confirmMode.value == 'batch') {
+			return '确定删除已选的 ' + selectedIds.value.length.toString() + ' 个缓存键？删除后不可恢复。'
+		}
+		const r: CacheKey | null = findItem(confirmId.value)
+		return '确定删除？\n' + (r != null ? r.key : '')
+	})
+	function askDelete(id: number): void {
+		confirmMode.value = 'single'
+		confirmId.value = id
+		previewOpen.value = false
+		confirmOpen.value = true
+	}
+	function askBatchDelete(): void {
+		if (selectedIds.value.length == 0) {
+			uni.showToast({ title: '请先勾选要删除的缓存键', icon: 'none' })
+			return
+		}
+		confirmMode.value = 'batch'
+		confirmOpen.value = true
+	}
+	function askFlush(): void {
+		if (scopedTotal.value == 0) {
+			uni.showToast({ title: '没有可清理的键', icon: 'none' })
+			return
+		}
+		confirmMode.value = 'flush'
+		confirmOpen.value = true
+	}
+	function submitConfirm(): void {
+		const out: CacheKey[] = []
+		let removed: number = 0
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: CacheKey = items.value[i]
+			let drop: boolean = false
+			if (confirmMode.value == 'single' && r.id == confirmId.value) drop = true
+			if (confirmMode.value == 'batch' && selectedIds.value.indexOf(r.id) >= 0) drop = true
+			if (confirmMode.value == 'flush' && rowInScope(r.regionId, regionFilter.value)) drop = true
+			if (drop) removed = removed + 1
+			else out.push(r)
+		}
+		items.value = out
+		selectedIds.value = []
+		confirmOpen.value = false
+		if (confirmMode.value == 'flush') {
+			uni.showToast({ title: removed > 0 ? '已清理 ' + removed.toString() + ' 个键' : '没有可清理的键', icon: 'none' })
+		} else {
+			uni.showToast({ title: removed > 0 ? '已删除 ' + removed.toString() + ' 个缓存键' : '未删除（可能不存在）', icon: 'none' })
+		}
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key == 'preview') { previewId.value = id; previewOpen.value = true }
+		else if (key == 'delete') askDelete(id)
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 系统缓存页内补充（sy- 前缀）：统计卡、配置卡、预览 KV/代码块 */
+	.sy-stats { margin-bottom: 8rpx; }
+	.sy-kpi { flex-direction: column; }
+	.sy-kpi-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; margin-bottom: 20rpx; }
+	.sy-kpi-val { font-size: 44rpx; line-height: 56rpx; font-weight: 700; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.sy-kpi-label { margin-top: 8rpx; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.sy-kpi-sub { margin-top: 4rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.sy-card { margin-bottom: 32rpx; padding: var(--lm-pad, 40rpx); }
+	.sy-card-head { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; row-gap: 20rpx; }
+	.sy-card-title { font-size: 32rpx; line-height: 44rpx; font-weight: 700; color: var(--lm-text, #303133); margin-right: 24rpx; }
+	.sy-acts { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; }
+	.sy-act-gap { margin-left: 16rpx; }
+	.sy-desc { margin-top: 8rpx; font-size: 25rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+	.sy-prefix { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 12rpx; margin-top: 20rpx; padding-top: 18rpx; padding-bottom: 18rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.sy-prefix-label { font-size: 25rpx; line-height: 36rpx; color: var(--lm-text3, #909399); margin-right: 16rpx; }
+	.sy-prefix-val { font-size: 27rpx; line-height: 38rpx; font-weight: 600; color: var(--lm-text, #303133); margin-right: 20rpx; }
+	.sy-prefix-sub { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.sy-switch-row { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 12rpx; margin-top: 20rpx; }
+	.sy-hint { margin-left: 20rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.sy-kv { flex-direction: row; align-items: flex-start; min-height: 56rpx; }
+	.sy-kv-k { width: 180rpx; flex-shrink: 0; font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); margin-right: 20rpx; }
+	.sy-kv-v { flex: 1; min-width: 0rpx; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.sy-mono { font-family: monospace; }
+	.sy-sec-title { margin-top: 24rpx; margin-bottom: 16rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.sy-code { padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.sy-code-t { font-size: 25rpx; line-height: 38rpx; font-family: monospace; color: var(--lm-text2, #606266); }
+	.sy-confirm-t { font-size: 28rpx; line-height: 44rpx; color: var(--lm-text, #303133); }
+</style>

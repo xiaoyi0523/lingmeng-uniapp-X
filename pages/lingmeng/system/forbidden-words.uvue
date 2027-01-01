@@ -1,0 +1,551 @@
+<template>
+	<!-- 全局违禁词：复刻 lingmeng admin settings/forbidden-words.uvue 业务（统计卡/命中排行/
+	     全局策略折叠卡：启用检测·默认处置·掩码字符·最短词长/搜索+启用状态筛选/词条列表
+	     编辑·清零·删除/新增编辑弹窗 word·action·启用·备注），UI 用 Pro X 组件重构，
+	     模拟数据不对接接口，增删改/清零/保存策略均真实作用于本地数据。
+	     平台与区域策略/词库完全独立、无兜底继承，区域未配置为内置默认关，只能显式从平台复制 -->
+	<lm-shell title="全局违禁词" crumb="灵萌" active-module="lingmeng" active-page="/lingmeng/system/forbidden-words">
+		<view class="ct-page">
+			<view class="ct-row sy-stats">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33">
+					<lm-card>
+						<view class="sy-kpi">
+							<view class="sy-kpi-ic" :style="'background-color:' + k.bg">
+								<lm-icon :name="k.icon" :size="20" :color="k.color"></lm-icon>
+							</view>
+							<text class="sy-kpi-val">{{ k.value }}</text>
+							<text class="sy-kpi-label">{{ k.label }}</text>
+							<text class="sy-kpi-sub">{{ k.sub }}</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 全局策略（对照源折叠卡 + 配置范围独立化） -->
+			<lm-card cls="sy-card-gap-b">
+				<view class="sy-card-head">
+					<text class="sy-card-title">全局策略</text>
+					<view class="sy-head-acts">
+						<lm-btn v-if="canCopyFromPlatform" text="从平台复制" @click="copyFromPlatform"></lm-btn>
+						<view class="sy-act-gap"><lm-btn text="刷新" @click="onRefresh"></lm-btn></view>
+						<view class="sy-act-gap"><lm-btn cls="primary" text="保存全局策略" @click="savePolicy"></lm-btn></view>
+					</view>
+				</view>
+				<text class="sy-card-desc">策略与词库以数据库为准，保存后引擎会重新加载。平台策略与区域策略完全独立，不存在兜底继承；区域未配置时检测为内置默认关，可显式从平台复制。</text>
+				<text class="sy-scope-state">{{ policyStateText }}</text>
+				<view class="ct-form sy-form-gap">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">配置范围</text>
+								<view class="ct-ffield-ctl"><lm-select v-model="policyScope" :options="scopeOptions" placeholder="平台"></lm-select></view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">启用检测</text>
+								<view class="ct-ffield-ctl">
+									<lm-switch v-model="pEnabled" :label="pEnabled ? '启用' : '停用'"></lm-switch>
+									<text class="sy-hint">关闭后引擎不再拦截内容</text>
+								</view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">全局默认处置</text>
+								<view class="ct-ffield-ctl"><lm-select v-model="pAction" :options="globalActionOptions" placeholder="请选择"></lm-select></view>
+							</view>
+							<text class="sy-hint sy-hint-indent">default_action，词条处置为继承时按此执行</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">掩码字符</text>
+								<view class="ct-ffield-ctl"><lm-input v-model="pMaskChar" placeholder="如 *" :maxlength="8"></lm-input></view>
+							</view>
+							<text class="sy-hint sy-hint-indent">mask_char</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">最短词长</text>
+								<view class="ct-ffield-ctl"><lm-input v-model="pMinLen" placeholder="0"></lm-input></view>
+							</view>
+							<text class="sy-hint sy-hint-indent">min_word_len，短于该长度的词条不参与检测</text>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 命中排行（最多 10，对照源 top_hits） -->
+			<lm-card v-if="topHits.length > 0" cls="sy-card-gap-b">
+				<text class="sy-card-title">命中排行（最多 10）</text>
+				<view class="sy-hit-list">
+					<view v-for="(hit, hi) in topHits" :key="hit.id" class="sy-hit-row">
+						<text class="sy-hit-rank">{{ hi + 1 }}</text>
+						<text class="sy-hit-word">{{ hit.word }}</text>
+						<text class="sy-hit-meta">{{ hit.hitCount }} 次 · {{ hit.lastHitAt }} · {{ regionLabel(hit.regionId) }}</text>
+					</view>
+				</view>
+			</lm-card>
+
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="违禁词列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无违禁词，可新增词条，或调整筛选条件" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="ct-foot-act"><lm-btn cls="primary" text="新增违禁词" @click="openCreate"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新增/编辑违禁词（对照源弹窗：word/action/启用/备注） -->
+		<lm-form-dialog v-model="formOpen" :title="editingId > 0 ? '编辑违禁词' : '新增违禁词'" variant="legacy">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="ct-ffield-req">*</text>违禁词</text>
+							<view class="ct-ffield-ctl"><lm-input v-model="fWord" placeholder="输入词或短语"></lm-input></view>
+						</view>
+						<text class="sy-hint sy-hint-indent">word（必填，同一配置范围内唯一）</text>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">处置</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="fAction" :options="wordActionOptions" placeholder="请选择"></lm-select></view>
+						</view>
+						<text class="sy-hint sy-hint-indent">action</text>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="ct-ffield-ctl"><lm-select v-model="fRegion" :options="scopeOptions" placeholder="平台"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">启用</text>
+							<view class="ct-ffield-ctl"><lm-switch v-model="fEnabled" :label="fEnabled ? '启用' : '停用'"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">备注</text>
+							<view class="ct-ffield-ctl"><lm-textarea v-model="fRemark" placeholder="运营备注" :rows="3"></lm-textarea></view>
+						</view>
+						<text class="sy-hint sy-hint-indent">remark</text>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="formOpen = false"></lm-btn>
+				<view class="ct-foot-act"><lm-btn cls="primary" text="保存" @click="submitForm"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptPill, ptRow } from '../../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../../utils/types.uts'
+	import { defaultRegionIdForNew, effectiveRegionId, regionName, rowInScope, scopeIdentity, scopeIdentityRegionId } from '../../../utils/scope.uts'
+
+	// 字段对照源 settings/forbidden-words.uvue：策略 enabled/default_action/mask_char/min_word_len；
+	// 词条 word/action(inherit/reject/mask/log_only)/enabled/remark/hit_count/last_hit_at；
+	// 统计 total_words/enabled_words/total_hits/words_with_hits/filter_enabled/top_hits
+	type Policy = { regionId: number, configured: boolean, enabled: boolean, action: string, maskChar: string, minLen: number }
+	type WordItem = {
+		id: number, word: string, action: string, enabled: boolean, remark: string,
+		hitCount: number, lastHitAt: string, regionId: number
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+
+	const policies = ref<Policy[]>([
+		{ regionId: 0, configured: true, enabled: true, action: 'mask', maskChar: '*', minLen: 1 },
+		{ regionId: 1, configured: true, enabled: true, action: 'reject', maskChar: '*', minLen: 2 },
+		{ regionId: 2, configured: false, enabled: false, action: 'mask', maskChar: '*', minLen: 1 },
+		{ regionId: 3, configured: true, enabled: false, action: 'log_only', maskChar: '#', minLen: 1 }
+	])
+	const items = ref<WordItem[]>([
+		{ id: 1, word: '加微信私聊', action: 'mask', enabled: true, remark: '引流类', hitCount: 1286, lastHitAt: '2026-12-31 21:14', regionId: 0 },
+		{ id: 2, word: '刷单返利', action: 'reject', enabled: true, remark: '诈骗类', hitCount: 964, lastHitAt: '2026-12-31 20:47', regionId: 0 },
+		{ id: 3, word: '代开发票', action: 'reject', enabled: true, remark: '', hitCount: 431, lastHitAt: '2026-12-30 16:02', regionId: 0 },
+		{ id: 4, word: '兼职日结', action: 'inherit', enabled: true, remark: '观察中', hitCount: 287, lastHitAt: '2026-12-30 11:38', regionId: 0 },
+		{ id: 5, word: '免费领取', action: 'log_only', enabled: true, remark: '误伤率高先记录', hitCount: 195, lastHitAt: '2026-12-29 09:20', regionId: 0 },
+		{ id: 6, word: '内部渠道', action: 'mask', enabled: false, remark: '活动期停用', hitCount: 58, lastHitAt: '2026-12-20 15:44', regionId: 0 },
+		{ id: 7, word: '线下交易', action: 'reject', enabled: true, remark: '武汉区域单独处置', hitCount: 342, lastHitAt: '2026-12-31 18:26', regionId: 1 },
+		{ id: 8, word: '扫码进群', action: 'mask', enabled: true, remark: '', hitCount: 176, lastHitAt: '2026-12-31 10:05', regionId: 1 },
+		{ id: 9, word: '低价代充', action: 'inherit', enabled: true, remark: '', hitCount: 89, lastHitAt: '2026-12-28 22:51', regionId: 1 },
+		{ id: 10, word: '博彩平台', action: 'reject', enabled: true, remark: '长沙区域词库', hitCount: 64, lastHitAt: '2026-12-27 13:17', regionId: 2 },
+		{ id: 11, word: '贷款秒批', action: 'mask', enabled: false, remark: '', hitCount: 0, lastHitAt: '-', regionId: 2 },
+		{ id: 12, word: '高薪招聘', action: 'log_only', enabled: true, remark: '郑州区域仅记录', hitCount: 121, lastHitAt: '2026-12-30 08:33', regionId: 3 },
+		{ id: 13, word: '私下转账', action: 'reject', enabled: true, remark: '', hitCount: 203, lastHitAt: '2026-12-31 19:58', regionId: 3 },
+		{ id: 14, word: '限时秒杀价', action: 'inherit', enabled: false, remark: '待复核', hitCount: 0, lastHitAt: '-', regionId: 0 }
+	])
+	let nextId: number = 15
+
+	function refresh(): void {
+		const list: WordItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		items.value = list
+		const ps: Policy[] = []
+		for (let i: number = 0; i < policies.value.length; i++) ps.push(policies.value[i])
+		policies.value = ps
+	}
+	function findItem(id: number): WordItem | null {
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (items.value[i].id == id) return items.value[i]
+		}
+		return null
+	}
+	function findPolicy(regionId: number): Policy {
+		for (let i: number = 0; i < policies.value.length; i++) {
+			if (policies.value[i].regionId == regionId) return policies.value[i]
+		}
+		return policies.value[0]
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function actionLabel(a: string): string {
+		if (a == 'inherit') return '继承全局'
+		if (a == 'reject') return '拒绝'
+		if (a == 'mask') return '掩码'
+		if (a == 'log_only') return '仅记录'
+		return a
+	}
+	function actionColor(a: string): string {
+		if (a == 'reject') return 'red'
+		if (a == 'mask') return 'orange'
+		if (a == 'log_only') return 'gray'
+		return 'blue'
+	}
+
+	// 配置范围选项：平台身份可切平台/各区域，区域身份锁定本区域
+	const scopeOptions = computed<FilterOption[]>(() => {
+		if (scopeIdentity.value == 'region') {
+			return [{ label: regionLabel(scopeIdentityRegionId.value), value: scopeIdentityRegionId.value.toString() }] as FilterOption[]
+		}
+		return [
+			{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+			{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+		] as FilterOption[]
+	})
+	const globalActionOptions: FilterOption[] = [
+		{ label: '拒绝 reject', value: 'reject' }, { label: '掩码 mask', value: 'mask' },
+		{ label: '仅记录 log_only', value: 'log_only' }
+	]
+	const wordActionOptions: FilterOption[] = [
+		{ label: '继承 inherit', value: 'inherit' }, { label: '拒绝 reject', value: 'reject' },
+		{ label: '掩码 mask', value: 'mask' }, { label: '仅记录 log_only', value: 'log_only' }
+	]
+
+	// 全局策略表单（按配置范围加载，未配置区域为内置默认关）
+	const policyScope = ref(effectiveRegionId() > 0 ? effectiveRegionId().toString() : '0')
+	const pEnabled = ref(false)
+	const pAction = ref('mask')
+	const pMaskChar = ref('*')
+	const pMinLen = ref('1')
+	function loadPolicyForm(): void {
+		const p: Policy = findPolicy(parseInt(policyScope.value))
+		pEnabled.value = p.configured ? p.enabled : false
+		pAction.value = p.action
+		pMaskChar.value = p.maskChar
+		pMinLen.value = p.minLen.toString()
+	}
+	loadPolicyForm()
+	watch(policyScope, () => { loadPolicyForm() })
+	const policyStateText = computed<string>(() => {
+		const rid: number = parseInt(policyScope.value)
+		const p: Policy = findPolicy(rid)
+		if (rid == 0) return '平台策略：检测' + (p.enabled ? '已开启' : '已关闭') + ' · 默认' + actionLabel(p.action) + ' · 最短词长 ' + p.minLen.toString() + ' · 掩码「' + p.maskChar + '」'
+		if (!p.configured) return regionLabel(rid) + '尚未配置策略，当前检测为内置默认关（不继承平台），可从平台复制或直接保存本区域策略'
+		return regionLabel(rid) + '已配置独立策略：检测' + (p.enabled ? '已开启' : '已关闭') + ' · 默认' + actionLabel(p.action) + ' · 最短词长 ' + p.minLen.toString() + ' · 掩码「' + p.maskChar + '」'
+	})
+	const canCopyFromPlatform = computed<boolean>(() => {
+		const rid: number = parseInt(policyScope.value)
+		return rid > 0 && !findPolicy(rid).configured
+	})
+	function copyFromPlatform(): void {
+		const rid: number = parseInt(policyScope.value)
+		const src: Policy = findPolicy(0)
+		const dst: Policy = findPolicy(rid)
+		dst.configured = true
+		dst.enabled = src.enabled
+		dst.action = src.action
+		dst.maskChar = src.maskChar
+		dst.minLen = src.minLen
+		loadPolicyForm()
+		refresh()
+		uni.showToast({ title: '已从平台复制策略到' + regionLabel(rid) + '，引擎已重新加载', icon: 'none' })
+	}
+	function savePolicy(): void {
+		const rid: number = parseInt(policyScope.value)
+		const n: number = parseInt(pMinLen.value.trim())
+		if (isNaN(n) || n < 0) {
+			uni.showToast({ title: '最短词长须为不小于 0 的整数', icon: 'none' })
+			return
+		}
+		if (pMaskChar.value.trim().length == 0) {
+			uni.showToast({ title: '掩码字符不能为空', icon: 'none' })
+			return
+		}
+		const p: Policy = findPolicy(rid)
+		p.configured = true
+		p.enabled = pEnabled.value
+		p.action = pAction.value
+		p.maskChar = pMaskChar.value.trim()
+		p.minLen = n
+		refresh()
+		uni.showToast({ title: regionLabel(rid) + '策略已保存，引擎已重新加载', icon: 'none' })
+	}
+
+	// 筛选与列表
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const enabledFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, enabledFilter, regionFilter], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索违禁词文本', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '启用状态', key: 'enabled', type: 'select', placeholder: '全部', value: enabledFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '启用', value: 'on' }, { label: '停用', value: 'off' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'enabled') enabledFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		enabledFilter.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条违禁词', icon: 'none' })
+	}
+	function onRefresh(): void {
+		refresh()
+		loadPolicyForm()
+		uni.showToast({ title: '已刷新违禁词，共 ' + items.value.length.toString() + ' 条', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<WordItem[]>(() => {
+		const out: WordItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: WordItem = items.value[i]
+			if (kw.length > 0 && r.word.indexOf(kw) < 0 && r.remark.indexOf(kw) < 0) continue
+			if (enabledFilter.value == 'on' && !r.enabled) continue
+			if (enabledFilter.value == 'off' && r.enabled) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let enabled: number = 0
+		let hits: number = 0
+		let withHits: number = 0
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: WordItem = items.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			total = total + 1
+			if (r.enabled) enabled = enabled + 1
+			hits = hits + r.hitCount
+			if (r.hitCount > 0) withHits = withHits + 1
+		}
+		const p: Policy = findPolicy(parseInt(policyScope.value))
+		const polOn: boolean = p.configured && p.enabled
+		return [
+			{ key: 'words', label: '词表合计', value: total.toString(), sub: '当前筛选范围', icon: 'list', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'enabled', label: '已启用词条', value: enabled.toString(), sub: 'enabled_words', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'hits', label: '累计命中', value: hits.toString(), sub: 'Σ hit_count', icon: 'flame', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.12)' },
+			{ key: 'wh', label: '有命中词条', value: withHits.toString(), sub: 'words_with_hits', icon: 'trend', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'pol', label: '检测策略', value: polOn ? '已开启' : '已关闭', sub: regionLabel(parseInt(policyScope.value)) + ' · filter_enabled', icon: 'shield', color: '#D97706', bg: 'rgba(245, 158, 11, 0.14)' }
+		]
+	})
+	const topHits = computed<WordItem[]>(() => {
+		const out: WordItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: WordItem = items.value[i]
+			if (r.hitCount <= 0) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		out.sort((a: WordItem, b: WordItem): number => b.hitCount - a.hitCount)
+		return out.slice(0, 10)
+	})
+
+	const cols: PtCol[] = [
+		ptCol('word', '违禁词', 240), ptCol('region', '所属区域', 110), ptCol('action', '处置', 120),
+		ptCol('enabled', '状态', 100), ptCol('hits', '命中次数', 110), ptCol('last', '最近命中', 190),
+		ptCol('remark', '备注', 260), ptCol('ops', '操作', 170)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: WordItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptAct('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
+				ptAct('reset', 'restart', '#D97706', 'rgba(245, 158, 11, 0.14)'),
+				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.12)')
+			]
+			out.push(ptRow(r.id, [
+				ptCell('word', 'bold', r.word),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('action', actionLabel(r.action), actionColor(r.action)),
+				ptPill('enabled', r.enabled ? '启用' : '停用', r.enabled ? 'green' : 'gray'),
+				ptCell('hits', 'text', r.hitCount.toString()),
+				ptCell('last', 'text', r.lastHitAt),
+				ptCell('remark', 'text', r.remark.length > 0 ? r.remark : '—'),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 新增/编辑弹窗
+	const formOpen = ref(false)
+	const editingId = ref(0)
+	const fWord = ref('')
+	const fAction = ref('inherit')
+	const fEnabled = ref(true)
+	const fRemark = ref('')
+	const fRegion = ref('0')
+	function openCreate(): void {
+		editingId.value = 0
+		fWord.value = ''
+		fAction.value = 'inherit'
+		fEnabled.value = true
+		fRemark.value = ''
+		fRegion.value = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
+		formOpen.value = true
+	}
+	function openEdit(r: WordItem): void {
+		editingId.value = r.id
+		fWord.value = r.word
+		fAction.value = r.action
+		fEnabled.value = r.enabled
+		fRemark.value = r.remark
+		fRegion.value = r.regionId.toString()
+		formOpen.value = true
+	}
+	function submitForm(): void {
+		const word: string = fWord.value.trim()
+		if (word.length == 0) {
+			uni.showToast({ title: '违禁词不能为空', icon: 'none' })
+			return
+		}
+		const rid: number = parseInt(fRegion.value)
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: WordItem = items.value[i]
+			if (r.id != editingId.value && r.regionId == rid && r.word == word) {
+				uni.showToast({ title: '该配置范围内已存在相同违禁词', icon: 'none' })
+				return
+			}
+		}
+		if (editingId.value > 0) {
+			const r: WordItem | null = findItem(editingId.value)
+			if (r == null) return
+			r.word = word
+			r.action = fAction.value
+			r.enabled = fEnabled.value
+			r.remark = fRemark.value.trim()
+			r.regionId = rid
+			uni.showToast({ title: '违禁词已保存，引擎已重新加载', icon: 'none' })
+		} else {
+			items.value.unshift({ id: nextId, word: word, action: fAction.value, enabled: fEnabled.value, remark: fRemark.value.trim(), hitCount: 0, lastHitAt: '-', regionId: rid })
+			nextId = nextId + 1
+			uni.showToast({ title: '违禁词已新增，引擎已重新加载', icon: 'none' })
+		}
+		refresh()
+		formOpen.value = false
+	}
+
+	// 清零/删除确认
+	const confirmOpen = ref(false)
+	const confirmKind = ref('')
+	const confirmId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const r: WordItem | null = findItem(confirmId.value)
+		const word: string = r != null ? r.word : ''
+		if (confirmKind.value == 'reset') {
+			return { title: '清零命中', desc: '确认清零违禁词「' + word + '」的命中次数与最近命中时间吗？', okText: '清零', primary: false }
+		}
+		return { title: '删除确认', desc: '确认删除违禁词「' + word + '」吗？删除后引擎将重新加载，此操作不可恢复。', okText: '删除', primary: false }
+	})
+	function onConfirm(): void {
+		const r: WordItem | null = findItem(confirmId.value)
+		confirmOpen.value = false
+		if (r == null) return
+		if (confirmKind.value == 'reset') {
+			r.hitCount = 0
+			r.lastHitAt = '-'
+			refresh()
+			uni.showToast({ title: '命中已清零', icon: 'none' })
+			return
+		}
+		const out: WordItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (items.value[i].id != r.id) out.push(items.value[i])
+		}
+		items.value = out
+		uni.showToast({ title: '违禁词已删除，引擎已重新加载', icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		const r: WordItem | null = findItem(id)
+		if (r == null) return
+		if (key == 'edit') openEdit(r)
+		else if (key == 'reset' || key == 'delete') {
+			confirmKind.value = key
+			confirmId.value = id
+			confirmOpen.value = true
+		}
+	}
+</script>
+
+<style>
+	@import '../../content/content.css';
+	/* 全局违禁词页内补充：统计卡、策略卡、命中排行（其余复用 ct- 类） */
+	.sy-stats { margin-bottom: 8rpx; }
+	.sy-kpi { flex-direction: column; }
+	.sy-kpi-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; margin-bottom: 20rpx; }
+	.sy-kpi-val { font-size: 44rpx; line-height: 56rpx; font-weight: 700; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.sy-kpi-label { margin-top: 8rpx; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.sy-kpi-sub { margin-top: 4rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.sy-card-gap-b { margin-bottom: 32rpx; padding: var(--lm-pad, 40rpx); }
+	.sy-card-head { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; row-gap: 20rpx; }
+	.sy-card-title { font-size: 32rpx; line-height: 44rpx; font-weight: 700; color: var(--lm-text, #303133); margin-right: 24rpx; }
+	.sy-head-acts { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; }
+	.sy-act-gap { margin-left: 16rpx; }
+	.sy-card-desc { margin-top: 8rpx; font-size: 25rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+	.sy-scope-state { margin-top: 16rpx; padding-top: 18rpx; padding-bottom: 18rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-soft, #EEF4FF); font-size: 25rpx; line-height: 38rpx; color: var(--lm-brand, #377DFF); }
+	.sy-form-gap { margin-top: 24rpx; }
+	.sy-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.sy-hint-indent { margin-left: 208rpx; }
+	.sy-hit-list { margin-top: 16rpx; flex-direction: column; }
+	.sy-hit-row { flex-direction: row; align-items: center; flex-wrap: wrap; padding-top: 14rpx; padding-bottom: 14rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.sy-hit-rank { width: 56rpx; flex-shrink: 0; font-size: 26rpx; line-height: 36rpx; font-weight: 700; color: var(--lm-brand, #377DFF); }
+	.sy-hit-word { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); margin-right: 24rpx; }
+	.sy-hit-meta { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+</style>

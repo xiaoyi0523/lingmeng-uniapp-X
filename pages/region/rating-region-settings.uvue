@@ -1,0 +1,435 @@
+<template>
+	<!-- 区域评分配置：复刻 lingmeng admin rating/region-settings.uvue 的字段与语义，
+	     UI 用 Pro X 组件重构，模拟数据不对接接口。平台配置与区域配置完全独立、
+	     无兜底回退：未配置区域展示内置默认（评分关闭），不读平台行；
+	     未配置且未改动时保存被拦截，不把内置默认固化成本区配置（同源站口径）。 -->
+	<lm-shell title="区域评分配置" crumb="区域管理" active-module="region" active-page="/region/rating-region-settings">
+		<view class="ct-page">
+			<!-- 筛选卡（scope-filter 平台身份自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="评分配置列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无数据" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 配置摘要（对照源页 chip 状态 + 三组字段） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="lm-head-row lm-head-row--mb24">
+					<image v-if="detailItem.logo.length > 0" class="lm-avatar" :src="detailItem.logo" mode="aspectFill"></image>
+					<image v-else class="lm-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
+					<view class="lm-person-body lm-person-body--mlr24">
+						<text class="lm-card-title">{{ detailItem.name }}</text>
+						<text class="lm-hint">{{ sourceHint(detailItem) }}</text>
+					</view>
+					<text v-if="detailItem.updatedAt.length > 0" class="lm-time">更新 {{ detailItem.updatedAt }}</text>
+				</view>
+				<view class="lm-wrap-row lm-wrap-row--mb12">
+					<lm-status-pill variant="chip" :on="detailItem.enableRating" :text="(detailItem.enableRating ? '评分已启用' : '评分已关闭')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailItem.allowRegionCategories ? '允许区域分类' : '禁区域分类')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailItem.allowCircleRatings ? '允许圈子评分' : '禁圈子评分')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailItem.requireLoginToView ? '查看需登录' : '游客可查看')"></lm-status-pill>
+				</view>
+				<view class="lm-block"><text class="lm-block-label">列表与分数</text><text class="lm-block-value">{{ scoreSummary(detailItem) }}</text></view>
+				<view class="lm-block"><text class="lm-block-label">数量上限</text><text class="lm-block-value">{{ limitSummary(detailItem) }}</text></view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" :text="detailItem.configured ? '编辑配置' : '为本区新建配置'" @click="editFromDetail"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 编辑 / 为本区新建配置（分组同源页：开关 / 列表与分数 / 数量上限） -->
+		<lm-form-dialog v-model="dialogOpen" :title="dialogTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="lm-sec"><text class="lm-sec-title">开关</text><text class="lm-hint">控制评分功能与可见范围；平台与区域配置完全独立，未配置区域为内置默认关</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">开启评分</text>
+							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="form.enableRating" label="开启"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">允许区域分类</text>
+							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="form.allowRegionCategories" label="开启"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">允许圈子评分</text>
+							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="form.allowCircleRatings" label="开启"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">查看需登录</text>
+							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="form.requireLoginToView" label="开启"></lm-switch></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="lm-sec"><text class="lm-sec-title">列表与分数</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">默认列表排序</text>
+							<view class="lm-flex-1">
+								<view class="lm-pill-row">
+									<lm-status-pill v-for="opt in sortOpts" :key="opt.value" @click="form.defaultListSort = opt.value" variant="pill" :on="form.defaultListSort == opt.value" :text="(opt.label)"></lm-status-pill>
+								</view>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">最低分</text>
+							<view class="lm-flex-1"><lm-stepper v-model="form.scoreMin" :min="0" :max="100"></lm-stepper></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">最高分</text>
+							<view class="lm-flex-1"><lm-stepper v-model="form.scoreMax" :min="0" :max="100"></lm-stepper></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">每用户每日打分次数</text>
+							<view class="lm-flex-1"><lm-stepper v-model="form.scoresPerUserPerDay" :min="0" :max="9999"></lm-stepper></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">公开均分最少打分人数</text>
+							<view class="lm-flex-1"><lm-stepper v-model="form.minScoresPublicAvg" :min="0" :max="9999"></lm-stepper></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="lm-sec"><text class="lm-sec-title">数量上限</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">最大分类数</text>
+							<view class="lm-flex-1"><lm-stepper v-model="form.maxCategories" :min="0" :max="9999"></lm-stepper></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">每分类最大项目数</text>
+							<view class="lm-flex-1"><lm-stepper v-model="form.maxItemsPerCategory" :min="0" :max="9999"></lm-stepper></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存配置" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 region-settings.uvue：enable_rating/allow_region_categories/
+	// allow_circle_ratings/require_login_to_view/default_list_sort(latest|hot)/
+	// score_min/score_max/scores_per_user_per_day/min_scores_public_avg/
+	// max_categories/max_items_per_category/updated_at。
+	// regionId 0=平台配置，>0=区域；configured=false 表示本范围未单独配置，
+	// 行内展示的是内置默认（评分关闭），不是平台行回退。
+	type RatingCfg = {
+		regionId: number, name: string, logo: string, configured: boolean,
+		enableRating: boolean, allowRegionCategories: boolean,
+		allowCircleRatings: boolean, requireLoginToView: boolean,
+		defaultListSort: string, scoreMin: number, scoreMax: number,
+		scoresPerUserPerDay: number, minScoresPublicAvg: number,
+		maxCategories: number, maxItemsPerCategory: number, updatedAt: string
+	}
+	type Opt = { label: string, value: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const sortOpts: Opt[] = [
+		{ label: '最新', value: 'latest' },
+		{ label: '热门', value: 'hot' }
+	]
+	function sortLabel(v: string): string {
+		return v == 'hot' ? '热门' : '最新'
+	}
+	// 内置默认同源页表单初值：开关全关、最新排序、1–5 分
+	function builtinDefault(regionId: number, name: string, logo: string): RatingCfg {
+		return {
+			regionId: regionId, name: name, logo: logo, configured: false,
+			enableRating: false, allowRegionCategories: false,
+			allowCircleRatings: false, requireLoginToView: false,
+			defaultListSort: 'latest', scoreMin: 1, scoreMax: 5,
+			scoresPerUserPerDay: 10, minScoresPublicAvg: 3,
+			maxCategories: 10, maxItemsPerCategory: 20, updatedAt: ''
+		}
+	}
+	function cloneCfg(c: RatingCfg): RatingCfg {
+		return {
+			regionId: c.regionId, name: c.name, logo: c.logo, configured: c.configured,
+			enableRating: c.enableRating, allowRegionCategories: c.allowRegionCategories,
+			allowCircleRatings: c.allowCircleRatings, requireLoginToView: c.requireLoginToView,
+			defaultListSort: c.defaultListSort, scoreMin: c.scoreMin, scoreMax: c.scoreMax,
+			scoresPerUserPerDay: c.scoresPerUserPerDay, minScoresPublicAvg: c.minScoresPublicAvg,
+			maxCategories: c.maxCategories, maxItemsPerCategory: c.maxItemsPerCategory,
+			updatedAt: c.updatedAt
+		}
+	}
+
+	// 模拟数据：平台 + 武汉 + 长沙已配置，郑州未配置（内置默认关）
+	const platformCfg: RatingCfg = builtinDefault(0, '平台配置', '')
+	platformCfg.configured = true
+	platformCfg.enableRating = true
+	platformCfg.allowRegionCategories = true
+	platformCfg.allowCircleRatings = true
+	platformCfg.defaultListSort = 'hot'
+	platformCfg.updatedAt = '2026-12-28 10:24'
+	const wuhanCfg: RatingCfg = builtinDefault(1, '武汉区域', '../../static/mock/logo-region-1.png')
+	wuhanCfg.configured = true
+	wuhanCfg.enableRating = true
+	wuhanCfg.allowRegionCategories = true
+	wuhanCfg.allowCircleRatings = true
+	wuhanCfg.requireLoginToView = true
+	wuhanCfg.scoresPerUserPerDay = 20
+	wuhanCfg.minScoresPublicAvg = 5
+	wuhanCfg.maxCategories = 12
+	wuhanCfg.maxItemsPerCategory = 30
+	wuhanCfg.updatedAt = '2026-12-30 16:40'
+	const changshaCfg: RatingCfg = builtinDefault(2, '长沙区域', '../../static/mock/logo-region-3.png')
+	changshaCfg.configured = true
+	changshaCfg.enableRating = false
+	changshaCfg.allowCircleRatings = true
+	changshaCfg.scoreMax = 10
+	changshaCfg.scoresPerUserPerDay = 5
+	changshaCfg.maxCategories = 6
+	changshaCfg.maxItemsPerCategory = 15
+	changshaCfg.updatedAt = '2026-12-29 09:15'
+	const store = ref<RatingCfg[]>([platformCfg, wuhanCfg, changshaCfg, builtinDefault(3, '郑州区域', '../../static/mock/logo-region-5.png')] as RatingCfg[])
+
+	function findItem(regionId: number): RatingCfg | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].regionId == regionId) return store.value[i]
+		}
+		return null
+	}
+	function sourceLabel(c: RatingCfg): string {
+		if (!c.configured) return '未配置'
+		return c.regionId == 0 ? '平台配置' : '区域独立'
+	}
+	function sourceHint(c: RatingCfg): string {
+		if (c.regionId == 0) return c.configured ? '平台范围评分配置' : '平台未配置 · 内置默认关'
+		return c.configured ? '本区域独立配置，与平台互不影响' : '未单独配置 · 内置默认关，不回退平台'
+	}
+	function scopeSummary(c: RatingCfg): string {
+		return (c.allowRegionCategories ? '区域分类开' : '区域分类关') + ' · ' +
+			(c.allowCircleRatings ? '圈子评分开' : '圈子评分关') + ' · ' +
+			(c.requireLoginToView ? '查看需登录' : '游客可查看')
+	}
+	function scoreSummary(c: RatingCfg): string {
+		return sortLabel(c.defaultListSort) + '排序 · ' + c.scoreMin.toString() + '–' + c.scoreMax.toString() +
+			' 分 · 每人每日 ' + c.scoresPerUserPerDay.toString() + ' 次 · 满 ' +
+			c.minScoresPublicAvg.toString() + ' 人公开均分'
+	}
+	function limitSummary(c: RatingCfg): string {
+		return '分类≤' + c.maxCategories.toString() + ' · 每分类项目≤' + c.maxItemsPerCategory.toString()
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const sourceFilter = ref('')
+	const enabledFilter = ref('')
+	const sortFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, regionFilter, sourceFilter, enabledFilter, sortFilter], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索区域名称', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '配置状态', key: 'source', type: 'select', placeholder: '全部状态', value: sourceFilter.value, options: [
+			{ label: '全部状态', value: '' }, { label: '平台配置', value: 'platform' },
+			{ label: '区域独立', value: 'own' }, { label: '未配置', value: 'none' }
+		] as FilterOption[] },
+		{ label: '评分状态', key: 'enabled', type: 'select', placeholder: '不限', value: enabledFilter.value, options: [
+			{ label: '不限', value: '' }, { label: '评分已启用', value: 'on' }, { label: '评分已关闭', value: 'off' }
+		] as FilterOption[] },
+		{ label: '默认排序', key: 'sort', type: 'select', placeholder: '不限', value: sortFilter.value, options: [
+			{ label: '不限', value: '' }, { label: '最新', value: 'latest' }, { label: '热门', value: 'hot' }
+		] as FilterOption[] }
+	] as FilterField[])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'source') sourceFilter.value = value
+		else if (key == 'enabled') enabledFilter.value = value
+		else if (key == 'sort') sortFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		sourceFilter.value = ''
+		enabledFilter.value = ''
+		sortFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onRefresh(): void {
+		const list: RatingCfg[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+		uni.showToast({ title: '已刷新评分配置', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<RatingCfg[]>(() => {
+		const out: RatingCfg[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const c: RatingCfg = store.value[i]
+			if (!rowInScope(c.regionId, regionFilter.value)) continue
+			if (kw.length > 0 && c.name.indexOf(kw) < 0) continue
+			if (sourceFilter.value == 'platform' && !(c.regionId == 0 && c.configured)) continue
+			if (sourceFilter.value == 'own' && !(c.regionId != 0 && c.configured)) continue
+			if (sourceFilter.value == 'none' && c.configured) continue
+			if (enabledFilter.value == 'on' && !c.enableRating) continue
+			if (enabledFilter.value == 'off' && c.enableRating) continue
+			if (sortFilter.value.length > 0 && c.defaultListSort != sortFilter.value) continue
+			out.push(c)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '区域', 260), ptCol('source', '配置状态', 110),
+		ptCol('enabled', '评分', 110), ptCol('scope', '分类与可见', 300),
+		ptCol('score', '列表与分数', 340), ptCol('limit', '数量上限', 220),
+		ptCol('updatedAt', '更新时间', 150), ptCol('ops', '操作', 150)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const c: RatingCfg = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+				ptAct('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)')
+			]
+			out.push(ptRow(c.regionId, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 区域 Logo + 名称 + 配置来源说明；平台无 Logo 时系统 Logo 占位
+				ptMedia('name', c.name, sourceHint(c), c.logo),
+				ptPill('source', sourceLabel(c), !c.configured ? 'orange' : c.regionId == 0 ? 'blue' : 'green'),
+				ptPill('enabled', c.enableRating ? '已启用' : '已关闭', c.enableRating ? 'green' : 'red'),
+				ptCell('scope', 'text', scopeSummary(c)),
+				ptCell('score', 'text', scoreSummary(c)),
+				ptCell('limit', 'text', limitSummary(c)),
+				ptCell('updatedAt', 'text', c.updatedAt.length > 0 ? c.updatedAt : '—'),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 配置摘要弹窗
+	const detailOpen = ref(false)
+	const detailRegionId = ref(0)
+	const detailItem = computed<RatingCfg>(() => {
+		const c: RatingCfg | null = findItem(detailRegionId.value)
+		return c != null ? c : store.value[0]
+	})
+	const detailTitle = computed<string>(() => '评分配置 · ' + detailItem.value.name)
+	function editFromDetail(): void {
+		detailOpen.value = false
+		openEdit(detailRegionId.value)
+	}
+
+	// 编辑 / 新建：未配置时以内置默认为初始值，保存未改动则拦截（同源站）
+	const dialogOpen = ref(false)
+	const editRegionId = ref(0)
+	const form = ref<RatingCfg>(builtinDefault(0, '平台配置', ''))
+	const snapshot = ref('')
+	const dialogTitle = computed<string>(() => {
+		const c: RatingCfg | null = findItem(editRegionId.value)
+		if (c == null) return '评分配置'
+		return (c.configured ? '编辑 · ' : '新建 · ') + c.name
+	})
+	function snapshotOf(c: RatingCfg): string {
+		return [c.enableRating, c.allowRegionCategories, c.allowCircleRatings, c.requireLoginToView,
+			c.defaultListSort, c.scoreMin, c.scoreMax, c.scoresPerUserPerDay,
+			c.minScoresPublicAvg, c.maxCategories, c.maxItemsPerCategory].join('|')
+	}
+	function openEdit(regionId: number): void {
+		const c: RatingCfg | null = findItem(regionId)
+		if (c == null) return
+		editRegionId.value = regionId
+		form.value = cloneCfg(c)
+		snapshot.value = snapshotOf(c)
+		dialogOpen.value = true
+	}
+	function nowText(): string {
+		const d: Date = new Date()
+		const pad = (n: number): string => n < 10 ? '0' + n.toString() : n.toString()
+		return d.getFullYear().toString() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+			' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
+	}
+	function onSave(): void {
+		const c: RatingCfg | null = findItem(editRegionId.value)
+		if (c == null) return
+		const f: RatingCfg = form.value
+		if (f.scoreMin > f.scoreMax) {
+			uni.showToast({ title: '最低分不能高于最高分', icon: 'none' })
+			return
+		}
+		// 未配置且未改动不保存，避免把内置默认固化成本区配置行（同源站）
+		if (!c.configured && snapshotOf(f) == snapshot.value) {
+			uni.showToast({ title: '本区域尚未配置且未做修改，未保存', icon: 'none' })
+			return
+		}
+		const next: RatingCfg = cloneCfg(f)
+		next.configured = true
+		next.updatedAt = nowText()
+		const list: RatingCfg[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			list.push(store.value[i].regionId == next.regionId ? next : store.value[i])
+		}
+		store.value = list
+		dialogOpen.value = false
+		uni.showToast({ title: '已保存 · ' + next.name, icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') {
+			openEdit(id)
+			return
+		}
+		detailRegionId.value = id
+		detailOpen.value = true
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	/* 本页字段名较长，标签列加宽防折行 */
+	.ct-ffield-label { width: 292rpx; }
+</style>

@@ -1,0 +1,368 @@
+<template>
+	<!-- 官方机器人：复刻 lingmeng pages_admin/bot-notify-config/list.uvue 业务（模拟数据，不对接接口）。
+	     筛选 关键字 + 表格（机器人头像/通道状态/置顶/AI 回复）+ 编辑配置（开关能力/展示文案/欢迎语）+ 初始化机器人/重发欢迎语/解绑，操作改本地数据。 -->
+	<lm-shell title="官方机器人" crumb="用户体系" active-module="user" active-page="/user/bot-notify-config">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="官方机器人配置列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无机器人配置，点击「初始化机器人」创建" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml24"><lm-btn cls="primary" text="初始化机器人" @click="initFirst"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 官方机器人配置（开关与能力 / 展示与文案）（字段整行，手机端单列） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑官方机器人配置' : '编辑官方机器人配置'" variant="legacy">
+			<view class="ct-form">
+				<view class="lm-head-row">
+					<image v-if="mAvatar.length > 0" class="lm-avatar lm-avatar--round" :src="mAvatar" mode="aspectFill"></image>
+					<image v-else class="lm-avatar-ph lm-avatar-ph--round" src="../../static/logo.png" mode="aspectFit"></image>
+					<view class="lm-person-body lm-person-body--ml24">
+						<text class="lm-card-title">{{ mNickname.length > 0 ? mNickname : '官方助手' }}</text>
+						<text class="lm-hint">展示头像 · 保存后同步更新机器人用户头像（清除仅清除配置覆盖）</text>
+					</view>
+					<lm-btn text="清除" @click="mAvatar = ''"></lm-btn>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">启用</text>
+							<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mEnabled" label="开启"></lm-switch></view>
+								<text class="lm-hint">开关与能力</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">首条置顶</text>
+							<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mPin" label="开启"></lm-switch></view>
+								<text class="lm-hint">首条通知后置顶会话</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">站内通知</text>
+							<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mWriteNotice" label="开启"></lm-switch></view>
+								<text class="lm-hint">同时写站内通知；关闭后不再写入统一通知</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">AI 回复</text>
+							<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mAiReply" label="开启"></lm-switch></view>
+								<text class="lm-hint">关闭后私信官方助手不再触发 AI 自动回复</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">展示昵称</text>
+							<view class="lm-flex-1"><lm-input v-model="mNickname" placeholder="例如：111测试校区官方助手"></lm-input>
+								<text class="lm-hint">保存后同步更新机器人用户昵称（留空仅清除配置覆盖）</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">欢迎语</text>
+							<view class="lm-flex-1"><lm-textarea v-model="mWelcome" placeholder="例如：欢迎使用官方助手，治理与订单通知将在此送达" :rows="3"></lm-textarea>
+								<text class="lm-hint">通道开通后，新注册与未收到欢迎语的用户各自动收到一次</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">运营备注</text>
+							<view class="lm-flex-1"><lm-input v-model="mRemark" placeholder="仅后台可见"></lm-input></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function optLabel(opts: Opt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) {
+			if (opts[i].value == v) return opts[i].label
+		}
+		return v.length > 0 ? v : '—'
+	}
+	function numOf(s: string, dflt: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+	function intOf(s: string, dflt: number): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+
+	// 字段对照源 BotNotifyConfig：region_id/bot_user_id/username/nickname/avatar/enabled/pin_conversation/write_notice/ai_reply/welcome_text/remark/updated_at
+	type BotItem = {
+		id: number, regionId: number, botUserId: string, username: string, nickname: string,
+		avatar: string, enabled: boolean, pin: boolean, writeNotice: boolean, aiReply: boolean,
+		welcome: string, remark: string, updatedAt: string, bound: boolean
+	}
+	const store = ref<BotItem[]>([
+		{ id: 1, regionId: 0, botUserId: '90001', username: 'lingmeng_bot', nickname: '官方助手', avatar: '../../static/logo.png', enabled: true, pin: true, writeNotice: true, aiReply: true, welcome: '欢迎使用官方助手，治理与订单通知将在此送达', remark: '平台运营', updatedAt: '2026-12-30 10:12', bound: true },
+		{ id: 2, regionId: 1, botUserId: '90002', username: 'wuhan_bot', nickname: '武汉校区官方助手', avatar: '../../static/mock/logo-region-1.png', enabled: true, pin: true, writeNotice: true, aiReply: false, welcome: '欢迎来到武汉校园生活圈，有问题随时私信我', remark: '武汉区域', updatedAt: '2026-12-28 15:40', bound: true },
+		{ id: 3, regionId: 2, botUserId: '90003', username: 'changsha_bot', nickname: '长沙官方助手', avatar: '../../static/mock/logo-region-3.png', enabled: true, pin: false, writeNotice: true, aiReply: true, welcome: '欢迎使用长沙官方助手，探店活动通知在此送达', remark: '', updatedAt: '2026-12-25 09:18', bound: true },
+		{ id: 4, regionId: 3, botUserId: '', username: '', nickname: '', avatar: '', enabled: false, pin: false, writeNotice: false, aiReply: false, welcome: '', remark: '尚未初始化', updatedAt: '', bound: false }
+	])
+	function findItem(id: number): BotItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: BotItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function removeItem(id: number): void {
+		const list: BotItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != id) list.push(store.value[i])
+		}
+		store.value = list
+	}
+	function prependItem(item: BotItem): void {
+		const list: BotItem[] = [item]
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const f_kw = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([f_kw, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索展示昵称、登录用户名', value: f_kw.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kw') f_kw.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		f_kw.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个配置', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<BotItem[]>(() => {
+		const out: BotItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const it: BotItem = store.value[i]
+			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0 && it.nickname.indexOf(kw) < 0 && it.username.indexOf(kw) < 0) continue
+			out.push(it)
+		}
+
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('bot', '机器人', 320), ptCol('scope', '配置范围', 140),
+		ptCol('channel', '通道状态', 130), ptCol('pin', '会话置顶', 110), ptCol('notice', '站内通知', 110),
+		ptCol('ai', 'AI 回复', 110), ptCol('welcome', '欢迎语', 320), ptCol('updated', '最近更新', 170), ptCol('ops', '操作', 300)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const it: BotItem = filtered.value[i]
+			const acts: PtAct[] = []
+			if (!it.bound) {
+				acts.push(ptLabelAct('init', '初始化机器人', '#377DFF'))
+			} else {
+				acts.push(ptLabelAct('edit', '编辑配置', '#377DFF'))
+				acts.push(ptLabelAct('resend', '重发欢迎语', '#606266'))
+				acts.push(ptLabelAct('unbind', '解绑', '#E5484D'))
+			}
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(it.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptPerson('bot', it.bound ? it.nickname : '尚未绑定机器人账号', it.bound ? '@' + it.username + ' · ID ' + it.botUserId : '请先点击「初始化机器人」', it.avatar),
+				ptPill('scope', it.regionId == 0 ? '平台运营' : regionLabel(it.regionId), it.regionId == 0 ? 'blue' : 'green'),
+				ptPill('channel', it.enabled ? '已启用' : '未启用', it.enabled ? 'green' : 'gray'),
+				ptPill('pin', it.pin ? '置顶' : '不置顶', it.pin ? 'orange' : 'gray'),
+				ptPill('notice', it.writeNotice ? '写入' : '不写入', it.writeNotice ? 'green' : 'gray'),
+				ptPill('ai', it.aiReply ? '开启' : '关闭', it.aiReply ? 'blue' : 'gray'),
+				ptCell('welcome', 'text', it.welcome.length > 0 ? it.welcome : '—'),
+				ptCell('updated', 'text', it.updatedAt.length > 0 ? it.updatedAt : '—'),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mEnabled = ref(true)
+	const mPin = ref(true)
+	const mWriteNotice = ref(true)
+	const mAiReply = ref(false)
+	const mNickname = ref('')
+	const mAvatar = ref('')
+	const mWelcome = ref('')
+	const mRemark = ref('')
+	function openNew(): void {
+		editId.value = 0
+		mNickname.value = ''
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const it: BotItem | null = findItem(id)
+		if (it == null) return
+		editId.value = id
+		mEnabled.value = it.enabled
+		mPin.value = it.pin
+		mWriteNotice.value = it.writeNotice
+		mAiReply.value = it.aiReply
+		mNickname.value = it.nickname
+		mAvatar.value = it.avatar
+		mWelcome.value = it.welcome
+		mRemark.value = it.remark
+		dialogOpen.value = true
+	}
+	function onSave(): void {
+
+		if (editId.value > 0) {
+			const it: BotItem | null = findItem(editId.value)
+			if (it == null) return
+			it.enabled = mEnabled.value
+			it.pin = mPin.value
+			it.writeNotice = mWriteNotice.value
+			it.aiReply = mAiReply.value
+			if (mNickname.value.trim().length > 0) it.nickname = mNickname.value.trim()
+			it.avatar = mAvatar.value
+			it.welcome = mWelcome.value.trim()
+			it.remark = mRemark.value.trim()
+			it.updatedAt = '刚刚' 
+			refresh()
+			uni.showToast({ title: '已保存机器人配置', icon: 'none' })
+		} else {
+			uni.showToast({ title: '请先初始化机器人', icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const it: BotItem | null = findItem(confirmId.value)
+		const name: string = it != null ? (it.nickname.length > 0 ? it.nickname : regionLabel(it.regionId) + '机器人') : ''
+		if (confirmKind.value == 'unbind') {
+			return { title: '解绑机器人', desc: '确认解绑「' + name + '」吗？解绑不删除机器人用户，配置将回到未绑定状态。', okText: '确定解绑', primary: false }
+		}
+		if (confirmKind.value == 'resend') {
+			return { title: '重发欢迎语', desc: '将向当前配置下的全部用户再次发送欢迎语（后台执行，用户较多时需等待片刻）。确定继续？', okText: '确定重发', primary: true }
+		}
+		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
+	})
+	function askConfirm(id: number, kind: string): void {
+		confirmId.value = id
+		confirmKind.value = kind
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const it: BotItem | null = findItem(id)
+		if (it == null) return
+		if (key == 'init') { initBot(it); return }
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'resend') { askConfirm(id, 'resend'); return }
+		if (key == 'unbind') { askConfirm(id, 'unbind'); return }
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const it: BotItem | null = findItem(confirmId.value)
+		if (it == null) return
+		if (confirmKind.value == 'unbind') {
+			it.bound = false
+			it.enabled = false
+			it.botUserId = ''
+			it.username = ''
+			refresh()
+			uni.showToast({ title: '已解绑机器人（用户未删除）', icon: 'none' })
+			return
+		}
+		if (confirmKind.value == 'resend') {
+			uni.showToast({ title: '欢迎语重发任务已提交后台执行', icon: 'none' })
+			return
+		}
+	}
+
+	function onRefresh(): void {
+		refresh()
+		uni.showToast({ title: '已刷新机器人配置', icon: 'none' })
+	}
+	function initBot(it: BotItem): void {
+		it.bound = true
+		it.enabled = true
+		it.pin = true
+		it.writeNotice = true
+		it.botUserId = '9000' + it.id.toString()
+		it.username = 'bot_' + it.id.toString()
+		it.nickname = regionLabel(it.regionId) + '官方助手'
+		it.avatar = '../../static/logo.png'
+		it.welcome = '欢迎使用官方助手，治理与订单通知将在此送达'
+		it.updatedAt = '刚刚'
+		refresh()
+		uni.showToast({ title: '机器人初始化完成 · ' + it.nickname, icon: 'none' })
+	}
+	function initFirst(): void {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (!store.value[i].bound) {
+				initBot(store.value[i])
+				return
+			}
+		}
+		uni.showToast({ title: '全部区域机器人均已初始化', icon: 'none' })
+	}
+
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+
+</style>

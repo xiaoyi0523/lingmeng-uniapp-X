@@ -1,0 +1,998 @@
+<template>
+	<!-- 系统配置：复刻 lingmeng admin settings/index.uvue 十四页签业务（微信小程序/微信公众号/
+	     Apple 登录/微信支付/支付宝/文件存储/腾讯云短信/高德地图/定位配置/区域配置/
+	     功能与上传/视频水印/系统授权/系统信息），字段按源页签/分组数据驱动渲染，
+	     UI 用 Pro X 组件重构，模拟数据不对接接口，保存/测试/选择/清除缓存/恢复默认
+	     均真实作用于本地数据。平台配置与区域配置完全独立、无兜底继承，
+	     区域未配置为内置默认关，只能显式从平台复制 -->
+	<lm-shell title="系统配置" crumb="系统设置" active-module="settings" active-page="/system/system-config">
+		<view class="ct-page">
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<view class="lm-card-head">
+					<text class="lm-card-title lm-card-title--w700 lm-card-title--mr24">{{ currentTabLabel }}</text>
+					<view class="lm-btn-row">
+						<lm-btn v-if="canCopyFromPlatform" text="从平台复制" @click="copyFromPlatform"></lm-btn>
+						<view v-if="activeTab == 'license'" class="lm-ml16"><lm-btn text="刷新授权" @click="refreshLicense"></lm-btn></view>
+						<view v-else-if="activeTab != 'system'" class="lm-ml16"><lm-btn cls="primary" text="保存设置" @click="save"></lm-btn></view>
+					</view>
+				</view>
+				<text class="lm-desc">平台配置与区域配置完全独立，不存在兜底继承；区域未配置时为内置默认关，可显式从平台复制。带授权功能的页签（微信支付 / 支付宝 / 文件存储 / 视频水印）在演示数据中均为已解锁。</text>
+				<text class="lm-scope-state">{{ scopeStateText }}</text>
+				<view class="ct-form lm-mt24">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">配置范围</text>
+								<view class="lm-flex-1"><lm-select v-model="scope" :options="scopeOptions" placeholder="平台"></lm-select></view>
+							</view>
+						</view>
+					</view>
+				</view>
+				<view class="sy-seg-gap">
+					<lm-seg v-model="activeTab" :options="tabOptions"></lm-seg>
+				</view>
+			</lm-card>
+
+			<!-- 数据驱动的配置分组（字段与源页一一对应） -->
+			<view v-for="sec in visibleSections" :key="sec.tab + '-' + sec.name">
+				<lm-card cls="lm-pad-card lm-pad-card--mb32">
+					<text class="lm-card-title lm-card-title--w700">{{ sec.name }}</text>
+					<text v-if="sec.desc.length > 0" class="lm-desc">{{ sec.desc }}</text>
+					<view class="ct-form lm-mt24">
+						<view class="ct-form-row">
+							<view v-for="item in sectionItems(sec.name)" :key="item.key" :class="item.width == '100' ? 'ct-form-col ct-w100' : 'ct-form-col ct-w50'">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">{{ item.label }}</text>
+									<view class="lm-flex-1">
+										<lm-switch v-if="item.kind == 'switch'" v-model="item.on" :label="item.on ? '开启' : '关闭'"></lm-switch>
+										<lm-select v-else-if="item.kind == 'select'" v-model="item.value" :options="item.options" placeholder="请选择"></lm-select>
+										<lm-textarea v-else-if="item.kind == 'textarea'" v-model="item.value" :placeholder="item.placeholder" :rows="4"></lm-textarea>
+										<lm-input v-else-if="item.kind == 'password'" v-model="item.value" :placeholder="item.placeholder" :password="true"></lm-input>
+										<lm-input v-else-if="item.kind == 'readonly'" v-model="item.value" :disabled="true"></lm-input>
+										<lm-input v-else v-model="item.value" :placeholder="item.placeholder"></lm-input>
+									</view>
+								</view>
+								<text v-if="item.hint.length > 0" class="lm-hint sy-hint-indent">{{ item.hint }}</text>
+							</view>
+						</view>
+					</view>
+
+					<!-- 页签专属操作区 -->
+					<view v-if="sec.name == '微信小程序配置' || sec.name == '微信公众号配置'" class="sy-action-row">
+						<text class="sy-action-desc">从微信服务器立即拉取并写入配置（密钥留空则用已保存值）</text>
+						<lm-btn text="立即获取 Token" @click="refreshToken"></lm-btn>
+					</view>
+					<view v-if="sec.name == '支付宝配置'" class="sy-action-col">
+						<view class="ct-row">
+							<view v-for="k in fundCards" :key="k.key" class="ct-col ct-w50">
+								<view class="lm-sec-box">
+									<text class="sy-fund-val">{{ k.value }}</text>
+									<text class="sy-fund-label">{{ k.label }}</text>
+									<text class="sy-fund-sub">{{ k.sub }}</text>
+								</view>
+							</view>
+						</view>
+						<view class="sy-btn-row">
+							<lm-btn text="刷新额度" @click="refreshFund"></lm-btn>
+						</view>
+						<text class="lm-hint">商家转账需在开放平台订阅 alipay.fund.trans.order.changed 与 alipay.fund.trans.multistep.notify，应用网关指向 /api/payment/notify/alipay-transfer</text>
+					</view>
+					<view v-if="sec.name == '文件存储配置'" class="sy-action-row">
+						<text class="sy-action-desc">连接测试：上传极小测试文件验证当前表单配置（无需先保存；密钥留空则用已保存值）{{ storageTestText }}</text>
+						<lm-btn text="连接测试" @click="testStorage"></lm-btn>
+					</view>
+					<view v-if="sec.name == '腾讯云短信配置'" class="sy-action-col">
+						<text class="lm-person-name">短信验证测试</text>
+						<text class="lm-desc">向指定手机号发送测试验证码（默认 123456）；无需先保存，SecretId/Key 留空则用存储配置中已保存值</text>
+						<view class="ct-form lm-mt24">
+							<view class="ct-form-row">
+								<view class="ct-form-col ct-w50">
+									<view class="ct-ffield">
+										<text class="ct-ffield-label">测试手机号</text>
+										<view class="lm-flex-1"><lm-input v-model="smsTestMobile" placeholder="11 位手机号"></lm-input></view>
+									</view>
+								</view>
+							</view>
+						</view>
+						<view class="sy-btn-row">
+							<lm-btn text="发送测试短信" @click="testSms"></lm-btn>
+						</view>
+						<text class="lm-hint">点击发送后请查收手机短信{{ smsTestText }}</text>
+					</view>
+					<view v-if="sec.name == '高德地图配置'" class="sy-action-col">
+						<view class="sy-btn-row">
+							<lm-btn text="前往高德控制台申请 Key" @click="openExternal('https://console.amap.com/dev/key/app')"></lm-btn>
+							<view class="lm-ml16"><lm-btn text="连接测试" @click="testAmap"></lm-btn></view>
+						</view>
+						<text class="lm-hint">原生 Key 通过 POI 搜索验证；WebKey 为 JS API 类型时服务端无法直接查位置，测试通过即表示 Key 类型正确{{ amapTestText }}</text>
+					</view>
+					<view v-if="sec.name == '定位配置'" class="sy-action-col">
+						<text class="lm-hint">{{ ipProviderDesc }}</text>
+						<text class="lm-hint">已接入 CDN（如 EdgeOne）且用户可能走 IPv6 时，请选 IP/IPv6 归属地查询或高德高级 IP，系统会优先用 IPv6 查归属地。高精准全球 IP 仅查 IPv4，只适合无 CDN、纯 IPv4 场景。</text>
+						<view class="sy-btn-row">
+							<lm-btn text="前往开通：高德高级 IP 定位" @click="openExternal('https://lbs.amap.com/api/webservice/guide/api-advanced/ip')"></lm-btn>
+							<view class="lm-ml16"><lm-btn text="前往开通：快递物流查询" @click="openExternal('https://market.aliyun.com')"></lm-btn></view>
+							<view class="lm-ml16"><lm-btn text="前往开通：地址文本解析" @click="openExternal('https://market.aliyun.com')"></lm-btn></view>
+						</view>
+						<text class="lm-person-name lm-mt24">定位测试</text>
+						<text class="lm-desc">按上方已选接口查询当前访问 IP 的归属地；未保存的表单配置也会参与测试{{ ipTestText }}</text>
+						<view class="sy-btn-row">
+							<lm-btn text="开始定位测试" @click="testIpLocation"></lm-btn>
+						</view>
+					</view>
+					<view v-if="sec.name == '区域配置'" class="sy-action-col">
+						<text class="lm-hint">{{ regionModeHint }}</text>
+						<view class="sy-btn-row">
+							<lm-btn v-if="formValue('region_mode') == 'fixed'" text="选择固定区域" @click="openPicker('region')"></lm-btn>
+							<view class="lm-ml16"><lm-btn text="选择平台负责人" @click="openPicker('manager')"></lm-btn></view>
+							<view v-if="formValue('platform_manager_user_id').length > 0" class="lm-ml16"><lm-btn text="清除负责人" @click="clearManager"></lm-btn></view>
+						</view>
+						<text v-if="managerName.length > 0" class="lm-hint">已指定平台负责人：{{ managerName }}（UID {{ formValue('platform_manager_user_id') }}）</text>
+					</view>
+					<view v-if="sec.name == '功能与上传配置'" class="sy-action-col">
+						<text class="lm-person-name">公众号二维码</text>
+						<view class="lm-btn-row lm-mt24">
+							<view v-if="formValue('wechat_official_account_qr_url').length > 0" class="sy-img-box">
+								<image class="sy-img" :src="formValue('wechat_official_account_qr_url')" mode="aspectFit"></image>
+							</view>
+							<view v-else class="sy-img-box sy-img-empty"><text class="lm-meta">未设置</text></view>
+							<view class="sy-img-acts">
+								<lm-btn text="选择文件" @click="openPicker('qr')"></lm-btn>
+								<view v-if="formValue('wechat_official_account_qr_url').length > 0" class="lm-ml16"><lm-btn text="清除" @click="setFormValue('wechat_official_account_qr_url', '')"></lm-btn></view>
+							</view>
+						</view>
+					</view>
+					<view v-if="sec.name == '视频水印'" class="sy-action-col">
+						<text class="lm-person-name">服务端媒体依赖</text>
+						<text class="lm-desc">图片水印不依赖 ffmpeg；视频封面与整段视频水印需 ffmpeg + ffprobe 均可用。</text>
+						<view class="sy-info-list">
+							<view class="sy-info-row"><text class="sy-info-k">ffmpeg</text><text class="sy-info-v">{{ depsText }}</text></view>
+							<view class="sy-info-row"><text class="sy-info-k">ffprobe</text><text class="sy-info-v">{{ depsText }}</text></view>
+						</view>
+						<view class="sy-btn-row">
+							<lm-btn text="重新检测" @click="checkDeps"></lm-btn>
+						</view>
+					</view>
+					<view v-if="sec.name == '文字水印（gg，须 TTF）'" class="sy-action-col">
+						<view class="sy-btn-row">
+							<lm-btn text="字体下载：阿里巴巴普惠体" @click="openExternal('https://www.alibabafonts.com/#/more')"></lm-btn>
+							<view class="lm-ml16"><lm-btn text="从文件库选择字体" @click="openPicker('font')"></lm-btn></view>
+							<view v-if="formValue('watermark_font_path').length > 0" class="lm-ml16"><lm-btn text="清除字体" @click="setFormValue('watermark_font_path', '')"></lm-btn></view>
+						</view>
+					</view>
+					<view v-if="sec.name == '图片水印（overlay）'" class="sy-action-col">
+						<view class="lm-btn-row">
+							<view v-if="formValue('watermark_image_url').length > 0" class="sy-img-box">
+								<image class="sy-img" :src="formValue('watermark_image_url')" mode="aspectFit"></image>
+							</view>
+							<view v-else class="sy-img-box sy-img-empty"><text class="lm-meta">未设置</text></view>
+							<view class="sy-img-acts">
+								<lm-btn text="从文件库选择" @click="openPicker('watermark')"></lm-btn>
+								<view v-if="formValue('watermark_image_url').length > 0" class="lm-ml16"><lm-btn text="清除" @click="setFormValue('watermark_image_url', '')"></lm-btn></view>
+							</view>
+						</view>
+					</view>
+				</lm-card>
+			</view>
+
+			<!-- 系统授权（对照源三组对照卡） -->
+			<view v-if="activeTab == 'license'">
+				<lm-card cls="lm-pad-card lm-pad-card--mb32">
+					<text class="lm-card-title lm-card-title--w700">系统授权</text>
+					<text class="lm-desc">对照当前请求域名、服务器 IP 与授权文件是否一致</text>
+					<view class="sy-info-list">
+						<view class="sy-info-row"><text class="sy-info-k">授权状态</text><text class="sy-info-v sy-info-ok">已授权</text></view>
+						<view class="sy-info-row"><text class="sy-info-k">说明</text><text class="sy-info-v">授权文件校验通过，全部增值功能已解锁（{{ licenseCheckedAt }} 刷新）</text></view>
+						<view class="sy-info-row"><text class="sy-info-k">客户名称</text><text class="sy-info-v">灵萌科技</text></view>
+						<view class="sy-info-row"><text class="sy-info-k">到期时间</text><text class="sy-info-v">2027-12-31</text></view>
+					</view>
+				</lm-card>
+				<lm-card cls="lm-pad-card lm-pad-card--mb32">
+					<text class="lm-card-title lm-card-title--w700">域名对照</text>
+					<view class="sy-info-list">
+						<view class="sy-info-row"><text class="sy-info-k">当前请求域名</text><text class="sy-info-v">admin.lingmeng.example.com</text></view>
+						<view class="sy-info-row"><text class="sy-info-k">授权文件域名</text><text class="sy-info-v">admin.lingmeng.example.com、lingmeng.example.com</text></view>
+						<view class="sy-info-row"><text class="sy-info-k">是否匹配</text><text class="sy-info-v sy-info-ok">匹配</text></view>
+					</view>
+				</lm-card>
+				<lm-card cls="lm-pad-card lm-pad-card--mb32">
+					<text class="lm-card-title lm-card-title--w700">服务器 IP 对照</text>
+					<view class="sy-info-list">
+						<view class="sy-info-row"><text class="sy-info-k">当前服务器 IP</text><text class="sy-info-v">203.0.113.10</text></view>
+						<view class="sy-info-row"><text class="sy-info-k">授权文件 IP</text><text class="sy-info-v">203.0.113.10</text></view>
+						<view class="sy-info-row"><text class="sy-info-k">是否匹配</text><text class="sy-info-v sy-info-ok">匹配</text></view>
+					</view>
+				</lm-card>
+			</view>
+
+			<!-- 系统信息（对照源信息卡 + 内容安全 + 危险操作） -->
+			<view v-if="activeTab == 'system'">
+				<lm-card cls="lm-pad-card lm-pad-card--mb32">
+					<text class="lm-card-title lm-card-title--w700">系统信息</text>
+					<text class="lm-desc">应用运行状态、数据库版本与维护操作</text>
+					<view class="sy-info-list">
+						<view v-for="row in systemInfoRows" :key="row.label" class="sy-info-row">
+							<text class="sy-info-k">{{ row.label }}</text>
+							<text class="sy-info-v">{{ row.value }}</text>
+						</view>
+					</view>
+				</lm-card>
+				<lm-card cls="lm-pad-card lm-pad-card--mb32">
+					<text class="lm-card-title lm-card-title--w700">内容安全</text>
+					<view class="sy-danger-row" @click="gotoForbiddenWords">
+						<view class="lm-person-body lm-person-body--mr24">
+							<text class="lm-person-name">全局违禁词</text>
+							<text class="lm-hint lm-hint--mt4">检测开关、默认处置、掩码与词库管理</text>
+						</view>
+						<text class="sy-danger-arrow">→</text>
+					</view>
+				</lm-card>
+				<lm-card cls="lm-pad-card lm-pad-card--mb32">
+					<text class="lm-card-title lm-card-title--w700">危险操作</text>
+					<view class="sy-danger-row" @click="askClearCache">
+						<view class="lm-person-body lm-person-body--mr24">
+							<text class="lm-person-name">清除缓存</text>
+							<text class="lm-hint lm-hint--mt4">本地存储 {{ cacheSize }}（uni 存储占用，非浏览器全部缓存）</text>
+						</view>
+						<text class="sy-danger-arrow">→</text>
+					</view>
+					<view class="sy-danger-row" @click="askReset">
+						<view class="lm-person-body lm-person-body--mr24">
+							<text class="lm-person-name">恢复默认设置</text>
+							<text class="lm-hint lm-hint--mt4">将所有配置重置为默认值</text>
+						</view>
+						<text class="sy-danger-arrow">→</text>
+					</view>
+				</lm-card>
+			</view>
+
+			<view v-if="activeTab != 'license' && activeTab != 'system'" class="sy-save-row">
+				<lm-btn cls="primary" text="保存设置" @click="save"></lm-btn>
+			</view>
+		</view>
+
+		<!-- 通用选择器（文件库 / 固定区域 / 平台负责人，对照源三类 picker） -->
+		<lm-form-dialog v-model="pickerOpen" :title="pickerTitle" variant="legacy">
+			<view v-if="pickerMode == 'qr' || pickerMode == 'watermark'" class="sy-pick-grid">
+				<view v-for="f in imageFiles" :key="f.url" class="sy-pick-item" @click="pickImage(f.url)">
+					<image class="sy-pick-img" :src="f.url" mode="aspectFit"></image>
+					<text class="sy-pick-name">{{ f.name }}</text>
+				</view>
+			</view>
+			<view v-else class="lm-col">
+				<view v-for="o in pickerOptions" :key="o.value" class="sy-doc-item" @click="pickOption(o)">
+					<view class="lm-person-body lm-person-body--mr24">
+						<text class="sy-doc-name">{{ o.label }}</text>
+						<text class="lm-hint">{{ o.sub }}</text>
+					</view>
+					<text class="sy-doc-act">选择</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="pickerOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { effectiveRegionId, regionName, scopeIdentity, scopeIdentityRegionId } from '../../utils/scope.uts'
+
+	// 字段对照源 settings/index.uvue config/mediaCompress/watermark 三组 reactive 与十四页签；
+	// 授权锁定页签 payment/cloud_storage/watermark 在演示数据中全部已解锁
+	type SectionDef = { tab: string, name: string, desc: string, showKey: string, showValue: string }
+	type FieldDef = {
+		tab: string, section: string, key: string, label: string, kind: string,
+		placeholder: string, hint: string, width: string, optionsKey: string,
+		showKey: string, showValue: string
+	}
+	type FormItem = {
+		tab: string, section: string, key: string, label: string, kind: string,
+		placeholder: string, hint: string, width: string, options: FilterOption[],
+		showKey: string, showValue: string, value: string, on: boolean
+	}
+	type CfgVal = { key: string, value: string, on: boolean }
+	type ScopeConfig = { regionId: number, configured: boolean, updatedAt: string, vals: CfgVal[] }
+	type KV = { label: string, value: string }
+	type FundCard = { key: string, label: string, value: string, sub: string }
+	type ImageFile = { name: string, url: string }
+	type PickOption = { label: string, value: string, sub: string }
+
+	function sd(tab: string, name: string, desc: string): SectionDef {
+		return { tab: tab, name: name, desc: desc, showKey: '', showValue: '' }
+	}
+	function sdw(tab: string, name: string, desc: string, showKey: string, showValue: string): SectionDef {
+		return { tab: tab, name: name, desc: desc, showKey: showKey, showValue: showValue }
+	}
+	function fd(tab: string, section: string, key: string, label: string, kind: string, ph: string, hint: string): FieldDef {
+		return { tab: tab, section: section, key: key, label: label, kind: kind, placeholder: ph, hint: hint, width: kind == 'textarea' ? '100' : '50', optionsKey: '', showKey: '', showValue: '' }
+	}
+	function fds(tab: string, section: string, key: string, label: string, optionsKey: string, hint: string): FieldDef {
+		return { tab: tab, section: section, key: key, label: label, kind: 'select', placeholder: '', hint: hint, width: '50', optionsKey: optionsKey, showKey: '', showValue: '' }
+	}
+	function fdw(tab: string, section: string, key: string, label: string, kind: string, ph: string, hint: string, showKey: string, showValue: string): FieldDef {
+		return { tab: tab, section: section, key: key, label: label, kind: kind, placeholder: ph, hint: hint, width: kind == 'textarea' ? '100' : '50', optionsKey: '', showKey: showKey, showValue: showValue }
+	}
+
+	const sections: SectionDef[] = [
+		sd('wechat_mini', '微信小程序配置', '配置小程序 AppID、Secret 和原始 ID'),
+		sd('wechat_public', '微信公众号配置', '配置公众号 AppID、Secret 等参数'),
+		sd('apple', 'Apple 登录配置', '用于 iOS App Sign in with Apple。凭证只在服务端使用，保存后请勿再通过聊天、截图或客户端包传播。'),
+		sd('wechat_pay', '微信支付配置', '商户号、密钥和证书；自动打款/商家转账需商户号与证书。H5/公众号支付需在微信公众号页签配置 AppID，并在微信商户平台绑定该 AppID。'),
+		sd('wechat_pay', '支付渠道开关', '关闭后对应端的收银台将隐藏微信支付选项；不影响已创建待支付单的继续支付校验。'),
+		sd('wechat_pay', '证书内容', ''),
+		sd('wechat_pay', '微信分账', '开启后对应业务微信支付将冻结为待分账资金，订单完成后按分账计划结算'),
+		sd('alipay', '支付宝配置', '开放平台应用 AppID、应用私钥与支付宝公钥；H5 浏览器使用手机网站支付（alipay.trade.wap.pay），App/支付宝小程序使用 App 支付；异步通知地址为 {域名}/api/payment/alipay-notify'),
+		sd('storage', '文件存储配置', '选择存储方式并配置对应的云服务参数'),
+		sdw('storage', '腾讯云 COS', '', 'storage_mode', 'cos'),
+		sdw('storage', '阿里云 OSS', '', 'storage_mode', 'oss'),
+		sdw('storage', '七牛云存储', '', 'storage_mode', 'qiniu'),
+		sd('sms', '腾讯云短信配置', '用于发送验证码等短信服务'),
+		sd('map', '高德地图配置', '用于定位与地理信息服务'),
+		sd('aliyun', '定位配置', '阿里云市场等服务使用的 AppCode'),
+		sd('region', '区域配置', '单区域模式与距离限制参数'),
+		sd('feature', '功能与上传配置', '公众号绑定、新用户模式、二维码检测、媒体压缩、文件上传限制'),
+		sd('watermark', '视频水印', '文字水印走 fogleman/gg，须 .ttf；服务端无默认字体。图片水印为 overlay。视频文件打水印仅在水印类型为图片时可选；视频封面也打水印文字 / 图片均可。配置写入 watermark_config'),
+		sdw('watermark', '文字水印（gg，须 TTF）', '', 'watermark_type', 'text'),
+		sdw('watermark', '图片水印（overlay）', '', 'watermark_type', 'image'),
+		sd('watermark', '位置与边距', '')
+	]
+
+	const fieldDefs: FieldDef[] = [
+		// 微信小程序 / 公众号
+		fd('wechat_mini', '微信小程序配置', 'wechat_appid', '小程序 AppID', 'text', 'wx...', ''),
+		fd('wechat_mini', '微信小程序配置', 'wechat_secret', '小程序密钥', 'password', '请输入 AppSecret', ''),
+		fd('wechat_mini', '微信小程序配置', 'wechat_original_id', '原始 ID', 'text', 'gh_...', ''),
+		fd('wechat_mini', '微信小程序配置', 'wechat_access_token', 'Access Token', 'readonly', '', '系统自动管理，无需手动填写'),
+		fd('wechat_public', '微信公众号配置', 'wechat_public_appid', '公众号 AppID', 'text', 'wx...', ''),
+		fd('wechat_public', '微信公众号配置', 'wechat_public_secret', '公众号密钥', 'password', '请输入 Secret', ''),
+		fd('wechat_public', '微信公众号配置', 'public_original_id', '公众号原始 ID', 'text', 'gh_...', ''),
+		fd('wechat_public', '微信公众号配置', 'wechat_access_token_h5', 'Access Token', 'readonly', '', '系统自动管理'),
+		// Apple 登录
+		fd('apple', 'Apple 登录配置', 'apple_login_enabled', '启用 Apple 登录', 'switch', '', '全局开关；启用前须填齐下方 Client ID、Team ID、Key ID 与 .p8 私钥。还需在区域用户配置中单独允许，且 iOS App 必须启用 Apple 原生模块。'),
+		fd('apple', 'Apple 登录配置', 'apple_client_id', 'Apple Client ID', 'text', 'iOS Bundle ID，例如 com.example.app', ''),
+		fd('apple', 'Apple 登录配置', 'apple_team_id', 'Team ID', 'text', 'Apple Developer Team ID', ''),
+		fd('apple', 'Apple 登录配置', 'apple_key_id', 'Key ID', 'text', 'Sign in with Apple Key ID', ''),
+		fd('apple', 'Apple 登录配置', 'apple_private_key', 'Apple .p8 私钥', 'textarea', '-----BEGIN PRIVATE KEY-----', '粘贴完整 PEM 内容，不要上传到前端或提交到 Git。'),
+		// 微信支付
+		fd('wechat_pay', '微信支付配置', 'wechat_pay_merchant_id', '商户号', 'text', '请输入商户号', ''),
+		fd('wechat_pay', '微信支付配置', 'wechat_pay_secret', '支付密钥', 'password', 'v2/v3 密钥', ''),
+		fd('wechat_pay', '微信支付配置', 'wechat_pay_v3_cert_serial', 'v3 证书序列号', 'text', 'API v3 证书序列号', ''),
+		fd('wechat_pay', '微信支付配置', 'wechat_pay_public_key_id', '支付公钥 ID', 'text', '公钥 ID', ''),
+		fd('wechat_pay', '微信支付配置', 'wechat_transfer_scene_id', '转账场景 ID', 'text', 'wechat_transfer_scene_id（商家转账场景，可选）', ''),
+		fd('wechat_pay', '支付渠道开关', 'wechat_pay_mp_enabled', '微信小程序支付', 'switch', '', ''),
+		fd('wechat_pay', '支付渠道开关', 'wechat_pay_oa_h5_enabled', '微信公众号内 H5 支付', 'switch', '', ''),
+		fd('wechat_pay', '支付渠道开关', 'wechat_pay_mweb_enabled', '微信外浏览器 H5 支付', 'switch', '', ''),
+		fd('wechat_pay', '证书内容', 'wechat_pay_cert', 'CERT 证书', 'textarea', '-----BEGIN CERTIFICATE-----', ''),
+		fd('wechat_pay', '证书内容', 'wechat_pay_key', 'KEY 密钥', 'textarea', '-----BEGIN PRIVATE KEY-----', ''),
+		fd('wechat_pay', '证书内容', 'wechat_pay_public_key', '支付公钥', 'textarea', '-----BEGIN PUBLIC KEY-----', ''),
+		fd('wechat_pay', '微信分账', 'wechat_profit_sharing_enabled', '分账总开关', 'switch', '', ''),
+		fd('wechat_pay', '微信分账', 'wechat_profit_sharing_takeaway_enabled', '外卖订单分账', 'switch', '', ''),
+		fd('wechat_pay', '微信分账', 'wechat_profit_sharing_store_enabled', '商城订单分账', 'switch', '', ''),
+		fd('wechat_pay', '微信分账', 'wechat_profit_sharing_gathering_enabled', '活动组局分账', 'switch', '', ''),
+		// 支付宝
+		fd('alipay', '支付宝配置', 'alipay_app_id', 'App ID', 'text', 'alipay_app_id', ''),
+		fd('alipay', '支付宝配置', 'alipay_user_id', '商户 UID', 'text', 'alipay_user_id（2088 开头，资金账户查询）', ''),
+		fd('alipay', '支付宝配置', 'alipay_transfer_scene_name', '转账场景', 'text', '如：佣金报酬、业务结算（商家转账场景画板）', ''),
+		fd('alipay', '支付宝配置', 'alipay_production', '生产环境', 'switch', '', '关闭为沙箱；开启为生产（与开放平台应用环境一致）'),
+		fd('alipay', '支付宝配置', 'alipay_private_key', '应用私钥 alipay_private_key', 'textarea', '-----BEGIN RSA PRIVATE KEY-----', ''),
+		fd('alipay', '支付宝配置', 'alipay_public_key', '支付宝公钥 alipay_public_key', 'textarea', '-----BEGIN PUBLIC KEY-----', ''),
+		// 文件存储
+		fds('storage', '文件存储配置', 'storage_mode', '存储方式', 'storage_mode', ''),
+		fd('storage', '文件存储配置', 'local_backup_enabled', '云存储时本地备份', 'switch', '', ''),
+		fd('storage', '文件存储配置', 'upload_content_scan_enabled', '云存储内容审核', 'switch', '', '用户上传图片/视频/音频时调用云存储桶内容审核，违规文件不落库；与笔记/评论业务审核无关。本地存储时不生效。'),
+		fd('storage', '腾讯云 COS', 'cos_secret_id', 'SecretId', 'text', 'COS SecretId', ''),
+		fd('storage', '腾讯云 COS', 'cos_secret_key', 'SecretKey', 'password', 'COS SecretKey', ''),
+		fd('storage', '腾讯云 COS', 'cos_bucket', 'Bucket', 'text', 'bucket-125000xxxx', ''),
+		fd('storage', '腾讯云 COS', 'cos_region', 'Region', 'text', 'ap-guangzhou', ''),
+		fd('storage', '腾讯云 COS', 'cos_domain', '访问域名', 'text', 'https://cdn.example.com', ''),
+		fd('storage', '阿里云 OSS', 'oss_access_key_id', 'AccessKeyId', 'text', 'LTAI...', ''),
+		fd('storage', '阿里云 OSS', 'oss_access_key_secret', 'AccessKeySecret', 'password', 'OSS AccessKeySecret', ''),
+		fd('storage', '阿里云 OSS', 'oss_bucket', 'Bucket', 'text', 'my-bucket', ''),
+		fd('storage', '阿里云 OSS', 'oss_endpoint', 'Endpoint', 'text', 'oss-cn-hangzhou.aliyuncs.com', ''),
+		fd('storage', '阿里云 OSS', 'oss_domain', '访问域名', 'text', 'https://cdn.example.com', ''),
+		fd('storage', '七牛云存储', 'qiniu_access_key', 'AccessKey', 'text', '七牛 AccessKey', ''),
+		fd('storage', '七牛云存储', 'qiniu_secret_key', 'SecretKey', 'password', '七牛 SecretKey', ''),
+		fd('storage', '七牛云存储', 'qiniu_bucket', 'Bucket', 'text', '空间名称', ''),
+		fd('storage', '七牛云存储', 'qiniu_domain', '访问域名', 'text', 'https://cdn.example.com', ''),
+		fds('storage', '七牛云存储', 'qiniu_zone', '存储区域', 'qiniu_zone', ''),
+		// 短信 / 地图 / 定位
+		fd('sms', '腾讯云短信配置', 'tencent_sdk_appid', 'SdkAppId', 'text', '短信应用 SdkAppId', ''),
+		fd('sms', '腾讯云短信配置', 'tencent_sms_sign', '短信签名', 'text', '例：灵萌', ''),
+		fd('sms', '腾讯云短信配置', 'tencent_sms_template_id', '模板 ID', 'text', '短信模板 ID', ''),
+		fd('map', '高德地图配置', 'amap_key', 'Key (原生)', 'text', '高德 Web 服务 Key（服务端）', '用于后端 POI 搜索等 Web 服务接口，需在高德控制台创建 Web 服务类型 Key'),
+		fd('map', '高德地图配置', 'amap_webkey', 'WebKey (JS API)', 'text', '高德 JS API Key（前端地图）', '用于 H5/小程序地图组件，需配合下方安全密钥；与 Web 服务类型 Key 不同'),
+		fd('map', '高德地图配置', 'amap_security_key', '安全密钥', 'password', 'jscode 安全密钥', ''),
+		fds('aliyun', '定位配置', 'ali_ip_location_provider', 'IP 归属地接口', 'ip_provider', ''),
+		fd('aliyun', '定位配置', 'ali_appcode', 'AppCode', 'password', '阿里云市场 AppCode', '阿里云市场接口必填；高德高级 IP 与 ip2region 离线库无需填写'),
+		// 区域配置
+		fds('region', '区域配置', 'region_mode', '区域模式', 'region_mode', ''),
+		fdw('region', '区域配置', 'single_region_id', '固定区域', 'text', '区域编号', '可手动填写编号，或点击下方选择固定区域从列表挑选', 'region_mode', 'fixed'),
+		fdw('region', '区域配置', 'region_choice_require_selection', '首次须选区域', 'switch', '', '关闭后用户可直接进入平台页，无需先打开区域选择页', 'region_mode', 'choice'),
+		fdw('region', '区域配置', 'region_choice_hide_platform', '隐藏平台入口', 'switch', '', '开启后区域选择页不展示平台选项，用户只能选具体区域', 'region_mode', 'choice'),
+		fd('region', '区域配置', 'platform_distance_limit', '平台距离限制（米）', 'text', '1000', '仅用于多区域自选模式下，用户进入平台入口时的范围校验；0 表示不限制'),
+		fd('region', '区域配置', 'platform_latitude', '平台中心纬度', 'text', 'GCJ-02 纬度', ''),
+		fd('region', '区域配置', 'platform_longitude', '平台中心经度', 'text', 'GCJ-02 经度', '与平台距离限制配合使用；未填写经纬度时不校验平台距离'),
+		fd('region', '区域配置', 'platform_manager_user_id', '平台负责人 UID', 'text', '负责人用户编号', '服务表单、外卖、商城等平台分成将入账到该用户余额；区域未配置负责人时，区域分成也会转入平台负责人；均未设置时仅写入资金总账'),
+		// 功能与上传
+		fd('feature', '功能与上传配置', 'show_official_account_binding', '显示公众号绑定', 'switch', '', ''),
+		fds('feature', '功能与上传配置', 'new_user_info_mode', '新用户信息模式', 'new_user_mode', ''),
+		fd('feature', '功能与上传配置', 'wechat_official_account_qr_url', '公众号二维码 URL', 'text', '或粘贴图片 URL', '也可在下方选择文件上传'),
+		fd('feature', '功能与上传配置', 'enable_qrcode_filter', '二维码检测', 'switch', '', '平台用户（未绑定区域）上传图片时，自动用小程序 Logo 覆盖检测到的二维码；各区域可在区域管理中单独配置'),
+		fd('feature', '功能与上传配置', 'media_compress_enabled', '媒体资源压缩', 'switch', '', '开启后，服务端在水印与二维码处理后，按下方目标体积压缩图片与视频；关闭则不做体积压缩'),
+		fds('feature', '功能与上传配置', 'media_compress_fail_policy', '压缩失败策略', 'compress_fail', '压不到目标体积时：保留原文件继续上传，或直接拒绝本次上传'),
+		fd('feature', '功能与上传配置', 'media_image_enabled', '压缩图片', 'switch', '', ''),
+		fd('feature', '功能与上传配置', 'media_image_max_size_kb', '图片目标体积', 'text', '默认 2048', '单位：千字节'),
+		fd('feature', '功能与上传配置', 'media_image_max_width', '图片最大宽度', 'text', '默认 2560', '像素，填 0 表示不限制'),
+		fd('feature', '功能与上传配置', 'media_image_max_height', '图片最大高度', 'text', '默认 2560', '像素，填 0 表示不限制'),
+		fd('feature', '功能与上传配置', 'media_image_min_quality', '图片质量下限', 'text', '默认 65', '取值 40～95'),
+		fd('feature', '功能与上传配置', 'media_video_enabled', '压缩视频', 'switch', '', '需要服务端已安装相关工具；可在视频水印页检测依赖'),
+		fd('feature', '功能与上传配置', 'media_video_max_size_mb', '视频目标体积', 'text', '默认 50', '单位：兆字节'),
+		fd('feature', '功能与上传配置', 'media_video_max_width', '视频最大宽度', 'text', '默认 1280', '像素，填 0 表示不限制'),
+		fd('feature', '功能与上传配置', 'media_video_max_height', '视频最大高度', 'text', '默认 1280', '像素，填 0 表示不限制'),
+		fd('feature', '功能与上传配置', 'media_video_crf', '视频压缩强度', 'text', '默认 28', '取值 18～35，越大文件越小'),
+		fd('feature', '功能与上传配置', 'media_video_async_threshold_mb', '异步压缩阈值', 'text', '默认 8', '单位：兆字节。达到该体积的视频先入库再后台压缩，避免上传超时'),
+		fd('feature', '功能与上传配置', 'blocked_upload_extensions', '禁止的后缀', 'text', '留空则用内置黑名单；自定义：exe,sh,php...', '留空：使用内置默认黑名单。填写：仅禁止所列后缀（逗号分隔、不含点）。内置默认：网页 html,htm,shtml,xhtml · 脚本 js,mjs,cjs,jsx,ts,tsx,css,scss,less · 服务端 php,asp,aspx,jsp,cgi,pl,py,rb · Shell/批处理 sh,bash,bat,cmd,ps1,vbs · 可执行 exe,dll,so,dylib,com,scr,msi · 其他 hta,reg,svg'),
+		fd('feature', '功能与上传配置', 'max_upload_file_size_mb', '最大文件大小', 'text', '20', '单位：兆字节（上传限制）'),
+		// 视频水印
+		fd('watermark', '视频水印', 'watermark_enabled', '启用水印', 'switch', '', ''),
+		fds('watermark', '视频水印', 'watermark_type', '水印类型', 'watermark_type', ''),
+		fd('watermark', '视频水印', 'watermark_video_cover', '视频封面也打水印', 'switch', '', ''),
+		fdw('watermark', '视频水印', 'watermark_video', '视频文件打水印', 'switch', '', '对视频画面叠加水印（非仅封面）；与下方图片水印参数一致，保存为 watermark_config.video_watermark', 'watermark_type', 'image'),
+		fd('watermark', '文字水印（gg，须 TTF）', 'watermark_text', '水印文案', 'text', '显示在画面上的文字', ''),
+		fd('watermark', '文字水印（gg，须 TTF）', 'watermark_font_size', '字号', 'text', '28', ''),
+		fd('watermark', '文字水印（gg，须 TTF）', 'watermark_font_color', '字体颜色', 'text', '#FFFFFF', ''),
+		fd('watermark', '文字水印（gg，须 TTF）', 'watermark_stroke_color', '描边颜色', 'text', 'rgba(0,0,0,0.45)', ''),
+		fd('watermark', '文字水印（gg，须 TTF）', 'watermark_stroke_width', '描边宽度', 'text', '2', ''),
+		fd('watermark', '文字水印（gg，须 TTF）', 'watermark_font_path', '字体文件 font_path', 'text', 'https://.../xxx.ttf', '服务端无默认字体。文字渲染使用 fogleman/gg，仅支持 TrueType，必须上传 .ttf 的公网可访问 URL'),
+		fd('watermark', '图片水印（overlay）', 'watermark_image_url', '水印图 URL', 'text', '或粘贴图片 URL', ''),
+		fd('watermark', '图片水印（overlay）', 'watermark_image_width_ratio', '相对宽度（0～1）', 'text', '0.18', ''),
+		fds('watermark', '位置与边距', 'watermark_position', '位置（5 选 1）', 'watermark_position', ''),
+		fd('watermark', '位置与边距', 'watermark_opacity', '透明度', 'text', '0.75', ''),
+		fd('watermark', '位置与边距', 'watermark_margin_x', '边距 X', 'text', '24', ''),
+		fd('watermark', '位置与边距', 'watermark_margin_y', '边距 Y', 'text', '24', '')
+	]
+
+	function optionsFor(key: string): FilterOption[] {
+		if (key == 'storage_mode') return [
+			{ label: '本地存储', value: 'local' }, { label: '腾讯云 COS', value: 'cos' },
+			{ label: '阿里云 OSS', value: 'oss' }, { label: '七牛云', value: 'qiniu' }
+		] as FilterOption[]
+		if (key == 'qiniu_zone') return [
+			{ label: 'z0 华东', value: 'z0' }, { label: 'z1 华北', value: 'z1' }, { label: 'z2 华南', value: 'z2' },
+			{ label: 'na0 北美', value: 'na0' }, { label: 'as0 东南亚', value: 'as0' }
+		] as FilterOption[]
+		if (key == 'ip_provider') return [
+			{ label: 'IP/IPv6 归属地查询', value: 'lundear' }, { label: '高精准全球 IP', value: 'kzipquery' },
+			{ label: '高德高级 IP', value: 'amap' }, { label: 'ip2region 离线库', value: 'ip2region' }
+		] as FilterOption[]
+		if (key == 'region_mode') return [
+			{ label: '平台模式', value: 'platform' }, { label: '多区域自选', value: 'choice' }, { label: '固定区域', value: 'fixed' }
+		] as FilterOption[]
+		if (key == 'new_user_mode') return [
+			{ label: '空白', value: 'empty' }, { label: '随机头像昵称', value: 'random_avatar_nickname' }
+		] as FilterOption[]
+		if (key == 'compress_fail') return [
+			{ label: '保留原文件', value: 'keep_original' }, { label: '拒绝上传', value: 'reject' }
+		] as FilterOption[]
+		if (key == 'watermark_type') return [
+			{ label: '文字', value: 'text' }, { label: '图片', value: 'image' }
+		] as FilterOption[]
+		if (key == 'watermark_position') return [
+			{ label: '左上', value: 'top_left' }, { label: '右上', value: 'top_right' }, { label: '居中', value: 'center' },
+			{ label: '左下', value: 'bottom_left' }, { label: '右下', value: 'bottom_right' }
+		] as FilterOption[]
+		return [] as FilterOption[]
+	}
+
+	// 内置默认（源 reactive 默认值）；allOff 时开关全关（区域未配置口径）
+	function defaultVal(key: string, allOff: boolean): CfgVal {
+		let value: string = ''
+		let on: boolean = false
+		if (key == 'storage_mode') value = 'local'
+		else if (key == 'qiniu_zone') value = 'z0'
+		else if (key == 'ali_ip_location_provider') value = 'lundear'
+		else if (key == 'region_mode') value = 'platform'
+		else if (key == 'single_region_id') value = '0'
+		else if (key == 'platform_distance_limit') value = '1000'
+		else if (key == 'new_user_info_mode') value = 'random_avatar_nickname'
+		else if (key == 'max_upload_file_size_mb') value = '20'
+		else if (key == 'media_compress_fail_policy') value = 'keep_original'
+		else if (key == 'media_image_max_size_kb') value = '2048'
+		else if (key == 'media_image_max_width' || key == 'media_image_max_height') value = '2560'
+		else if (key == 'media_image_min_quality') value = '65'
+		else if (key == 'media_video_max_size_mb') value = '50'
+		else if (key == 'media_video_max_width' || key == 'media_video_max_height') value = '1280'
+		else if (key == 'media_video_crf') value = '28'
+		else if (key == 'media_video_async_threshold_mb') value = '8'
+		else if (key == 'watermark_type') value = 'text'
+		else if (key == 'watermark_text') value = '灵萌'
+		else if (key == 'watermark_font_size') value = '28'
+		else if (key == 'watermark_font_color') value = '#FFFFFF'
+		else if (key == 'watermark_stroke_color') value = 'rgba(0,0,0,0.45)'
+		else if (key == 'watermark_stroke_width') value = '2'
+		else if (key == 'watermark_position') value = 'bottom_right'
+		else if (key == 'watermark_opacity') value = '0.75'
+		else if (key == 'watermark_margin_x' || key == 'watermark_margin_y') value = '24'
+		else if (key == 'watermark_image_width_ratio') value = '0.18'
+		else if (key == 'wechat_access_token') value = '系统自动管理，无需手动填写'
+		else if (key == 'wechat_access_token_h5') value = '系统自动管理'
+		if (!allOff) {
+			if (key == 'wechat_pay_mp_enabled' || key == 'wechat_pay_oa_h5_enabled' || key == 'wechat_pay_mweb_enabled') on = true
+			else if (key == 'alipay_production') on = true
+			else if (key == 'upload_content_scan_enabled') on = true
+			else if (key == 'region_choice_require_selection') on = true
+			else if (key == 'show_official_account_binding') on = true
+			else if (key == 'media_image_enabled') on = true
+			else if (key == 'watermark_video_cover') on = true
+		}
+		return { key: key, value: value, on: on }
+	}
+	function buildVals(allOff: boolean, overrides: KV[], switchOns: string[]): CfgVal[] {
+		const out: CfgVal[] = []
+		for (let i: number = 0; i < fieldDefs.length; i++) {
+			const v: CfgVal = defaultVal(fieldDefs[i].key, allOff)
+			for (let j: number = 0; j < overrides.length; j++) {
+				if (overrides[j].label == v.key) v.value = overrides[j].value
+			}
+			if (switchOns.indexOf(v.key) >= 0) v.on = true
+			out.push(v)
+		}
+		return out
+	}
+	const configs = ref<ScopeConfig[]>([
+		{
+			regionId: 0, configured: true, updatedAt: '2026-12-31 20:40',
+			vals: buildVals(false, [
+				{ label: 'wechat_appid', value: 'wx1234567890abcdef' }, { label: 'wechat_secret', value: 'demo-secret-mini' },
+				{ label: 'wechat_original_id', value: 'gh_lingmeng' },
+				{ label: 'wechat_public_appid', value: 'wxabcdef1234567890' }, { label: 'wechat_public_secret', value: 'demo-secret-oa' },
+				{ label: 'public_original_id', value: 'gh_lingmeng_oa' },
+				{ label: 'wechat_pay_merchant_id', value: '1900000001' }, { label: 'wechat_pay_secret', value: 'demo-pay-secret' },
+				{ label: 'wechat_pay_v3_cert_serial', value: '4A2B3C4D5E6F' }, { label: 'wechat_pay_public_key_id', value: 'PUB_KEY_ID_0100' },
+				{ label: 'alipay_app_id', value: '2021000000000001' }, { label: 'alipay_user_id', value: '2088000000000001' },
+				{ label: 'alipay_transfer_scene_name', value: '业务结算' },
+				{ label: 'storage_mode', value: 'cos' }, { label: 'cos_secret_id', value: 'AKIDdemo0001' },
+				{ label: 'cos_secret_key', value: 'demo-cos-key' }, { label: 'cos_bucket', value: 'lingmeng-1250000001' },
+				{ label: 'cos_region', value: 'ap-guangzhou' }, { label: 'cos_domain', value: 'https://cdn.lingmeng.example.com' },
+				{ label: 'tencent_sdk_appid', value: '1400000001' }, { label: 'tencent_sms_sign', value: '灵萌' },
+				{ label: 'tencent_sms_template_id', value: '2000001' },
+				{ label: 'amap_key', value: 'demo-amap-web-key' }, { label: 'amap_webkey', value: 'demo-amap-js-key' },
+				{ label: 'amap_security_key', value: 'demo-jscode' },
+				{ label: 'ali_appcode', value: 'demo-appcode' },
+				{ label: 'region_mode', value: 'choice' }, { label: 'single_region_id', value: '' },
+				{ label: 'platform_latitude', value: '30.5928' }, { label: 'platform_longitude', value: '114.3055' },
+				{ label: 'platform_manager_user_id', value: '10001' },
+				{ label: 'wechat_official_account_qr_url', value: '../../static/mock/logo-circle-1.png' }
+			] as KV[], ['wechat_profit_sharing_enabled', 'wechat_profit_sharing_takeaway_enabled', 'enable_qrcode_filter', 'media_compress_enabled', 'watermark_enabled'] as string[])
+		},
+		{
+			regionId: 1, configured: true, updatedAt: '2026-12-30 16:18',
+			vals: buildVals(false, [
+				{ label: 'wechat_appid', value: 'wxwh1234567890abcd' }, { label: 'wechat_original_id', value: 'gh_lingmeng_wh' },
+				{ label: 'storage_mode', value: 'local' },
+				{ label: 'tencent_sms_sign', value: '灵萌武汉' },
+				{ label: 'region_mode', value: 'fixed' }, { label: 'single_region_id', value: '1' },
+				{ label: 'platform_manager_user_id', value: '10086' }
+			] as KV[], [] as string[])
+		},
+		{ regionId: 2, configured: false, updatedAt: '', vals: buildVals(true, [] as KV[], [] as string[]) },
+		{
+			regionId: 3, configured: true, updatedAt: '2026-12-28 09:31',
+			vals: buildVals(false, [
+				{ label: 'storage_mode', value: 'qiniu' }, { label: 'qiniu_bucket', value: 'lingmeng-zz' },
+				{ label: 'qiniu_domain', value: 'https://zz-cdn.lingmeng.example.com' }, { label: 'qiniu_zone', value: 'z1' },
+				{ label: 'region_mode', value: 'fixed' }, { label: 'single_region_id', value: '3' }
+			] as KV[], [] as string[])
+		}
+	])
+
+	function findConfig(regionId: number): ScopeConfig {
+		for (let i: number = 0; i < configs.value.length; i++) {
+			if (configs.value[i].regionId == regionId) return configs.value[i]
+		}
+		return configs.value[0]
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	const scopeOptions = computed<FilterOption[]>(() => {
+		if (scopeIdentity.value == 'region') {
+			return [{ label: regionLabel(scopeIdentityRegionId.value), value: scopeIdentityRegionId.value.toString() }] as FilterOption[]
+		}
+		return [
+			{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+			{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+		] as FilterOption[]
+	})
+	const tabOptions: FilterOption[] = [
+		{ label: '微信小程序', value: 'wechat_mini' }, { label: '微信公众号', value: 'wechat_public' },
+		{ label: 'Apple 登录', value: 'apple' }, { label: '微信支付', value: 'wechat_pay' },
+		{ label: '支付宝', value: 'alipay' }, { label: '文件存储', value: 'storage' },
+		{ label: '腾讯云短信', value: 'sms' }, { label: '高德地图', value: 'map' },
+		{ label: '定位配置', value: 'aliyun' }, { label: '区域配置', value: 'region' },
+		{ label: '功能与上传', value: 'feature' }, { label: '视频水印', value: 'watermark' },
+		{ label: '系统授权', value: 'license' }, { label: '系统信息', value: 'system' }
+	]
+	const activeTab = ref('wechat_mini')
+	const currentTabLabel = computed<string>(() => {
+		for (let i: number = 0; i < tabOptions.length; i++) {
+			if (tabOptions[i].value == activeTab.value) return tabOptions[i].label
+		}
+		return '系统配置'
+	})
+
+	// 表单（全部页签字段一次加载，切换页签不丢未保存修改）
+	const scope = ref(effectiveRegionId() > 0 ? effectiveRegionId().toString() : '0')
+	const formItems = ref<FormItem[]>([] as FormItem[])
+	const managerName = ref('')
+	function loadForm(): void {
+		const c: ScopeConfig = findConfig(parseInt(scope.value))
+		const out: FormItem[] = []
+		for (let i: number = 0; i < fieldDefs.length; i++) {
+			const d: FieldDef = fieldDefs[i]
+			let value: string = ''
+			let on: boolean = false
+			for (let j: number = 0; j < c.vals.length; j++) {
+				if (c.vals[j].key == d.key) {
+					value = c.vals[j].value
+					on = c.vals[j].on
+				}
+			}
+			out.push({
+				tab: d.tab, section: d.section, key: d.key, label: d.label, kind: d.kind,
+				placeholder: d.placeholder, hint: d.hint, width: d.width,
+				options: optionsFor(d.optionsKey), showKey: d.showKey, showValue: d.showValue,
+				value: value, on: on
+			})
+		}
+		formItems.value = out
+		managerName.value = formValue('platform_manager_user_id').length > 0 ? managerLabel(formValue('platform_manager_user_id')) : ''
+	}
+	function formValue(key: string): string {
+		for (let i: number = 0; i < formItems.value.length; i++) {
+			if (formItems.value[i].key == key) return formItems.value[i].value
+		}
+		return ''
+	}
+	function formOn(key: string): boolean {
+		for (let i: number = 0; i < formItems.value.length; i++) {
+			if (formItems.value[i].key == key) return formItems.value[i].on
+		}
+		return false
+	}
+	function setFormValue(key: string, value: string): void {
+		const out: FormItem[] = []
+		for (let i: number = 0; i < formItems.value.length; i++) {
+			const item: FormItem = formItems.value[i]
+			if (item.key == key) item.value = value
+			out.push(item)
+		}
+		formItems.value = out
+	}
+	function managerLabel(uid: string): string {
+		if (uid == '10001') return '萧亦'
+		if (uid == '10086') return '武汉管理员'
+		if (uid == '10233') return '长沙管理员'
+		if (uid == '10310') return '郑州管理员'
+		return '用户 ' + uid
+	}
+	loadForm()
+	watch(scope, () => { loadForm() })
+
+	const visibleSections = computed<SectionDef[]>(() => {
+		const out: SectionDef[] = []
+		for (let i: number = 0; i < sections.length; i++) {
+			const s: SectionDef = sections[i]
+			if (s.tab != activeTab.value) continue
+			if (s.showKey.length > 0 && formValue(s.showKey) != s.showValue) continue
+			out.push(s)
+		}
+		return out
+	})
+	function sectionItems(sectionName: string): FormItem[] {
+		const out: FormItem[] = []
+		for (let i: number = 0; i < formItems.value.length; i++) {
+			const item: FormItem = formItems.value[i]
+			if (item.tab != activeTab.value || item.section != sectionName) continue
+			if (item.showKey.length > 0 && formValue(item.showKey) != item.showValue) continue
+			out.push(item)
+		}
+		return out
+	}
+	const scopeStateText = computed<string>(() => {
+		const rid: number = parseInt(scope.value)
+		const c: ScopeConfig = findConfig(rid)
+		if (rid == 0) return '平台配置：已配置，更新于 ' + c.updatedAt
+		if (!c.configured) return regionLabel(rid) + '尚未配置，当前为内置默认关（不继承平台），可从平台复制或直接填写保存'
+		return regionLabel(rid) + '已配置独立配置，更新于 ' + c.updatedAt
+	})
+	const canCopyFromPlatform = computed<boolean>(() => {
+		const rid: number = parseInt(scope.value)
+		return rid > 0 && !findConfig(rid).configured
+	})
+	function copyFromPlatform(): void {
+		const rid: number = parseInt(scope.value)
+		const src: ScopeConfig = findConfig(0)
+		const dst: ScopeConfig = findConfig(rid)
+		const vals: CfgVal[] = []
+		for (let i: number = 0; i < src.vals.length; i++) {
+			vals.push({ key: src.vals[i].key, value: src.vals[i].value, on: src.vals[i].on })
+		}
+		dst.vals = vals
+		dst.configured = true
+		dst.updatedAt = '2027-01-01 09:00'
+		loadForm()
+		uni.showToast({ title: '已从平台复制系统配置到' + regionLabel(rid), icon: 'none' })
+	}
+	function save(): void {
+		if (formOn('apple_login_enabled')) {
+			if (formValue('apple_client_id').trim().length == 0 || formValue('apple_team_id').trim().length == 0 ||
+				formValue('apple_key_id').trim().length == 0 || formValue('apple_private_key').trim().length == 0) {
+				uni.showToast({ title: '启用 Apple 登录前须填齐 Client ID、Team ID、Key ID 与 .p8 私钥', icon: 'none' })
+				activeTab.value = 'apple'
+				return
+			}
+		}
+		if (formValue('region_mode') == 'fixed') {
+			const ridText: string = formValue('single_region_id').trim()
+			if (ridText.length == 0 || ridText == '0') {
+				uni.showToast({ title: '固定区域模式须选择有效区域', icon: 'none' })
+				activeTab.value = 'region'
+				return
+			}
+		}
+		const rid: number = parseInt(scope.value)
+		const c: ScopeConfig = findConfig(rid)
+		const vals: CfgVal[] = []
+		for (let i: number = 0; i < formItems.value.length; i++) {
+			vals.push({ key: formItems.value[i].key, value: formItems.value[i].value, on: formItems.value[i].on })
+		}
+		c.vals = vals
+		c.configured = true
+		c.updatedAt = '2027-01-01 09:00'
+		uni.showToast({ title: regionLabel(rid) + '系统配置已保存', icon: 'none' })
+	}
+
+	// 页签专属操作（演示结果真实回填本地状态）
+	const storageTestText = ref('')
+	const smsTestMobile = ref('')
+	const smsTestText = ref('')
+	const amapTestText = ref('')
+	const ipTestText = ref('')
+	const depsText = ref('已安装 · ffmpeg version 6.1 · /usr/bin/ffmpeg')
+	const licenseCheckedAt = ref('2027-01-01 09:00')
+	const cacheSize = ref('1.26 MB')
+	const fundCards = ref<FundCard[]>([
+		{ key: 'available', label: '可用余额', value: '¥12,480.36', sub: 'alipay.fund.account.query' },
+		{ key: 'freeze', label: '冻结金额', value: '¥320.00', sub: '资金账户' },
+		{ key: 'daily', label: '日剩余转账额度', value: '¥48,000.00', sub: 'alipay.fund.quota.query' },
+		{ key: 'single', label: '单笔最大额度', value: '¥5,000.00', sub: '月剩余 ¥860,000.00' }
+	])
+	function refreshToken(): void {
+		if (activeTab.value == 'wechat_mini') setFormValue('wechat_access_token', 'demo-token-mini-20270101（7200 秒内有效）')
+		else setFormValue('wechat_access_token_h5', 'demo-token-oa-20270101（7200 秒内有效）')
+		uni.showToast({ title: 'Access Token 已获取并写入配置', icon: 'none' })
+	}
+	function refreshFund(): void {
+		const cards: FundCard[] = []
+		for (let i: number = 0; i < fundCards.value.length; i++) cards.push(fundCards.value[i])
+		cards[0].value = '¥12,486.36'
+		fundCards.value = cards
+		uni.showToast({ title: '支付宝额度已刷新', icon: 'none' })
+	}
+	function testStorage(): void {
+		const mode: string = formValue('storage_mode')
+		if (mode == 'cos' && formValue('cos_bucket').trim().length == 0) {
+			storageTestText.value = '。测试失败：COS Bucket 未填写'
+			return
+		}
+		if (mode == 'oss' && formValue('oss_bucket').trim().length == 0) {
+			storageTestText.value = '。测试失败：OSS Bucket 未填写'
+			return
+		}
+		if (mode == 'qiniu' && formValue('qiniu_bucket').trim().length == 0) {
+			storageTestText.value = '。测试失败：七牛 Bucket 未填写'
+			return
+		}
+		storageTestText.value = '。测试成功：已上传极小测试文件（' + mode + '），访问域名可达'
+		uni.showToast({ title: '存储连接测试成功', icon: 'none' })
+	}
+	function testSms(): void {
+		const mobile: string = smsTestMobile.value.trim()
+		if (mobile.length != 11) {
+			uni.showToast({ title: '请输入 11 位测试手机号', icon: 'none' })
+			return
+		}
+		smsTestText.value = '，已发送至 ' + mobile.substring(0, 3) + '****' + mobile.substring(7) + '，验证码 123456'
+		uni.showToast({ title: '测试短信已发送', icon: 'none' })
+	}
+	function testAmap(): void {
+		if (formValue('amap_key').trim().length == 0) {
+			amapTestText.value = '。测试失败：原生 Key 未填写'
+			return
+		}
+		amapTestText.value = '。原生 Key：POI 搜索返回武汉市武昌区；WebKey：JS API 类型正确；安全密钥：' +
+			(formValue('amap_security_key').trim().length > 0 ? '已填写（前端 JS API 使用，服务端无法直接验证）' : '未填写')
+		uni.showToast({ title: '高德地图连接测试成功', icon: 'none' })
+	}
+	const ipProviderDesc = computed<string>(() => {
+		const p: string = formValue('ali_ip_location_provider')
+		if (p == 'kzipquery') return '高精准全球 IP：阿里云市场接口，仅支持 IPv4；无 CDN、用户以 IPv4 访问时可选用。'
+		if (p == 'amap') return '高德高级 IP：高德 Web 服务高级 IP 定位，支持 IPv4 与 IPv6；需开通高德地图 Web 服务 Key。'
+		if (p == 'ip2region') return 'ip2region 离线库：本地 xdb 离线查询，无需 AppCode / 高德 Key；请将 xdb 放到 static/ip2region/ 并在 config.yaml 配置路径。'
+		return 'IP/IPv6 归属地查询：阿里云市场全球 IP 归属地查询接口，支持 IPv4 与 IPv6；CDN / 双栈网络下会优先使用客户端 IPv6 定位。'
+	})
+	function testIpLocation(): void {
+		const p: string = formValue('ali_ip_location_provider')
+		if ((p == 'lundear' || p == 'kzipquery') && formValue('ali_appcode').trim().length == 0) {
+			ipTestText.value = '。测试失败：AppCode 未填写'
+			return
+		}
+		ipTestText.value = '。接口：' + p + '；查询地址：203.0.113.10；归属地：湖北省武汉市武昌区；坐标：30.5928, 114.3055'
+		uni.showToast({ title: '定位测试成功', icon: 'none' })
+	}
+	const regionModeHint = computed<string>(() => {
+		const m: string = formValue('region_mode')
+		if (m == 'choice') return '多区域自选：用户可自行选择区域；可配置是否必须先选区域、是否展示平台入口。'
+		if (m == 'fixed') return '固定区域：所有新用户自动绑定下方指定区域。'
+		return '平台模式：默认不绑定区域，用户无需进入选区页。'
+	})
+	function clearManager(): void {
+		setFormValue('platform_manager_user_id', '')
+		managerName.value = ''
+	}
+	function checkDeps(): void {
+		depsText.value = '已安装 · ffmpeg version 6.1 · /usr/bin/ffmpeg（2027-01-01 09:00 检测）'
+		uni.showToast({ title: '媒体依赖检测完成，ffmpeg 与 ffprobe 均可用', icon: 'none' })
+	}
+	function refreshLicense(): void {
+		licenseCheckedAt.value = '2027-01-01 09:05'
+		uni.showToast({ title: '授权状态已刷新，校验通过', icon: 'none' })
+	}
+	function openExternal(url: string): void {
+		uni.setClipboardData({
+			data: url,
+			success: () => { uni.showToast({ title: '链接已复制：' + url, icon: 'none' }) }
+		})
+	}
+	function gotoForbiddenWords(): void {
+		uni.navigateTo({ url: '/pages/system/forbidden-words' })
+	}
+	const systemInfoRows = computed<KV[]>(() => {
+		const c: ScopeConfig = findConfig(parseInt(scope.value))
+		return [
+			{ label: '应用版本', value: 'v2.1.7' },
+			{ label: '数据库版本', value: 'MySQL 8.4.8' },
+			{ label: '迁移状态', value: '已同步' },
+			{ label: '版本同步时间', value: '2026-12-31 20:40' },
+			{ label: '框架版本', value: 'uni-app x' },
+			{ label: '运行环境', value: 'Vue 3 + UTS' },
+			{ label: '构建时间', value: '2026-12-31 18:02' },
+			{ label: '配置 ID', value: c.configured ? (100 + c.regionId).toString() : '-' },
+			{ label: '最后更新', value: c.updatedAt.length > 0 ? c.updatedAt : '-' }
+		] as KV[]
+	})
+
+	// 通用选择器
+	const imageFiles: ImageFile[] = [
+		{ name: '系统 Logo', url: '../../static/logo.png' },
+		{ name: '公众号二维码', url: '../../static/mock/logo-circle-1.png' },
+		{ name: '圆形 Logo 2', url: '../../static/mock/logo-circle-2.png' },
+		{ name: '区域 Logo 1', url: '../../static/mock/logo-region-1.png' },
+		{ name: '区域 Logo 3', url: '../../static/mock/logo-region-3.png' },
+		{ name: '区域 Logo 5', url: '../../static/mock/logo-region-5.png' }
+	]
+	const pickerOpen = ref(false)
+	const pickerMode = ref('qr')
+	const pickerTitle = computed<string>(() => {
+		if (pickerMode.value == 'region') return '选择固定区域'
+		if (pickerMode.value == 'manager') return '选择平台负责人'
+		if (pickerMode.value == 'font') return '从文件库选择字体'
+		if (pickerMode.value == 'watermark') return '从文件库选择水印图'
+		return '选择公众号二维码'
+	})
+	const pickerOptions = computed<PickOption[]>(() => {
+		if (pickerMode.value == 'region') return [
+			{ label: '武汉区域', value: '1', sub: '区域编号 1' },
+			{ label: '长沙区域', value: '2', sub: '区域编号 2' },
+			{ label: '郑州区域', value: '3', sub: '区域编号 3' }
+		] as PickOption[]
+		if (pickerMode.value == 'manager') return [
+			{ label: '萧亦', value: '10001', sub: 'UID 10001 · 超级管理员' },
+			{ label: '武汉管理员', value: '10086', sub: 'UID 10086 · 武汉区域负责人' },
+			{ label: '长沙管理员', value: '10233', sub: 'UID 10233 · 长沙区域负责人' },
+			{ label: '郑州管理员', value: '10310', sub: 'UID 10310 · 郑州区域负责人' }
+		] as PickOption[]
+		return [
+			{ label: '阿里巴巴普惠体 Regular.ttf', value: 'https://cdn.lingmeng.example.com/fonts/AlibabaPuHuiTi-Regular.ttf', sub: '文件库 · TrueType' },
+			{ label: '思源黑体 Regular.ttf', value: 'https://cdn.lingmeng.example.com/fonts/SourceHanSans-Regular.ttf', sub: '文件库 · TrueType' }
+		] as PickOption[]
+	})
+	function openPicker(mode: string): void {
+		pickerMode.value = mode
+		pickerOpen.value = true
+	}
+	function pickImage(url: string): void {
+		if (pickerMode.value == 'qr') setFormValue('wechat_official_account_qr_url', url)
+		else setFormValue('watermark_image_url', url)
+		pickerOpen.value = false
+		uni.showToast({ title: '已选择图片，保存后生效', icon: 'none' })
+	}
+	function pickOption(o: PickOption): void {
+		if (pickerMode.value == 'region') setFormValue('single_region_id', o.value)
+		else if (pickerMode.value == 'manager') {
+			setFormValue('platform_manager_user_id', o.value)
+			managerName.value = o.label
+		} else setFormValue('watermark_font_path', o.value)
+		pickerOpen.value = false
+		uni.showToast({ title: '已选择，保存后生效', icon: 'none' })
+	}
+
+	// 危险操作确认
+	const confirmOpen = ref(false)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'cache') {
+			return { title: '清除缓存', desc: '确认清除本地存储缓存吗？当前占用 ' + cacheSize.value + '，清除后需重新加载配置。', okText: '清除', primary: false }
+		}
+		return { title: '恢复默认设置', desc: '确认将' + regionLabel(parseInt(scope.value)) + '所有配置重置为默认值吗？此操作不可恢复。', okText: '恢复默认', primary: false }
+	})
+	function askClearCache(): void {
+		confirmKind.value = 'cache'
+		confirmOpen.value = true
+	}
+	function askReset(): void {
+		confirmKind.value = 'reset'
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		if (confirmKind.value == 'cache') {
+			cacheSize.value = '0 KB'
+			uni.showToast({ title: '缓存已清除', icon: 'none' })
+			return
+		}
+		const c: ScopeConfig = findConfig(parseInt(scope.value))
+		c.vals = buildVals(false, [] as KV[], [] as string[])
+		c.updatedAt = '2027-01-01 09:00'
+		loadForm()
+		uni.showToast({ title: regionLabel(parseInt(scope.value)) + '配置已恢复默认设置', icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.sy-seg-gap { margin-top: 8rpx; }
+	.sy-hint-indent { margin-left: 208rpx; }
+	.sy-action-row { margin-top: 8rpx; flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; }
+	.sy-action-desc { flex: 1; min-width: 320rpx; margin-right: 24rpx; font-size: 25rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+	.sy-action-col { margin-top: 16rpx; flex-direction: column; }
+	.sy-btn-row { margin-top: 20rpx; flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; }
+	.sy-fund-val { font-size: 38rpx; line-height: 50rpx; font-weight: 700; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.sy-fund-label { margin-top: 6rpx; font-size: 26rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.sy-fund-sub { margin-top: 4rpx; font-size: 23rpx; line-height: 32rpx; color: var(--lm-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.sy-img-box { width: 180rpx; height: 180rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; }
+	.sy-img { width: 100%; height: 100%; }
+	.sy-img-acts { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; margin-left: 24rpx; }
+	.sy-info-list { margin-top: 16rpx; flex-direction: column; }
+	.sy-info-row { flex-direction: row; align-items: center; padding-top: 16rpx; padding-bottom: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.sy-info-k { width: 240rpx; flex-shrink: 0; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.sy-info-v { flex: 1; font-size: 27rpx; line-height: 38rpx; color: var(--lm-text, #303133); }
+	.sy-info-ok { color: #0E9F6E; font-weight: 600; }
+	.sy-danger-row { flex-direction: row; align-items: center; padding-top: 22rpx; padding-bottom: 22rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.sy-danger-arrow { font-size: 32rpx; line-height: 44rpx; color: var(--lm-text3, #909399); }
+	.sy-save-row { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; padding-bottom: 8rpx; }
+	.sy-pick-grid { flex-direction: row; flex-wrap: wrap; margin-left: -12rpx; margin-right: -12rpx; }
+	.sy-pick-item { width: var(--lm-w4, 25%); padding-left: 12rpx; padding-right: 12rpx; padding-bottom: 24rpx; flex-direction: column; align-items: center; }
+	.sy-pick-img { width: 140rpx; height: 140rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.sy-pick-name { margin-top: 10rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text2, #606266); lines: 1; text-overflow: ellipsis; }
+	.sy-doc-item { flex-direction: row; align-items: center; padding-top: 18rpx; padding-bottom: 18rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.sy-doc-name { font-size: 28rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+	.sy-doc-act { font-size: 26rpx; line-height: 36rpx; font-weight: 600; color: var(--lm-brand, #377DFF); }
+</style>

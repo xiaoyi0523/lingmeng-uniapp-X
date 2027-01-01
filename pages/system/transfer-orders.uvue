@@ -1,0 +1,516 @@
+<template>
+	<!-- 超级管理员转账：移植 lingmeng admin transfer-orders/list.uvue（商户号/支付宝账户
+	     直接出款、状态与渠道筛选、转账单金额/单号/待用户确认收款包、查单、撤销；
+	     新建转账两步：渠道微信/支付宝、金额校验、收款用户选择、支付宝账号、备注，
+	     确认页冻结金额与脱敏账号），UI 用 lm 组件重构，全模拟数据，
+	     新建/查单推进/撤销真实作用于本地转账单 -->
+	<lm-shell title="超级管理员转账" crumb="系统设置" active-module="settings" active-page="/system/transfer-orders">
+		<view class="ct-page">
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<lm-stat-card variant="inline" sub-ellipsis :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="转账单" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无转账单，可调整筛选条件或新建转账" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml24"><lm-btn cls="primary" text="+ 新建转账" @click="openCreate"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+			<text class="sy-foot-hint">商户号/支付宝账户直接出款 · 共 {{ filtered.length.toString() }} 条。平台出款与区域归属独立记录，查单按单号核对渠道结果。</text>
+		</view>
+
+		<!-- 新建转账两步弹窗（对照源：填写 → 确认发起） -->
+		<lm-form-dialog v-model="createOpen" :title="confirmStep ? '确认发起转账' : '新建转账'" variant="legacy">
+			<view v-if="!confirmStep" class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">渠道</text>
+							<view class="lm-flex-1"><lm-seg v-model="formChannel" :options="channelOpts"></lm-seg></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>金额（元）</text>
+							<view class="lm-flex-1"><lm-input v-model="formAmount" placeholder="如 1.00，最多两位小数"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>收款用户</text>
+							<view class="lm-flex-1"><lm-select v-model="formUserId" :options="userOpts" placeholder="点击选择用户"></lm-select></view>
+						</view>
+					</view>
+				</view>
+				<view v-if="selectedUser != null" class="sy-user">
+					<image class="sy-user-img" src="../../static/logo.png" mode="aspectFit"></image>
+					<view class="lm-person-body">
+						<text class="sy-user-name">{{ selectedUser.nickname }}</text>
+						<text class="lm-meta">编号 {{ selectedUser.id.toString() }} · {{ regionLabel(selectedUser.regionId) }}</text>
+					</view>
+				</view>
+				<text v-if="formChannel == 'wechat'" class="lm-meta lm-mt12">微信用户标识将由后端从用户绑定信息自动读取</text>
+				<view v-if="formChannel == 'alipay'" class="ct-form-row sy-form-top">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>支付宝账号</text>
+							<view class="lm-flex-1"><lm-input v-model="formAlipay" placeholder="用户编号或登录号"></lm-input></view>
+						</view>
+					</view>
+				</view>
+				<view class="ct-form-row sy-form-top">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">备注</text>
+							<view class="lm-flex-1"><lm-input v-model="formRemark" placeholder="转账备注"></lm-input></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<view v-else class="ct-form">
+				<view class="lm-kv"><text class="lm-kv-k">付款渠道</text><text class="lm-kv-v">{{ channelLabel(formChannel) }}</text></view>
+				<view class="lm-kv"><text class="lm-kv-k">金额</text><text class="lm-kv-v">{{ frozenAmountYuan }} 元</text></view>
+				<view class="lm-kv"><text class="lm-kv-k">收款用户</text><text class="lm-kv-v">{{ frozenUserLabel }}</text></view>
+				<view v-if="formChannel == 'alipay'" class="lm-kv"><text class="lm-kv-k">支付宝账号</text><text class="lm-kv-v">{{ maskAccount(formAlipay) }}</text></view>
+				<view v-if="formRemark.trim().length > 0" class="lm-kv"><text class="lm-kv-k">备注</text><text class="lm-kv-v">{{ formRemark.trim() }}</text></view>
+				<text class="sy-notice">确认后将发起真实转账；处理中请勿重复点击，可稍后用查单核对结果。</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn v-if="confirmStep" text="返回修改" @click="confirmStep = false"></lm-btn>
+				<lm-btn v-else text="取消" @click="createOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" :text="confirmStep ? (submitting ? '提交中…' : '确认发起') : '下一步'" @click="onCreateConfirm"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 查单详情（含待用户确认收款包信息） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="sy-user">
+					<image class="sy-user-img" src="../../static/logo.png" mode="aspectFit"></image>
+					<view class="lm-person-body">
+						<text class="sy-user-name">{{ detailItem.nickname }}</text>
+						<text class="lm-meta">编号 {{ detailItem.userId.toString() }} · {{ regionLabel(detailItem.regionId) }} · {{ detailItem.createdAt }}</text>
+					</view>
+					<lm-status-pill variant="soft" :color="stateColor(detailItem.state) == 'gray' ? 'gray-hover' : (stateColor(detailItem.state) == 'orange' ? 'orange-dark' : (stateColor(detailItem.state)))" :text="(stateLabel(detailItem.state))"></lm-status-pill>
+				</view>
+				<view class="lm-kv"><text class="lm-kv-k">渠道</text><text class="lm-kv-v">{{ channelLabel(detailItem.channel) }}</text></view>
+				<view class="lm-kv"><text class="lm-kv-k">金额</text><text class="lm-kv-v">¥{{ formatYuan(detailItem.amountFen) }}</text></view>
+				<view class="lm-kv"><text class="lm-kv-k">单号</text><text class="lm-kv-v sy-mono">{{ detailItem.outBillNo }}</text></view>
+				<view v-if="detailItem.channel == 'alipay'" class="lm-kv"><text class="lm-kv-k">支付宝账号</text><text class="lm-kv-v">{{ maskAccount(detailItem.alipayAccount) }}</text></view>
+				<view class="lm-kv"><text class="lm-kv-k">备注</text><text class="lm-kv-v">{{ detailItem.remark.length > 0 ? detailItem.remark : '—' }}</text></view>
+				<template v-if="detailItem.state == 'wait_user_confirm' && detailItem.packageInfo.length > 0">
+					<text class="sy-sec-title">待用户确认收款</text>
+					<view class="sy-code"><text class="sy-code-t">{{ detailItem.packageInfo }}</text></view>
+				</template>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+				<lm-btn v-if="canCancel(detailItem)" text="撤销" @click="askCancel(detailItem.id)"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="查单" @click="doQuery(detailItem.id)"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 撤销确认 -->
+		<lm-form-dialog v-model="cancelOpen" title="撤销转账" variant="legacy">
+			<text class="lm-confirm-text">{{ cancelText }}</text>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="cancelOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="确认撤销" @click="submitCancel"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption, SelOpt } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 transfer-orders/list.uvue：id/channel(wechat/alipay)/amount_fen/out_bill_no/
+	// state(pending/processing/wait_user_confirm/success/failed/cancelled/canceling)/
+	// wechat_confirm.package_info；新建金额字符串校验、支付宝账号脱敏、client token 幂等
+	type Order = {
+		id: number, channel: string, amountFen: number, outBillNo: string, state: string,
+		userId: number, nickname: string, alipayAccount: string, remark: string,
+		packageInfo: string, regionId: number, createdAt: string
+	}
+	type DemoUser = { id: number, nickname: string, regionId: number }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	const users: DemoUser[] = [
+		{ id: 10086, nickname: '江滩散步者', regionId: 1 },
+		{ id: 2048, nickname: '长沙米粉君', regionId: 2 },
+		{ id: 3315, nickname: '郑州烩面侠', regionId: 3 },
+		{ id: 4096, nickname: '平台运营号', regionId: 0 },
+		{ id: 5120, nickname: '武汉热干面', regionId: 1 }
+	] as DemoUser[]
+	const items = ref<Order[]>([
+		{ id: 101, channel: 'wechat', amountFen: 50000, outBillNo: 'AT202701010101', state: 'success', userId: 10086, nickname: '江滩散步者', alipayAccount: '', remark: '活动奖励', packageInfo: '', regionId: 1, createdAt: '2027-01-01 06:12' },
+		{ id: 102, channel: 'alipay', amountFen: 12800, outBillNo: 'AT202701010102', state: 'processing', userId: 2048, nickname: '长沙米粉君', alipayAccount: '13800002048', remark: '商家结算补差', packageInfo: '', regionId: 2, createdAt: '2027-01-01 07:03' },
+		{ id: 103, channel: 'wechat', amountFen: 9900, outBillNo: 'AT202701010103', state: 'wait_user_confirm', userId: 5120, nickname: '武汉热干面', alipayAccount: '', remark: '退款补偿', packageInfo: 'package_info=mch-transfer-103-8f3a', regionId: 1, createdAt: '2027-01-01 07:41' },
+		{ id: 104, channel: 'wechat', amountFen: 20000, outBillNo: 'AT202612311104', state: 'pending', userId: 3315, nickname: '郑州烩面侠', alipayAccount: '', remark: '圈主激励', packageInfo: '', regionId: 3, createdAt: '2026-12-31 23:18' },
+		{ id: 105, channel: 'alipay', amountFen: 6600, outBillNo: 'AT202612311105', state: 'failed', userId: 4096, nickname: '平台运营号', alipayAccount: 'ops@lingmeng.example', remark: '测试出款', packageInfo: '', regionId: 0, createdAt: '2026-12-31 22:02' },
+		{ id: 106, channel: 'wechat', amountFen: 30000, outBillNo: 'AT202612301106', state: 'cancelled', userId: 10086, nickname: '江滩散步者', alipayAccount: '', remark: '重复发起已撤销', packageInfo: '', regionId: 1, createdAt: '2026-12-30 20:45' },
+		{ id: 107, channel: 'alipay', amountFen: 88000, outBillNo: 'AT202612301107', state: 'success', userId: 2048, nickname: '长沙米粉君', alipayAccount: '13800002048', remark: '月度结算', packageInfo: '', regionId: 2, createdAt: '2026-12-30 18:30' },
+		{ id: 108, channel: 'wechat', amountFen: 1500, outBillNo: 'AT202612291108', state: 'success', userId: 3315, nickname: '郑州烩面侠', alipayAccount: '', remark: '签到奖励', packageInfo: '', regionId: 3, createdAt: '2026-12-29 09:14' }
+	])
+
+	function refresh(): void {
+		const list: Order[] = []
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		items.value = list
+	}
+	function findItem(id: number): Order | null {
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (items.value[i].id == id) return items.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function formatYuan(fen: number): string {
+		return (fen / 100).toFixed(2)
+	}
+	function stateLabel(state: string): string {
+		if (state == 'pending') return '待处理'
+		if (state == 'processing') return '处理中'
+		if (state == 'wait_user_confirm') return '待用户确认'
+		if (state == 'success') return '成功'
+		if (state == 'failed') return '失败'
+		if (state == 'cancelled') return '已撤销'
+		if (state == 'canceling') return '撤销中'
+		return state
+	}
+	function stateColor(state: string): string {
+		if (state == 'success') return 'green'
+		if (state == 'failed') return 'red'
+		if (state == 'wait_user_confirm') return 'orange'
+		if (state == 'processing' || state == 'pending') return 'blue'
+		return 'gray'
+	}
+	function channelLabel(ch: string): string {
+		if (ch == 'wechat') return '微信'
+		if (ch == 'alipay') return '支付宝'
+		return ch
+	}
+	function canCancel(r: Order): boolean {
+		if (r.channel != 'wechat') return false
+		return r.state == 'pending' || r.state == 'processing' || r.state == 'wait_user_confirm'
+	}
+	function maskAccount(raw: string): string {
+		const s: string = raw.trim()
+		if (s.length <= 4) return '****'
+		return s.substring(0, 2) + '****' + s.substring(s.length - 2)
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const stateFilter = ref('')
+	const channelFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, stateFilter, channelFilter, regionFilter], () => { page.value = 1 })
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索单号 / 收款用户 / 备注', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'state', type: 'select', placeholder: '全部状态', value: stateFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '待处理', value: 'pending' }, { label: '处理中', value: 'processing' },
+			{ label: '待确认', value: 'wait_user_confirm' }, { label: '成功', value: 'success' },
+			{ label: '失败', value: 'failed' }, { label: '已撤销', value: 'cancelled' }
+		] as FilterOption[] },
+		{ label: '渠道', key: 'channel', type: 'select', placeholder: '全部渠道', value: channelFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '微信', value: 'wechat' }, { label: '支付宝', value: 'alipay' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'state') stateFilter.value = value
+		else if (key == 'channel') channelFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		stateFilter.value = ''
+		channelFilter.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条转账单', icon: 'none' })
+	}
+	function onRefresh(): void {
+		refresh()
+		uni.showToast({ title: '已刷新转账单，共 ' + items.value.length.toString() + ' 条', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<Order[]>(() => {
+		const out: Order[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: Order = items.value[i]
+			if (kw.length > 0 && r.outBillNo.indexOf(kw) < 0 && r.nickname.indexOf(kw) < 0 && r.remark.indexOf(kw) < 0) continue
+			if (stateFilter.value.length > 0 && r.state != stateFilter.value) continue
+			if (channelFilter.value.length > 0 && r.channel != channelFilter.value) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let successFen: number = 0
+		let waiting: number = 0
+		let failed: number = 0
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: Order = items.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			total = total + 1
+			if (r.state == 'success') successFen = successFen + r.amountFen
+			if (r.state == 'pending' || r.state == 'processing' || r.state == 'wait_user_confirm') waiting = waiting + 1
+			if (r.state == 'failed') failed = failed + 1
+		}
+		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
+		return [
+			{ key: 'total', label: '转账单', value: total.toString(), sub: scope, icon: 'wallet', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'amount', label: '成功出款', value: '¥' + formatYuan(successFen), sub: '仅统计成功单', icon: 'dollar', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'waiting', label: '待处理/待确认', value: waiting.toString(), sub: '可用查单核对结果', icon: 'clock', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)' },
+			{ key: 'failed', label: '失败', value: failed.toString(), sub: '请勿重复打款，先查单', icon: 'alert', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.1)' }
+		]
+	})
+
+	const cols: PtCol[] = [
+		ptCol('id', '编号', 100), ptCol('user', '收款用户', 260), ptCol('region', '所属区域', 110),
+		ptCol('channel', '渠道', 110), ptCol('amount', '金额', 150), ptCol('bill', '单号', 260),
+		ptCol('state', '状态', 140), ptCol('remark', '备注', 240), ptCol('time', '创建时间', 190), ptCol('ops', '操作', 170)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Order = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptLabelAct('query', '查单', '#377DFF')]
+			if (canCancel(r)) ops.acts.push(ptLabelAct('cancel', '撤销', '#E5484D'))
+			out.push(ptRow(r.id, [
+				ptCell('id', 'mono', '#' + r.id.toString()),
+				ptPerson('user', r.nickname, '编号 ' + r.userId.toString(), ''),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('channel', channelLabel(r.channel), r.channel == 'wechat' ? 'green' : 'blue'),
+				ptCell('amount', 'bold', '¥' + formatYuan(r.amountFen)),
+				ptCell('bill', 'mono', r.outBillNo),
+				ptPill('state', stateLabel(r.state), stateColor(r.state)),
+				ptCell('remark', 'text', r.state == 'wait_user_confirm' ? '待用户确认收款 · ' + r.remark : r.remark),
+				ptCell('time', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 查单：推进本地状态模拟渠道结果（待处理→处理中→成功，待确认保持等待用户）
+	const detailOpen = ref(false)
+	const detailId = ref(101)
+	const detailItem = computed<Order>(() => {
+		const r: Order | null = findItem(detailId.value)
+		return r != null ? r : items.value[0]
+	})
+	const detailTitle = computed<string>(() => '转账单 #' + detailItem.value.id.toString())
+	function doQuery(id: number): void {
+		const r: Order | null = findItem(id)
+		if (r == null) return
+		if (r.state == 'pending') r.state = 'processing'
+		else if (r.state == 'processing') r.state = 'success'
+		refresh()
+		detailId.value = id
+		detailOpen.value = true
+		uni.showToast({ title: '已查单，状态：' + stateLabel(r.state), icon: 'none' })
+	}
+	const cancelOpen = ref(false)
+	const cancelId = ref(0)
+	const cancelText = computed<string>(() => {
+		const r: Order | null = findItem(cancelId.value)
+		if (r == null) return ''
+		return '确定撤销转账单 #' + r.id.toString() + '（¥' + formatYuan(r.amountFen) + '，' + stateLabel(r.state) + '）？撤销后不可恢复。'
+	})
+	function askCancel(id: number): void {
+		cancelId.value = id
+		detailOpen.value = false
+		cancelOpen.value = true
+	}
+	function submitCancel(): void {
+		const r: Order | null = findItem(cancelId.value)
+		cancelOpen.value = false
+		if (r == null || !canCancel(r)) {
+			uni.showToast({ title: '撤销失败，当前状态不可撤销', icon: 'none' })
+			return
+		}
+		r.state = 'cancelled'
+		r.packageInfo = ''
+		refresh()
+		uni.showToast({ title: '已提交撤销，转账单 #' + r.id.toString() + ' 已撤销', icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key == 'query') doQuery(id)
+		else if (key == 'cancel') askCancel(id)
+	}
+
+	// 新建转账
+	const createOpen = ref(false)
+	const confirmStep = ref(false)
+	const submitting = ref(false)
+	const formChannel = ref('wechat')
+	const formAmount = ref('')
+	const formUserId = ref('')
+	const formAlipay = ref('')
+	const formRemark = ref('')
+	const frozenAmountFen = ref(0)
+	const frozenAmountYuan = ref('')
+	const frozenUserLabel = ref('')
+	const channelOpts: SelOpt[] = [
+		{ label: '微信', value: 'wechat' }, { label: '支付宝', value: 'alipay' }
+	] as SelOpt[]
+	const userOpts = computed<FilterOption[]>(() => {
+		const out: FilterOption[] = []
+		for (let i: number = 0; i < users.length; i++) {
+			out.push({ label: users[i].nickname + '（编号 ' + users[i].id.toString() + '）', value: users[i].id.toString() })
+		}
+		return out
+	})
+	const selectedUser = computed<DemoUser | null>(() => {
+		for (let i: number = 0; i < users.length; i++) {
+			if (users[i].id.toString() == formUserId.value) return users[i]
+		}
+		return null
+	})
+	function openCreate(): void {
+		formChannel.value = 'wechat'
+		formAmount.value = ''
+		formUserId.value = ''
+		formAlipay.value = ''
+		formRemark.value = ''
+		frozenAmountFen.value = 0
+		frozenAmountYuan.value = ''
+		frozenUserLabel.value = ''
+		confirmStep.value = false
+		submitting.value = false
+		createOpen.value = true
+	}
+	// 金额字符串校验：正数且最多两位小数，按十进制转分（拒绝 1.005 等），对照源 parseAmountToFen
+	function parseAmountToFen(raw: string): number {
+		const s: string = raw.trim()
+		if (s.length == 0) return -1
+		let dot: number = -1
+		for (let i: number = 0; i < s.length; i++) {
+			const c: string = s.charAt(i)
+			if (c == '.') {
+				if (dot >= 0) return -1
+				dot = i
+			} else if (c < '0' || c > '9') {
+				return -1
+			}
+		}
+		if (dot == 0 || (dot >= 0 && s.length - dot - 1 > 2)) return -1
+		const parts: string[] = s.split('.')
+		const yuan: number = parseInt(parts[0])
+		if (isNaN(yuan) || yuan < 0) return -1
+		let fen: number = 0
+		if (parts.length > 1) {
+			if (parts[1].length == 1) fen = parseInt(parts[1]) * 10
+			else if (parts[1].length == 2) fen = parseInt(parts[1])
+			if (isNaN(fen)) return -1
+		}
+		const total: number = yuan * 100 + fen
+		return total > 0 ? total : -1
+	}
+	function onCreateConfirm(): void {
+		if (submitting.value) return
+		if (!confirmStep.value) {
+			const amountFen: number = parseAmountToFen(formAmount.value)
+			if (amountFen < 0) {
+				uni.showToast({ title: '金额须为正数且最多两位小数', icon: 'none' })
+				return
+			}
+			const user: DemoUser | null = selectedUser.value
+			if (user == null) {
+				uni.showToast({ title: '请选择收款用户', icon: 'none' })
+				return
+			}
+			if (formChannel.value == 'alipay' && formAlipay.value.trim().length == 0) {
+				uni.showToast({ title: '请填写支付宝账号', icon: 'none' })
+				return
+			}
+			frozenAmountFen.value = amountFen
+			frozenAmountYuan.value = (amountFen / 100).toFixed(2)
+			frozenUserLabel.value = user.nickname + '（编号 ' + user.id.toString() + '）'
+			confirmStep.value = true
+			return
+		}
+		submitCreate()
+	}
+	function submitCreate(): void {
+		const user: DemoUser | null = selectedUser.value
+		if (user == null) return
+		submitting.value = true
+		setTimeout(() => {
+			let maxId: number = 0
+			for (let i: number = 0; i < items.value.length; i++) {
+				if (items.value[i].id > maxId) maxId = items.value[i].id
+			}
+			const id: number = maxId + 1
+			const isWechat: boolean = formChannel.value == 'wechat'
+			const order: Order = {
+				id: id, channel: formChannel.value, amountFen: frozenAmountFen.value,
+				outBillNo: 'AT20270101' + id.toString(),
+				state: isWechat ? 'wait_user_confirm' : 'processing',
+				userId: user.id, nickname: user.nickname,
+				alipayAccount: isWechat ? '' : formAlipay.value.trim(),
+				remark: formRemark.value.trim(),
+				packageInfo: isWechat ? 'package_info=mch-transfer-' + id.toString() + '-demo' : '',
+				regionId: user.regionId, createdAt: '2027-01-01 08:56'
+			}
+			const out: Order[] = [order]
+			for (let i: number = 0; i < items.value.length; i++) out.push(items.value[i])
+			items.value = out
+			submitting.value = false
+			createOpen.value = false
+			confirmStep.value = false
+			uni.showToast({
+				title: isWechat ? '已发起，待用户确认收款' : '已提交，处理中请用查单核对',
+				icon: 'none'
+			})
+		}, 450)
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.sy-foot-hint { margin-top: 20rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.sy-user { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 16rpx; margin-top: 20rpx; margin-bottom: 20rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.sy-user-img { width: 88rpx; height: 88rpx; border-radius: 1998rpx; margin-right: 24rpx; flex-shrink: 0; }
+	.sy-user-name { font-size: 30rpx; line-height: 42rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.sy-form-top { margin-top: 8rpx; }
+	.sy-mono { font-family: monospace; }
+	.sy-sec-title { margin-top: 24rpx; margin-bottom: 16rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.sy-code { padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.sy-code-t { font-size: 25rpx; line-height: 38rpx; font-family: monospace; color: var(--lm-text2, #606266); }
+	.sy-notice { margin-top: 20rpx; padding-top: 18rpx; padding-bottom: 18rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: rgba(245, 158, 11, 0.12); font-size: 25rpx; line-height: 38rpx; color: #B45309; }
+</style>

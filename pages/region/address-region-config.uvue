@@ -1,0 +1,362 @@
+<template>
+	<!-- 区域地址配置：复刻 lingmeng admin 区域地址配置（pages_admin/address-region-config/index.uvue）
+	     的字段与操作语义，UI 用 Pro X 组件重构，本地模拟数据不对接接口。
+	     源站为「选范围 + 整页表单保存」；此处按区域管理页模式落成一列纵向：
+	     筛选卡在上、配置列表表格在下，点编辑在弹窗里改同一套字段。
+	     平台默认与各区域配置相互独立（不做字段级继承/回退）。
+	     文案类字段受「UI 管理配置」授权锁定：弹窗内可切换演示授权状态，
+	     未解锁时文案输入禁用、保存不带文案字段（同源站 buildSavePayload）。 -->
+	<lm-shell title="区域地址配置" crumb="区域管理" active-module="region" active-page="/region/address-region-config">
+		<view class="ct-page">
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="resetFilter" @query="queryFilter"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="地址配置列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无符合条件的地址配置" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="soft-tb" color="primary" :text="'配置范围 ' + (store.length) + ' 个'"></lm-status-pill>
+					<lm-status-pill variant="soft-tb" color="warning" :text="'双类型开启 ' + (bothOnCount)"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 编辑地址配置：分区与字段同源站（地址类型开关/类型切换文案/自定义地址字段/门牌宿舍字段/备注） -->
+		<lm-form-dialog v-model="dialogOpen" :title="'编辑地址配置 · ' + scopeLabel(editRegionId)" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="lm-person">
+					<view class="lm-flex-mr">
+						<text class="lm-person-name lm-person-name--w500">UI 管理配置授权（演示）</text>
+						<text class="lm-hint">{{ canCustomize ? '已解锁，文案类配置可编辑' : '未解锁，文案类配置需解锁「UI 管理配置」模块后方可编辑，当前将使用系统默认值' }}</text>
+					</view>
+					<lm-switch v-model="canCustomize" :label="canCustomize ? '已解锁' : '未解锁'"></lm-switch>
+				</view>
+
+				<view class="ar-sec"><text class="lm-sec-title">地址类型开关</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">开启指定地址</text>
+							<view class="lm-flex-1">
+								<view class="lm-pill-row"><lm-switch v-model="form.allowSystem" label="开启"></lm-switch></view>
+								<text class="lm-hint">使用系统地址目录（级联选择）</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">开启自定义地址</text>
+							<view class="lm-flex-1">
+								<view class="lm-pill-row"><lm-switch v-model="form.allowCustom" label="开启"></lm-switch></view>
+								<text class="lm-hint">用户自行填写或地图选点</text>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<view class="ar-sec"><text class="lm-sec-title">类型切换文案</text><text class="ar-sec-hint">新建地址时「地址类型」Tab 展示文字（两种都开启时显示）</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield" @click="onLockedTap">
+							<text class="ct-ffield-label">指定地址标签</text>
+							<view class="lm-flex-1"><lm-input v-model="form.systemTypeLabel" :disabled="!canCustomize" placeholder="指定地址"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield" @click="onLockedTap">
+							<text class="ct-ffield-label">自定义地址标签</text>
+							<view class="lm-flex-1"><lm-input v-model="form.customTypeLabel" :disabled="!canCustomize" placeholder="自定义地址"></lm-input></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="ar-sec"><text class="lm-sec-title">自定义地址字段</text><text class="ar-sec-hint">H5 自定义模式下「地址」输入框；小程序/App 为地图选点区域标题</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield" @click="onLockedTap">
+							<text class="ct-ffield-label">字段标题</text>
+							<view class="lm-flex-1"><lm-input v-model="form.customLabel" :disabled="!canCustomize" placeholder="地址"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield" @click="onLockedTap">
+							<text class="ct-ffield-label">输入提示</text>
+							<view class="lm-flex-1"><lm-input v-model="form.customPlaceholder" :disabled="!canCustomize" placeholder="请输入详细地址"></lm-input></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="ar-sec"><text class="lm-sec-title">门牌/宿舍字段</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield" @click="onLockedTap">
+							<text class="ct-ffield-label">字段标题</text>
+							<view class="lm-flex-1"><lm-input v-model="form.doorLabel" :disabled="!canCustomize" placeholder="宿舍号-楼号-门牌号"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield" @click="onLockedTap">
+							<text class="ct-ffield-label">输入提示</text>
+							<view class="lm-flex-1"><lm-input v-model="form.doorPlaceholder" :disabled="!canCustomize" placeholder="点击输入宿舍号-楼号-门牌号"></lm-input></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="ar-sec"><text class="lm-sec-title">备注</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">备注</text>
+							<view class="lm-flex-1"><lm-textarea v-model="form.remark" placeholder="可选" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+				</view>
+
+				<!-- 用户端表单预览：按当前开关与文案实时拼出新建地址表单的样子 -->
+				<view class="ar-sec"><text class="lm-sec-title">用户端预览</text></view>
+				<view class="ar-preview">
+					<view v-if="form.allowSystem && form.allowCustom" class="ar-prev-tabs">
+						<view :class="previewTab == 'system' ? 'ar-prev-tab ar-prev-tab-on' : 'ar-prev-tab'" @click="previewTab = 'system'"><text :class="previewTab == 'system' ? 'ar-prev-tab-t ar-prev-tab-t-on' : 'ar-prev-tab-t'">{{ labelOr(form.systemTypeLabel, '指定地址') }}</text></view>
+						<view :class="previewTab == 'custom' ? 'ar-prev-tab ar-prev-tab-on' : 'ar-prev-tab'" @click="previewTab = 'custom'"><text :class="previewTab == 'custom' ? 'ar-prev-tab-t ar-prev-tab-t-on' : 'ar-prev-tab-t'">{{ labelOr(form.customTypeLabel, '自定义地址') }}</text></view>
+					</view>
+					<view v-if="previewMode == 'system'" class="lm-mb24">
+						<text class="ar-prev-label">{{ labelOr(form.systemTypeLabel, '指定地址') }}</text>
+						<view class="ar-prev-input"><text class="ar-prev-ph">请选择省 / 市 / 区 / 街道</text></view>
+					</view>
+					<view v-if="previewMode == 'custom'" class="lm-mb24">
+						<text class="ar-prev-label">{{ labelOr(form.customLabel, '地址') }}</text>
+						<view class="ar-prev-input"><text class="ar-prev-ph">{{ labelOr(form.customPlaceholder, '请输入详细地址') }}</text></view>
+					</view>
+					<view class="lm-mb24">
+						<text class="ar-prev-label">{{ labelOr(form.doorLabel, '宿舍号-楼号-门牌号') }}</text>
+						<view class="ar-prev-input"><text class="ar-prev-ph">{{ labelOr(form.doorPlaceholder, '点击输入宿舍号-楼号-门牌号') }}</text></view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 FormState（allowSystem=allow_system_address、allowCustom=allow_custom_address、
+	// systemTypeLabel=system_address_type_label、customTypeLabel=custom_address_type_label、
+	// customLabel=custom_address_label、customPlaceholder=custom_address_placeholder、
+	// doorLabel=door_detail_label、doorPlaceholder=door_detail_placeholder、remark 同名）
+	type AddrCfg = {
+		regionId: number, logo: string, allowSystem: boolean, allowCustom: boolean,
+		systemTypeLabel: string, customTypeLabel: string, customLabel: string,
+		customPlaceholder: string, doorLabel: string, doorPlaceholder: string,
+		remark: string, updatedAt: string
+	}
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+
+	const store = ref<AddrCfg[]>([
+		{ regionId: 0, logo: '', allowSystem: true, allowCustom: true, systemTypeLabel: '指定地址', customTypeLabel: '自定义地址', customLabel: '地址', customPlaceholder: '请输入详细地址', doorLabel: '宿舍号-楼号-门牌号', doorPlaceholder: '点击输入宿舍号-楼号-门牌号', remark: '平台默认配置，各区域可单独覆盖本区域设置', updatedAt: '2026-12-28 10:24' },
+		{ regionId: 1, logo: '../../static/mock/logo-region-1.png', allowSystem: true, allowCustom: true, systemTypeLabel: '校内地址', customTypeLabel: '校外地址', customLabel: '详细地址', customPlaceholder: '请输入街道、小区或地标', doorLabel: '宿舍号', doorPlaceholder: '如 12栋-305', remark: '武昌校园区以宿舍地址为主', updatedAt: '2026-12-30 16:08' },
+		{ regionId: 2, logo: '../../static/mock/logo-region-3.png', allowSystem: true, allowCustom: false, systemTypeLabel: '指定地址', customTypeLabel: '自定义地址', customLabel: '地址', customPlaceholder: '请输入详细地址', doorLabel: '楼号-门牌号', doorPlaceholder: '点击输入楼号-门牌号', remark: '岳麓校园仅开放系统地址目录', updatedAt: '2026-12-29 09:41' },
+		{ regionId: 3, logo: '../../static/mock/logo-region-5.png', allowSystem: false, allowCustom: true, systemTypeLabel: '指定地址', customTypeLabel: '地图选点', customLabel: '收货地址', customPlaceholder: '点击地图选点或手动填写', doorLabel: '门牌号', doorPlaceholder: '如 3单元-1201', remark: '郑东新区以地图选点为主', updatedAt: '2026-12-27 14:52' }
+	] as AddrCfg[])
+
+	function scopeLabel(regionId: number): string {
+		return regionId == 0 ? '平台默认' : regionName(regionId)
+	}
+	function labelOr(v: string, dft: string): string {
+		return v.trim().length > 0 ? v.trim() : dft
+	}
+	function findItem(regionId: number): AddrCfg | null {
+		for (let i: number = 0; i < store.value.length; i++) if (store.value[i].regionId == regionId) return store.value[i]
+		return null
+	}
+	function cloneCfg(c: AddrCfg): AddrCfg {
+		return {
+			regionId: c.regionId, logo: c.logo, allowSystem: c.allowSystem, allowCustom: c.allowCustom,
+			systemTypeLabel: c.systemTypeLabel, customTypeLabel: c.customTypeLabel,
+			customLabel: c.customLabel, customPlaceholder: c.customPlaceholder,
+			doorLabel: c.doorLabel, doorPlaceholder: c.doorPlaceholder,
+			remark: c.remark, updatedAt: c.updatedAt
+		}
+	}
+	const bothOnCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < store.value.length; i++) if (store.value[i].allowSystem && store.value[i].allowCustom) n++
+		return n
+	})
+
+	// 筛选：所属区域由 lm-filter-card scope-filter 按身份自动注入（平台才显示）
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const typeFilter = ref('')
+	const fRegion = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, typeFilter, fRegion], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索范围 / 标签 / 备注', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '地址类型', key: 'type', type: 'select', placeholder: '全部', value: typeFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '指定+自定义', value: 'both' },
+			{ label: '仅指定地址', value: 'system' }, { label: '仅自定义地址', value: 'custom' }
+		] as FilterOption[] }
+	] as FilterField[])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') { fRegion.value = value; return }
+		if (key == 'kw') keyword.value = value
+		else if (key == 'type') typeFilter.value = value
+		page.value = 1
+	}
+	function resetFilter(): void {
+		fRegion.value = ''
+		filterState.value = {}
+		keyword.value = ''
+		typeFilter.value = ''
+		page.value = 1
+	}
+	function queryFilter(): void { page.value = 1 }
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<AddrCfg[]>(() => {
+		const out: AddrCfg[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const c: AddrCfg = store.value[i]
+			if (!rowInScope(c.regionId, fRegion.value)) continue
+			if (typeFilter.value == 'both' && !(c.allowSystem && c.allowCustom)) continue
+			if (typeFilter.value == 'system' && !(c.allowSystem && !c.allowCustom)) continue
+			if (typeFilter.value == 'custom' && !(!c.allowSystem && c.allowCustom)) continue
+			if (kw.length > 0) {
+				const hay: string = scopeLabel(c.regionId) + c.systemTypeLabel + c.customTypeLabel + c.customLabel + c.doorLabel + c.remark
+				if (hay.indexOf(kw) < 0) continue
+			}
+			out.push(c)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('scope', '配置范围', 260), ptCol('system', '指定地址', 110),
+		ptCol('custom', '自定义地址', 120), ptCol('typeLabels', '类型标签', 230),
+		ptCol('customField', '自定义字段', 230), ptCol('door', '门牌/宿舍', 250),
+		ptCol('remark', '备注', 240), ptCol('updated', '更新时间', 170), ptCol('ops', '操作', 120)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const c: AddrCfg = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			// 操作权限由 lm-table-cell 按当前页 + act key 自动识别，无权限自动隐藏
+			ops.acts = [ptLabelAct('edit', '编辑', '#377DFF')]
+			const typeCell: PtCell = ptCell('typeLabels', 'main', labelOr(c.systemTypeLabel, '指定地址'))
+			typeCell.sub = labelOr(c.customTypeLabel, '自定义地址')
+			const customCell: PtCell = ptCell('customField', 'main', labelOr(c.customLabel, '地址'))
+			customCell.sub = labelOr(c.customPlaceholder, '请输入详细地址')
+			const doorCell: PtCell = ptCell('door', 'main', labelOr(c.doorLabel, '宿舍号-楼号-门牌号'))
+			doorCell.sub = labelOr(c.doorPlaceholder, '点击输入宿舍号-楼号-门牌号')
+			out.push(ptRow(c.regionId, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 范围 Logo + 名称；平台默认用系统 Logo 占位
+				ptMedia('scope', scopeLabel(c.regionId), c.regionId == 0 ? '平台范围配置' : '区域专属配置', c.logo),
+				ptPill('system', c.allowSystem ? '开启' : '关闭', c.allowSystem ? 'green' : 'gray'),
+				ptPill('custom', c.allowCustom ? '开启' : '关闭', c.allowCustom ? 'green' : 'gray'),
+				typeCell, customCell, doorCell,
+				ptCell('remark', 'text', c.remark.length > 0 ? c.remark : '—'),
+				ptCell('updated', 'text', c.updatedAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 编辑弹窗
+	const dialogOpen = ref(false)
+	const editRegionId = ref(0)
+	const canCustomize = ref(true)
+	const previewTab = ref('system')
+	const form = ref<AddrCfg>(cloneCfg(store.value[0]))
+	// 预览实际展示模式：双开看选中 Tab，单开固定该模式
+	const previewMode = computed<string>(() => {
+		if (form.value.allowSystem && form.value.allowCustom) return previewTab.value
+		return form.value.allowCustom ? 'custom' : 'system'
+	})
+	function onLockedTap(): void {
+		if (!canCustomize.value) uni.showToast({ title: '文案类配置需解锁「UI 管理配置」模块', icon: 'none' })
+	}
+	function openEdit(regionId: number): void {
+		const c: AddrCfg | null = findItem(regionId)
+		if (c == null) return
+		editRegionId.value = regionId
+		form.value = cloneCfg(c)
+		previewTab.value = c.allowSystem ? 'system' : 'custom'
+		dialogOpen.value = true
+	}
+	function nowText(): string {
+		const d: Date = new Date()
+		const p = (n: number): string => n < 10 ? '0' + n.toString() : n.toString()
+		return d.getFullYear().toString() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+	}
+	function onSave(): void {
+		const f: AddrCfg = form.value
+		// 源站校验：两种地址类型至少开启一种
+		if (!f.allowSystem && !f.allowCustom) {
+			uni.showToast({ title: '至少开启一种地址类型', icon: 'none' })
+			return
+		}
+		const list: AddrCfg[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const c: AddrCfg = store.value[i]
+			if (c.regionId == editRegionId.value) {
+				const next: AddrCfg = cloneCfg(c)
+				next.allowSystem = f.allowSystem
+				next.allowCustom = f.allowCustom
+				next.remark = f.remark.trim()
+				// 未解锁时不提交文案字段，保留原值（同源站 buildSavePayload）
+				if (canCustomize.value) {
+					next.systemTypeLabel = labelOr(f.systemTypeLabel, '指定地址')
+					next.customTypeLabel = labelOr(f.customTypeLabel, '自定义地址')
+					next.customLabel = labelOr(f.customLabel, '地址')
+					next.customPlaceholder = labelOr(f.customPlaceholder, '请输入详细地址')
+					next.doorLabel = labelOr(f.doorLabel, '宿舍号-楼号-门牌号')
+					next.doorPlaceholder = labelOr(f.doorPlaceholder, '点击输入宿舍号-楼号-门牌号')
+				}
+				next.updatedAt = nowText()
+				list.push(next)
+			} else list.push(c)
+		}
+		store.value = list
+		dialogOpen.value = false
+		uni.showToast({ title: '已保存 · ' + scopeLabel(editRegionId.value), icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') openEdit(id)
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	/* 本页字段名较长，标签列加宽防折行 */
+	.ct-ffield-label { width: 292rpx; }
+	/* 区域地址配置页内补充：分区标题/授权提示/用户端预览（其余复用 ct- 类） */
+	.ar-sec { flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 16rpx; margin-bottom: 24rpx; padding-bottom: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.ar-sec-hint { margin-left: 20rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.ar-preview { padding-top: 24rpx; padding-bottom: 8rpx; padding-left: 28rpx; padding-right: 28rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.ar-prev-tabs { flex-direction: row; margin-bottom: 24rpx; padding: 6rpx; border-radius: var(--lm-r6, 18rpx); background-color: var(--lm-gray200, #F2F4F5); }
+	.ar-prev-tab { flex: 1; height: 64rpx; border-radius: var(--lm-r5, 14rpx); align-items: center; justify-content: center; }
+	.ar-prev-tab-on { background-color: var(--lm-box, #FFFFFF); }
+	.ar-prev-tab-t { font-size: 27rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.ar-prev-tab-t-on { font-weight: 600; color: var(--lm-text, #303133); }
+	.ar-prev-label { font-size: 27rpx; line-height: 38rpx; font-weight: 500; color: var(--lm-text, #303133); margin-bottom: 12rpx; }
+	.ar-prev-input { height: 80rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r6, 18rpx); background-color: var(--lm-box, #FFFFFF); justify-content: center; }
+	.ar-prev-ph { font-size: 27rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+</style>

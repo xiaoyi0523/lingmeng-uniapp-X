@@ -1,0 +1,964 @@
+<template>
+	<!-- AI场景路由：复刻 lingmeng admin ai-platform/scenario-routes.uvue 业务（场景/
+	     区域/状态/主路由/输出上限/降级路由/策略/Prompt，编辑含基础配置/高级配置
+	     结构化·流式·降级/Prompt 配置，批量设置模型与输出上限，路由测试），
+	     UI 用 Pro X 组件重构，模拟数据不对接接口，增删改/批量均真实改本地数据。
+	     平台配置与区域配置完全独立：区域未单独配置时为内置默认关，不使用平台路由 -->
+	<lm-shell title="场景路由" crumb="AI中台" active-module="ai" active-page="/ai/ai-scenario-routes">
+		<view class="ct-page">
+			<!-- 筛选卡（scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：勾选后可批量设置，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="场景路由列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无场景路由，点击右上角新增" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggle" @toggle-all="onToggleAll"
+					@page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn :text="'批量设置模型' + selSuffix" @click="openBatchModels"></lm-btn>
+					<view class="lm-ml24"><lm-btn :text="'批量设置输出上限' + selSuffix" @click="openBatchMaxOutput"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn cls="primary" text="新增路由" @click="openNew"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新增 / 编辑场景路由（分组与源弹窗一致；弹窗字段手机整行） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑场景路由' : '新增场景路由'" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="as-sec"><text class="lm-sec-title">基础配置</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>场景</text>
+							<view class="lm-flex-1">
+								<lm-select v-model="mScenario" :options="scenarioOpts" placeholder="请选择业务场景" :disabled="editId > 0"></lm-select>
+								<text v-if="scenarioHint.length > 0" class="lm-hint">{{ scenarioHint }}</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">区域</text>
+							<view class="lm-flex-1">
+								<lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select>
+								<text class="lm-hint">「平台配置」只对平台范围生效；区域未单独配置时为内置默认关，不使用平台路由</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="lm-flex-1"><lm-select v-model="mStatus" :options="statusOpts" placeholder="请选择状态"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">调度策略</text>
+							<view class="lm-flex-1"><lm-select v-model="mStrategy" :options="strategyOpts" placeholder="请选择调度策略"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>主供应商</text>
+							<view class="lm-flex-1"><lm-select v-model="mPrimaryProvider" :options="providerOpts" placeholder="请选择供应商"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>主模型</text>
+							<view class="lm-flex-1"><lm-select v-model="mPrimaryModel" :options="primaryModelOpts" :placeholder="mPrimaryProvider.length > 0 ? '请选择模型' : '先选供应商'"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">降级供应商</text>
+							<view class="lm-flex-1"><lm-select v-model="mFallbackProvider" :options="optionalProviderOpts" placeholder="留空表示无降级"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">降级模型</text>
+							<view class="lm-flex-1"><lm-select v-model="mFallbackModel" :options="fallbackModelOpts" :placeholder="mFallbackProvider.length > 0 ? '请选择降级模型' : '先选降级供应商或留空'"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<text class="lm-hint">主模型不可用或 Provider 失败时，按降级供应商 + 降级模型继续调用；仅填降级模型且未选供应商时，会在主供应商上尝试降级模型</text>
+						<text v-if="jsonRouteWarn" class="lm-hint lm-status-warn">当前结构化路由与主路由不一致：标签样式等 JSON 场景实际走结构化路由，改主路由不会自动同步</text>
+					</view>
+				</view>
+
+				<view class="as-sec as-sec-toggle" @click="showAdvanced = !showAdvanced">
+					<view class="lm-person-body">
+						<text class="lm-sec-title">高级配置</text>
+						<text class="lm-hint">结构化 / 流式 / 降级</text>
+					</view>
+					<text class="as-sec-act">{{ showAdvanced ? '收起' : '展开' }}</text>
+				</view>
+				<view v-if="showAdvanced" class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="lm-row-wrap">
+							<lm-status-pill @click="applyPrimaryToOptional" variant="pill-pad" text="结构化/流式 同主路由"></lm-status-pill>
+							<lm-status-pill @click="clearOptionalRoutes" variant="pill-pad" text="清空可选路由"></lm-status-pill>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">结构化供应商</text>
+							<view class="lm-flex-1"><lm-select v-model="mJsonProvider" :options="optionalProviderOpts" placeholder="留空=走主路由"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">结构化模型</text>
+							<view class="lm-flex-1"><lm-select v-model="mJsonModel" :options="jsonModelOpts" placeholder="留空=走主模型"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">流式供应商</text>
+							<view class="lm-flex-1"><lm-select v-model="mStreamProvider" :options="optionalProviderOpts" placeholder="留空=走主路由"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">流式模型</text>
+							<view class="lm-flex-1"><lm-select v-model="mStreamModel" :options="streamModelOpts" placeholder="留空=走主模型"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">超时（毫秒）</text>
+							<view class="lm-flex-1"><lm-input v-model="mTimeoutMs" placeholder="30000"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">输出上限</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="mMaxOutputTokens" placeholder="Token，如 512、1200；0=不限制"></lm-input>
+								<text class="lm-hint">{{ maxOutputHint }}</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">最大重试</text>
+							<view class="lm-flex-1"><lm-input v-model="mMaxRetries" placeholder="1"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">默认深度思考</text>
+							<view class="lm-flex-1">
+								<lm-select v-model="mThinking" :options="thinkingOpts" placeholder="跟随 Provider"></lm-select>
+								<text class="lm-hint">覆盖 Provider 默认；AI 对话页仍可单次覆盖</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">允许降级</text>
+							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="mAllowFallback" label="开启"></lm-switch></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="as-sec">
+					<view class="lm-person-body">
+						<text class="lm-sec-title">Prompt 配置</text>
+						<text class="lm-hint">系统提示词与用户模板支持注入业务 JSON</text>
+					</view>
+					<view class="as-prompt-acts">
+						<lm-status-pill variant="chip-mr20" :on="mPromptSource == 'custom'" :text="(promptSourceLabel(mPromptSource))"></lm-status-pill>
+						<lm-status-pill @click="restoreBuiltin" variant="pill-pad" on flush text="恢复内置"></lm-status-pill>
+					</view>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>系统提示词</text>
+							<view class="lm-flex-1"><lm-textarea v-model="mSystemPrompt" placeholder="定义 AI 角色、边界与输出格式" :rows="4"></lm-textarea></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>用户模板</text>
+							<view class="lm-flex-1"><lm-textarea v-model="mUserTemplate" placeholder="支持注入业务 JSON，如 {{input}}" :rows="4"></lm-textarea></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 批量设置模型（弹窗字段整行） -->
+		<lm-form-dialog v-model="batchModelsOpen" title="批量设置模型" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<text class="lm-hint as-top-hint">已选 {{ selectedIds.length }} 条场景路由。勾选要更新的字段；未勾选的项将保持各路由原值不变。标签样式等 JSON 场景实际走「结构化路由」，若与主路由不一致会仍调用旧供应商。</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">更新范围</text>
+							<view class="lm-flex-1">
+								<view class="lm-col">
+									<lm-switch v-model="bUpdatePrimaryProvider" label="更新主供应商"></lm-switch>
+									<lm-switch v-model="bUpdatePrimaryModel" label="更新主模型"></lm-switch>
+									<lm-switch v-model="bUpdateFallbackProvider" label="更新降级供应商"></lm-switch>
+									<lm-switch v-model="bUpdateFallbackModel" label="更新降级模型"></lm-switch>
+									<lm-switch v-model="bSyncOptional" label="同步结构化/流式路由"></lm-switch>
+								</view>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">主供应商</text>
+							<view class="lm-flex-1"><lm-select v-model="bPrimaryProvider" :options="providerOpts" placeholder="请选择供应商" :disabled="!bUpdatePrimaryProvider"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">主模型</text>
+							<view class="lm-flex-1"><lm-select v-model="bPrimaryModel" :options="batchPrimaryModelOpts" :placeholder="bPrimaryProvider.length > 0 ? '请选择模型' : '先选供应商'" :disabled="!bUpdatePrimaryModel"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">降级供应商</text>
+							<view class="lm-flex-1"><lm-select v-model="bFallbackProvider" :options="optionalProviderOpts" placeholder="留空表示清除降级供应商" :disabled="!bUpdateFallbackProvider"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">降级模型</text>
+							<view class="lm-flex-1"><lm-select v-model="bFallbackModel" :options="batchFallbackModelOpts" placeholder="请选择降级模型" :disabled="!bUpdateFallbackModel"></lm-select></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="batchModelsOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="应用到所选" @click="submitBatchModels"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 批量设置输出上限（弹窗字段整行） -->
+		<lm-form-dialog v-model="batchMaxOpen" title="批量设置输出上限" variant="legacy">
+			<view class="ct-form">
+				<text class="lm-hint as-top-hint">已选 {{ selectedIds.length }} 条场景路由，应用后覆盖各路由原输出上限。</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">输出上限</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="bMaxOutputTokens" placeholder="例如 512、1200；0=不限制"></lm-input>
+								<text class="lm-hint">0 表示不限制输出 Token</text>
+							</view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="batchMaxOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="应用到所选" @click="submitBatchMaxOutput"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 路由测试（弹窗字段整行） -->
+		<lm-form-dialog v-model="testOpen" title="路由测试" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<text class="lm-hint as-top-hint">{{ testTitle }}</text>
+				<view class="lm-block lm-block--mb24"><text class="lm-block-label">命中路由</text><text class="lm-block-value">{{ testRouteText }}</text></view>
+				<view class="lm-block lm-block--mb24"><text class="lm-block-label">结构化 / 流式</text><text class="lm-block-value">{{ testOptionalText }}</text></view>
+				<view class="lm-block lm-block--mb24"><text class="lm-block-label">降级</text><text class="lm-block-value">{{ testFallbackText }}</text></view>
+				<view class="lm-block lm-block--mb24"><text class="lm-block-label">策略与上限</text><text class="lm-block-value">{{ testPolicyText }}</text></view>
+				<view class="lm-block lm-block--mb24"><text class="lm-block-label">Prompt</text><text class="lm-block-value">{{ testPromptText }}</text></view>
+				<view v-if="testResult.length > 0" class="as-result"><text class="lm-confirm-text">{{ testResult }}</text></view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="testOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="模拟调用" @click="submitTest"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmDelete"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { defaultRegionIdForNew, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 scenario-routes.uvue：scenario/scenario_name/region_id/status/
+	// strategy/primary_provider/primary_model/fallback_chain(降级供应商)/
+	// fallback_model/json_provider/json_model/stream_provider/stream_model/
+	// timeout_ms/max_output_tokens/max_retries/thinking_mode/allow_fallback/
+	// prompt_source/system_prompt/user_prompt_template
+	type RouteItem = {
+		id: number, scenario: string, scenarioName: string, module: string, regionId: number,
+		status: string, strategy: string, primaryProvider: string, primaryModel: string,
+		fallbackProvider: string, fallbackModel: string, jsonProvider: string, jsonModel: string,
+		streamProvider: string, streamModel: string, timeoutMs: number, maxOutputTokens: number,
+		maxRetries: number, thinking: string, allowFallback: boolean,
+		promptSource: string, systemPrompt: string, userTemplate: string
+	}
+	type Opt = { label: string, value: string }
+	type ScenarioDef = { code: string, name: string, module: string, hint: string }
+	const scenarioDefs: ScenarioDef[] = [
+		{ code: 'smart_comment', name: '智能评论生成', module: '笔记圈子', hint: '按笔记内容生成拟人评论，走结构化路由校验格式' },
+		{ code: 'note_title', name: '笔记标题生成', module: '笔记圈子', hint: '短输出场景，建议输出上限 128 以内' },
+		{ code: 'ai_chat', name: 'AI 对话', module: 'AI 助手', hint: '流式输出场景，流式路由单独配置' },
+		{ code: 'content_safety', name: '内容安全审核', module: '内容治理', hint: '结构化判定场景，要求低延迟与稳定 JSON' },
+		{ code: 'tag_style', name: '标签样式推荐', module: '笔记圈子', hint: 'JSON 场景，实际走结构化路由' },
+		{ code: 'product_copy', name: '商品文案润色', module: '商城', hint: '商家侧场景，区域配置独立生效' },
+		{ code: 'im_robot', name: '私信机器人回复', module: '私信', hint: '工具型 AI 场景，模型需支持工具调用' },
+		{ code: 'search_intent', name: '搜索意图理解', module: '搜索', hint: '短输出结构化场景' }
+	]
+	const providerModels: { code: string, label: string, models: string[] }[] = [
+		{ code: 'deepseek', label: 'DeepSeek 官方（deepseek）', models: ['deepseek-chat', 'deepseek-reasoner'] },
+		{ code: 'xiaomi_mimo', label: '小米 MiMo（xiaomi_mimo）', models: ['mimo-v2-flash', 'mimo-v2-pro'] },
+		{ code: 'qwen', label: '通义千问（qwen）', models: ['qwen-plus', 'qwen-max', 'qwen-vl-max', 'qwen-turbo'] },
+		{ code: 'zhipu', label: '智谱 GLM（zhipu）', models: ['glm-4-flash', 'glm-4-plus'] },
+		{ code: 'chatgpt_codex', label: 'ChatGPT 订阅（chatgpt_codex）', models: ['gpt-5-codex'] },
+		{ code: 'kimi', label: 'Moonshot Kimi（kimi）', models: ['kimi-k2', 'moonshot-v1-8k'] },
+		{ code: 'siliconflow', label: '硅基流动（siliconflow）', models: ['deepseek-ai/DeepSeek-V3'] }
+	]
+	const statusOpts: Opt[] = [{ label: '启用', value: 'enabled' }, { label: '禁用', value: 'disabled' }]
+	const strategyOpts: Opt[] = [{ label: '优先级 + 权重（priority_weight）', value: 'priority_weight' }]
+	const thinkingOpts: Opt[] = [
+		{ label: '跟随上级配置', value: 'inherit' },
+		{ label: '开启深度思考', value: 'enabled' },
+		{ label: '关闭（快速回复）', value: 'disabled' }
+	]
+	const regionFormOpts: Opt[] = [
+		{ label: '平台配置', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		if (regionId == 0) return '平台配置'
+		if (regionId == 1) return '武汉区域'
+		if (regionId == 2) return '长沙区域'
+		if (regionId == 3) return '郑州区域'
+		return '区域' + regionId.toString()
+	}
+	function regionLogo(regionId: number): string {
+		if (regionId == 1) return '../../static/mock/logo-region-1.png'
+		if (regionId == 2) return '../../static/mock/logo-region-3.png'
+		if (regionId == 3) return '../../static/mock/logo-region-5.png'
+		return ''
+	}
+	function thinkingLabel(v: string): string {
+		if (v == 'enabled') return '深度思考开'
+		if (v == 'disabled') return '深度思考关'
+		return '思考跟随上级'
+	}
+	function promptSourceLabel(s: string): string {
+		if (s == 'custom') return '自定义'
+		if (s == 'inherited') return '未配置'
+		return '内置'
+	}
+	function promptPill(s: string): string {
+		if (s == 'custom') return 'green'
+		if (s == 'inherited') return 'gray'
+		return 'orange'
+	}
+	function routeText(provider: string, model: string): string {
+		if (provider.length == 0 && model.length == 0) return '—'
+		return (provider.length > 0 ? provider : '—') + ' / ' + (model.length > 0 ? model : '—')
+	}
+	function scenarioDefOf(code: string): ScenarioDef | null {
+		for (let i: number = 0; i < scenarioDefs.length; i++) {
+			if (scenarioDefs[i].code == code) return scenarioDefs[i]
+		}
+		return null
+	}
+	function modelsOf(provider: string): string[] {
+		for (let i: number = 0; i < providerModels.length; i++) {
+			if (providerModels[i].code == provider) return providerModels[i].models
+		}
+		return [] as string[]
+	}
+	function modelOptsOf(provider: string, current: string): Opt[] {
+		const opts: Opt[] = []
+		const models: string[] = modelsOf(provider)
+		for (let i: number = 0; i < models.length; i++) {
+			opts.push({ label: models[i], value: models[i] })
+		}
+		if (current.length > 0) {
+			let found: boolean = false
+			for (let i: number = 0; i < opts.length; i++) {
+				if (opts[i].value == current) found = true
+			}
+			if (!found) opts.unshift({ label: current + '（当前）', value: current })
+		}
+		return opts
+	}
+	const builtinSystem: string = '你是灵萌平台的 AI 助手，回答简洁准确，不编造不存在的信息，输出格式遵循用户模板要求。'
+	const builtinTemplate: string = '请根据以下业务数据完成任务：{{input}}'
+
+	const routes = ref<RouteItem[]>([
+		{ id: 1, scenario: 'smart_comment', scenarioName: '智能评论生成', module: '笔记圈子', regionId: 0, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'xiaomi_mimo', primaryModel: 'mimo-v2-flash', fallbackProvider: 'deepseek', fallbackModel: 'deepseek-chat', jsonProvider: 'xiaomi_mimo', jsonModel: 'mimo-v2-flash', streamProvider: '', streamModel: '', timeoutMs: 30000, maxOutputTokens: 512, maxRetries: 1, thinking: 'disabled', allowFallback: true, promptSource: 'custom', systemPrompt: '你是社区里的真实用户，评论口语化、不超过 40 字，不提自己是 AI。', userTemplate: '笔记内容：{{input}}\n请生成一条自然评论。' },
+		{ id: 2, scenario: 'smart_comment', scenarioName: '智能评论生成', module: '笔记圈子', regionId: 1, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'deepseek', primaryModel: 'deepseek-chat', fallbackProvider: 'xiaomi_mimo', fallbackModel: 'mimo-v2-flash', jsonProvider: '', jsonModel: '', streamProvider: '', streamModel: '', timeoutMs: 30000, maxOutputTokens: 512, maxRetries: 1, thinking: 'inherit', allowFallback: true, promptSource: 'builtin', systemPrompt: builtinSystem, userTemplate: builtinTemplate },
+		{ id: 3, scenario: 'note_title', scenarioName: '笔记标题生成', module: '笔记圈子', regionId: 0, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'deepseek', primaryModel: 'deepseek-chat', fallbackProvider: '', fallbackModel: '', jsonProvider: '', jsonModel: '', streamProvider: '', streamModel: '', timeoutMs: 20000, maxOutputTokens: 128, maxRetries: 1, thinking: 'disabled', allowFallback: false, promptSource: 'custom', systemPrompt: '为笔记生成吸引人的标题，不超过 20 字，不用夸张标题党。', userTemplate: '笔记正文：{{input}}' },
+		{ id: 4, scenario: 'ai_chat', scenarioName: 'AI 对话', module: 'AI 助手', regionId: 0, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'deepseek', primaryModel: 'deepseek-chat', fallbackProvider: 'qwen', fallbackModel: 'qwen-plus', jsonProvider: '', jsonModel: '', streamProvider: 'deepseek', streamModel: 'deepseek-chat', timeoutMs: 60000, maxOutputTokens: 0, maxRetries: 1, thinking: 'inherit', allowFallback: true, promptSource: 'builtin', systemPrompt: builtinSystem, userTemplate: builtinTemplate },
+		{ id: 5, scenario: 'ai_chat', scenarioName: 'AI 对话', module: 'AI 助手', regionId: 2, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'zhipu', primaryModel: 'glm-4-flash', fallbackProvider: 'siliconflow', fallbackModel: 'deepseek-ai/DeepSeek-V3', jsonProvider: '', jsonModel: '', streamProvider: 'zhipu', streamModel: 'glm-4-flash', timeoutMs: 45000, maxOutputTokens: 2048, maxRetries: 2, thinking: 'inherit', allowFallback: true, promptSource: 'custom', systemPrompt: '你是长沙区域的生活助手，优先推荐本地吃喝玩乐。', userTemplate: '用户问题：{{input}}' },
+		{ id: 6, scenario: 'content_safety', scenarioName: '内容安全审核', module: '内容治理', regionId: 0, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'qwen', primaryModel: 'qwen-plus', fallbackProvider: 'deepseek', fallbackModel: 'deepseek-chat', jsonProvider: 'qwen', jsonModel: 'qwen-plus', streamProvider: '', streamModel: '', timeoutMs: 15000, maxOutputTokens: 256, maxRetries: 2, thinking: 'disabled', allowFallback: true, promptSource: 'custom', systemPrompt: '判定内容是否违规，只输出 JSON：{"safe":true,"reason":""}。', userTemplate: '待审内容：{{input}}' },
+		{ id: 7, scenario: 'tag_style', scenarioName: '标签样式推荐', module: '笔记圈子', regionId: 1, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'xiaomi_mimo', primaryModel: 'mimo-v2-flash', fallbackProvider: '', fallbackModel: '', jsonProvider: 'deepseek', jsonModel: 'deepseek-chat', streamProvider: '', streamModel: '', timeoutMs: 30000, maxOutputTokens: 768, maxRetries: 1, thinking: 'disabled', allowFallback: false, promptSource: 'builtin', systemPrompt: builtinSystem, userTemplate: builtinTemplate },
+		{ id: 8, scenario: 'product_copy', scenarioName: '商品文案润色', module: '商城', regionId: 3, status: 'disabled', strategy: 'priority_weight', primaryProvider: 'kimi', primaryModel: 'kimi-k2', fallbackProvider: 'deepseek', fallbackModel: 'deepseek-chat', jsonProvider: '', jsonModel: '', streamProvider: '', streamModel: '', timeoutMs: 30000, maxOutputTokens: 1200, maxRetries: 1, thinking: 'inherit', allowFallback: true, promptSource: 'inherited', systemPrompt: '', userTemplate: '' },
+		{ id: 9, scenario: 'im_robot', scenarioName: '私信机器人回复', module: '私信', regionId: 0, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'chatgpt_codex', primaryModel: 'gpt-5-codex', fallbackProvider: 'deepseek', fallbackModel: 'deepseek-chat', jsonProvider: '', jsonModel: '', streamProvider: 'chatgpt_codex', streamModel: 'gpt-5-codex', timeoutMs: 60000, maxOutputTokens: 1024, maxRetries: 0, thinking: 'enabled', allowFallback: true, promptSource: 'custom', systemPrompt: '你是官方机器人，可调用工具查询用户订单与笔记，回复前先确认数据。', userTemplate: '用户消息：{{input}}' },
+		{ id: 10, scenario: 'search_intent', scenarioName: '搜索意图理解', module: '搜索', regionId: 2, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'siliconflow', primaryModel: 'deepseek-ai/DeepSeek-V3', fallbackProvider: '', fallbackModel: '', jsonProvider: 'siliconflow', jsonModel: 'deepseek-ai/DeepSeek-V3', streamProvider: '', streamModel: '', timeoutMs: 10000, maxOutputTokens: 128, maxRetries: 1, thinking: 'disabled', allowFallback: false, promptSource: 'builtin', systemPrompt: builtinSystem, userTemplate: builtinTemplate }
+	])
+	function refresh(): void {
+		const list: RouteItem[] = []
+		for (let i: number = 0; i < routes.value.length; i++) list.push(routes.value[i])
+		routes.value = list
+	}
+	function findItem(id: number): RouteItem | null {
+		for (let i: number = 0; i < routes.value.length; i++) {
+			if (routes.value[i].id == id) return routes.value[i]
+		}
+		return null
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const statusFilter = ref('')
+	const scenarioFilter = ref('')
+	const providerFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	const selectedIds = ref<number[]>([])
+	watch([keyword, regionFilter, statusFilter, scenarioFilter, providerFilter], () => {
+		page.value = 1
+	})
+	const selSuffix = computed<string>(() => selectedIds.value.length > 0 ? '（' + selectedIds.value.length.toString() + '）' : '')
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const scenarioFilterOpts = computed<FilterOption[]>(() => {
+		const opts: FilterOption[] = [{ label: '全部场景', value: '' }]
+		for (let i: number = 0; i < scenarioDefs.length; i++) {
+			opts.push({ label: scenarioDefs[i].module + ' · ' + scenarioDefs[i].name, value: scenarioDefs[i].code })
+		}
+		return opts
+	})
+	const providerFilterOpts = computed<FilterOption[]>(() => {
+		const opts: FilterOption[] = [{ label: '全部供应商', value: '' }]
+		for (let i: number = 0; i < providerModels.length; i++) {
+			opts.push({ label: providerModels[i].label, value: providerModels[i].code })
+		}
+		return opts
+	})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索场景名称、标识、模型', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+			{ label: '全部状态', value: '' }, { label: '启用', value: 'enabled' }, { label: '禁用', value: 'disabled' }
+		] as FilterOption[] },
+		{ label: '场景', key: 'scenario', type: 'select', placeholder: '全部场景', value: scenarioFilter.value, options: scenarioFilterOpts.value },
+		{ label: '主供应商', key: 'provider', type: 'select', placeholder: '全部供应商', value: providerFilter.value, options: providerFilterOpts.value }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'scenario') scenarioFilter.value = value
+		else if (key == 'provider') providerFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		statusFilter.value = ''
+		scenarioFilter.value = ''
+		providerFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+	function onToggle(id: number): void {
+		const list: number[] = []
+		let removed: boolean = false
+		for (let i: number = 0; i < selectedIds.value.length; i++) {
+			if (selectedIds.value[i] == id) removed = true
+			else list.push(selectedIds.value[i])
+		}
+		if (!removed) list.push(id)
+		selectedIds.value = list
+	}
+	function onToggleAll(on: boolean): void {
+		if (!on) {
+			selectedIds.value = []
+			return
+		}
+		const list: number[] = []
+		for (let i: number = 0; i < filtered.value.length; i++) list.push(filtered.value[i].id)
+		selectedIds.value = list
+	}
+
+	const filtered = computed<RouteItem[]>(() => {
+		const out: RouteItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < routes.value.length; i++) {
+			const r: RouteItem = routes.value[i]
+			if (kw.length > 0 && r.scenarioName.indexOf(kw) < 0 && r.scenario.indexOf(kw) < 0 &&
+				r.primaryModel.indexOf(kw) < 0 && r.primaryProvider.indexOf(kw) < 0) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
+			if (scenarioFilter.value.length > 0 && r.scenario != scenarioFilter.value) continue
+			if (providerFilter.value.length > 0 && r.primaryProvider != providerFilter.value) continue
+			out.push(r)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('scenario', '场景', 280), ptCol('region', '所属区域', 220),
+		ptCol('status', '状态', 90), ptCol('primary', '主路由', 300), ptCol('maxOutput', '输出上限', 110),
+		ptCol('fallback', '降级路由', 280), ptCol('strategy', '策略', 260), ptCol('prompt', 'Prompt', 110),
+		ptCol('ops', '操作', 260)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: RouteItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptLabelAct('edit', '编辑', '#377DFF'),
+				ptLabelAct('test', '路由测试', '#0E9F6E'),
+				ptLabelAct('delete', '删除', '#E5484D')
+			]
+			const jsonDiff: boolean = r.jsonProvider.length > 0 &&
+				(r.jsonProvider != r.primaryProvider || r.jsonModel != r.primaryModel)
+			const row: PtRow = ptRow(r.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 区域 Logo + 场景名称 + 模块/标识；平台配置无 Logo 时系统 Logo 占位
+				ptMedia('scenario', r.scenarioName, r.module + ' · ' + r.scenario, regionLogo(r.regionId)),
+				ptMedia('region', regionLabel(r.regionId), r.regionId == 0 ? '只对平台范围生效' : '区域独立配置', regionLogo(r.regionId)),
+				ptPill('status', r.status == 'enabled' ? '启用' : '禁用', r.status == 'enabled' ? 'green' : 'orange'),
+				ptCell('primary', 'text', '主 ' + routeText(r.primaryProvider, r.primaryModel) +
+					(jsonDiff ? '（结构化走 ' + routeText(r.jsonProvider, r.jsonModel) + '）' : '')),
+				ptCell('maxOutput', 'text', r.maxOutputTokens > 0 ? r.maxOutputTokens.toString() : '不限制'),
+				ptCell('fallback', 'text', r.allowFallback ? routeText(r.fallbackProvider, r.fallbackModel) : '不允许降级'),
+				ptCell('strategy', 'text', r.strategy + ' · ' + thinkingLabel(r.thinking)),
+				ptPill('prompt', promptSourceLabel(r.promptSource), promptPill(r.promptSource)),
+				ops
+			])
+			row.checked = selectedIds.value.indexOf(r.id) >= 0
+			out.push(row)
+		}
+		return out
+	})
+
+	// 新增 / 编辑表单
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const showAdvanced = ref(false)
+	const mScenario = ref('')
+	const mRegion = ref('0')
+	const mStatus = ref('enabled')
+	const mStrategy = ref('priority_weight')
+	const mPrimaryProvider = ref('')
+	const mPrimaryModel = ref('')
+	const mFallbackProvider = ref('')
+	const mFallbackModel = ref('')
+	const mJsonProvider = ref('')
+	const mJsonModel = ref('')
+	const mStreamProvider = ref('')
+	const mStreamModel = ref('')
+	const mTimeoutMs = ref('30000')
+	const mMaxOutputTokens = ref('0')
+	const mMaxRetries = ref('1')
+	const mThinking = ref('inherit')
+	const mAllowFallback = ref(true)
+	const mPromptSource = ref('builtin')
+	const mSystemPrompt = ref('')
+	const mUserTemplate = ref('')
+	const scenarioOpts = computed<Opt[]>(() => {
+		const opts: Opt[] = []
+		for (let i: number = 0; i < scenarioDefs.length; i++) {
+			const d: ScenarioDef = scenarioDefs[i]
+			opts.push({ label: d.module + ' · ' + d.name + '（' + d.code + '）', value: d.code })
+		}
+		return opts
+	})
+	const providerOpts = computed<Opt[]>(() => {
+		const opts: Opt[] = []
+		for (let i: number = 0; i < providerModels.length; i++) {
+			opts.push({ label: providerModels[i].label, value: providerModels[i].code })
+		}
+		return opts
+	})
+	const optionalProviderOpts = computed<Opt[]>(() => {
+		const opts: Opt[] = [{ label: '留空（走主路由/无降级）', value: '' }]
+		for (let i: number = 0; i < providerModels.length; i++) {
+			opts.push({ label: providerModels[i].label, value: providerModels[i].code })
+		}
+		return opts
+	})
+	const primaryModelOpts = computed<Opt[]>(() => modelOptsOf(mPrimaryProvider.value, mPrimaryModel.value))
+	const fallbackModelOpts = computed<Opt[]>(() => modelOptsOf(mFallbackProvider.value.length > 0 ? mFallbackProvider.value : mPrimaryProvider.value, mFallbackModel.value))
+	const jsonModelOpts = computed<Opt[]>(() => modelOptsOf(mJsonProvider.value.length > 0 ? mJsonProvider.value : mPrimaryProvider.value, mJsonModel.value))
+	const streamModelOpts = computed<Opt[]>(() => modelOptsOf(mStreamProvider.value.length > 0 ? mStreamProvider.value : mPrimaryProvider.value, mStreamModel.value))
+	const scenarioHint = computed<string>(() => {
+		const d: ScenarioDef | null = scenarioDefOf(mScenario.value)
+		return d != null ? d.hint : ''
+	})
+	const jsonRouteWarn = computed<boolean>(() => mJsonProvider.value.length > 0 &&
+		(mJsonProvider.value != mPrimaryProvider.value || mJsonModel.value != mPrimaryModel.value))
+	const maxOutputHint = computed<string>(() => {
+		const n: number = parseFloat(mMaxOutputTokens.value.trim())
+		if (isNaN(n) || n <= 0) return '0 表示不限制输出 Token'
+		return '单次回复最多输出 ' + Math.round(n).toString() + ' Token'
+	})
+	// 换供应商时模型不在新供应商目录内则清空，避免保存出无效组合
+	watch([mPrimaryProvider], () => {
+		const v: string = mPrimaryProvider.value
+		if (mPrimaryModel.value.length > 0 && modelsOf(v).indexOf(mPrimaryModel.value) < 0) mPrimaryModel.value = ''
+	})
+	watch([mFallbackProvider], () => {
+		const v: string = mFallbackProvider.value
+		if (v.length > 0 && mFallbackModel.value.length > 0 && modelsOf(v).indexOf(mFallbackModel.value) < 0) mFallbackModel.value = ''
+	})
+	watch([mJsonProvider], () => {
+		const v: string = mJsonProvider.value
+		if (v.length > 0 && mJsonModel.value.length > 0 && modelsOf(v).indexOf(mJsonModel.value) < 0) mJsonModel.value = ''
+	})
+	watch([mStreamProvider], () => {
+		const v: string = mStreamProvider.value
+		if (v.length > 0 && mStreamModel.value.length > 0 && modelsOf(v).indexOf(mStreamModel.value) < 0) mStreamModel.value = ''
+	})
+	function applyPrimaryToOptional(): void {
+		mJsonProvider.value = mPrimaryProvider.value
+		mJsonModel.value = mPrimaryModel.value
+		mStreamProvider.value = mPrimaryProvider.value
+		mStreamModel.value = mPrimaryModel.value
+		uni.showToast({ title: '结构化/流式已同主路由', icon: 'none' })
+	}
+	function clearOptionalRoutes(): void {
+		mJsonProvider.value = ''
+		mJsonModel.value = ''
+		mStreamProvider.value = ''
+		mStreamModel.value = ''
+		uni.showToast({ title: '可选路由已清空，留空走主路由', icon: 'none' })
+	}
+	function restoreBuiltin(): void {
+		mSystemPrompt.value = builtinSystem
+		mUserTemplate.value = builtinTemplate
+		mPromptSource.value = 'builtin'
+		uni.showToast({ title: '已恢复内置 Prompt', icon: 'none' })
+	}
+	function openNew(): void {
+		editId.value = 0
+		showAdvanced.value = false
+		mScenario.value = ''
+		mRegion.value = defaultRegionIdForNew().toString()
+		mStatus.value = 'enabled'
+		mStrategy.value = 'priority_weight'
+		mPrimaryProvider.value = ''
+		mPrimaryModel.value = ''
+		mFallbackProvider.value = ''
+		mFallbackModel.value = ''
+		mJsonProvider.value = ''
+		mJsonModel.value = ''
+		mStreamProvider.value = ''
+		mStreamModel.value = ''
+		mTimeoutMs.value = '30000'
+		mMaxOutputTokens.value = '0'
+		mMaxRetries.value = '1'
+		mThinking.value = 'inherit'
+		mAllowFallback.value = true
+		mPromptSource.value = 'builtin'
+		mSystemPrompt.value = builtinSystem
+		mUserTemplate.value = builtinTemplate
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const r: RouteItem | null = findItem(id)
+		if (r == null) return
+		editId.value = id
+		showAdvanced.value = r.jsonProvider.length > 0 || r.streamProvider.length > 0
+		mScenario.value = r.scenario
+		mRegion.value = r.regionId.toString()
+		mStatus.value = r.status
+		mStrategy.value = r.strategy
+		mPrimaryProvider.value = r.primaryProvider
+		mPrimaryModel.value = r.primaryModel
+		mFallbackProvider.value = r.fallbackProvider
+		mFallbackModel.value = r.fallbackModel
+		mJsonProvider.value = r.jsonProvider
+		mJsonModel.value = r.jsonModel
+		mStreamProvider.value = r.streamProvider
+		mStreamModel.value = r.streamModel
+		mTimeoutMs.value = r.timeoutMs.toString()
+		mMaxOutputTokens.value = r.maxOutputTokens.toString()
+		mMaxRetries.value = r.maxRetries.toString()
+		mThinking.value = r.thinking
+		mAllowFallback.value = r.allowFallback
+		mPromptSource.value = r.promptSource
+		mSystemPrompt.value = r.systemPrompt
+		mUserTemplate.value = r.userTemplate
+		dialogOpen.value = true
+	}
+	function numOrNeg(s: string): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? -1 : n
+	}
+	function onSave(): void {
+		if (mScenario.value.length == 0) {
+			uni.showToast({ title: '请选择业务场景', icon: 'none' })
+			return
+		}
+		if (mPrimaryProvider.value.length == 0 || mPrimaryModel.value.length == 0) {
+			uni.showToast({ title: '请选择主供应商与主模型', icon: 'none' })
+			return
+		}
+		if (mSystemPrompt.value.trim().length == 0 || mUserTemplate.value.trim().length == 0) {
+			uni.showToast({ title: '系统提示词与用户模板不能为空', icon: 'none' })
+			return
+		}
+		const timeoutMs: number = numOrNeg(mTimeoutMs.value)
+		const maxOutput: number = numOrNeg(mMaxOutputTokens.value)
+		const maxRetries: number = numOrNeg(mMaxRetries.value)
+		if (timeoutMs <= 0 || maxOutput < 0 || maxRetries < 0) {
+			uni.showToast({ title: '超时须大于 0，输出上限与最大重试不能为负数', icon: 'none' })
+			return
+		}
+		const regionId: number = parseInt(mRegion.value)
+		// 同场景同区域只允许一条路由（平台与区域各自独立，互不冲突）
+		for (let i: number = 0; i < routes.value.length; i++) {
+			const r: RouteItem = routes.value[i]
+			if (r.scenario == mScenario.value && r.regionId == regionId && r.id != editId.value) {
+				uni.showToast({ title: regionLabel(regionId) + '已有该场景路由，请直接编辑', icon: 'none' })
+				return
+			}
+		}
+		const def: ScenarioDef | null = scenarioDefOf(mScenario.value)
+		const promptSource: string = mSystemPrompt.value.trim() == builtinSystem && mUserTemplate.value.trim() == builtinTemplate
+			? 'builtin' : 'custom'
+		if (editId.value > 0) {
+			const r: RouteItem | null = findItem(editId.value)
+			if (r == null) return
+			r.regionId = regionId
+			r.status = mStatus.value
+			r.strategy = mStrategy.value
+			r.primaryProvider = mPrimaryProvider.value
+			r.primaryModel = mPrimaryModel.value
+			r.fallbackProvider = mFallbackProvider.value
+			r.fallbackModel = mFallbackModel.value
+			r.jsonProvider = mJsonProvider.value
+			r.jsonModel = mJsonModel.value
+			r.streamProvider = mStreamProvider.value
+			r.streamModel = mStreamModel.value
+			r.timeoutMs = Math.round(timeoutMs)
+			r.maxOutputTokens = Math.round(maxOutput)
+			r.maxRetries = Math.round(maxRetries)
+			r.thinking = mThinking.value
+			r.allowFallback = mAllowFallback.value
+			r.promptSource = promptSource
+			r.systemPrompt = mSystemPrompt.value.trim()
+			r.userTemplate = mUserTemplate.value.trim()
+			refresh()
+			uni.showToast({ title: '保存成功 · ' + r.scenarioName, icon: 'none' })
+		} else {
+			const item: RouteItem = {
+				id: Date.now(), scenario: mScenario.value,
+				scenarioName: def != null ? def.name : mScenario.value,
+				module: def != null ? def.module : '', regionId: regionId,
+				status: mStatus.value, strategy: mStrategy.value,
+				primaryProvider: mPrimaryProvider.value, primaryModel: mPrimaryModel.value,
+				fallbackProvider: mFallbackProvider.value, fallbackModel: mFallbackModel.value,
+				jsonProvider: mJsonProvider.value, jsonModel: mJsonModel.value,
+				streamProvider: mStreamProvider.value, streamModel: mStreamModel.value,
+				timeoutMs: Math.round(timeoutMs), maxOutputTokens: Math.round(maxOutput),
+				maxRetries: Math.round(maxRetries), thinking: mThinking.value,
+				allowFallback: mAllowFallback.value, promptSource: promptSource,
+				systemPrompt: mSystemPrompt.value.trim(), userTemplate: mUserTemplate.value.trim()
+			}
+			const list: RouteItem[] = [item]
+			for (let i: number = 0; i < routes.value.length; i++) list.push(routes.value[i])
+			routes.value = list
+			uni.showToast({ title: '新增成功 · ' + item.scenarioName, icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	// 批量设置模型
+	const batchModelsOpen = ref(false)
+	const bUpdatePrimaryProvider = ref(true)
+	const bUpdatePrimaryModel = ref(true)
+	const bUpdateFallbackProvider = ref(false)
+	const bUpdateFallbackModel = ref(false)
+	const bSyncOptional = ref(false)
+	const bPrimaryProvider = ref('')
+	const bPrimaryModel = ref('')
+	const bFallbackProvider = ref('')
+	const bFallbackModel = ref('')
+	const batchPrimaryModelOpts = computed<Opt[]>(() => modelOptsOf(bPrimaryProvider.value, bPrimaryModel.value))
+	const batchFallbackModelOpts = computed<Opt[]>(() => modelOptsOf(bFallbackProvider.value.length > 0 ? bFallbackProvider.value : bPrimaryProvider.value, bFallbackModel.value))
+	function openBatchModels(): void {
+		if (selectedIds.value.length == 0) {
+			uni.showToast({ title: '请先勾选要批量设置的场景路由', icon: 'none' })
+			return
+		}
+		batchModelsOpen.value = true
+	}
+	function submitBatchModels(): void {
+		if (bUpdatePrimaryProvider.value && bPrimaryProvider.value.length == 0) {
+			uni.showToast({ title: '请选择主供应商', icon: 'none' })
+			return
+		}
+		if (bUpdatePrimaryModel.value && bPrimaryModel.value.length == 0) {
+			uni.showToast({ title: '请选择主模型', icon: 'none' })
+			return
+		}
+		let n: number = 0
+		for (let i: number = 0; i < routes.value.length; i++) {
+			const r: RouteItem = routes.value[i]
+			if (selectedIds.value.indexOf(r.id) < 0) continue
+			if (bUpdatePrimaryProvider.value) r.primaryProvider = bPrimaryProvider.value
+			if (bUpdatePrimaryModel.value) r.primaryModel = bPrimaryModel.value
+			if (bUpdateFallbackProvider.value) r.fallbackProvider = bFallbackProvider.value
+			if (bUpdateFallbackModel.value) r.fallbackModel = bFallbackModel.value
+			if (bSyncOptional.value) {
+				r.jsonProvider = r.primaryProvider
+				r.jsonModel = r.primaryModel
+				r.streamProvider = r.primaryProvider
+				r.streamModel = r.primaryModel
+			}
+			n++
+		}
+		refresh()
+		batchModelsOpen.value = false
+		uni.showToast({ title: '已批量更新 ' + n.toString() + ' 条场景路由', icon: 'none' })
+	}
+
+	// 批量设置输出上限
+	const batchMaxOpen = ref(false)
+	const bMaxOutputTokens = ref('512')
+	function openBatchMaxOutput(): void {
+		if (selectedIds.value.length == 0) {
+			uni.showToast({ title: '请先勾选要批量设置的场景路由', icon: 'none' })
+			return
+		}
+		batchMaxOpen.value = true
+	}
+	function submitBatchMaxOutput(): void {
+		const v: number = numOrNeg(bMaxOutputTokens.value)
+		if (v < 0) {
+			uni.showToast({ title: '输出上限不能为负数，0 表示不限制', icon: 'none' })
+			return
+		}
+		let n: number = 0
+		for (let i: number = 0; i < routes.value.length; i++) {
+			if (selectedIds.value.indexOf(routes.value[i].id) < 0) continue
+			routes.value[i].maxOutputTokens = Math.round(v)
+			n++
+		}
+		refresh()
+		batchMaxOpen.value = false
+		uni.showToast({ title: '已为 ' + n.toString() + ' 条路由设置输出上限 ' + (v > 0 ? Math.round(v).toString() : '不限制'), icon: 'none' })
+	}
+
+	// 路由测试
+	const testOpen = ref(false)
+	const testId = ref(1)
+	const testResult = ref('')
+	const testItem = computed<RouteItem>(() => {
+		const r: RouteItem | null = findItem(testId.value)
+		return r != null ? r : routes.value[0]
+	})
+	const testTitle = computed<string>(() => testItem.value.module + ' · ' + testItem.value.scenarioName +
+		'（' + testItem.value.scenario + '）· ' + regionLabel(testItem.value.regionId) +
+		' · ' + (testItem.value.status == 'enabled' ? '启用' : '禁用'))
+	const testRouteText = computed<string>(() => '主 ' + routeText(testItem.value.primaryProvider, testItem.value.primaryModel))
+	const testOptionalText = computed<string>(() => {
+		const r: RouteItem = testItem.value
+		const json: string = r.jsonProvider.length > 0 ? routeText(r.jsonProvider, r.jsonModel) : '走主路由'
+		const stream: string = r.streamProvider.length > 0 ? routeText(r.streamProvider, r.streamModel) : '走主路由'
+		return '结构化 ' + json + ' · 流式 ' + stream
+	})
+	const testFallbackText = computed<string>(() => {
+		const r: RouteItem = testItem.value
+		if (!r.allowFallback) return '不允许降级，主路由失败直接报错'
+		if (r.fallbackProvider.length == 0 && r.fallbackModel.length == 0) return '允许降级，但未配置降级路由'
+		return '主路由失败时降级到 ' + routeText(r.fallbackProvider.length > 0 ? r.fallbackProvider : r.primaryProvider, r.fallbackModel)
+	})
+	const testPolicyText = computed<string>(() => {
+		const r: RouteItem = testItem.value
+		return r.strategy + ' · ' + thinkingLabel(r.thinking) + ' · 超时 ' + r.timeoutMs.toString() +
+			'ms · 最大重试 ' + r.maxRetries.toString() + ' · 输出上限 ' +
+			(r.maxOutputTokens > 0 ? r.maxOutputTokens.toString() + ' Token' : '不限制')
+	})
+	const testPromptText = computed<string>(() => {
+		const r: RouteItem = testItem.value
+		if (r.promptSource == 'inherited') return '未配置（内置默认关时该场景不可用）'
+		return promptSourceLabel(r.promptSource) + ' Prompt · 系统提示词 ' + r.systemPrompt.length.toString() + ' 字'
+	})
+	function submitTest(): void {
+		const r: RouteItem = testItem.value
+		if (r.status != 'enabled') {
+			testResult.value = '路由已禁用，调用将被拒绝（区域未单独配置时同样为内置默认关，不回退平台路由）。'
+			return
+		}
+		testResult.value = '模拟调用成功：命中主路由 ' + routeText(r.primaryProvider, r.primaryModel) +
+			'，延迟 1180ms，输出 86 Token，未触发降级。'
+	}
+
+	const confirmOpen = ref(false)
+	const deleteId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const r: RouteItem | null = findItem(deleteId.value)
+		return { title: '删除确认', desc: '确认删除' + (r != null ? regionLabel(r.regionId) + '的「' + r.scenarioName + '」路由' : '该路由') + '吗？删除后该范围场景回到内置默认关，此操作不可恢复。', okText: '确定', primary: false }
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') {
+			openEdit(id)
+			return
+		}
+		if (key == 'test') {
+			testId.value = id
+			testResult.value = ''
+			testOpen.value = true
+			return
+		}
+		deleteId.value = id
+		confirmOpen.value = true
+	}
+	function onConfirmDelete(): void {
+		confirmOpen.value = false
+		const r: RouteItem | null = findItem(deleteId.value)
+		const list: RouteItem[] = []
+		for (let i: number = 0; i < routes.value.length; i++) {
+			if (routes.value[i].id != deleteId.value) list.push(routes.value[i])
+		}
+		routes.value = list
+		const sel: number[] = []
+		for (let i: number = 0; i < selectedIds.value.length; i++) {
+			if (selectedIds.value[i] != deleteId.value) sel.push(selectedIds.value[i])
+		}
+		selectedIds.value = sel
+		uni.showToast({ title: '删除成功 · ' + (r != null ? r.scenarioName : ''), icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	/* AI场景路由页内补充：分区标题/胶囊按钮/Prompt 标签/批量开关/结果块（其余复用 ct- 类） */
+	.as-sec { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 16rpx; margin-bottom: 24rpx; padding-bottom: 16rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.as-sec-act { font-size: 26rpx; line-height: 36rpx; color: var(--lm-brand, #377DFF); flex-shrink: 0; margin-left: 24rpx; }
+	.as-top-hint { margin-top: 0rpx; margin-bottom: 24rpx; }
+	.as-prompt-acts { flex-direction: row; align-items: center; flex-shrink: 0; margin-left: 24rpx; }
+	.as-result { padding-top: 24rpx; padding-bottom: 24rpx; padding-left: 28rpx; padding-right: 28rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); margin-bottom: 8rpx; }
+</style>

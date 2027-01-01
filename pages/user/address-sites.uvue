@@ -1,0 +1,415 @@
+<template>
+	<!-- 指定地址：复刻 lingmeng pages_admin/address-sites/index.uvue 业务（模拟数据，不对接接口）。
+	     三级目录树（一级校区/二级楼栋/三级楼层，层数自动生成三级）+ 筛选 层级/归属/关键字 + 表格 + 新增编辑（经纬度坐标拾取）+ 删除，操作改本地数据。 -->
+	<lm-shell title="指定地址" crumb="用户体系" active-module="user" active-page="/user/address-sites">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="地址目录列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无目录数据，新增一级目录后绑定区域使用" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml24"><lm-btn cls="primary" text="+ 新增一级" @click="openNewLevel(1)"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 地址目录（三级由二级层数自动生成，此处仅可修改展示标签）（字段整行，手机端单列） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑目录' : '新增目录'" variant="legacy">
+			<view class="ct-form">
+
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">目录层级</text>
+							<view class="lm-flex-1"><lm-select v-model="mLevel" :options="levelOpts" placeholder="请选择层级"></lm-select>
+								<text class="lm-hint">三级增减请在二级目录修改层数</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>归属</text>
+							<view class="lm-flex-1"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择归属"></lm-select>
+								<text class="lm-hint">平台指定地址选「平台」，区域目录选具体区域</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>名称</text>
+							<view class="lm-flex-1"><lm-input v-model="mName" placeholder="目录名称"></lm-input>
+								<text class="lm-hint">一级校区 / 二级楼栋 / 三级展示标签</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">上级目录</text>
+							<view class="lm-flex-1"><lm-input v-model="mParent" placeholder="请选择一级 / 二级目录"></lm-input>
+								<text class="lm-hint">二级填所属一级，三级填所属二级</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">层数</text>
+							<view class="lm-flex-1"><lm-input v-model="mFloors" placeholder="1"></lm-input>
+								<text class="lm-hint">仅二级目录：三级由此自动生成</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">有电梯</text>
+							<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mElevator" label="有"></lm-switch></view>
+								<text class="lm-hint">仅二级目录</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">纬度</text>
+							<view class="lm-flex-1"><lm-input v-model="mLat" placeholder="如 30.5412"></lm-input>
+								<text class="lm-hint">腾讯位置服务 · 坐标拾取后填回</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">经度</text>
+							<view class="lm-flex-1"><lm-input v-model="mLng" placeholder="如 114.3601"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">排序</text>
+							<view class="lm-flex-1"><lm-input v-model="mSort" placeholder="0"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">启用</text>
+							<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mEnabled" label="启用"></lm-switch></view></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">备注</text>
+							<view class="lm-flex-1"><lm-input v-model="mRemark" placeholder="可选"></lm-input></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function optLabel(opts: Opt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) {
+			if (opts[i].value == v) return opts[i].label
+		}
+		return v.length > 0 ? v : '—'
+	}
+	function numOf(s: string, dflt: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+	function intOf(s: string, dflt: number): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+
+	const levelOpts: Opt[] = [
+		{ label: '全部层级', value: '' }, { label: '一级目录', value: '1' },
+		{ label: '二级目录', value: '2' }, { label: '三级目录', value: '3' }
+	]
+	function levelLabel(l: number): string {
+		if (l == 1) return '一级'
+		if (l == 2) return '二级'
+		return '三级'
+	}
+
+	// 字段对照源 AddressSiteNode：level(1/2/3)/name/parent_name/sort_order/enabled/remark/floors/elevator/lat/lng/region_id
+	type SiteItem = {
+		id: number, level: number, name: string, parentName: string, sortOrder: number,
+		enabled: boolean, remark: string, floors: number, elevator: boolean,
+		lat: string, lng: string, regionId: number, icon: string
+	}
+	const store = ref<SiteItem[]>([
+		{ id: 1, level: 1, name: '武汉大学信息学部', parentName: '', sortOrder: 100, enabled: true, remark: '平台指定地址', floors: 0, elevator: false, lat: '30.5412', lng: '114.3601', regionId: 0, icon: '../../static/mock/logo-circle-1.png' },
+		{ id: 2, level: 2, name: '1 号教学楼', parentName: '武汉大学信息学部', sortOrder: 90, enabled: true, remark: '', floors: 6, elevator: true, lat: '30.5418', lng: '114.3609', regionId: 1, icon: '../../static/mock/logo-circle-2.png' },
+		{ id: 3, level: 3, name: '3 层', parentName: '1 号教学楼', sortOrder: 30, enabled: true, remark: '展示标签 3F', floors: 0, elevator: false, lat: '', lng: '', regionId: 1, icon: '' },
+		{ id: 4, level: 2, name: '学生宿舍 5 栋', parentName: '武汉大学信息学部', sortOrder: 80, enabled: true, remark: '外卖放楼下架子', floors: 7, elevator: false, lat: '30.5405', lng: '114.3592', regionId: 1, icon: '../../static/mock/logo-circle-3.png' },
+		{ id: 5, level: 1, name: '湖南大学南校区', parentName: '', sortOrder: 90, enabled: true, remark: '', floors: 0, elevator: false, lat: '28.1812', lng: '112.9448', regionId: 2, icon: '../../static/mock/logo-circle-4.png' },
+		{ id: 6, level: 2, name: '综合楼', parentName: '湖南大学南校区', sortOrder: 85, enabled: true, remark: '', floors: 12, elevator: true, lat: '28.1820', lng: '112.9455', regionId: 2, icon: '../../static/mock/logo-circle-5.png' },
+		{ id: 7, level: 3, name: '5 层', parentName: '综合楼', sortOrder: 50, enabled: true, remark: '展示标签 5F', floors: 0, elevator: false, lat: '', lng: '', regionId: 2, icon: '' },
+		{ id: 8, level: 1, name: '郑州大学主校区', parentName: '', sortOrder: 80, enabled: true, remark: '', floors: 0, elevator: false, lat: '34.8160', lng: '113.5350', regionId: 3, icon: '../../static/mock/logo-circle-7.png' },
+		{ id: 9, level: 2, name: '图书馆', parentName: '郑州大学主校区', sortOrder: 88, enabled: true, remark: '自习区在 2-4 层', floors: 5, elevator: true, lat: '34.8168', lng: '113.5358', regionId: 3, icon: '../../static/mock/logo-circle-8.png' },
+		{ id: 10, level: 2, name: '东门快递站', parentName: '武汉大学信息学部', sortOrder: 60, enabled: false, remark: '装修停用中', floors: 1, elevator: false, lat: '30.5398', lng: '114.3585', regionId: 1, icon: '../../static/mock/logo-circle-9.png' },
+		{ id: 11, level: 1, name: '平台指定地址', parentName: '', sortOrder: 110, enabled: true, remark: '全站通用指定地址根目录', floors: 0, elevator: false, lat: '', lng: '', regionId: 0, icon: '../../static/logo.png' },
+		{ id: 12, level: 3, name: '1 层', parentName: '图书馆', sortOrder: 10, enabled: true, remark: '展示标签 1F', floors: 0, elevator: false, lat: '', lng: '', regionId: 3, icon: '' }
+	])
+	function findItem(id: number): SiteItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: SiteItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function removeItem(id: number): void {
+		const list: SiteItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != id) list.push(store.value[i])
+		}
+		store.value = list
+	}
+	function prependItem(item: SiteItem): void {
+		const list: SiteItem[] = [item]
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const f_kw = ref('')
+	const f_level = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([f_kw, f_level, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索目录名称、上级目录', value: f_kw.value, options: [] as FilterOption[] },
+		{ label: '目录层级', key: 'level', type: 'select', placeholder: '全部层级', value: f_level.value, options: levelOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kw') f_kw.value = value
+		else if (key == 'level') f_level.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		f_kw.value = ''
+		f_level.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个目录', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<SiteItem[]>(() => {
+		const out: SiteItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const it: SiteItem = store.value[i]
+			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0 && it.name.indexOf(kw) < 0 && it.parentName.indexOf(kw) < 0) continue
+			if (f_level.value.length > 0 && it.level.toString() != f_level.value) continue
+			out.push(it)
+		}
+		for (let i: number = 0; i < out.length; i++) {
+			for (let j: number = 0; j + 1 < out.length - i; j++) {
+				const a: SiteItem = out[j]
+				const b: SiteItem = out[j + 1]
+				if (a.level > b.level || (a.level == b.level && a.sortOrder < b.sortOrder)) {
+					out[j] = b
+					out[j + 1] = a
+				}
+			}
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '目录名称', 320), ptCol('level', '层级', 100),
+		ptCol('parent', '上级目录', 220), ptCol('belong', '归属', 140), ptCol('floors', '层数 / 电梯', 150),
+		ptCol('coord', '经纬度', 220), ptCol('sort', '排序', 90), ptCol('status', '状态', 100), ptCol('ops', '操作', 300)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const it: SiteItem = filtered.value[i]
+			const acts: PtAct[] = []
+			if (it.level < 3) acts.push(ptLabelAct('addChild', it.level == 1 ? '新增二级' : '查看三级', '#0E9F6E'))
+			acts.push(ptLabelAct('edit', '编辑', '#377DFF'))
+			acts.push(ptLabelAct('delete', '删除', '#E5484D'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(it.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptMedia('name', it.name, it.remark.length > 0 ? it.remark : levelLabel(it.level) + '目录', it.icon),
+				ptPill('level', levelLabel(it.level), it.level == 1 ? 'blue' : (it.level == 2 ? 'green' : 'orange')),
+				ptCell('parent', 'text', it.parentName.length > 0 ? it.parentName : '—'),
+				ptCell('belong', 'text', it.regionId == 0 ? '平台指定地址' : regionLabel(it.regionId)),
+				ptCell('floors', 'text', it.level == 2 ? it.floors.toString() + ' 层 · ' + (it.elevator ? '有电梯' : '无电梯') : '—'),
+				ptCell('coord', 'mono', it.lat.length > 0 ? it.lat + ', ' + it.lng : '—'),
+				ptCell('sort', 'text', it.sortOrder.toString()),
+				ptPill('status', it.enabled ? '启用' : '停用', it.enabled ? 'green' : 'gray'),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mLevel = ref('1')
+	const mRegion = ref('0')
+	const mName = ref('')
+	const mParent = ref('')
+	const mFloors = ref('1')
+	const mElevator = ref(false)
+	const mLat = ref('')
+	const mLng = ref('')
+	const mSort = ref('0')
+	const mEnabled = ref(true)
+	const mRemark = ref('')
+	function openNew(): void {
+		editId.value = 0
+		mLevel.value = '1'
+		mRegion.value = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
+		mName.value = ''
+		mParent.value = ''
+		mFloors.value = '1'
+		mElevator.value = false
+		mLat.value = ''
+		mLng.value = ''
+		mSort.value = '0'
+		mEnabled.value = true
+		mRemark.value = '' 
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const it: SiteItem | null = findItem(id)
+		if (it == null) return
+		editId.value = id
+		mLevel.value = it.level.toString()
+		mRegion.value = it.regionId.toString()
+		mName.value = it.name
+		mParent.value = it.parentName
+		mFloors.value = it.floors.toString()
+		mElevator.value = it.elevator
+		mLat.value = it.lat
+		mLng.value = it.lng
+		mSort.value = it.sortOrder.toString()
+		mEnabled.value = it.enabled
+		mRemark.value = it.remark
+		dialogOpen.value = true
+	}
+	function onSave(): void {
+		if (mName.value.trim().length == 0) {
+			uni.showToast({ title: '请填写目录名称', icon: 'none' })
+			return
+		}
+		if (mLevel.value == '2' && intOf(mFloors.value, 0) <= 0) {
+			uni.showToast({ title: '二级目录请填写层数', icon: 'none' })
+			return
+		}
+		if (editId.value > 0) {
+			const it: SiteItem | null = findItem(editId.value)
+			if (it == null) return
+			it.level = intOf(mLevel.value, it.level)
+			it.regionId = intOf(mRegion.value, 0)
+			it.name = mName.value.trim()
+			it.parentName = mParent.value.trim()
+			it.floors = intOf(mFloors.value, 0)
+			it.elevator = mElevator.value
+			it.lat = mLat.value.trim()
+			it.lng = mLng.value.trim()
+			it.sortOrder = intOf(mSort.value, 0)
+			it.enabled = mEnabled.value
+			it.remark = mRemark.value.trim()
+			refresh()
+			uni.showToast({ title: '已保存目录 · ' + mName.value.trim(), icon: 'none' })
+		} else {
+			prependItem({ id: Date.now(), level: intOf(mLevel.value, 1), name: mName.value.trim(), parentName: mParent.value.trim(), sortOrder: intOf(mSort.value, 0), enabled: mEnabled.value, remark: mRemark.value.trim(), floors: intOf(mFloors.value, 0), elevator: mElevator.value, lat: mLat.value.trim(), lng: mLng.value.trim(), regionId: intOf(mRegion.value, 0), icon: '' })
+			uni.showToast({ title: '已新增' + levelLabel(intOf(mLevel.value, 1)) + '目录 · ' + mName.value.trim(), icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const it: SiteItem | null = findItem(confirmId.value)
+		const name: string = it != null ? (it.name) : ''
+
+		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
+	})
+	function askConfirm(id: number, kind: string): void {
+		confirmId.value = id
+		confirmKind.value = kind
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const it: SiteItem | null = findItem(id)
+		if (it == null) return
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'addChild') {
+			if (it.level == 1) {
+				openNew()
+				mLevel.value = '2'
+				mParent.value = it.name
+				mRegion.value = it.regionId.toString()
+			} else {
+				f_level.value = '3'
+				f_kw.value = it.name
+				uni.showToast({ title: '三级目录由「' + it.name + '」层数自动生成，仅可修改展示标签', icon: 'none' })
+			}
+			return
+		}
+		if (key == 'delete') { askConfirm(id, 'delete'); return }
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const it: SiteItem | null = findItem(confirmId.value)
+		if (it == null) return
+		removeItem(confirmId.value)
+		uni.showToast({ title: '已删除目录 · ' + it.name + '（减层前需确保无用户地址引用）', icon: 'none' })
+	}
+
+	function onRefresh(): void {
+		refresh()
+		uni.showToast({ title: '已刷新地址目录', icon: 'none' })
+	}
+	function openNewLevel(level: number): void {
+		openNew()
+		mLevel.value = level.toString()
+	}
+
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+
+</style>

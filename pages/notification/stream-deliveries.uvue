@@ -1,0 +1,367 @@
+<template>
+	<!-- 回调日志：移植 lingmeng admin open-stream/deliveries.uvue（近7天投递统计/
+	     接入点·状态·事件类型·日期筛选/补发回调/失败重放投递），UI 用 Pro X 组件
+	     重构，模拟数据不对接接口，筛选与补发/重放均真实作用于本地数据 -->
+	<lm-shell title="回调日志" crumb="通知控制台" active-module="notification" active-page="/notification/stream-deliveries">
+		<view class="ct-page">
+			<!-- 统计卡（对照源 stats.summary：投递/成功/失败/成功率，随区域筛选重算） -->
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 筛选卡（对照源接入点 pill/状态 chip/事件 chip/日期行；scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="HTTP 回调投递日志" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无投递记录，接入点触发回调后在此查看" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml24"><lm-btn cls="primary" text="只看失败" @click="onlyFailed"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 投递详情（对照源卡片全字段：状态/测试标记/接入点/事件/HTTP/尝试/错误/响应摘要） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="lm-person">
+					<view class="lm-avatar-wrap"><lm-avatar :name="detailItem.endpointName" :src="detailItem.endpointImg" :size="40"></lm-avatar></view>
+					<view class="lm-person-body">
+						<text class="lm-person-name">{{ detailItem.endpointName }}</text>
+						<text class="lm-meta">事件 {{ detailItem.eventId }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+					<lm-status-pill variant="soft" :color="statusColor(detailItem.status)" :text="(statusLabel(detailItem.status)) + (detailItem.isTest ? ' · 测试' : '')"></lm-status-pill>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">事件类型</text><text class="lm-kv-v">{{ eventLabel(detailItem.eventType) }}（{{ detailItem.eventType }}）</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">HTTP 状态</text><text class="lm-kv-v">{{ detailItem.httpStatus > 0 ? detailItem.httpStatus.toString() : '-' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">尝试次数</text><text class="lm-kv-v">第 {{ detailItem.attempt }} 次尝试</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">投递时间</text><text class="lm-kv-v">{{ detailItem.createdAt }}</text></view></view>
+					<view v-if="detailItem.error.length > 0" class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">错误信息</text><text class="lm-kv-v lm-status-danger">{{ detailItem.error }}</text></view></view>
+					<view v-if="detailItem.preview.length > 0" class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">响应摘要</text><text class="lm-kv-v">{{ detailItem.preview }}</text></view></view>
+				</view>
+				<text class="lm-hint lm-hint--lh36">补发回调会按事件重新向接入点投递一条新记录；重放投递仅失败记录可用，在原记录上再次尝试。</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+				<lm-btn v-if="detailItem.status == 'failed'" text="重放投递" @click="askReplay(detailItem.id)"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="补发回调" @click="askResend(detailItem.id)"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 补发/重放确认（对照源 replayEvent / replayDelivery） -->
+		<lm-form-dialog v-model="confirmOpen" :title="confirmTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<text class="lm-confirm-text">{{ confirmText }}</text>
+				<text class="lm-hint lm-hint--lh36">请确认业务可接受重复回调，接收端应按事件 ID 做幂等处理。</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="confirmOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" :text="confirmBtn" @click="submitConfirm"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 openStream.types.uts OpenStreamDelivery：id/endpoint_id/event_id/
+	// event_type/attempt/status(success|failed|retrying)/http_status/error/is_test/
+	// response_body_preview/created_at；接入点名对照 endpointOptions，事件中文对照
+	// OPEN_STREAM_EVENT_TYPE_CATALOG；regionId 为双模式演示归属（源按接入点所属区域）
+	type Delivery = {
+		id: number, endpointId: string, endpointName: string, endpointImg: string,
+		regionId: number, eventId: string, eventType: string, attempt: number,
+		status: string, httpStatus: number, error: string, isTest: boolean,
+		preview: string, createdAt: string
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	const list = ref<Delivery[]>([
+		{ id: 88120, endpointId: 'ep-101', endpointName: '武汉笔记转发机器人', endpointImg: '../../static/mock/photo-1.png', regionId: 1, eventId: '334084717789843462', eventType: 'note.published', attempt: 1, status: 'success', httpStatus: 200, error: '', isTest: false, preview: 'ok', createdAt: '2026-12-31 21:14' },
+		{ id: 88119, endpointId: 'ep-102', endpointName: '长沙外卖告警群', endpointImg: '../../static/mock/photo-2.png', regionId: 2, eventId: '334084717789843455', eventType: 'takeaway.order.new', attempt: 3, status: 'failed', httpStatus: 502, error: '回调地址返回 502 Bad Gateway', isTest: false, preview: 'nginx error page', createdAt: '2026-12-31 20:42' },
+		{ id: 88118, endpointId: 'ep-101', endpointName: '武汉笔记转发机器人', endpointImg: '../../static/mock/photo-1.png', regionId: 1, eventId: '334084717789843440', eventType: 'circle.member.apply', attempt: 2, status: 'retrying', httpStatus: 0, error: '连接超时，等待下一次重试', isTest: false, preview: '', createdAt: '2026-12-31 20:18' },
+		{ id: 88117, endpointId: 'ep-103', endpointName: '郑州服务表单助手', endpointImg: '../../static/mock/photo-3.png', regionId: 3, eventId: '334084717789843431', eventType: 'errand.order.created', attempt: 1, status: 'success', httpStatus: 200, error: '', isTest: false, preview: 'received', createdAt: '2026-12-31 19:05' },
+		{ id: 88116, endpointId: 'ep-104', endpointName: '平台商城订单同步', endpointImg: '../../static/mock/photo-4.png', regionId: 0, eventId: '334084717789843420', eventType: 'store.order.paid', attempt: 1, status: 'success', httpStatus: 200, error: '', isTest: false, preview: 'ok', createdAt: '2026-12-31 18:31' },
+		{ id: 88115, endpointId: 'ep-102', endpointName: '长沙外卖告警群', endpointImg: '../../static/mock/photo-2.png', regionId: 2, eventId: '334084717789843411', eventType: 'takeaway.rider.assigned', attempt: 5, status: 'failed', httpStatus: 0, error: 'DNS 解析失败：回调域名无法解析', isTest: false, preview: '', createdAt: '2026-12-31 17:12' },
+		{ id: 88114, endpointId: 'ep-101', endpointName: '武汉笔记转发机器人', endpointImg: '../../static/mock/photo-1.png', regionId: 1, eventId: '334084717789843398', eventType: 'note.commented', attempt: 1, status: 'success', httpStatus: 204, error: '', isTest: true, preview: '', createdAt: '2026-12-31 16:00' },
+		{ id: 88113, endpointId: 'ep-105', endpointName: '武汉社交通知', endpointImg: '../../static/mock/photo-5.png', regionId: 1, eventId: '334084717789843390', eventType: 'user.follow.created', attempt: 1, status: 'success', httpStatus: 200, error: '', isTest: false, preview: 'ok', createdAt: '2026-12-31 15:26' },
+		{ id: 88112, endpointId: 'ep-103', endpointName: '郑州服务表单助手', endpointImg: '../../static/mock/photo-3.png', regionId: 3, eventId: '334084717789843377', eventType: 'errand.rider.assigned', attempt: 4, status: 'failed', httpStatus: 500, error: '接收端返回 500：签名校验未通过', isTest: false, preview: 'invalid signature', createdAt: '2026-12-31 14:48' },
+		{ id: 88111, endpointId: 'ep-104', endpointName: '平台商城订单同步', endpointImg: '../../static/mock/photo-4.png', regionId: 0, eventId: '334084717789843360', eventType: 'store.order.shipped', attempt: 1, status: 'success', httpStatus: 200, error: '', isTest: false, preview: 'ok', createdAt: '2026-12-30 22:10' },
+		{ id: 88110, endpointId: 'ep-105', endpointName: '武汉社交通知', endpointImg: '../../static/mock/photo-5.png', regionId: 1, eventId: '334084717789843351', eventType: 'circle.announcement.updated', attempt: 2, status: 'retrying', httpStatus: 429, error: '接收端限流 429，退避重试中', isTest: false, preview: 'rate limited', createdAt: '2026-12-30 20:15' },
+		{ id: 88109, endpointId: 'ep-102', endpointName: '长沙外卖告警群', endpointImg: '../../static/mock/photo-2.png', regionId: 2, eventId: '334084717789843340', eventType: 'takeaway.order.cancelled', attempt: 1, status: 'success', httpStatus: 200, error: '', isTest: false, preview: 'ok', createdAt: '2026-12-30 18:03' }
+	])
+	function refresh(): void {
+		const out: Delivery[] = []
+		for (let i: number = 0; i < list.value.length; i++) out.push(list.value[i])
+		list.value = out
+	}
+	function findItem(id: number): Delivery | null {
+		for (let i: number = 0; i < list.value.length; i++) {
+			if (list.value[i].id == id) return list.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	// 事件中文对照 OPEN_STREAM_EVENT_TYPE_CATALOG（节选本页出现的类型）
+	function eventLabel(t: string): string {
+		if (t == 'note.published') return '笔记发布'
+		if (t == 'note.liked') return '笔记点赞'
+		if (t == 'note.commented') return '笔记评论'
+		if (t == 'comment.replied') return '评论回复'
+		if (t == 'circle.announcement.updated') return '圈子公告'
+		if (t == 'circle.member.apply') return '入圈申请'
+		if (t == 'circle.member.approved') return '入圈通过'
+		if (t == 'user.follow.created') return '新增关注'
+		if (t == 'errand.order.created') return '服务表单新订单'
+		if (t == 'errand.rider.assigned') return '服务表单派单'
+		if (t == 'takeaway.order.new') return '外卖新订单'
+		if (t == 'takeaway.order.cancelled') return '外卖已取消'
+		if (t == 'takeaway.rider.assigned') return '外卖骑手派单'
+		if (t == 'store.order.paid') return '商城订单已支付'
+		if (t == 'store.order.shipped') return '商城订单已发货'
+		if (t == 'store.order.completed') return '商城订单已完成'
+		return t.length > 0 ? t : '-'
+	}
+	function statusLabel(s: string): string {
+		if (s == 'success') return '成功'
+		if (s == 'failed') return '失败'
+		if (s == 'retrying') return '重试中'
+		return s
+	}
+	function statusColor(s: string): string {
+		if (s == 'success') return 'green'
+		if (s == 'failed') return 'red'
+		return 'blue'
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const endpointFilter = ref('')
+	const statusFilter = ref('')
+	const eventFilter = ref('')
+	const startDate = ref('')
+	const endDate = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, endpointFilter, statusFilter, eventFilter, startDate, endDate, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索事件 ID / 接入点', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '接入点', key: 'endpoint', type: 'select', placeholder: '全部接入点', value: endpointFilter.value, options: [
+			{ label: '全部接入点', value: '' }, { label: '武汉笔记转发机器人', value: 'ep-101' },
+			{ label: '长沙外卖告警群', value: 'ep-102' }, { label: '郑州服务表单助手', value: 'ep-103' },
+			{ label: '平台商城订单同步', value: 'ep-104' }, { label: '武汉社交通知', value: 'ep-105' }
+		] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部', value: statusFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '成功', value: 'success' },
+			{ label: '失败', value: 'failed' }, { label: '重试中', value: 'retrying' }
+		] as FilterOption[] },
+		{ label: '事件类型', key: 'event', type: 'select', placeholder: '全部事件', value: eventFilter.value, options: [
+			{ label: '全部事件', value: '' }, { label: '笔记发布', value: 'note.published' },
+			{ label: '笔记评论', value: 'note.commented' }, { label: '圈子公告', value: 'circle.announcement.updated' },
+			{ label: '入圈申请', value: 'circle.member.apply' }, { label: '新增关注', value: 'user.follow.created' },
+			{ label: '服务表单新订单', value: 'errand.order.created' }, { label: '服务表单派单', value: 'errand.rider.assigned' },
+			{ label: '外卖新订单', value: 'takeaway.order.new' }, { label: '外卖已取消', value: 'takeaway.order.cancelled' },
+			{ label: '外卖骑手派单', value: 'takeaway.rider.assigned' }, { label: '商城订单已支付', value: 'store.order.paid' },
+			{ label: '商城订单已发货', value: 'store.order.shipped' }
+		] as FilterOption[] },
+		{ label: '开始日期', key: 'start', type: 'date', placeholder: '开始日期', value: startDate.value, options: [] as FilterOption[] },
+		{ label: '结束日期', key: 'end', type: 'date', placeholder: '结束日期', value: endDate.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'endpoint') endpointFilter.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'event') eventFilter.value = value
+		else if (key == 'start') startDate.value = value
+		else if (key == 'end') endDate.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		endpointFilter.value = ''
+		statusFilter.value = ''
+		eventFilter.value = ''
+		startDate.value = ''
+		endDate.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条投递记录', icon: 'none' })
+	}
+	function onRefresh(): void {
+		uni.showToast({ title: '已刷新回调日志，共 ' + list.value.length.toString() + ' 条', icon: 'none' })
+	}
+	function onlyFailed(): void {
+		statusFilter.value = 'failed'
+		page.value = 1
+		uni.showToast({ title: '已筛选失败记录，共 ' + filtered.value.length.toString() + ' 条', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<Delivery[]>(() => {
+		const out: Delivery[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: Delivery = list.value[i]
+			if (kw.length > 0 && r.eventId.indexOf(kw) < 0 && r.endpointName.indexOf(kw) < 0 &&
+				r.eventType.indexOf(kw) < 0) continue
+			if (endpointFilter.value.length > 0 && r.endpointId != endpointFilter.value) continue
+			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
+			if (eventFilter.value.length > 0 && r.eventType != eventFilter.value) continue
+			const day: string = r.createdAt.substring(0, 10)
+			if (startDate.value.length >= 10 && day < startDate.value.substring(0, 10)) continue
+			if (endDate.value.length >= 10 && day > endDate.value.substring(0, 10)) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	// 统计随区域筛选重算（对照源按接入点拉 delivery stats 的口径，近 7 天）
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let success: number = 0
+		let failed: number = 0
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: Delivery = list.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			total = total + 1
+			if (r.status == 'success') success = success + 1
+			else if (r.status == 'failed') failed = failed + 1
+		}
+		const rate: string = total > 0 ? (Math.round(success * 1000 / total) / 10).toFixed(1) + '%' : '0%'
+		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
+		return [
+			{ key: 'total', label: '投递', value: total.toString(), sub: scope + ' · 近 7 天', icon: 'send', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'ok', label: '成功', value: success.toString(), sub: '接收端返回 2xx', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'err', label: '失败', value: failed.toString(), sub: '可重放或补发', icon: 'alert', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.1)' },
+			{ key: 'rate', label: '成功率', value: rate, sub: '近 7 天', icon: 'trend', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' }
+		]
+	})
+	const cols: PtCol[] = [
+		ptCol('id', 'ID', 110), ptCol('endpoint', '接入点', 260), ptCol('region', '所属区域', 110),
+		ptCol('event', '事件类型', 190), ptCol('eventId', '事件 ID', 230), ptCol('status', '状态', 120),
+		ptCol('http', 'HTTP', 100), ptCol('attempt', '尝试', 110), ptCol('time', '投递时间', 190),
+		ptCol('ops', '操作', 170)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Delivery = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+				ptAct('resend', 'send', '#0E9F6E', 'rgba(19, 185, 129, 0.12)')]
+			if (r.status == 'failed') ops.acts.push(ptAct('replay', 'restart', '#F59E0B', 'rgba(245, 158, 11, 0.14)'))
+			out.push(ptRow(r.id, [
+				ptCell('id', 'mono', r.id.toString()),
+				ptMedia('endpoint', r.endpointName, r.endpointId + (r.isTest ? ' · 测试' : ''), r.endpointImg),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('event', eventLabel(r.eventType), 'purple'),
+				ptCell('eventId', 'mono', r.eventId),
+				ptPill('status', statusLabel(r.status), statusColor(r.status)),
+				ptCell('http', 'text', r.httpStatus > 0 ? r.httpStatus.toString() : '-'),
+				ptCell('attempt', 'text', '第 ' + r.attempt.toString() + ' 次'),
+				ptCell('time', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<Delivery>(() => {
+		const r: Delivery | null = findItem(detailId.value)
+		return r != null ? r : list.value[0]
+	})
+	const detailTitle = computed<string>(() => '投递详情 #' + detailItem.value.id.toString())
+
+	// 补发/重放确认（补发对照 replayEvent 新增一条；重放对照 replayDelivery 原记录再试）
+	const confirmOpen = ref(false)
+	const confirmMode = ref('')
+	const confirmId = ref(0)
+	const confirmTitle = computed<string>(() => confirmMode.value == 'replay' ? '确认重放投递' : '确认补发回调')
+	const confirmBtn = computed<string>(() => confirmMode.value == 'replay' ? '立即重放' : '立即补发')
+	const confirmText = computed<string>(() => {
+		const r: Delivery | null = findItem(confirmId.value)
+		if (r == null) return ''
+		if (confirmMode.value == 'replay') return '将再次向「' + r.endpointName + '」投递事件 ' + r.eventId + '（' + eventLabel(r.eventType) + '），当前已尝试 ' + r.attempt.toString() + ' 次。'
+		return '将按事件 ' + r.eventId + '（' + eventLabel(r.eventType) + '）向「' + r.endpointName + '」补发一条新的回调记录。'
+	})
+	function askResend(id: number): void {
+		confirmMode.value = 'resend'
+		confirmId.value = id
+		detailOpen.value = false
+		confirmOpen.value = true
+	}
+	function askReplay(id: number): void {
+		confirmMode.value = 'replay'
+		confirmId.value = id
+		detailOpen.value = false
+		confirmOpen.value = true
+	}
+	function submitConfirm(): void {
+		const r: Delivery | null = findItem(confirmId.value)
+		if (r == null) { confirmOpen.value = false; return }
+		if (confirmMode.value == 'replay') {
+			r.attempt = r.attempt + 1
+			r.status = 'success'
+			r.httpStatus = 200
+			r.error = ''
+			r.preview = 'ok'
+			refresh()
+			confirmOpen.value = false
+			uni.showToast({ title: '已触发重放 · #' + r.id.toString() + ' 投递成功', icon: 'none' })
+			return
+		}
+		let maxId: number = 0
+		for (let i: number = 0; i < list.value.length; i++) {
+			if (list.value[i].id > maxId) maxId = list.value[i].id
+		}
+		const item: Delivery = {
+			id: maxId + 1, endpointId: r.endpointId, endpointName: r.endpointName,
+			endpointImg: r.endpointImg, regionId: r.regionId, eventId: r.eventId,
+			eventType: r.eventType, attempt: 1, status: 'success', httpStatus: 200,
+			error: '', isTest: false, preview: 'ok', createdAt: '2027-01-01 07:46'
+		}
+		const out: Delivery[] = [item]
+		for (let i: number = 0; i < list.value.length; i++) out.push(list.value[i])
+		list.value = out
+		confirmOpen.value = false
+		uni.showToast({ title: '已触发补发 · 新增投递 #' + item.id.toString(), icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key == 'detail') { detailId.value = id; detailOpen.value = true }
+		else if (key == 'resend') askResend(id)
+		else if (key == 'replay') askReplay(id)
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+</style>

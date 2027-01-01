@@ -1,0 +1,576 @@
+<template>
+	<!-- 分账运营：复刻 lingmeng admin profit-sharing/index.uvue 业务（分账单/接收方
+	     双页签、失败单重试、分账明细、绑定接收方、重新同步/启停），UI 用 Pro X
+	     组件重构，模拟数据不对接接口，筛选与操作均真实作用于本地数据；
+	     账号已脱敏展示（照源口径），所属区域为演示层补齐 -->
+	<lm-shell title="分账运营" crumb="财务管理" active-module="finance" active-page="/finance/profit-sharing">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列；字段随页签切换） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 双页签切换（源 mainTabs：分账单/接收方） -->
+			<lm-card cls="fn-tabs-card">
+				<view class="lm-row-wrap">
+					<lm-seg v-model="activeTab" :options="tabOpts"></lm-seg>
+					<view class="fn-tabs-act">
+						<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+						<view v-if="activeTab == 'receivers'" class="lm-ml24"><lm-btn cls="primary" text="绑定接收方" @click="openBind"></lm-btn></view>
+					</view>
+				</view>
+				<text class="fn-tabs-hint">查看分账主单与接收方，失败单可受控重试；账号已脱敏。</text>
+			</lm-card>
+
+			<!-- 分账单表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card v-if="activeTab == 'orders'" cls="ct-table-card">
+				<lm-table title="分账单列表" :columns="orderCols" :rows="orderRows" :selectable="true" :has-search="true"
+					empty-text="暂无分账单，有业务分账后会出现在这里" :total="filteredOrders.length" :page="page" :size="pageSize"
+					@action="onOrderAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+				</lm-table>
+			</lm-card>
+
+			<!-- 接收方表格 -->
+			<lm-card v-else cls="ct-table-card">
+				<lm-table title="分账接收方列表" :columns="receiverCols" :rows="receiverRows" :selectable="true" :has-search="true"
+					empty-text="暂无分账接收方，有业务分账后会出现在这里" :total="filteredReceivers.length" :page="page" :size="pageSize"
+					@action="onReceiverAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="绑定接收方" @click="openBind"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 分账明细（对照源明细弹窗：账号/金额/状态/说明/失败原因） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="fn-person">
+					<view class="lm-avatar-wrap"><lm-avatar :name="'分'" :src="detailOrder.logo" :size="40"></lm-avatar></view>
+					<view class="lm-person-body">
+						<text class="lm-person-name">主单 {{ detailOrder.id.toString() }} · ¥{{ fenToYuan(detailOrder.amountFen) }}</text>
+						<text class="lm-meta">统一订单 {{ detailOrder.unifiedOrderId }} · 商户单号 {{ detailOrder.outOrderNo }} · {{ regionLabel(detailOrder.regionId) }}</text>
+					</view>
+					<lm-status-pill variant="soft" :color="statusTagColor(detailOrder.status)" :text="(orderStatusLabel(detailOrder.status))"></lm-status-pill>
+				</view>
+				<text v-if="detailOrder.failureReason.length > 0" class="fn-err">{{ detailOrder.failureReason }}</text>
+				<view v-for="d in detailRows" :key="d.id" class="fn-detail-row">
+					<view class="lm-row-center">
+						<text class="fn-detail-title">{{ d.account }} · ¥{{ fenToYuan(d.amountFen) }}</text>
+						<lm-status-pill variant="soft" :color="statusTagColor(d.status)" :text="(orderStatusLabel(d.status))"></lm-status-pill>
+					</view>
+					<text class="fn-detail-meta">{{ d.description.length > 0 ? d.description : '—' }}</text>
+					<text v-if="d.failureReason.length > 0" class="fn-detail-err">{{ d.failureReason }}</text>
+				</view>
+				<text v-if="detailRows.length == 0" class="lm-meta lm-hint--lh36">暂无明细</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+				<view v-if="detailOrder.status == 'failed'" class="lm-ml24"><lm-btn cls="primary" text="重试分账" @click="askRetry(detailOrder.id)"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 绑定分账接收方（对照源弹窗全字段；弹窗字段手机整行） -->
+		<lm-form-dialog v-model="bindOpen" title="绑定分账接收方" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>主体类型</text>
+							<view class="lm-flex-1"><lm-select v-model="mOwnerType" :options="ownerFormOpts" placeholder="请选择主体类型"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>主体编号</text>
+							<view class="lm-flex-1"><lm-input v-model="mOwnerId" placeholder="请输入主体编号"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100"><text class="lm-meta lm-hint--lh36">主体编号为商城/外卖商户编号或用户编号；区域编号商户类可空，自动按商户区域对齐。</text></view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">区域编号</text>
+							<view class="lm-flex-1"><lm-select v-model="mRegionId" :options="formRegionOpts" placeholder="可空"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>接收方类型</text>
+							<view class="lm-flex-1"><lm-select v-model="mReceiverType" :options="receiverTypeOpts" placeholder="请选择接收方类型"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>接收账号</text>
+							<view class="lm-flex-1"><lm-input v-model="mAccount" placeholder="请输入接收账号"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">实名</text>
+							<view class="lm-flex-1"><lm-input v-model="mLegalName" placeholder="请输入实名"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100"><text class="lm-meta lm-hint--lh36">接收账号为商户号或个人标识；实名在商户号时必填全称。</text></view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>关系类型</text>
+							<view class="lm-flex-1"><lm-select v-model="mRelationType" :options="relationOpts" placeholder="请选择关系类型"></lm-select></view>
+						</view>
+					</view>
+					<view v-if="mRelationType == 'CUSTOM'" class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>自定义关系</text>
+							<view class="lm-flex-1"><lm-input v-model="mCustomRelation" placeholder="请输入自定义关系"></lm-input></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="bindOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="确认绑定" @click="submitBind"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmRetry"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption, SelOpt } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 profit-sharing/index.uvue：分账单 id/status/unified_order_id/
+	// amount_fen/out_order_no/failure_reason，明细 account/amount_fen/status/
+	// description/failure_reason，接收方 owner_type/owner_id/account/receiver_type/
+	// legal_name/status；状态页签默认失败（照源 orderStatus 初值），主体/接收方/
+	// 关系选项对照源 ownerTabs/receiverTypeOptions/relationOptions，账号脱敏展示
+	type OrderItem = {
+		id: number, status: string, unifiedOrderId: string, amountFen: number,
+		outOrderNo: string, failureReason: string, regionId: number, logo: string, createdAt: string
+	}
+	type DetailItem = {
+		id: number, orderId: number, account: string, amountFen: number,
+		status: string, description: string, failureReason: string
+	}
+	type ReceiverItem = {
+		id: number, ownerType: string, ownerId: string, account: string,
+		receiverType: string, legalName: string, status: string, regionId: number,
+		relationType: string, logo: string
+	}
+
+	const tabOpts: SelOpt[] = [
+		{ label: '分账单', value: 'orders' }, { label: '接收方', value: 'receivers' }
+	]
+	const ownerFormOpts: FilterOption[] = [
+		{ label: '商城商户', value: 'store_merchant' }, { label: '外卖商户', value: 'takeaway_merchant' },
+		{ label: '接单员', value: 'rider' }, { label: '活动发起人', value: 'gathering_host' }
+	]
+	const receiverTypeOpts: FilterOption[] = [
+		{ label: '商户号', value: 'MERCHANT_ID' }, { label: '个人', value: 'PERSONAL_OPENID' }
+	]
+	const relationOpts: FilterOption[] = [
+		{ label: '服务商', value: 'SERVICE_PROVIDER' }, { label: '分销商', value: 'DISTRIBUTOR' },
+		{ label: '用户', value: 'USER' }, { label: '员工', value: 'STAFF' }, { label: '其他', value: 'CUSTOM' }
+	]
+	const formRegionOpts: FilterOption[] = [
+		{ label: '可空（自动对齐）', value: '' }, { label: '平台', value: '0' },
+		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+
+	const orders = ref<OrderItem[]>([
+		{ id: 88120, status: 'failed', unifiedOrderId: 'UO20261231003', amountFen: 43635, outOrderNo: 'PS20261231003', failureReason: '接收方未完成实名认证，分账被渠道拒绝', regionId: 2, logo: '../../static/mock/logo-circle-3.png', createdAt: '2026-12-31 19:05' },
+		{ id: 88119, status: 'failed', unifiedOrderId: 'UO20261230007', amountFen: 9600, outOrderNo: 'PS20261230007', failureReason: '商户号状态异常，渠道返回 RECEIVER_NOT_EXIST', regionId: 2, logo: '../../static/mock/logo-circle-4.png', createdAt: '2026-12-30 20:15' },
+		{ id: 88118, status: 'processing', unifiedOrderId: 'UO20261231005', amountFen: 6890, outOrderNo: 'PS20261231005', failureReason: '', regionId: 3, logo: '../../static/mock/logo-circle-5.png', createdAt: '2026-12-31 14:48' },
+		{ id: 88117, status: 'finished', unifiedOrderId: 'UO20261231001', amountFen: 128800, outOrderNo: 'PS20261231001', failureReason: '', regionId: 1, logo: '../../static/mock/logo-circle-1.png', createdAt: '2026-12-31 12:20' },
+		{ id: 88116, status: 'finished', unifiedOrderId: 'UO20261229008', amountFen: 6600, outOrderNo: 'PS20261229008', failureReason: '', regionId: 1, logo: '../../static/mock/logo-circle-6.png', createdAt: '2026-12-29 10:26' },
+		{ id: 88115, status: 'pending', unifiedOrderId: 'UO20261231006', amountFen: 259900, outOrderNo: 'PS20261231006', failureReason: '', regionId: 1, logo: '../../static/mock/logo-circle-7.png', createdAt: '2026-12-31 21:30' },
+		{ id: 88114, status: 'failed', unifiedOrderId: 'UO20261228005', amountFen: 152000, outOrderNo: 'PS20261228005', failureReason: '分账金额超过订单可分账余额', regionId: 3, logo: '../../static/mock/logo-circle-9.png', createdAt: '2026-12-28 17:48' },
+		{ id: 88113, status: 'success', unifiedOrderId: 'UO20261227006', amountFen: 86000, outOrderNo: 'PS20261227006', failureReason: '', regionId: 3, logo: '../../static/mock/logo-circle-8.png', createdAt: '2026-12-27 14:03' }
+	])
+	const details = ref<DetailItem[]>([
+		{ id: 1, orderId: 88120, account: '190****4521', amountFen: 39272, status: 'failed', description: '商城商户货款分账', failureReason: '接收方未完成实名认证' },
+		{ id: 2, orderId: 88120, account: '190****8800', amountFen: 4363, status: 'finished', description: '平台服务费分账', failureReason: '' },
+		{ id: 3, orderId: 88119, account: '190****1177', amountFen: 8640, status: 'failed', description: '外卖商户货款分账', failureReason: '渠道返回 RECEIVER_NOT_EXIST' },
+		{ id: 4, orderId: 88119, account: '190****8800', amountFen: 960, status: 'finished', description: '平台服务费分账', failureReason: '' },
+		{ id: 5, orderId: 88118, account: 'oX8k****92Lm', amountFen: 6201, status: 'processing', description: '接单员配送收益分账', failureReason: '' },
+		{ id: 6, orderId: 88118, account: '190****8800', amountFen: 689, status: 'processing', description: '平台服务费分账', failureReason: '' },
+		{ id: 7, orderId: 88117, account: '190****3306', amountFen: 115920, status: 'finished', description: '商城商户货款分账', failureReason: '' },
+		{ id: 8, orderId: 88117, account: '190****8800', amountFen: 12880, status: 'finished', description: '平台服务费分账', failureReason: '' },
+		{ id: 9, orderId: 88114, account: '190****6612', amountFen: 136800, status: 'failed', description: '商城商户货款分账', failureReason: '超过订单可分账余额' },
+		{ id: 10, orderId: 88114, account: '190****8800', amountFen: 15200, status: 'failed', description: '平台服务费分账', failureReason: '主单失败，明细未执行' }
+	])
+	const receivers = ref<ReceiverItem[]>([
+		{ id: 501, ownerType: 'store_merchant', ownerId: 'M20031', account: '190****4521', receiverType: 'MERCHANT_ID', legalName: '长沙星城商贸有限公司', status: 'active', regionId: 2, relationType: 'SERVICE_PROVIDER', logo: '../../static/mock/logo-circle-3.png' },
+		{ id: 502, ownerType: 'takeaway_merchant', ownerId: 'T10086', account: '190****1177', receiverType: 'MERCHANT_ID', legalName: '武汉江城餐饮管理有限公司', status: 'failed', regionId: 1, relationType: 'SERVICE_PROVIDER', logo: '../../static/mock/logo-circle-1.png' },
+		{ id: 503, ownerType: 'rider', ownerId: '100855', account: 'oX8k****92Lm', receiverType: 'PERSONAL_OPENID', legalName: '嵩山夜跑', status: 'active', regionId: 3, relationType: 'STAFF', logo: '../../static/mock/photo-8.png' },
+		{ id: 504, ownerType: 'store_merchant', ownerId: 'M20047', account: '190****3306', receiverType: 'MERCHANT_ID', legalName: '武汉光谷科技有限公司', status: 'active', regionId: 1, relationType: 'DISTRIBUTOR', logo: '../../static/mock/logo-circle-7.png' },
+		{ id: 505, ownerType: 'gathering_host', ownerId: '100601', account: 'oP3d****71Qa', receiverType: 'PERSONAL_OPENID', legalName: '星城吃货', status: 'pending', regionId: 2, relationType: 'USER', logo: '../../static/mock/photo-5.png' },
+		{ id: 506, ownerType: 'merchant', ownerId: 'OLD1024', account: '190****6612', receiverType: 'MERCHANT_ID', legalName: '河南嵩山文旅集团有限公司', status: 'disabled', regionId: 3, relationType: 'CUSTOM', logo: '../../static/mock/logo-circle-9.png' },
+		{ id: 507, ownerType: 'rider', ownerId: '100238', account: 'oW5n****08Zx', receiverType: 'PERSONAL_OPENID', legalName: '江边散步', status: 'active', regionId: 1, relationType: 'STAFF', logo: '../../static/mock/photo-1.png' }
+	])
+	function refreshOrders(): void {
+		const list: OrderItem[] = []
+		for (let i: number = 0; i < orders.value.length; i++) list.push(orders.value[i])
+		orders.value = list
+		const ds: DetailItem[] = []
+		for (let i: number = 0; i < details.value.length; i++) ds.push(details.value[i])
+		details.value = ds
+	}
+	function refreshReceivers(): void {
+		const list: ReceiverItem[] = []
+		for (let i: number = 0; i < receivers.value.length; i++) list.push(receivers.value[i])
+		receivers.value = list
+	}
+	function findOrder(id: number): OrderItem | null {
+		for (let i: number = 0; i < orders.value.length; i++) {
+			if (orders.value[i].id == id) return orders.value[i]
+		}
+		return null
+	}
+	function findReceiver(id: number): ReceiverItem | null {
+		for (let i: number = 0; i < receivers.value.length; i++) {
+			if (receivers.value[i].id == id) return receivers.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function fenToYuan(fen: number): string {
+		return (fen / 100).toFixed(2)
+	}
+	function orderStatusLabel(s: string): string {
+		if (s == 'failed') return '失败'
+		if (s == 'processing' || s == 'pending') return '处理中'
+		if (s == 'finished' || s == 'success') return '成功'
+		return s.length > 0 ? s : '未知'
+	}
+	function statusPillColor(s: string): string {
+		if (s == 'failed') return 'red'
+		if (s == 'processing' || s == 'pending') return 'orange'
+		if (s == 'finished' || s == 'success' || s == 'active') return 'green'
+		if (s == 'disabled') return 'gray'
+		return 'orange'
+	}
+	function statusTagColor(s: string): string {
+		if (s == 'failed') return 'red'
+		if (s == 'finished' || s == 'success') return 'green'
+		return 'orange'
+	}
+	function ownerLabel(s: string): string {
+		if (s == 'store_merchant') return '商城商户'
+		if (s == 'takeaway_merchant') return '外卖商户'
+		if (s == 'merchant') return '旧版商户'
+		if (s == 'rider') return '接单员'
+		if (s == 'gathering_host') return '活动发起人'
+		return s.length > 0 ? s : '主体'
+	}
+	function receiverStatusLabel(s: string): string {
+		if (s == 'active') return '启用中'
+		if (s == 'disabled') return '已停用'
+		if (s == 'pending') return '待同步'
+		if (s == 'failed') return '同步失败'
+		return s.length > 0 ? s : '未知'
+	}
+	function receiverTypeLabel(s: string): string {
+		if (s == 'MERCHANT_ID') return '商户号'
+		if (s == 'PERSONAL_OPENID') return '个人'
+		return s.length > 0 ? s : '-'
+	}
+	function relationLabel(s: string): string {
+		if (s == 'SERVICE_PROVIDER') return '服务商'
+		if (s == 'DISTRIBUTOR') return '分销商'
+		if (s == 'USER') return '用户'
+		if (s == 'STAFF') return '员工'
+		if (s == 'CUSTOM') return '其他'
+		return s.length > 0 ? s : '-'
+	}
+	function maskAccount(account: string): string {
+		if (account.indexOf('****') >= 0) return account
+		if (account.length <= 7) return account
+		return account.substring(0, 3) + '****' + account.substring(account.length - 4)
+	}
+
+	const activeTab = ref('orders')
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	// 分账单状态默认失败（对照源 orderStatus 初值 'failed'，先看失败单受控重试）
+	const orderStatus = ref('failed')
+	const ownerType = ref('')
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([activeTab, orderStatus, ownerType, keyword, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => {
+		if (activeTab.value == 'orders') {
+			return [
+				{ label: '关键字', key: 'kw', type: '', placeholder: '主单号 / 统一订单 / 商户单号', value: keyword.value, options: [] as FilterOption[] },
+				{ label: '状态', key: 'orderStatus', type: 'select', placeholder: '全部', value: orderStatus.value, options: [
+					{ label: '失败', value: 'failed' }, { label: '处理中', value: 'processing' },
+					{ label: '成功', value: 'finished' }, { label: '全部', value: '' }
+				] as FilterOption[] }
+			]
+		}
+		return [
+			{ label: '关键字', key: 'kw', type: '', placeholder: '主体编号 / 账号 / 实名', value: keyword.value, options: [] as FilterOption[] },
+			{ label: '主体类型', key: 'ownerType', type: 'select', placeholder: '全部', value: ownerType.value, options: [
+				{ label: '全部', value: '' }, { label: '商城商户', value: 'store_merchant' },
+				{ label: '外卖商户', value: 'takeaway_merchant' }, { label: '接单员', value: 'rider' },
+				{ label: '活动发起人', value: 'gathering_host' }, { label: '旧版商户', value: 'merchant' }
+			] as FilterOption[] }
+		]
+	})
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'orderStatus') orderStatus.value = value
+		else if (key == 'ownerType') ownerType.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		orderStatus.value = ''
+		ownerType.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		const n: number = activeTab.value == 'orders' ? filteredOrders.value.length : filteredReceivers.value.length
+		uni.showToast({ title: '查询完成，共 ' + n.toString() + (activeTab.value == 'orders' ? ' 条分账单' : ' 个接收方'), icon: 'none' })
+	}
+	function onRefresh(): void {
+		uni.showToast({ title: activeTab.value == 'orders' ? '已刷新分账单' : '已刷新接收方', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filteredOrders = computed<OrderItem[]>(() => {
+		const out: OrderItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < orders.value.length; i++) {
+			const r: OrderItem = orders.value[i]
+			if (kw.length > 0 && r.id.toString().indexOf(kw) < 0 && r.unifiedOrderId.indexOf(kw) < 0 && r.outOrderNo.indexOf(kw) < 0) continue
+			// 处理中页签含 pending、成功页签含 success（对照源 statusLabel 归并口径）
+			if (orderStatus.value == 'processing' && r.status != 'processing' && r.status != 'pending') continue
+			if (orderStatus.value == 'finished' && r.status != 'finished' && r.status != 'success') continue
+			if (orderStatus.value == 'failed' && r.status != 'failed') continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const filteredReceivers = computed<ReceiverItem[]>(() => {
+		const out: ReceiverItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < receivers.value.length; i++) {
+			const r: ReceiverItem = receivers.value[i]
+			if (kw.length > 0 && r.ownerId.indexOf(kw) < 0 && r.account.indexOf(kw) < 0 && r.legalName.indexOf(kw) < 0) continue
+			if (ownerType.value.length > 0 && r.ownerType != ownerType.value) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const orderCols: PtCol[] = [
+		ptCol('main', '分账主单', 300), ptCol('unified', '统一订单', 230), ptCol('amount', '金额', 150),
+		ptCol('outNo', '商户单号', 230), ptCol('region', '所属区域', 110), ptCol('status', '状态', 110),
+		ptCol('fail', '失败原因', 340), ptCol('time', '创建时间', 190), ptCol('ops', '操作', 190)
+	]
+	const orderRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filteredOrders.value.length && i < start + pageSize.value; i++) {
+			const r: OrderItem = filteredOrders.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			if (r.status == 'failed') {
+				ops.acts = [ptLabelAct('detail', '明细', '#377DFF'), ptLabelAct('retry', '重试', '#E5484D')]
+			} else {
+				ops.acts = [ptLabelAct('detail', '明细', '#377DFF')]
+			}
+			out.push(ptRow(r.id, [
+				ptMedia('main', '主单 ' + r.id.toString(), r.outOrderNo, r.logo),
+				ptCell('unified', 'mono', r.unifiedOrderId),
+				ptCell('amount', 'bold', '¥' + fenToYuan(r.amountFen)),
+				ptCell('outNo', 'mono', r.outOrderNo),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('status', orderStatusLabel(r.status), statusPillColor(r.status)),
+				ptCell('fail', 'text', r.failureReason.length > 0 ? r.failureReason : '-'),
+				ptCell('time', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+	const receiverCols: PtCol[] = [
+		ptCol('owner', '主体', 300), ptCol('account', '接收账号', 240), ptCol('rtype', '接收方类型', 130),
+		ptCol('legal', '实名', 300), ptCol('relation', '关系类型', 120), ptCol('region', '所属区域', 110),
+		ptCol('status', '状态', 110), ptCol('ops', '操作', 220)
+	]
+	const receiverRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filteredReceivers.value.length && i < start + pageSize.value; i++) {
+			const r: ReceiverItem = filteredReceivers.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			// 非启用可重新同步；启用/停用可切换（对照源操作显隐）
+			if (r.status == 'active') {
+				ops.acts = [ptLabelAct('toggle', '停用', '#E5484D')]
+			} else if (r.status == 'disabled') {
+				ops.acts = [ptLabelAct('resync', '重新同步', '#377DFF'), ptLabelAct('toggle', '启用', '#0E9F6E')]
+			} else {
+				ops.acts = [ptLabelAct('resync', '重新同步', '#377DFF')]
+			}
+			out.push(ptRow(r.id, [
+				ptMedia('owner', ownerLabel(r.ownerType) + ' ' + r.ownerId, r.ownerType, r.logo),
+				ptCell('account', 'mono', maskAccount(r.account)),
+				ptPill('rtype', receiverTypeLabel(r.receiverType), r.receiverType == 'MERCHANT_ID' ? 'blue' : 'purple'),
+				ptCell('legal', 'text', r.legalName.length > 0 ? r.legalName : '—'),
+				ptCell('relation', 'text', relationLabel(r.relationType)),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('status', receiverStatusLabel(r.status), statusPillColor(r.status)),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailOrderId = ref(0)
+	const detailOrder = computed<OrderItem>(() => {
+		const r: OrderItem | null = findOrder(detailOrderId.value)
+		return r != null ? r : orders.value[0]
+	})
+	const detailRows = computed<DetailItem[]>(() => {
+		const out: DetailItem[] = []
+		for (let i: number = 0; i < details.value.length; i++) {
+			if (details.value[i].orderId == detailOrderId.value) out.push(details.value[i])
+		}
+		return out
+	})
+	const detailTitle = computed<string>(() => '分账明细 · 主单 ' + detailOrder.value.id.toString())
+
+	// 重试分账（对照源确认弹窗文案；演示层重试后转处理中并清失败原因）
+	const confirmOpen = ref(false)
+	const retryId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		return { title: '重试分账', desc: '将按原单重新发起失败分账，确定继续？', okText: '确定', primary: true }
+	})
+	function askRetry(id: number): void {
+		retryId.value = id
+		confirmOpen.value = true
+	}
+	function onConfirmRetry(): void {
+		confirmOpen.value = false
+		const r: OrderItem | null = findOrder(retryId.value)
+		if (r == null) return
+		r.status = 'processing'
+		r.failureReason = ''
+		for (let i: number = 0; i < details.value.length; i++) {
+			const d: DetailItem = details.value[i]
+			if (d.orderId == r.id && d.status == 'failed') {
+				d.status = 'processing'
+				d.failureReason = ''
+			}
+		}
+		refreshOrders()
+		uni.showToast({ title: '已提交重试 · 主单 ' + r.id.toString(), icon: 'none' })
+	}
+	function onOrderAction(id: number, key: string): void {
+		if (key == 'detail') {
+			detailOrderId.value = id
+			detailOpen.value = true
+			return
+		}
+		if (key == 'retry') { askRetry(id); return }
+	}
+	function onReceiverAction(id: number, key: string): void {
+		const r: ReceiverItem | null = findReceiver(id)
+		if (r == null) return
+		if (key == 'resync') {
+			r.status = 'active'
+			refreshReceivers()
+			uni.showToast({ title: '已重新同步 · ' + ownerLabel(r.ownerType) + ' ' + r.ownerId, icon: 'none' })
+			return
+		}
+		if (key == 'toggle') {
+			r.status = r.status == 'disabled' ? 'active' : 'disabled'
+			refreshReceivers()
+			uni.showToast({ title: (r.status == 'active' ? '已启用 · ' : '已停用 · ') + ownerLabel(r.ownerType) + ' ' + r.ownerId, icon: 'none' })
+			return
+		}
+	}
+
+	// 绑定接收方（默认值与校验对照源 openBind/submitBind）
+	const bindOpen = ref(false)
+	const mOwnerType = ref('store_merchant')
+	const mOwnerId = ref('')
+	const mRegionId = ref('')
+	const mReceiverType = ref('MERCHANT_ID')
+	const mAccount = ref('')
+	const mLegalName = ref('')
+	const mRelationType = ref('SERVICE_PROVIDER')
+	const mCustomRelation = ref('')
+	function openBind(): void {
+		mOwnerType.value = 'store_merchant'
+		mOwnerId.value = ''
+		mRegionId.value = ''
+		mReceiverType.value = 'MERCHANT_ID'
+		mAccount.value = ''
+		mLegalName.value = ''
+		mRelationType.value = 'SERVICE_PROVIDER'
+		mCustomRelation.value = ''
+		bindOpen.value = true
+	}
+	function submitBind(): void {
+		if (mOwnerId.value.trim().length == 0) {
+			uni.showToast({ title: '请填写主体编号', icon: 'none' })
+			return
+		}
+		if (mAccount.value.trim().length == 0) {
+			uni.showToast({ title: '请填写接收账号', icon: 'none' })
+			return
+		}
+		if (mRelationType.value == 'CUSTOM' && mCustomRelation.value.trim().length == 0) {
+			uni.showToast({ title: '请填写自定义关系', icon: 'none' })
+			return
+		}
+		let maxId: number = 0
+		for (let i: number = 0; i < receivers.value.length; i++) {
+			if (receivers.value[i].id > maxId) maxId = receivers.value[i].id
+		}
+		const regionId: number = mRegionId.value.length > 0 ? parseInt(mRegionId.value) : 1
+		const item: ReceiverItem = {
+			id: maxId + 1, ownerType: mOwnerType.value, ownerId: mOwnerId.value.trim(),
+			account: maskAccount(mAccount.value.trim()), receiverType: mReceiverType.value,
+			legalName: mLegalName.value.trim(), status: 'pending',
+			regionId: isNaN(regionId) ? 1 : regionId, relationType: mRelationType.value,
+			logo: '../../static/mock/logo-circle-' + ((receivers.value.length % 12) + 1).toString() + '.png'
+		}
+		const list: ReceiverItem[] = [item]
+		for (let i: number = 0; i < receivers.value.length; i++) list.push(receivers.value[i])
+		receivers.value = list
+		bindOpen.value = false
+		uni.showToast({ title: '已绑定 · ' + ownerLabel(item.ownerType) + ' ' + item.ownerId + '（待同步）', icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	/* 分账运营页内补充：页签卡、详情人物行/明细行/标签（其余复用 ct- 类） */
+	.fn-tabs-card { margin-top: 24rpx; padding: var(--lm-pad, 40rpx); }
+	.fn-tabs-act { flex-direction: row; align-items: center; margin-left: auto; padding-left: 24rpx; }
+	.fn-tabs-hint { margin-top: 20rpx; font-size: 25rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.fn-person { flex-direction: row; align-items: center; margin-bottom: 24rpx; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.fn-err { margin-bottom: 24rpx; font-size: 26rpx; line-height: 38rpx; color: #E5484D; }
+	.fn-detail-row { flex-direction: column; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 16rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.fn-detail-title { flex: 1; min-width: 0rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.fn-detail-meta { margin-top: 8rpx; font-size: 25rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.fn-detail-err { margin-top: 8rpx; font-size: 25rpx; line-height: 36rpx; color: #E5484D; }
+</style>

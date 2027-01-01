@@ -1,0 +1,576 @@
+<template>
+	<!-- 系统推送配置：复刻 lingmeng admin notification/mobile-push-providers.uvue 业务
+	     （通道切换 UniPush/APNs/FCM/华为/荣耀/小米/OPPO/vivo/魅族、统计卡、
+	     通道开关、服务端凭据、打包备忘、备注、试推验证、设备标识查询与删除、
+	     刷新/检测连通性/保存当前通道），平台配置口径，UI 用 Pro X 组件重构，
+	     模拟数据不对接接口，密钥掩码展示，保存/试推/查询真实作用于本地数据 -->
+	<lm-shell title="系统推送配置" crumb="通知控制台" active-module="notification" active-page="/notification/mobile-push-providers">
+		<view class="ct-page">
+			<lm-card>
+				<text class="lm-desc-lg">请优先配置并启用 UniPush 2.0：客户端上报设备标识后，服务端会附带离线厂商参数下发。其他厂商直连为高级选项，需自行集成原生 SDK 后才会上报对应标识；打包备忘字段不会自动写入工程。本页为平台配置，不随区域切换。</text>
+				<view class="lm-btn-row lm-btn-row--end lm-btn-row--rg20 nt-actions-gap">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml24"><lm-btn text="检测连通性" @click="probeCurrent"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn cls="primary" text="保存当前通道" @click="save"></lm-btn></view>
+				</view>
+			</lm-card>
+
+			<!-- 统计卡（对照源 statCards：已启用通道/当前通道/凭据状态） -->
+			<view class="ct-row nt-stats">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33">
+					<lm-card>
+						<lm-stat-card variant="inline-sm" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 通道卡（对照源 providerOptions 九通道，点击切换编辑） -->
+			<view class="ct-row">
+				<view v-for="p in providers" :key="p.value" class="ct-col ct-w33">
+					<lm-card :cls="activeProvider == p.value ? 'nt-prov nt-prov-on' : 'nt-prov'">
+						<view @click="selectProvider(p.value)">
+							<view class="lm-row-between">
+								<text class="nt-prov-name">{{ p.label }}</text>
+								<lm-status-pill variant="soft-sm" :color="p.enabled ? 'green' : 'gray-hover'" :text="(p.enabled ? '已启用' : '已关闭')"></lm-status-pill>
+							</view>
+							<text class="nt-prov-sub">{{ p.configured ? '凭据已配置' : '凭据未齐' }} · {{ p.maturity }}</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<lm-card>
+				<text class="lm-card-title">{{ activeItem.title }}</text>
+				<text class="lm-desc-lg lm-mt12">{{ activeItem.desc }}</text>
+				<view class="nt-chips">
+					<view :class="formEnabled ? 'nt-chip nt-chip-on' : 'nt-chip'"><text :class="formEnabled ? 'nt-chip-t nt-chip-t-on' : 'nt-chip-t'">{{ formEnabled ? '通道已启用' : '通道已关闭' }}</text></view>
+					<view :class="currentConfigured ? 'nt-chip nt-chip-on' : 'nt-chip'"><text :class="currentConfigured ? 'nt-chip-t nt-chip-t-on' : 'nt-chip-t'">{{ currentConfigured ? '凭据已配置' : '凭据未齐' }}</text></view>
+					<view class="nt-chip"><text class="nt-chip-t">{{ activeItem.maturity }}</text></view>
+					<view class="nt-chip"><text class="nt-chip-t">生效来源 {{ sourceLabel(activeItem.source) }}</text></view>
+					<view v-if="activeItem.updatedAt.length > 0" class="nt-chip"><text class="nt-chip-t">更新 {{ activeItem.updatedAt }}</text></view>
+				</view>
+
+				<view class="ct-form">
+					<text class="lm-card-title lm-mt36">通道开关</text>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt12">关闭后服务端不会向该通道下发推送，已注册的设备标识仍保留</text>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">启用此推送通道</text>
+								<view class="lm-flex-1">
+									<view class="lm-pill-row"><lm-switch v-model="formEnabled" :label="formEnabled ? '已启用' : '已关闭'"></lm-switch></view>
+									<text class="lm-hint lm-hint--lh36 lm-hint--mt12">与通知编排中的推送渠道配合使用</text>
+								</view>
+							</view>
+						</view>
+					</view>
+
+					<text class="lm-card-title lm-mt36">服务端凭据</text>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt12">密钥会加密保存在平台数据库，用于向厂商或聚合服务发起推送；密钥字段掩码展示</text>
+					<view class="ct-form-row">
+						<view v-for="v in credVals" :key="v.key" class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">{{ credDef(v.key).label }}</text>
+								<view class="lm-flex-1">
+									<view v-if="v.key == 'production'" class="lm-pill-row">
+										<lm-switch v-model="productionOn" :label="productionOn ? '生产环境' : '沙箱环境'"></lm-switch>
+									</view>
+									<lm-textarea v-else-if="credDef(v.key).longText" v-model="v.value" placeholder="请粘贴完整内容" :rows="3"></lm-textarea>
+									<view v-else class="lm-row-center">
+										<view class="lm-flex-1">
+											<lm-input v-model="v.value" :password="credDef(v.key).secret" placeholder="请填写"></lm-input>
+										</view>
+										<view v-if="credDef(v.key).secret" class="nt-copy" @click="copyField(credDef(v.key).label, v.value)">
+											<lm-icon name="copy" :size="17" color="#377DFF"></lm-icon>
+										</view>
+									</view>
+									<text v-if="credDef(v.key).hint.length > 0" class="lm-hint lm-hint--lh36 lm-hint--mt12">{{ credDef(v.key).hint }}</text>
+								</view>
+							</view>
+						</view>
+					</view>
+
+					<template v-if="hintDefs.length > 0">
+						<text class="lm-card-title lm-mt36">打包备忘（不参与下发）</text>
+						<text class="lm-hint lm-hint--lh36 lm-hint--mt12">仅供运维对照云打包或原生工程，不会自动写入客户端，也不会参与服务端推送</text>
+						<view class="ct-form-row">
+							<view v-for="v in hintVals" :key="v.key" class="ct-form-col ct-w50">
+								<view class="ct-ffield">
+									<text class="ct-ffield-label">{{ hintDef(v.key).label }}</text>
+									<view class="lm-flex-1">
+										<lm-input v-model="v.value" placeholder="可选备忘"></lm-input>
+										<text v-if="hintDef(v.key).hint.length > 0" class="lm-hint lm-hint--lh36 lm-hint--mt12">{{ hintDef(v.key).hint }}</text>
+									</view>
+								</view>
+							</view>
+						</view>
+					</template>
+
+					<text class="lm-card-title lm-mt36 nt-sec-mb">备注</text>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">内部说明</text>
+								<view class="lm-flex-1">
+									<lm-input v-model="formRemark" placeholder="可选，仅管理员可见，便于记录密钥轮换或对接人"></lm-input>
+								</view>
+							</view>
+						</view>
+					</view>
+
+					<view class="lm-btn-row lm-btn-row--end lm-btn-row--rg20">
+						<lm-btn text="检测连通性" @click="probeCurrent"></lm-btn>
+						<view class="lm-ml24"><lm-btn cls="primary" text="保存当前通道" @click="save"></lm-btn></view>
+					</view>
+				</view>
+			</lm-card>
+
+			<lm-card cls="lm-pad-card lm-pad-card--mt32">
+				<text class="lm-card-title">试推验证</text>
+				<text class="lm-hint lm-hint--lh36 lm-hint--mt12">向已登录过 App 并上报设备标识的用户发送一条测试通知；有 UniPush 标识时优先走 UniPush，避免重复推送</text>
+				<view class="ct-form">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label"><text class="lm-status-danger">*</text>接收用户编号</text>
+								<view class="lm-flex-1"><lm-input v-model="testUserId" placeholder="请填写用户编号"></lm-input></view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">试推标题</text>
+								<view class="lm-flex-1"><lm-input v-model="testTitle" placeholder="可选，默认系统推送试发"></lm-input></view>
+							</view>
+						</view>
+					</view>
+					<text v-if="testResult.length > 0" class="nt-result">{{ testResult }}</text>
+					<view class="lm-btn-row lm-btn-row--end lm-btn-row--rg20">
+						<view class="lm-ml24"><lm-btn cls="primary" text="发送试推" @click="runTestPush"></lm-btn></view>
+					</view>
+				</view>
+			</lm-card>
+
+			<lm-card cls="lm-pad-card lm-pad-card--mt32">
+				<text class="lm-card-title">设备标识查询</text>
+				<text class="lm-hint lm-hint--lh36 lm-hint--mt12">查看某用户已上报的推送标识，可清理失效记录</text>
+				<view class="ct-form">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">用户编号</text>
+								<view class="lm-flex-1"><lm-input v-model="deviceUserId" placeholder="请填写用户编号后查询"></lm-input></view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">查询结果</text>
+								<view class="lm-flex-1">
+									<view class="lm-btn-row lm-btn-row--end lm-btn-row--rg20 nt-actions-left">
+										<text class="nt-hint-inline">共 {{ deviceItems.length }} 条</text>
+										<view class="lm-ml24"><lm-btn cls="primary" text="查询" @click="loadDeviceTokens"></lm-btn></view>
+									</view>
+								</view>
+							</view>
+						</view>
+					</view>
+				</view>
+				<view v-for="d in deviceItems" :key="d.id" class="lm-person lm-person--mb16">
+					<view class="lm-person-body">
+						<text class="lm-person-name">{{ providerLabel(d.provider) }} · {{ platformLabel(d.platform) }}</text>
+						<text class="lm-hint lm-hint--mt4">用户 {{ d.userId }} · 尾号 {{ d.tail }} · 最近 {{ d.lastSeen }} · {{ regionLabel(d.regionId) }}</text>
+					</view>
+					<view class="nt-device-del" @click="removeDeviceToken(d.id)">
+						<lm-icon name="trash" :size="17" color="#E5484D"></lm-icon>
+						<text class="nt-device-del-t">删除</text>
+					</view>
+				</view>
+				<text v-if="deviceQueried && deviceItems.length == 0" class="lm-hint lm-hint--lh36 lm-hint--mt12">该用户暂无设备标识</text>
+			</lm-card>
+		</view>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref } from 'vue'
+	import { regionName } from '../../utils/scope.uts'
+
+	// 字段对照源 mobile-push-providers.uvue 与 mobilePushLabels.uts：
+	// provider(unipush/apns/fcm/huawei/honor/xiaomi/oppo/vivo/meizu)/enabled/
+	// credentials(key_id/team_id/bundle_id/auth_key_p8/production/project_id/
+	// service_account_json/app_id/app_secret/app_key/client_id/client_secret/
+	// package_name/channel_id/category/classification/master_secret/api_base_url)/
+	// client_hints(client_app_id/dcloud_appid/getui_appid)/remark/configured/
+	// maturity_label/config_source(db/env)/updated_at；试推 user_id/title；
+	// 设备标识 id/provider/platform/token_tail/last_seen_at
+	type FieldDef = { key: string, label: string, hint: string, secret: boolean, longText: boolean }
+	type FieldVal = { key: string, value: string }
+	type ProviderItem = {
+		value: string, label: string, title: string, desc: string, maturity: string,
+		source: string, enabled: boolean, configured: boolean, updatedAt: string,
+		remark: string, creds: FieldVal[], hints: FieldVal[]
+	}
+	type DeviceItem = { id: number, userId: string, provider: string, platform: string, tail: string, lastSeen: string, regionId: number }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	function fv(key: string, value: string): FieldVal { return { key: key, value: value } }
+
+	const providers = ref<ProviderItem[]>([
+		{ value: 'unipush', label: 'UniPush 2.0', title: 'UniPush 2.0（推荐）', desc: '客户端上报设备标识后，服务端附带离线厂商参数下发，覆盖主流安卓厂商与苹果。', maturity: '推荐通道', source: 'db', enabled: true, configured: true, updatedAt: '2026-12-30 18:20', remark: '个推后台与打包应用标识保持一致，密钥 2026 年 12 月轮换过一次', creds: [fv('app_id', 'uni-app-8f3k2'), fv('app_key', 'ak-7d2f9c1e'), fv('master_secret', 'ms-4b8a6d3f9e2c')], hints: [fv('dcloud_appid', '__UNI__LM001'), fv('getui_appid', 'getui-8f3k2')] },
+		{ value: 'apns', label: '苹果 APNs', title: '苹果 APNs 直连', desc: '需自行集成原生 SDK 并上报设备令牌，认证密钥为苹果推送密钥文件内容。', maturity: '高级选项', source: 'db', enabled: false, configured: true, updatedAt: '2026-12-18 10:02', remark: '生产与沙箱共用同一密钥编号', creds: [fv('key_id', 'ABC123DEFG'), fv('team_id', 'TEAM987XYZ'), fv('bundle_id', 'com.lingmeng.app'), fv('auth_key_p8', '-----BEGIN PRIVATE KEY-----模拟密钥内容-----END PRIVATE KEY-----'), fv('production', '是')], hints: [fv('client_app_id', 'com.lingmeng.app')] },
+		{ value: 'fcm', label: '谷歌 FCM', title: '谷歌 FCM 直连', desc: '使用服务账号密钥走 HTTP v1 接口，旧版服务器密钥已停用。', maturity: '高级选项', source: 'env', enabled: false, configured: false, updatedAt: '', remark: '', creds: [fv('project_id', ''), fv('service_account_json', '')], hints: [fv('client_app_id', '')] },
+		{ value: 'huawei', label: '华为推送', title: '华为推送直连', desc: '需在华为开发者后台开通推送服务，消息分类影响厂商限流策略。', maturity: '高级选项', source: 'db', enabled: true, configured: true, updatedAt: '2026-12-25 09:41', remark: '即时通讯类消息分类填 IM', creds: [fv('client_id', 'hw-client-102938'), fv('client_secret', 'hw-secret-8d7c6b'), fv('package_name', 'com.lingmeng.app'), fv('category', 'IM')], hints: [] },
+		{ value: 'honor', label: '荣耀推送', title: '荣耀推送直连', desc: '荣耀设备独立通道，需在荣耀开发者后台开通并集成原生 SDK。', maturity: '高级选项', source: 'db', enabled: false, configured: false, updatedAt: '', remark: '', creds: [fv('client_id', ''), fv('client_secret', ''), fv('package_name', 'com.lingmeng.app')], hints: [] },
+		{ value: 'xiaomi', label: '小米推送', title: '小米推送直连', desc: '通知渠道编号未填可能影响到达率，请与客户端渠道保持一致。', maturity: '高级选项', source: 'db', enabled: true, configured: true, updatedAt: '2026-12-22 21:15', remark: '', creds: [fv('app_id', 'mi-2882303761'), fv('app_secret', 'mi-secret-5f4e3d'), fv('package_name', 'com.lingmeng.app'), fv('channel_id', 'lingmeng_default')], hints: [] },
+		{ value: 'oppo', label: 'OPPO 推送', title: 'OPPO 推送直连', desc: '需在 OPPO 开放平台开通推送，运营类消息有每日条数限制。', maturity: '高级选项', source: 'db', enabled: false, configured: true, updatedAt: '2026-12-10 14:30', remark: '等待原生 SDK 集成后再启用', creds: [fv('app_key', 'oppo-key-9a8b7c'), fv('master_secret', 'oppo-master-6d5e4f'), fv('package_name', 'com.lingmeng.app'), fv('channel_id', 'lingmeng_default')], hints: [] },
+		{ value: 'vivo', label: 'vivo 推送', title: 'vivo 推送直连', desc: '消息分类填系统或运营，默认运营类，系统类需单独申请。', maturity: '高级选项', source: 'db', enabled: false, configured: false, updatedAt: '', remark: '', creds: [fv('app_id', ''), fv('app_key', ''), fv('app_secret', ''), fv('classification', '运营')], hints: [] },
+		{ value: 'meizu', label: '魅族推送', title: '魅族推送直连', desc: '魅族设备量较少，一般由 UniPush 离线参数覆盖即可。', maturity: '高级选项', source: 'env', enabled: false, configured: false, updatedAt: '', remark: '', creds: [fv('app_id', ''), fv('app_key', ''), fv('master_secret', '')], hints: [] }
+	])
+
+	const devices = ref<DeviceItem[]>([
+		{ id: 1, userId: '100238', provider: 'unipush', platform: 'android', tail: '8f3k', lastSeen: '2026-12-31 21:10', regionId: 1 },
+		{ id: 2, userId: '100238', provider: 'huawei', platform: 'harmony', tail: '2c9a', lastSeen: '2026-12-31 20:48', regionId: 1 },
+		{ id: 3, userId: '100512', provider: 'unipush', platform: 'ios', tail: '7d1e', lastSeen: '2026-12-31 19:22', regionId: 1 },
+		{ id: 4, userId: '100601', provider: 'xiaomi', platform: 'android', tail: '5b6f', lastSeen: '2026-12-31 18:57', regionId: 2 },
+		{ id: 5, userId: '100601', provider: 'unipush', platform: 'android', tail: '9a0c', lastSeen: '2026-12-31 18:57', regionId: 2 },
+		{ id: 6, userId: '100429', provider: 'apns', platform: 'ios', tail: '3e8d', lastSeen: '2026-12-30 22:14', regionId: 2 },
+		{ id: 7, userId: '100720', provider: 'unipush', platform: 'android', tail: '6f2b', lastSeen: '2026-12-30 21:03', regionId: 3 },
+		{ id: 8, userId: '100902', provider: 'oppo', platform: 'android', tail: '1a4e', lastSeen: '2026-12-29 16:40', regionId: 2 },
+		{ id: 9, userId: '100118', provider: 'unipush', platform: 'ios', tail: '0d7c', lastSeen: '2026-12-29 11:26', regionId: 1 },
+		{ id: 10, userId: '100855', provider: 'vivo', platform: 'android', tail: '4c5a', lastSeen: '2026-12-28 09:18', regionId: 3 }
+	])
+
+	const activeProvider = ref('unipush')
+	const formEnabled = ref(true)
+	const formRemark = ref('')
+	const credVals = ref<FieldVal[]>([])
+	const hintVals = ref<FieldVal[]>([])
+	const productionOn = ref(true)
+	const testUserId = ref('100238')
+	const testTitle = ref('')
+	const testResult = ref('')
+	const deviceUserId = ref('100238')
+	const deviceQueried = ref(true)
+
+	function fd(key: string, label: string, hint: string, secret: boolean, longText: boolean): FieldDef {
+		return { key: key, label: label, hint: hint, secret: secret, longText: longText }
+	}
+	function credDefsFor(provider: string): FieldDef[] {
+		if (provider == 'unipush') return [
+			fd('app_id', '应用编号', '', false, false),
+			fd('app_key', '应用键', '', true, false),
+			fd('master_secret', '主密钥', '服务端下发签名使用，请妥善保管', true, false),
+			fd('api_base_url', '接口地址（留空用默认）', '一般留空；仅在专用域名部署时填写', false, false)
+		]
+		if (provider == 'apns') return [
+			fd('key_id', '密钥编号', '', false, false),
+			fd('team_id', '团队编号', '', false, false),
+			fd('bundle_id', '应用包名', '', false, false),
+			fd('auth_key_p8', '认证密钥内容', '苹果推送密钥文件内容，可粘贴完整文本', true, true),
+			fd('production', '生产环境', '生产环境请打开；开发调试可关闭（沙箱）', false, false)
+		]
+		if (provider == 'fcm') return [
+			fd('project_id', '项目编号', '', false, false),
+			fd('service_account_json', '服务账号密钥', '谷歌服务账号密钥全文（HTTP v1），旧版服务器密钥已停用', true, true)
+		]
+		if (provider == 'huawei' || provider == 'honor') return [
+			fd('client_id', '客户端编号', '', false, false),
+			fd('client_secret', '客户端密钥', '', true, false),
+			fd('package_name', '应用包名', '须与安卓应用包名完全一致', false, false),
+			fd('category', '消息分类', '如即时通讯填 IM；未分类可能被厂商限流', false, false)
+		]
+		if (provider == 'xiaomi') return [
+			fd('app_id', '应用编号', '', false, false),
+			fd('app_secret', '应用密钥', '', true, false),
+			fd('package_name', '应用包名', '须与安卓应用包名完全一致', false, false),
+			fd('channel_id', '通知渠道编号', '安卓通知渠道编号，未填可能影响到达率', false, false)
+		]
+		if (provider == 'oppo') return [
+			fd('app_key', '应用键', '', true, false),
+			fd('master_secret', '主密钥', '服务端下发签名使用，请妥善保管', true, false),
+			fd('package_name', '应用包名', '须与安卓应用包名完全一致', false, false),
+			fd('channel_id', '通知渠道编号', '安卓通知渠道编号，未填可能影响到达率', false, false)
+		]
+		if (provider == 'vivo') return [
+			fd('app_id', '应用编号', '', false, false),
+			fd('app_key', '应用键', '', true, false),
+			fd('app_secret', '应用密钥', '', true, false),
+			fd('classification', '消息分类', '填系统或运营；默认运营类', false, false)
+		]
+		return [
+			fd('app_id', '应用编号', '', false, false),
+			fd('app_key', '应用键', '', true, false),
+			fd('master_secret', '主密钥', '服务端下发签名使用，请妥善保管', true, false)
+		]
+	}
+	function hintDefsFor(provider: string): FieldDef[] {
+		if (provider == 'unipush') return [
+			fd('dcloud_appid', '应用标识（与打包配置一致）', '仅备忘：与云打包应用标识对照，不会自动写入工程', false, false),
+			fd('getui_appid', '个推应用编号（打包用）', '仅备忘：与个推应用编号对照，不会自动写入工程', false, false)
+		]
+		if (provider == 'apns' || provider == 'fcm') return [
+			fd('client_app_id', '客户端应用编号', '仅备忘：写入打包配置用，不参与服务端下发', false, false)
+		]
+		return []
+	}
+	const credDefs = computed<FieldDef[]>(() => credDefsFor(activeProvider.value))
+	const hintDefs = computed<FieldDef[]>(() => hintDefsFor(activeProvider.value))
+	const activeItem = computed<ProviderItem>(() => {
+		for (let i: number = 0; i < providers.value.length; i++) {
+			if (providers.value[i].value == activeProvider.value) return providers.value[i]
+		}
+		return providers.value[0]
+	})
+	function valsConfigured(vals: FieldVal[], defs: FieldDef[]): boolean {
+		for (let i: number = 0; i < defs.length; i++) {
+			if (defs[i].key == 'production' || defs[i].key == 'api_base_url') continue
+			let found: string = ''
+			for (let j: number = 0; j < vals.length; j++) {
+				if (vals[j].key == defs[i].key) found = vals[j].value
+			}
+			if (found.trim().length == 0) return false
+		}
+		return true
+	}
+	const currentConfigured = computed<boolean>(() => valsConfigured(credVals.value, credDefs.value))
+	const statCards = computed<StatCard[]>(() => {
+		let enabledCount: number = 0
+		for (let i: number = 0; i < providers.value.length; i++) {
+			if (providers.value[i].enabled) enabledCount = enabledCount + 1
+		}
+		return [
+			{ key: 'enabled', label: '已启用通道', value: enabledCount.toString(), sub: '共 ' + providers.value.length.toString() + ' 个可选', icon: 'send', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'current', label: '当前通道', value: activeItem.value.label, sub: formEnabled.value ? '已启用' : '已关闭', icon: 'bell', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'cred', label: '凭据状态', value: currentConfigured.value ? '已就绪' : '待完善', sub: activeItem.value.updatedAt.length > 0 ? '有保存记录' : '尚未保存', icon: 'key', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' }
+		]
+	})
+	const deviceItems = computed<DeviceItem[]>(() => {
+		const out: DeviceItem[] = []
+		if (!deviceQueried.value) return out
+		const uid: string = deviceUserId.value.trim()
+		for (let i: number = 0; i < devices.value.length; i++) {
+			if (devices.value[i].userId == uid) out.push(devices.value[i])
+		}
+		return out
+	})
+
+	function cloneVals(src: FieldVal[]): FieldVal[] {
+		const out: FieldVal[] = []
+		for (let i: number = 0; i < src.length; i++) out.push(fv(src[i].key, src[i].value))
+		return out
+	}
+	function applyProviderForm(provider: string): void {
+		for (let i: number = 0; i < providers.value.length; i++) {
+			const row: ProviderItem = providers.value[i]
+			if (row.value != provider) continue
+			formEnabled.value = row.enabled
+			formRemark.value = row.remark
+			credVals.value = cloneVals(row.creds)
+			hintVals.value = cloneVals(row.hints)
+			const cdefs: FieldDef[] = credDefsFor(provider)
+			for (let j: number = 0; j < cdefs.length; j++) {
+				if (credValue(cdefs[j].key).length == 0) {
+					let exists: boolean = false
+					for (let k: number = 0; k < credVals.value.length; k++) {
+						if (credVals.value[k].key == cdefs[j].key) exists = true
+					}
+					if (!exists) credVals.value.push(fv(cdefs[j].key, ''))
+				}
+			}
+			const hdefs: FieldDef[] = hintDefsFor(provider)
+			for (let j: number = 0; j < hdefs.length; j++) {
+				let exists: boolean = false
+				for (let k: number = 0; k < hintVals.value.length; k++) {
+					if (hintVals.value[k].key == hdefs[j].key) exists = true
+				}
+				if (!exists) hintVals.value.push(fv(hdefs[j].key, ''))
+			}
+			productionOn.value = credValue('production') != '否'
+			return
+		}
+		formEnabled.value = false
+		formRemark.value = ''
+		credVals.value = []
+		hintVals.value = []
+	}
+	applyProviderForm('unipush')
+
+	function selectProvider(provider: string): void {
+		activeProvider.value = provider
+		applyProviderForm(provider)
+		testResult.value = ''
+	}
+	function credDef(key: string): FieldDef {
+		const defs: FieldDef[] = credDefsFor(activeProvider.value)
+		for (let i: number = 0; i < defs.length; i++) {
+			if (defs[i].key == key) return defs[i]
+		}
+		return fd(key, '配置项', '', false, false)
+	}
+	function hintDef(key: string): FieldDef {
+		const defs: FieldDef[] = hintDefsFor(activeProvider.value)
+		for (let i: number = 0; i < defs.length; i++) {
+			if (defs[i].key == key) return defs[i]
+		}
+		return fd(key, '配置项', '', false, false)
+	}
+	function credValue(key: string): string {
+		for (let i: number = 0; i < credVals.value.length; i++) {
+			if (credVals.value[i].key == key) return credVals.value[i].value
+		}
+		return ''
+	}
+	function setVal(vals: FieldVal[], key: string, value: string): FieldVal[] {
+		const out: FieldVal[] = []
+		let done: boolean = false
+		for (let i: number = 0; i < vals.length; i++) {
+			if (vals[i].key == key) {
+				out.push(fv(key, value))
+				done = true
+			} else {
+				out.push(fv(vals[i].key, vals[i].value))
+			}
+		}
+		if (!done) out.push(fv(key, value))
+		return out
+	}
+	function providerLabel(provider: string): string {
+		for (let i: number = 0; i < providers.value.length; i++) {
+			if (providers.value[i].value == provider) return providers.value[i].label
+		}
+		return '—'
+	}
+	function platformLabel(platform: string): string {
+		if (platform == 'ios') return '苹果'
+		if (platform == 'android') return '安卓'
+		if (platform == 'harmony') return '鸿蒙'
+		if (platform == 'all') return '全平台'
+		return '—'
+	}
+	function sourceLabel(source: string): string {
+		if (source == 'db') return '后台配置'
+		if (source == 'env') return '环境变量'
+		return '—'
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function copyField(label: string, value: string): void {
+		if (value.trim().length == 0) {
+			uni.showToast({ title: label + '尚未填写，无可复制内容', icon: 'none' })
+			return
+		}
+		uni.setClipboardData({
+			data: value,
+			success: () => { uni.showToast({ title: label + '已复制', icon: 'none' }) },
+			fail: () => { uni.showToast({ title: '复制失败', icon: 'none' }) }
+		})
+	}
+	function onRefresh(): void {
+		applyProviderForm(activeProvider.value)
+		uni.showToast({ title: '已刷新系统推送配置', icon: 'none' })
+	}
+	function save(): void {
+		if (formEnabled.value && !currentConfigured.value) {
+			uni.showToast({ title: '凭据未齐，启用前请先补全服务端凭据', icon: 'none' })
+			return
+		}
+		const list: ProviderItem[] = []
+		for (let i: number = 0; i < providers.value.length; i++) {
+			const row: ProviderItem = providers.value[i]
+			if (row.value == activeProvider.value) {
+				let creds: FieldVal[] = cloneVals(credVals.value)
+				if (activeProvider.value == 'apns') {
+					creds = setVal(creds, 'production', productionOn.value ? '是' : '否')
+				}
+				list.push({
+					value: row.value, label: row.label, title: row.title, desc: row.desc,
+					maturity: row.maturity, source: 'db', enabled: formEnabled.value,
+					configured: currentConfigured.value, updatedAt: '2027-01-01 07:55',
+					remark: formRemark.value.trim(), creds: creds, hints: cloneVals(hintVals.value)
+				})
+			} else {
+				list.push(row)
+			}
+		}
+		providers.value = list
+		uni.showToast({ title: '已保存' + activeItem.value.label + '通道配置', icon: 'none' })
+	}
+	function probeCurrent(): void {
+		if (!currentConfigured.value) {
+			uni.showToast({ title: activeItem.value.label + '凭据未齐，连通性检测未通过', icon: 'none' })
+			return
+		}
+		if (!formEnabled.value) {
+			uni.showToast({ title: activeItem.value.label + '凭据完整，但通道当前已关闭', icon: 'none' })
+			return
+		}
+		uni.showToast({ title: activeItem.value.label + '连通性检测通过', icon: 'none' })
+	}
+	function runTestPush(): void {
+		const uid: string = testUserId.value.trim()
+		if (uid.length == 0) {
+			uni.showToast({ title: '请填写接收用户编号', icon: 'none' })
+			return
+		}
+		let found: DeviceItem | null = null
+		let unipush: DeviceItem | null = null
+		for (let i: number = 0; i < devices.value.length; i++) {
+			if (devices.value[i].userId != uid) continue
+			if (found == null) found = devices.value[i]
+			if (devices.value[i].provider == 'unipush') unipush = devices.value[i]
+		}
+		const target: DeviceItem | null = unipush != null ? unipush : found
+		if (target == null) {
+			testResult.value = '试推未提交：用户 ' + uid + ' 暂无已上报的设备标识，请先让该用户登录 App。'
+			uni.showToast({ title: '该用户暂无设备标识', icon: 'none' })
+			return
+		}
+		const title: string = testTitle.value.trim().length > 0 ? testTitle.value.trim() : '系统推送试发'
+		testResult.value = '试推已提交：' + title + '，经' + providerLabel(target.provider) + '下发到尾号 ' + target.tail + ' 的' + platformLabel(target.platform) + '设备。'
+		uni.showToast({ title: '试推已提交', icon: 'none' })
+	}
+	function loadDeviceTokens(): void {
+		const uid: string = deviceUserId.value.trim()
+		if (uid.length == 0) {
+			uni.showToast({ title: '请填写用户编号', icon: 'none' })
+			return
+		}
+		deviceQueried.value = true
+		if (deviceItems.value.length == 0) {
+			uni.showToast({ title: '该用户暂无设备标识', icon: 'none' })
+		} else {
+			uni.showToast({ title: '查询完成，共 ' + deviceItems.value.length.toString() + ' 条设备标识', icon: 'none' })
+		}
+	}
+	function removeDeviceToken(id: number): void {
+		const list: DeviceItem[] = []
+		for (let i: number = 0; i < devices.value.length; i++) {
+			if (devices.value[i].id != id) list.push(devices.value[i])
+		}
+		devices.value = list
+		uni.showToast({ title: '已删除设备标识', icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.nt-actions-gap { margin-top: 28rpx; }
+	.nt-actions-left { justify-content: flex-start; min-height: 72rpx; }
+	.nt-stats { margin-top: 32rpx; margin-bottom: 8rpx; }
+	.nt-prov { padding-top: 28rpx; padding-bottom: 28rpx; padding-left: 32rpx; padding-right: 32rpx; }
+	.nt-prov-on { border-color: #377DFF; }
+	.nt-prov-name { flex: 1; min-width: 0rpx; font-size: 29rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.nt-prov-sub { margin-top: 10rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.nt-sec-mb { margin-bottom: 20rpx; }
+	.nt-hint-inline { font-size: 26rpx; line-height: 38rpx; color: var(--lm-text2, #606266); }
+	.nt-chips { flex-direction: row; flex-wrap: wrap; margin-top: 24rpx; }
+	.nt-chip { border-radius: 1998rpx; padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 24rpx; padding-right: 24rpx; margin-right: 16rpx; margin-bottom: 16rpx; background-color: var(--lm-hover, #F5F7FA); }
+	.nt-chip-on { background-color: rgba(19, 185, 129, 0.12); }
+	.nt-chip-t { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text2, #606266); }
+	.nt-chip-t-on { color: #0E9F6E; font-weight: 500; }
+	.nt-copy { margin-left: 16rpx; padding: 16rpx; border-radius: var(--lm-r6, 18rpx); background-color: rgba(55, 125, 255, 0.12); flex-shrink: 0; }
+	.nt-result { margin-bottom: 24rpx; font-size: 26rpx; line-height: 40rpx; color: #0E9F6E; }
+	.nt-device-del { flex-direction: row; align-items: center; margin-left: 20rpx; padding-top: 12rpx; padding-bottom: 12rpx; padding-left: 20rpx; padding-right: 20rpx; border-radius: 1998rpx; background-color: rgba(229, 72, 77, 0.1); flex-shrink: 0; }
+	.nt-device-del-t { margin-left: 8rpx; font-size: 24rpx; line-height: 34rpx; font-weight: 600; color: #E5484D; }
+</style>

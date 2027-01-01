@@ -1,0 +1,403 @@
+<template>
+	<!-- 配额规则：复刻 lingmeng admin ai-platform/quota-rules.uvue 业务（场景/模型/区域/
+	     用户类型作用域 + 每日请求/每分钟请求/每日费用/输入输出字符/并发流式/异步任务
+	     限额与启用状态；平台配置与区域配置完全独立），UI 用 Pro X 组件重构，
+	     模拟数据不对接接口，增删改/启停均真实改本地数据 -->
+	<lm-shell title="配额规则" crumb="AI中台" active-module="ai" active-page="/ai/ai-quota-rules">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="配额规则列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无额度规则，可调整筛选条件或新增规则" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="新增规则" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新增 / 编辑额度规则（字段分组与源弹窗一致；弹窗字段手机整行） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑额度规则' : '新增额度规则'" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="lm-sec"><text class="lm-sec-title">作用域</text><text class="lm-hint">场景与模型留空表示全部；按区域、场景、模型差异化限流，区域规则与平台规则完全独立</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">场景</text>
+							<view class="lm-flex-1"><lm-input v-model="mScenario" placeholder="scenario，留空表示全部场景"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">模型</text>
+							<view class="lm-flex-1"><lm-input v-model="mModel" placeholder="model，留空表示全部模型"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="lm-flex-1"><lm-select v-model="mRegionId" :options="formRegionOpts" placeholder="请选择区域"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">用户类型</text>
+							<view class="lm-flex-1"><lm-input v-model="mUserType" placeholder="-1 表示全部用户类型"></lm-input></view>
+						</view>
+					</view>
+				</view>
+				<view class="lm-sec"><text class="lm-sec-title">请求与费用限额</text><text class="lm-hint">0 表示使用系统默认或不限，与源页口径一致</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">每日请求</text>
+							<view class="lm-flex-1"><lm-input v-model="mDailyReq" placeholder="次/日，0 为默认"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">每分钟请求</text>
+							<view class="lm-flex-1"><lm-input v-model="mMinuteReq" placeholder="次/分钟，0 为默认"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">每日费用</text>
+							<view class="lm-flex-1"><lm-input v-model="mDailyCost" placeholder="CNY/日，0 为不限"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="mEnabled" label="启用"></lm-switch></view>
+						</view>
+					</view>
+				</view>
+				<view class="lm-sec"><text class="lm-sec-title">字符与并发限额</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">输入字符</text>
+							<view class="lm-flex-1"><lm-input v-model="mInputChars" placeholder="字/日，0 为不限"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">输出字符</text>
+							<view class="lm-flex-1"><lm-input v-model="mOutputChars" placeholder="字/日，0 为不限"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">并发流式</text>
+							<view class="lm-flex-1"><lm-input v-model="mConcurrent" placeholder="并发数，0 为默认"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">异步任务</text>
+							<view class="lm-flex-1"><lm-input v-model="mAsyncJobs" placeholder="个/日，0 为默认"></lm-input></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmDelete"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 quota-rules.uvue：scenario/model/region_id/user_type(-1=全部)/
+	// daily_req/minute_req/daily_cost/input_chars/output_chars/concurrent_stream/
+	// async_jobs/enabled；0=默认或不限，regionId 0=平台配置
+	type QuotaItem = {
+		id: number, scenario: string, model: string, regionId: number, userType: number,
+		dailyReq: number, minuteReq: number, dailyCost: number, inputChars: number,
+		outputChars: number, concurrent: number, asyncJobs: number, enabled: boolean, logo: string
+	}
+	const formRegionOpts: FilterOption[] = [
+		{ label: '平台配置', value: '0' },
+		{ label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' },
+		{ label: '郑州区域', value: '3' }
+	]
+
+	const rules = ref<QuotaItem[]>([
+		{ id: 1, scenario: '', model: '', regionId: 0, userType: -1, dailyReq: 100, minuteReq: 10, dailyCost: 5, inputChars: 200000, outputChars: 100000, concurrent: 2, asyncJobs: 20, enabled: true, logo: '../../static/mock/logo-circle-1.png' },
+		{ id: 2, scenario: 'smart_comment', model: '', regionId: 1, userType: -1, dailyReq: 300, minuteReq: 30, dailyCost: 20, inputChars: 0, outputChars: 0, concurrent: 5, asyncJobs: 0, enabled: true, logo: '../../static/mock/logo-circle-2.png' },
+		{ id: 3, scenario: 'chat_reply', model: 'deepseek-flash', regionId: 2, userType: -1, dailyReq: 200, minuteReq: 20, dailyCost: 10, inputChars: 500000, outputChars: 300000, concurrent: 3, asyncJobs: 0, enabled: true, logo: '../../static/mock/logo-circle-3.png' },
+		{ id: 4, scenario: 'content_moderation', model: '', regionId: 0, userType: -1, dailyReq: 0, minuteReq: 0, dailyCost: 0, inputChars: 0, outputChars: 0, concurrent: 0, asyncJobs: 0, enabled: true, logo: '../../static/mock/logo-circle-4.png' },
+		{ id: 5, scenario: '', model: 'qwen-plus', regionId: 3, userType: 0, dailyReq: 50, minuteReq: 5, dailyCost: 2, inputChars: 100000, outputChars: 50000, concurrent: 1, asyncJobs: 5, enabled: true, logo: '../../static/mock/logo-circle-5.png' },
+		{ id: 6, scenario: 'note_summary', model: '', regionId: 1, userType: -1, dailyReq: 80, minuteReq: 8, dailyCost: 3, inputChars: 0, outputChars: 0, concurrent: 2, asyncJobs: 50, enabled: false, logo: '../../static/mock/logo-circle-6.png' },
+		{ id: 7, scenario: 'risk_review', model: 'glm-4-flash', regionId: 0, userType: 3, dailyReq: 500, minuteReq: 60, dailyCost: 50, inputChars: 0, outputChars: 0, concurrent: 10, asyncJobs: 100, enabled: true, logo: '../../static/mock/logo-circle-7.png' },
+		{ id: 8, scenario: '', model: '', regionId: 2, userType: -1, dailyReq: 60, minuteReq: 6, dailyCost: 3, inputChars: 120000, outputChars: 60000, concurrent: 2, asyncJobs: 10, enabled: true, logo: '../../static/mock/logo-circle-8.png' },
+		{ id: 9, scenario: 'title_generate', model: '', regionId: 3, userType: 1, dailyReq: 30, minuteReq: 3, dailyCost: 1, inputChars: 60000, outputChars: 30000, concurrent: 1, asyncJobs: 0, enabled: false, logo: '../../static/mock/logo-circle-9.png' }
+	])
+	function refresh(): void {
+		const list: QuotaItem[] = []
+		for (let i: number = 0; i < rules.value.length; i++) list.push(rules.value[i])
+		rules.value = list
+	}
+	function findItem(id: number): QuotaItem | null {
+		for (let i: number = 0; i < rules.value.length; i++) {
+			if (rules.value[i].id == id) return rules.value[i]
+		}
+		return null
+	}
+	function scopeLabel(r: QuotaItem): string {
+		const sc: string = r.scenario.length > 0 ? r.scenario : '全部场景'
+		return r.model.length > 0 ? sc + ' · ' + r.model : sc
+	}
+	function scopeSub(r: QuotaItem): string {
+		return (r.regionId == 0 ? '平台配置' : regionName(r.regionId)) +
+			' · 用户类型 ' + (r.userType < 0 ? '全部（-1）' : r.userType.toString())
+	}
+	function limitsLabel(r: QuotaItem): string {
+		const parts: string[] = []
+		if (r.dailyReq > 0) parts.push('日请求 ' + r.dailyReq.toString())
+		if (r.minuteReq > 0) parts.push('分钟 ' + r.minuteReq.toString())
+		if (r.dailyCost > 0) parts.push('日费用 ¥' + r.dailyCost.toString())
+		if (r.inputChars > 0) parts.push('输入 ' + r.inputChars.toString() + '字')
+		if (r.outputChars > 0) parts.push('输出 ' + r.outputChars.toString() + '字')
+		if (r.concurrent > 0) parts.push('并发流 ' + r.concurrent.toString())
+		if (r.asyncJobs > 0) parts.push('异步 ' + r.asyncJobs.toString())
+		return parts.length > 0 ? parts.join(' · ') : '使用系统默认'
+	}
+	function numText(v: number, suffix: string): string {
+		return v > 0 ? v.toString() + suffix : '默认/不限'
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const statusFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, regionFilter, statusFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索场景 code、模型', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '不限', value: statusFilter.value, options: [
+			{ label: '不限', value: '' }, { label: '启用', value: 'on' }, { label: '停用', value: 'off' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'status') statusFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		statusFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条规则', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<QuotaItem[]>(() => {
+		const out: QuotaItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < rules.value.length; i++) {
+			const r: QuotaItem = rules.value[i]
+			if (kw.length > 0 && r.scenario.indexOf(kw) < 0 && r.model.indexOf(kw) < 0) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (statusFilter.value == 'on' && !r.enabled) continue
+			if (statusFilter.value == 'off' && r.enabled) continue
+			out.push(r)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('scope', '作用域', 280), ptCol('region', '所属区域', 120),
+		ptCol('limits', '限额', 420), ptCol('dailyReq', '每日/每分钟', 160),
+		ptCol('dailyCost', '每日费用', 130), ptCol('chars', '输入/输出字符', 220),
+		ptCol('concurrent', '并发/异步', 170), ptCol('status', '状态', 90), ptCol('ops', '操作', 170)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: QuotaItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptAct('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)'),
+				ptAct('toggle', r.enabled ? 'eyeOff' : 'eye', '#D97706', 'rgba(245, 158, 11, 0.14)'),
+				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')
+			]
+			out.push(ptRow(r.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptMedia('scope', scopeLabel(r), scopeSub(r), r.logo),
+				ptPill('region', r.regionId == 0 ? '平台配置' : regionName(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptCell('limits', 'text', limitsLabel(r)),
+				ptCell('dailyReq', 'text', numText(r.dailyReq, ' 次/日') + ' · ' + numText(r.minuteReq, ' 次/分')),
+				ptCell('dailyCost', 'text', r.dailyCost > 0 ? '¥' + r.dailyCost.toString() + '/日' : '不限'),
+				ptCell('chars', 'text', numText(r.inputChars, '字') + ' / ' + numText(r.outputChars, '字')),
+				ptCell('concurrent', 'text', numText(r.concurrent, ' 并发') + ' · ' + numText(r.asyncJobs, ' 异步/日')),
+				ptPill('status', r.enabled ? '启用' : '停用', r.enabled ? 'green' : 'orange'),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 新增 / 编辑表单（默认值对照源 resetForm：daily_req 100，其余 0，user_type -1）
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mScenario = ref('')
+	const mModel = ref('')
+	const mRegionId = ref('0')
+	const mUserType = ref('-1')
+	const mDailyReq = ref('100')
+	const mMinuteReq = ref('0')
+	const mDailyCost = ref('0')
+	const mInputChars = ref('0')
+	const mOutputChars = ref('0')
+	const mConcurrent = ref('0')
+	const mAsyncJobs = ref('0')
+	const mEnabled = ref(true)
+	function openNew(): void {
+		editId.value = 0
+		mScenario.value = ''
+		mModel.value = ''
+		mRegionId.value = regionFilter.value.length > 0 ? regionFilter.value : '0'
+		mUserType.value = '-1'
+		mDailyReq.value = '100'
+		mMinuteReq.value = '0'
+		mDailyCost.value = '0'
+		mInputChars.value = '0'
+		mOutputChars.value = '0'
+		mConcurrent.value = '0'
+		mAsyncJobs.value = '0'
+		mEnabled.value = true
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const r: QuotaItem | null = findItem(id)
+		if (r == null) return
+		editId.value = id
+		mScenario.value = r.scenario
+		mModel.value = r.model
+		mRegionId.value = r.regionId.toString()
+		mUserType.value = r.userType.toString()
+		mDailyReq.value = r.dailyReq.toString()
+		mMinuteReq.value = r.minuteReq.toString()
+		mDailyCost.value = r.dailyCost.toString()
+		mInputChars.value = r.inputChars.toString()
+		mOutputChars.value = r.outputChars.toString()
+		mConcurrent.value = r.concurrent.toString()
+		mAsyncJobs.value = r.asyncJobs.toString()
+		mEnabled.value = r.enabled
+		dialogOpen.value = true
+	}
+	function numOrNeg(s: string): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? -1 : n
+	}
+	function onSave(): void {
+		const userType: number = numOrNeg(mUserType.value)
+		const dailyReq: number = numOrNeg(mDailyReq.value)
+		const minuteReq: number = numOrNeg(mMinuteReq.value)
+		const dailyCost: number = numOrNeg(mDailyCost.value)
+		const inputChars: number = numOrNeg(mInputChars.value)
+		const outputChars: number = numOrNeg(mOutputChars.value)
+		const concurrent: number = numOrNeg(mConcurrent.value)
+		const asyncJobs: number = numOrNeg(mAsyncJobs.value)
+		if (dailyReq < 0 || minuteReq < 0 || dailyCost < 0 || inputChars < 0 ||
+			outputChars < 0 || concurrent < 0 || asyncJobs < 0) {
+			uni.showToast({ title: '限额不能为负数，0 表示默认或不限', icon: 'none' })
+			return
+		}
+		const regionId: number = parseInt(mRegionId.value)
+		if (editId.value > 0) {
+			const r: QuotaItem | null = findItem(editId.value)
+			if (r == null) return
+			r.scenario = mScenario.value.trim()
+			r.model = mModel.value.trim()
+			r.regionId = isNaN(regionId) ? 0 : regionId
+			r.userType = Math.floor(userType)
+			r.dailyReq = Math.floor(dailyReq)
+			r.minuteReq = Math.floor(minuteReq)
+			r.dailyCost = dailyCost
+			r.inputChars = Math.floor(inputChars)
+			r.outputChars = Math.floor(outputChars)
+			r.concurrent = Math.floor(concurrent)
+			r.asyncJobs = Math.floor(asyncJobs)
+			r.enabled = mEnabled.value
+			refresh()
+			uni.showToast({ title: '保存成功 · ' + scopeLabel(r), icon: 'none' })
+		} else {
+			const item: QuotaItem = {
+				id: Date.now(), scenario: mScenario.value.trim(), model: mModel.value.trim(),
+				regionId: isNaN(regionId) ? 0 : regionId, userType: Math.floor(userType),
+				dailyReq: Math.floor(dailyReq), minuteReq: Math.floor(minuteReq), dailyCost: dailyCost,
+				inputChars: Math.floor(inputChars), outputChars: Math.floor(outputChars),
+				concurrent: Math.floor(concurrent), asyncJobs: Math.floor(asyncJobs),
+				enabled: mEnabled.value,
+				logo: '../../static/mock/logo-circle-' + ((rules.value.length % 12) + 1).toString() + '.png'
+			}
+			const list: QuotaItem[] = [item]
+			for (let i: number = 0; i < rules.value.length; i++) list.push(rules.value[i])
+			rules.value = list
+			uni.showToast({ title: '新增成功 · ' + scopeLabel(item), icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const deleteId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const r: QuotaItem | null = findItem(deleteId.value)
+		return { title: '删除确认', desc: '确认删除额度规则「' + (r != null ? scopeLabel(r) : '') + '」吗？此操作不可恢复。', okText: '确定', primary: false }
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'toggle') {
+			const r: QuotaItem | null = findItem(id)
+			if (r == null) return
+			r.enabled = !r.enabled
+			refresh()
+			uni.showToast({ title: (r.enabled ? '已启用 · ' : '已停用 · ') + scopeLabel(r), icon: 'none' })
+			return
+		}
+		deleteId.value = id
+		confirmOpen.value = true
+	}
+	function onConfirmDelete(): void {
+		confirmOpen.value = false
+		const r: QuotaItem | null = findItem(deleteId.value)
+		const list: QuotaItem[] = []
+		for (let i: number = 0; i < rules.value.length; i++) {
+			if (rules.value[i].id != deleteId.value) list.push(rules.value[i])
+		}
+		rules.value = list
+		uni.showToast({ title: '删除成功 · ' + (r != null ? scopeLabel(r) : ''), icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+</style>

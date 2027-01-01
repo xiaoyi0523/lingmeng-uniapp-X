@@ -1,0 +1,431 @@
+<template>
+	<!-- 学期与节次：复刻 lingmeng pages_admin/timetable/term/index.uvue 业务（模拟数据，不对接接口）。
+	     第 2 步学期与节次：学期列表（当前标记/开学日周一校验/总周数）+ 新建编辑学期 + 编辑节次时间 + 从全站模板复制，操作改本地数据。 -->
+	<lm-shell title="学期与节次" crumb="用户体系" active-module="user" active-page="/user/timetable-term">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<view class="lm-step-box">
+					<text class="lm-sec-title lm-sec-title--mb12">第 2 步：学期与节次</text>
+					<text class="lm-hint">带「当前」标记的学期，才是学生端正在用的那一学期。第 1 周从开学日所在周的周一开始计算。</text>
+				</view>
+			</lm-card>
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="学期列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="还没有学期，请点击「新建学期」创建" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="从全站模板复制" @click="copyOpen = true"></lm-btn>
+					<view class="lm-ml24"><lm-btn cls="primary" text="新建学期" @click="openNew"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 学期（开学日必须是周一）（字段整行，手机端单列） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑学期' : '新建学期'" variant="legacy">
+			<view class="ct-form">
+
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>学期名称</text>
+							<view class="lm-flex-1"><lm-input v-model="mName" placeholder="如 2026-2027 学年第一学期"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>开学日</text>
+							<view class="lm-flex-1"><lm-input v-model="mStart" placeholder="请选择开学日，如 2026-09-07"></lm-input>
+								<text class="lm-hint">必须是周一，否则提示所选日期不是周一</text></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">总周数</text>
+							<view class="lm-flex-1"><lm-input v-model="mWeeks" placeholder="1 到 30"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="lm-flex-1"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">设为当前</text>
+							<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mCurrent" label="当前"></lm-switch></view>
+								<text class="lm-hint">保存后学生端切换到该学期</text></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存学期" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<!-- 编辑节次时间 -->
+		<lm-form-dialog v-model="periodOpen" :title="'编辑节次时间 · ' + periodTermName" variant="legacy">
+			<view class="ct-form">
+				<text class="lm-hint">按 24 小时填写，如 08:00；下一节的开始时间不能早于上一节结束。</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">第 1 节</text>
+						<view class="lm-flex-1"><lm-input v-model="p1" placeholder="开始 - 结束，如 08:00-08:45"></lm-input></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">第 2 节</text>
+						<view class="lm-flex-1"><lm-input v-model="p2" placeholder="开始 - 结束，如 08:55-09:40"></lm-input></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">第 3 节</text>
+						<view class="lm-flex-1"><lm-input v-model="p3" placeholder="开始 - 结束，如 10:00-10:45"></lm-input></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">节次总数</text>
+						<view class="lm-flex-1">
+							<lm-input v-model="pCount" placeholder="如 12"></lm-input>
+							<text class="lm-hint">标签选填，如「早读」「晚自习」；点「增加一节」追加</text>
+						</view>
+					</view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="增加一节" @click="addPeriod"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存节次" @click="onSavePeriods"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 从全站模板复制学期 -->
+		<lm-form-dialog v-model="copyOpen" title="从全站模板复制学期（可选）" variant="legacy">
+			<view class="ct-form">
+				<text class="lm-hint">校区已有平台配好的学期时，可复制后再改开学日。</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">平台源学期</text>
+						<view class="lm-flex-1"><lm-select v-model="cpSource" :options="cpSourceOpts" placeholder="请选择平台学期"></lm-select></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">新学期名称</text>
+						<view class="lm-flex-1"><lm-input v-model="cpName" placeholder="不填则自动加「复制」后缀"></lm-input></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">复制到本区域</text>
+						<view class="lm-flex-1"><lm-select v-model="cpRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
+					</view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="copyOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="复制到本区域" @click="onCopyTerm"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function optLabel(opts: Opt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) {
+			if (opts[i].value == v) return opts[i].label
+		}
+		return v.length > 0 ? v : '—'
+	}
+	function numOf(s: string, dflt: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+	function intOf(s: string, dflt: number): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+
+	const currentOpts: Opt[] = [
+		{ label: '全部学期', value: '' }, { label: '当前学期', value: '1' }, { label: '非当前', value: '0' }
+	]
+
+	// 字段对照源 TimetableTerm：name/start_date(周一)/weeks/is_current/region_id/periods[]
+	type TermItem = {
+		id: number, name: string, startDate: string, weeks: number, isCurrent: boolean,
+		regionId: number, periodCount: number, firstPeriod: string, logo: string
+	}
+	const store = ref<TermItem[]>([
+		{ id: 1, name: '2026-2027 学年第一学期', startDate: '2026-09-07', weeks: 20, isCurrent: true, regionId: 0, periodCount: 12, firstPeriod: '08:00-08:45', logo: '../../static/logo.png' },
+		{ id: 2, name: '2026-2027 学年第一学期', startDate: '2026-09-07', weeks: 18, isCurrent: true, regionId: 1, periodCount: 12, firstPeriod: '08:00-08:45', logo: '../../static/mock/logo-region-1.png' },
+		{ id: 3, name: '2026-2027 学年第二学期', startDate: '2027-03-01', weeks: 18, isCurrent: false, regionId: 1, periodCount: 12, firstPeriod: '08:00-08:45', logo: '../../static/mock/logo-region-1.png' },
+		{ id: 4, name: '2026-2027 学年第一学期', startDate: '2026-09-14', weeks: 19, isCurrent: true, regionId: 2, periodCount: 11, firstPeriod: '08:00-08:45', logo: '../../static/mock/logo-region-3.png' },
+		{ id: 5, name: '2025-2026 学年第二学期', startDate: '2026-03-02', weeks: 18, isCurrent: false, regionId: 2, periodCount: 11, firstPeriod: '08:00-08:45', logo: '../../static/mock/logo-region-3.png' },
+		{ id: 6, name: '2026-2027 学年第一学期', startDate: '2026-09-07', weeks: 20, isCurrent: false, regionId: 3, periodCount: 10, firstPeriod: '08:20-09:05', logo: '../../static/mock/logo-region-5.png' }
+	])
+	function findItem(id: number): TermItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: TermItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function removeItem(id: number): void {
+		const list: TermItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != id) list.push(store.value[i])
+		}
+		store.value = list
+	}
+	function prependItem(item: TermItem): void {
+		const list: TermItem[] = [item]
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const f_kw = ref('')
+	const f_current = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([f_kw, f_current, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索学期名称', value: f_kw.value, options: [] as FilterOption[] },
+		{ label: '当前标记', key: 'current', type: 'select', placeholder: '全部学期', value: f_current.value, options: currentOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kw') f_kw.value = value
+		else if (key == 'current') f_current.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		f_kw.value = ''
+		f_current.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个学期', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<TermItem[]>(() => {
+		const out: TermItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const it: TermItem = store.value[i]
+			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0 && it.name.indexOf(kw) < 0) continue
+			if (f_current.value == '1' && !it.isCurrent) continue
+			if (f_current.value == '0' && it.isCurrent) continue
+			out.push(it)
+		}
+
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '学期名称', 360), ptCol('region', '区域', 120),
+		ptCol('start', '开学日（周一）', 180), ptCol('weeks', '总周数', 110),
+		ptCol('periods', '节次时间', 240), ptCol('current', '当前', 100), ptCol('ops', '操作', 340)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const it: TermItem = filtered.value[i]
+			const acts: PtAct[] = []
+			if (!it.isCurrent) acts.push(ptLabelAct('setCurrent', '设为当前', '#0E9F6E'))
+			acts.push(ptLabelAct('edit', '编辑学期', '#377DFF'))
+			acts.push(ptLabelAct('periods', '编辑节次时间', '#606266'))
+			acts.push(ptLabelAct('delete', '删除', '#E5484D'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(it.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptMedia('name', it.name, it.isCurrent ? '学生端正在用的学期' : '历史 / 未来学期', it.logo),
+				ptCell('region', 'text', regionLabel(it.regionId)),
+				ptCell('start', 'text', it.startDate),
+				ptCell('weeks', 'text', it.weeks.toString() + ' 周'),
+				ptCell('periods', 'text', it.periodCount.toString() + ' 节 · 第 1 节 ' + it.firstPeriod),
+				ptPill('current', it.isCurrent ? '当前' : '—', it.isCurrent ? 'green' : 'gray'),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mName = ref('')
+	const mStart = ref('2026-09-07')
+	const mWeeks = ref('18')
+	const mRegion = ref('0')
+	const mCurrent = ref(false)
+	function openNew(): void {
+		editId.value = 0
+		mName.value = ''
+		mStart.value = '2026-09-07'
+		mWeeks.value = '18'
+		mRegion.value = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
+		mCurrent.value = false
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const it: TermItem | null = findItem(id)
+		if (it == null) return
+		editId.value = id
+		mName.value = it.name
+		mStart.value = it.startDate
+		mWeeks.value = it.weeks.toString()
+		mRegion.value = it.regionId.toString()
+		mCurrent.value = it.isCurrent
+		dialogOpen.value = true
+	}
+	function onSave(): void {
+		if (mName.value.trim().length == 0) {
+			uni.showToast({ title: '请填写学期名称', icon: 'none' })
+			return
+		}
+		const wk: number = intOf(mWeeks.value, 0)
+		if (wk < 1 || wk > 30) {
+			uni.showToast({ title: '总周数需在 1 到 30 之间', icon: 'none' })
+			return
+		}
+		if (editId.value > 0) {
+			const it: TermItem | null = findItem(editId.value)
+			if (it == null) return
+			it.name = mName.value.trim()
+			it.startDate = mStart.value.trim()
+			it.weeks = intOf(mWeeks.value, 18)
+			it.regionId = intOf(mRegion.value, 0)
+			if (mCurrent.value) setCurrentTerm(it.id)
+			else it.isCurrent = false
+			refresh()
+			uni.showToast({ title: '已保存学期 · ' + mName.value.trim(), icon: 'none' })
+		} else {
+			const nid: number = Date.now()
+			prependItem({ id: nid, name: mName.value.trim(), startDate: mStart.value.trim(), weeks: intOf(mWeeks.value, 18), isCurrent: false, regionId: intOf(mRegion.value, 0), periodCount: 12, firstPeriod: '08:00-08:45', logo: '' })
+			if (mCurrent.value) setCurrentTerm(nid)
+			uni.showToast({ title: '已创建学期 · ' + mName.value.trim(), icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const it: TermItem | null = findItem(confirmId.value)
+		const name: string = it != null ? (it.name) : ''
+
+		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
+	})
+	function askConfirm(id: number, kind: string): void {
+		confirmId.value = id
+		confirmKind.value = kind
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const it: TermItem | null = findItem(id)
+		if (it == null) return
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'setCurrent') {
+			setCurrentTerm(id)
+			uni.showToast({ title: '已设为当前学期 · ' + it.name, icon: 'none' })
+			return
+		}
+		if (key == 'periods') { openPeriods(id); return }
+		if (key == 'delete') { askConfirm(id, 'delete'); return }
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const it: TermItem | null = findItem(confirmId.value)
+		if (it == null) return
+		removeItem(confirmId.value)
+		uni.showToast({ title: '已删除学期 · ' + it.name, icon: 'none' })
+	}
+
+	function setCurrentTerm(id: number): void {
+		const target: TermItem | null = findItem(id)
+		if (target == null) return
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].regionId == target.regionId) store.value[i].isCurrent = store.value[i].id == id
+		}
+		refresh()
+	}
+	const periodOpen = ref(false)
+	const periodId = ref(0)
+	const periodTermName = ref('')
+	const p1 = ref('08:00-08:45')
+	const p2 = ref('08:55-09:40')
+	const p3 = ref('10:00-10:45')
+	const pCount = ref('12')
+	function openPeriods(id: number): void {
+		const it: TermItem | null = findItem(id)
+		if (it == null) return
+		periodId.value = id
+		periodTermName.value = it.name
+		p1.value = it.firstPeriod
+		pCount.value = it.periodCount.toString()
+		periodOpen.value = true
+	}
+	function addPeriod(): void {
+		pCount.value = (intOf(pCount.value, 12) + 1).toString()
+		uni.showToast({ title: '已增加一节，共 ' + pCount.value + ' 节', icon: 'none' })
+	}
+	function onSavePeriods(): void {
+		const it: TermItem | null = findItem(periodId.value)
+		if (it != null) {
+			it.periodCount = intOf(pCount.value, 12)
+			it.firstPeriod = p1.value.trim()
+			refresh()
+		}
+		periodOpen.value = false
+		uni.showToast({ title: '节次时间已保存', icon: 'none' })
+	}
+	const copyOpen = ref(false)
+	const cpSource = ref('1')
+	const cpName = ref('')
+	const cpRegion = ref('1')
+	const cpSourceOpts: Opt[] = [
+		{ label: '2026-2027 学年第一学期（平台）', value: '1' }
+	]
+	function onCopyTerm(): void {
+		const src: TermItem | null = findItem(intOf(cpSource.value, 1))
+		if (src == null) return
+		const name: string = cpName.value.trim().length > 0 ? cpName.value.trim() : src.name + '（复制）'
+		prependItem({ id: Date.now(), name: name, startDate: src.startDate, weeks: src.weeks, isCurrent: false, regionId: intOf(cpRegion.value, 1), periodCount: src.periodCount, firstPeriod: src.firstPeriod, logo: '' })
+		copyOpen.value = false
+		uni.showToast({ title: '已复制学期到' + regionLabel(intOf(cpRegion.value, 1)) + '，请核对开学日', icon: 'none' })
+	}
+
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+</style>

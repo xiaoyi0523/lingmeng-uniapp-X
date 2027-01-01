@@ -1,0 +1,415 @@
+<template>
+	<!-- 话题PK：复刻 lingmeng pages_admin/topic-pk/list.uvue 业务（模拟数据，不对接接口）。
+	     筛选 关键字/状态 + 区域（scope-filter）+ 表格（标题/对战双方票数/状态/起止时间）+
+	     新建编辑弹窗（标题/话题A/话题B/所属圈子/起止时间/状态）+ 详情弹窗
+	     （话题A/B/获胜方/创建者/圈子/时间）+ 取消，操作改本地数据。 -->
+	<lm-shell title="话题PK" crumb="社交圈子" active-module="social" active-page="/content/topic-pk">
+		<view class="ct-page">
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="PK列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无话题PK" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="新建PK" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑话题PK - #' + editId : '新建话题PK'" variant="legacy">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>PK标题</text>
+							<view class="lm-flex-1"><lm-input v-model="mTitle" placeholder="输入PK标题（必填）"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>话题A</text>
+							<view class="lm-flex-1"><lm-select v-model="mTopicA" :options="topicOpts" placeholder="请选择话题A"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>话题B</text>
+							<view class="lm-flex-1"><lm-select v-model="mTopicB" :options="topicOpts" placeholder="请选择话题B"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属圈子</text>
+							<view class="lm-flex-1"><lm-select v-model="mCircle" :options="circleOpts" placeholder="不选择则为全平台PK"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>开始时间</text>
+							<view class="lm-flex-1"><lm-input v-model="mStart" placeholder="格式: 2027-01-01 10:00:00"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>结束时间</text>
+							<view class="lm-flex-1"><lm-input v-model="mEnd" placeholder="格式: 2027-01-01 18:00:00"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="lm-flex-1"><lm-select v-model="mStatus" :options="statusFormOpts" placeholder="请选择状态"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="lm-flex-1"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- PK详情 -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="pk-vs">
+					<view class="pk-side">
+						<image class="pk-side-img" :src="detailItem.coverA" mode="aspectFill"></image>
+						<text class="pk-side-t">#{{ detailItem.topicA }}</text>
+						<text class="pk-side-v">{{ detailItem.votesA }} 票</text>
+					</view>
+					<text class="pk-vs-t">VS</text>
+					<view class="pk-side">
+						<image class="pk-side-img" :src="detailItem.coverB" mode="aspectFill"></image>
+						<text class="pk-side-t">#{{ detailItem.topicB }}</text>
+						<text class="pk-side-v">{{ detailItem.votesB }} 票</text>
+					</view>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col"><view class="lm-col"><text class="lm-meta">状态</text><text class="pk-v">{{ statusLabel(detailItem.status) }}</text></view></view>
+					<view class="ct-form-col"><view class="lm-col"><text class="lm-meta">获胜方</text><text class="pk-v">{{ winnerText(detailItem) }}</text></view></view>
+					<view class="ct-form-col"><view class="lm-col"><text class="lm-meta">创建者</text><text class="pk-v">{{ detailItem.creator }}</text></view></view>
+					<view class="ct-form-col"><view class="lm-col"><text class="lm-meta">圈子</text><text class="pk-v">{{ detailItem.circle.length > 0 ? detailItem.circle : '全平台' }}</text></view></view>
+					<view class="ct-form-col"><view class="lm-col"><text class="lm-meta">开始时间</text><text class="pk-v">{{ detailItem.start }}</text></view></view>
+					<view class="ct-form-col"><view class="lm-col"><text class="lm-meta">结束时间</text><text class="pk-v">{{ detailItem.end }}</text></view></view>
+					<view class="ct-form-col"><view class="lm-col"><text class="lm-meta">创建时间</text><text class="pk-v">{{ detailItem.time }}</text></view></view>
+					<view class="ct-form-col"><view class="lm-col"><text class="lm-meta">所属区域</text><text class="pk-v">{{ regionName(detailItem.regionId) }}</text></view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	// 字段对照源 topic-pk/list：title/topic_a/topic_b（名称+票数）、circle（可选，
+	// 空=全平台）、start_time/end_time、status 0待开始/1进行中/2已结束/3已取消、
+	// 获胜方、创建者
+	type PkItem = {
+		id: number, title: string, topicA: string, topicB: string,
+		coverA: string, coverB: string, votesA: number, votesB: number,
+		circle: string, regionId: number, start: string, end: string,
+		status: string, creator: string, time: string
+	}
+
+	const statusOpts: Opt[] = [
+		{ label: '全部状态', value: '' }, { label: '待开始', value: '0' },
+		{ label: '进行中', value: '1' }, { label: '已结束', value: '2' },
+		{ label: '已取消', value: '3' }
+	]
+	const statusFormOpts: Opt[] = [
+		{ label: '待开始', value: '0' }, { label: '进行中', value: '1' },
+		{ label: '已结束', value: '2' }, { label: '已取消', value: '3' }
+	]
+	const topicOpts: Opt[] = [
+		{ label: '#校园日常', value: '校园日常' }, { label: '#美食打卡', value: '美食打卡' },
+		{ label: '#考研上岸', value: '考研上岸' }, { label: '#萌宠日记', value: '萌宠日记' },
+		{ label: '#夜跑打卡', value: '夜跑打卡' }, { label: '#武汉过早', value: '武汉过早' },
+		{ label: '#长沙夜宵', value: '长沙夜宵' }, { label: '#跨年打卡', value: '跨年打卡' }
+	]
+	const circleOpts: Opt[] = [
+		{ label: '全平台PK', value: '' }, { label: '武汉校园生活圈', value: '武汉校园生活圈' },
+		{ label: '长沙美食探店', value: '长沙美食探店' }, { label: '考研互助联盟', value: '考研互助联盟' },
+		{ label: '郑州夜跑团', value: '郑州夜跑团' }, { label: '萌宠日常', value: '萌宠日常' }
+	]
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+
+	const store = ref<PkItem[]>([
+		{ id: 101, title: '过早之王：热干面 VS 豆皮', topicA: '武汉过早', topicB: '美食打卡', coverA: '../../static/mock/photo-1.png', coverB: '../../static/mock/photo-4.png', votesA: 12840, votesB: 9620, circle: '武汉校园生活圈', regionId: 1, start: '2026-12-31 08:00:00', end: '2027-01-02 08:00:00', status: '1', creator: '过早达人', time: '2026-12-30 20:00' },
+		{ id: 102, title: '夜宵圣地：长沙 VS 武汉', topicA: '长沙夜宵', topicB: '美食打卡', coverA: '../../static/mock/photo-5.png', coverB: '../../static/mock/photo-4.png', votesA: 8430, votesB: 7910, circle: '', regionId: 0, start: '2026-12-31 18:00:00', end: '2027-01-01 18:00:00', status: '1', creator: '平台管理员', time: '2026-12-31 10:00' },
+		{ id: 103, title: '猫派 VS 狗派，年终大决战', topicA: '萌宠日记', topicB: '校园日常', coverA: '../../static/mock/photo-6.png', coverB: '../../static/mock/photo-2.png', votesA: 21350, votesB: 18240, circle: '萌宠日常', regionId: 0, start: '2026-12-28 10:00:00', end: '2026-12-31 10:00:00', status: '2', creator: '铲屎官阿橘', time: '2026-12-27 15:30' },
+		{ id: 104, title: '考研 VS 考公，哪个更卷', topicA: '考研上岸', topicB: '校园日常', coverA: '../../static/mock/photo-2.png', coverB: '../../static/mock/photo-1.png', votesA: 0, votesB: 0, circle: '考研互助联盟', regionId: 0, start: '2027-01-03 10:00:00', end: '2027-01-05 10:00:00', status: '0', creator: '上岸学姐', time: '2026-12-31 21:00' },
+		{ id: 105, title: '夜跑 VS 晨跑', topicA: '夜跑打卡', topicB: '校园日常', coverA: '../../static/mock/photo-8.png', coverB: '../../static/mock/photo-3.png', votesA: 3240, votesB: 2810, circle: '郑州夜跑团', regionId: 3, start: '2026-12-30 06:00:00', end: '2027-01-01 06:00:00', status: '1', creator: '黄河风', time: '2026-12-29 19:00' },
+		{ id: 106, title: '跨年去向：江滩 VS 橘子洲', topicA: '跨年打卡', topicB: '长沙夜宵', coverA: '../../static/mock/photo-7.png', coverB: '../../static/mock/photo-5.png', votesA: 9640, votesB: 11230, circle: '', regionId: 0, start: '2026-12-31 12:00:00', end: '2027-01-01 12:00:00', status: '1', creator: '平台管理员', time: '2026-12-31 09:00' },
+		{ id: 107, title: '宿舍 VS 租房，毕业季抉择', topicA: '校园日常', topicB: '美食打卡', coverA: '../../static/mock/photo-3.png', coverB: '../../static/mock/photo-4.png', votesA: 5120, votesB: 4380, circle: '武汉校园生活圈', regionId: 1, start: '2026-12-20 10:00:00', end: '2026-12-22 10:00:00', status: '2', creator: '江城小亦', time: '2026-12-19 14:00' },
+		{ id: 108, title: '甜豆腐脑 VS 咸豆腐脑', topicA: '美食打卡', topicB: '武汉过早', coverA: '../../static/mock/photo-4.png', coverB: '../../static/mock/photo-1.png', votesA: 0, votesB: 0, circle: '', regionId: 2, start: '2027-01-04 10:00:00', end: '2027-01-06 10:00:00', status: '3', creator: '星城吃货', time: '2026-12-31 16:20' }
+	])
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const region = ref('')
+	const status = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, region, status], () => { page.value = 1 })
+
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索PK标题 / 话题 / 创建者', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: status.value, options: statusOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') region.value = value
+		else if (key == 'status') status.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		region.value = ''
+		status.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	function statusLabel(s: string): string {
+		if (s == '1') return '进行中'
+		if (s == '2') return '已结束'
+		if (s == '3') return '已取消'
+		return '待开始'
+	}
+	function statusKind(s: string): string {
+		if (s == '1') return 'green'
+		if (s == '0') return 'orange'
+		if (s == '3') return 'red'
+		return 'gray'
+	}
+	function winnerText(p: PkItem): string {
+		if (p.status == '3') return '已取消，无获胜方'
+		if (p.votesA == p.votesB) return p.status == '2' ? '平局' : '暂未分出'
+		const win: string = p.votesA > p.votesB ? p.topicA : p.topicB
+		return (p.status == '2' ? '#' : '暂时领先 #') + win
+	}
+
+	const filtered = computed<PkItem[]>(() => {
+		const out: PkItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const p: PkItem = store.value[i]
+			if (kw.length > 0 && p.title.indexOf(kw) < 0 && p.topicA.indexOf(kw) < 0 && p.topicB.indexOf(kw) < 0 && p.creator.indexOf(kw) < 0) continue
+			if (!rowInScope(p.regionId, region.value)) continue
+			if (status.value.length > 0 && p.status != status.value) continue
+			out.push(p)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('title', '标题', 320), ptCol('battle', '对战', 360), ptCol('status', '状态', 100),
+		ptCol('region', '区域', 100), ptCol('start', '开始时间', 180),
+		ptCol('end', '结束时间', 180), ptCol('ops', '操作', 260)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const p: PkItem = filtered.value[i]
+			const acts: PtAct[] = [ptLabelAct('detail', '详情', '#377DFF'), ptLabelAct('edit', '编辑', '#7C5CD6')]
+			if (p.status == '0' || p.status == '1') {
+				acts.push(ptLabelAct('cancel', '取消', '#E5484D'))
+			}
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(p.id, [
+				ptMedia('title', p.title, 'ID ' + p.id.toString() + ' · ' + (p.circle.length > 0 ? p.circle : '全平台'), p.coverA),
+				ptCell('battle', 'text', '#' + p.topicA + ' ' + p.votesA.toString() + ' 票 VS #' + p.topicB + ' ' + p.votesB.toString() + ' 票'),
+				ptPill('status', statusLabel(p.status), statusKind(p.status)),
+				ptCell('region', 'text', regionName(p.regionId)),
+				ptCell('start', 'text', p.start),
+				ptCell('end', 'text', p.end),
+				ops
+			]))
+		}
+		return out
+	})
+	function findItem(id: number): PkItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function replaceItem(next: PkItem): void {
+		const list: PkItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			list.push(store.value[i].id == next.id ? next : store.value[i])
+		}
+		store.value = list
+	}
+	function cloneItem(p: PkItem): PkItem {
+		return {
+			id: p.id, title: p.title, topicA: p.topicA, topicB: p.topicB,
+			coverA: p.coverA, coverB: p.coverB, votesA: p.votesA, votesB: p.votesB,
+			circle: p.circle, regionId: p.regionId, start: p.start, end: p.end,
+			status: p.status, creator: p.creator, time: p.time
+		}
+	}
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mTitle = ref('')
+	const mTopicA = ref('')
+	const mTopicB = ref('')
+	const mCircle = ref('')
+	const mStart = ref('')
+	const mEnd = ref('')
+	const mStatus = ref('0')
+	const mRegion = ref('0')
+	function openNew(): void {
+		editId.value = 0
+		mTitle.value = ''
+		mTopicA.value = ''
+		mTopicB.value = ''
+		mCircle.value = ''
+		mStart.value = ''
+		mEnd.value = ''
+		mStatus.value = '0'
+		mRegion.value = '0'
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const p: PkItem | null = findItem(id)
+		if (p == null) return
+		editId.value = id
+		mTitle.value = p.title
+		mTopicA.value = p.topicA
+		mTopicB.value = p.topicB
+		mCircle.value = p.circle
+		mStart.value = p.start
+		mEnd.value = p.end
+		mStatus.value = p.status
+		mRegion.value = p.regionId.toString()
+		dialogOpen.value = true
+	}
+	function onSave(): void {
+		const title: string = mTitle.value.trim()
+		if (title.length == 0) {
+			uni.showToast({ title: '请输入PK标题', icon: 'none' })
+			return
+		}
+		if (mTopicA.value.length == 0 || mTopicB.value.length == 0) {
+			uni.showToast({ title: '请选择话题A与话题B', icon: 'none' })
+			return
+		}
+		if (mTopicA.value == mTopicB.value) {
+			uni.showToast({ title: '话题A与话题B不能相同', icon: 'none' })
+			return
+		}
+		if (mStart.value.trim().length == 0 || mEnd.value.trim().length == 0) {
+			uni.showToast({ title: '请填写开始与结束时间', icon: 'none' })
+			return
+		}
+		let regionId: number = parseInt(mRegion.value)
+		if (isNaN(regionId)) regionId = 0
+		if (editId.value > 0) {
+			const p: PkItem | null = findItem(editId.value)
+			if (p == null) return
+			const next: PkItem = cloneItem(p)
+			next.title = title
+			next.topicA = mTopicA.value
+			next.topicB = mTopicB.value
+			next.circle = mCircle.value
+			next.regionId = regionId
+			next.start = mStart.value.trim()
+			next.end = mEnd.value.trim()
+			next.status = mStatus.value
+			replaceItem(next)
+			uni.showToast({ title: '保存成功 · ' + title, icon: 'none' })
+		} else {
+			const item: PkItem = {
+				id: Date.now() % 100000, title: title, topicA: mTopicA.value, topicB: mTopicB.value,
+				coverA: '../../static/mock/photo-1.png', coverB: '../../static/mock/photo-2.png',
+				votesA: 0, votesB: 0, circle: mCircle.value, regionId: regionId,
+				start: mStart.value.trim(), end: mEnd.value.trim(),
+				status: mStatus.value, creator: '平台管理员', time: '刚刚'
+			}
+			const list: PkItem[] = [item]
+			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+			store.value = list
+			uni.showToast({ title: '新建成功 · ' + title, icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const detailOpen = ref(false)
+	const detailId = ref(101)
+	const detailItem = computed<PkItem>(() => {
+		const p: PkItem | null = findItem(detailId.value)
+		return p != null ? p : store.value[0]
+	})
+	const detailTitle = computed<string>(() => '话题PK详情 - ' + detailItem.value.title)
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const p: PkItem | null = findItem(confirmId.value)
+		const name: string = p != null ? p.title : ''
+		return { title: '确认取消', desc: '确认取消话题PK“' + name + '”吗？取消后用户将无法继续投票。', okText: '确定取消', primary: false }
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key == 'detail') {
+			detailId.value = id
+			detailOpen.value = true
+			return
+		}
+		if (key == 'edit') { openEdit(id); return }
+		confirmId.value = id
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const p: PkItem | null = findItem(confirmId.value)
+		if (p == null) return
+		const next: PkItem = cloneItem(p)
+		next.status = '3'
+		replaceItem(next)
+		uni.showToast({ title: '已取消 · ' + p.title, icon: 'none' })
+	}
+</script>
+
+<style>
+	@import './content.css';
+	@import '../../styles/lm-common.css';
+	.pk-vs { flex-direction: row; align-items: center; justify-content: center; margin-bottom: 32rpx; }
+	.pk-side { flex-direction: column; align-items: center; flex: 1; min-width: 0rpx; }
+	.pk-side-img { width: 160rpx; height: 160rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); }
+	.pk-side-t { margin-top: 16rpx; font-size: 29rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.pk-side-v { margin-top: 6rpx; font-size: 26rpx; color: #E5484D; }
+	.pk-vs-t { font-size: 36rpx; font-weight: 700; color: var(--lm-text3, #909399); margin-left: 24rpx; margin-right: 24rpx; flex-shrink: 0; }
+	.pk-v { margin-top: 6rpx; font-size: 28rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+</style>

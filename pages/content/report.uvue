@@ -1,0 +1,512 @@
+<template>
+	<!-- 举报管理：复刻 lingmeng 平台举报（pages_admin/reports/list.uvue）业务，
+	     UI 用 Pro X 组件重构，模拟数据不对接接口，操作只改本地数据 -->
+	<lm-shell title="平台举报" crumb="内容治理" active-module="content-gov" active-page="/content/report">
+		<view class="ct-page">
+			<lm-content-search v-if="searchBarOn" :plain="true" @reset="onReset" @query="onQuery">
+				<view class="ct-fields">
+					<view class="ct-fcol ct-w33">
+						<view class="lm-row-center">
+							<text class="ct-field-label">关键字</text>
+							<view class="lm-flex-1"><lm-input v-model="keyword" placeholder="举报ID/举报人/被举报对象/说明"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-fcol ct-w33">
+						<view class="lm-row-center">
+							<text class="ct-field-label">状态</text>
+							<view class="lm-flex-1"><lm-select v-model="status" :options="statusOpts" placeholder="全部状态"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-fcol ct-w33">
+						<view class="lm-row-center">
+							<text class="ct-field-label">区域</text>
+							<view class="lm-flex-1"><lm-select v-model="region" :options="regionOpts" placeholder="全部区域"></lm-select></view>
+						</view>
+					</view>
+				</view>
+			</lm-content-search>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="举报列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无举报记录" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="soft-tb" color="warning" :text="'待处理 ' + (pendingCount)"></lm-status-pill>
+					<lm-status-pill variant="soft-tb" color="danger" :text="'待处理申诉 ' + (appealPendingCount)"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 举报详情 -->
+		<lm-form-dialog v-model="detailOpen" title="举报详情" variant="legacy">
+			<view v-if="detail != null" class="ct-form">
+				<view class="lm-head-row lm-head-row--mb24">
+					<image class="rp-target-img" :src="targetImg(detail)" mode="aspectFill"></image>
+					<view class="rp-head-body">
+						<text class="lm-card-title">{{ detail.targetTitle }}</text>
+						<text class="rp-head-sub">{{ targetTypeLabel(detail.targetType) }} · {{ detail.targetSub.length > 0 ? detail.targetSub : '—' }}</text>
+						<view class="rp-reporter">
+							<view class="rp-avatar-wrap"><lm-avatar :name="detail.reporter" :size="32"></lm-avatar></view>
+							<text class="rp-head-sub">举报人 {{ detail.reporter }}（UID {{ detail.reporterId }}）</text>
+						</view>
+					</view>
+				</view>
+				<view class="ct-prev-kv">
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">举报ID</text><text class="ct-prev-v">#{{ detail.id }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">目标类型</text><text class="ct-prev-v">{{ targetTypeLabel(detail.targetType) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">被举报对象</text><text class="ct-prev-v">{{ detail.targetTitle }}（#{{ detail.targetId }}）</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">对象说明</text><text class="ct-prev-v">{{ detail.targetSub.length > 0 ? detail.targetSub : '—' }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">举报人</text><text class="ct-prev-v">{{ detail.reporter }}（UID {{ detail.reporterId }}）</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">区域</text><text class="ct-prev-v">{{ regionName(detail.regionId) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">举报原因</text><text class="ct-prev-v">{{ reasonLabel(detail.reason) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">凭证图</text><text class="ct-prev-v">{{ detail.images > 0 ? detail.images.toString() + ' 张' : '—' }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">状态</text><text class="ct-prev-v">{{ statusLabel(detail.status) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">处理结果</text><text class="ct-prev-v">{{ resultLabel(detail.result) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">创建时间</text><text class="ct-prev-v">{{ detail.createdAt }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">处理时间</text><text class="ct-prev-v">{{ detail.handledAt.length > 0 ? detail.handledAt : '—' }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">申诉状态</text><text class="ct-prev-v">{{ appealLabel(detail.appealStatus) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">申诉凭证</text><text class="ct-prev-v">{{ detail.appealImages > 0 ? detail.appealImages.toString() + ' 张' : '—' }}</text></view></view>
+				</view>
+				<text class="ct-prev-desc">补充说明：{{ detail.detail.length > 0 ? detail.detail : '-' }}</text>
+				<view v-if="detail.images > 0">
+					<text class="rp-imgs-t">举证图片（{{ detail.images }} 张）</text>
+					<view class="lm-wrap-row">
+						<image v-for="(im, ii) in evidenceImgs(detail)" :key="ii" class="rp-img" :src="im" mode="aspectFill"></image>
+					</view>
+				</view>
+				<view v-if="detail.appealImages > 0">
+					<text class="rp-imgs-t">申诉凭证（{{ detail.appealImages }} 张）</text>
+					<view class="lm-wrap-row">
+						<image v-for="(im, ii) in appealImgs(detail)" :key="ii" class="rp-img" :src="im" mode="aspectFill"></image>
+					</view>
+				</view>
+				<text class="ct-prev-desc">处理备注：{{ detail.remark.length > 0 ? detail.remark : (canHandle(detail) ? '待处理，暂无' : '—') }}</text>
+				<text v-if="detail.appealReason.length > 0" class="ct-prev-desc">申诉理由：{{ detail.appealReason }}</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+				<view v-if="detail != null && detail.appealStatus == 'pending'" class="lm-ml24">
+					<lm-btn text="驳回申诉" @click="openAppealConfirm('rejected')"></lm-btn>
+				</view>
+				<view v-if="detail != null && detail.appealStatus == 'pending'" class="lm-ml24">
+					<lm-btn cls="primary" text="通过申诉" @click="openAppealConfirm('approved')"></lm-btn>
+				</view>
+				<view v-if="detail != null && canHandle(detail)" class="lm-ml24">
+					<lm-btn text="驳回" @click="openHandle(detail.id, 'ignore')"></lm-btn>
+				</view>
+				<view v-if="detail != null && canHandle(detail)" class="lm-ml24">
+					<lm-btn cls="primary" text="去处理" @click="openHandle(detail.id, 'resolve')"></lm-btn>
+				</view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 处理 / 驳回举报 -->
+		<lm-form-dialog v-model="handleOpen" :title="handleMode == 'ignore' ? '驳回举报' : '处理举报'" variant="legacy">
+			<view class="ct-form">
+				<text class="ct-prev-desc rp-hint">{{ handleHint }}</text>
+				<view class="ct-form-row">
+					<view v-if="handleMode == 'resolve'" class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>处理结果</text>
+							<view class="lm-flex-1"><lm-select v-model="handleResult" :options="handleOpts" placeholder="请选择处理结果"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">处理备注</text>
+							<view class="lm-flex-1"><lm-textarea v-model="handleRemark" placeholder="填写处理说明（可选）" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="handleOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="确定" @click="submitHandle"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmAppeal"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo } from '../../utils/types.uts'
+	import { regionFilterOptions, regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	type Report = {
+		id: number, reporter: string, reporterId: number,
+		targetType: string, targetId: number, targetTitle: string, targetSub: string,
+		regionId: number, reason: string, detail: string, images: number,
+		status: string, result: string, remark: string,
+		createdAt: string, handledAt: string,
+		appealStatus: string, appealReason: string, appealImages: number
+	}
+	const NOW: string = '2027-01-01 04:07'
+	const store = ref<Report[]>([
+		{ id: 9001, reporter: '江城夜行人', reporterId: 10241, targetType: 'note', targetId: 88120, targetTitle: '武汉过早地图·加微信领券', targetSub: '作者：热干面研究所', regionId: 1, reason: 'spam', detail: '正文和评论区都在发外链导流，疑似批量营销号', images: 2, status: 'pending', result: '', remark: '', createdAt: '2026-12-31 23:18', handledAt: '', appealStatus: 'none', appealReason: '', appealImages: 0 },
+		{ id: 9002, reporter: '小满', reporterId: 10387, targetType: 'comment', targetId: 552310, targetTitle: '评论：不服来线下碰一碰', targetSub: '所属笔记：江滩夜跑打卡', regionId: 1, reason: 'abuse', detail: '连续多条辱骂并约线下，已影响讨论', images: 3, status: 'reviewing', result: '', remark: '', createdAt: '2026-12-31 22:41', handledAt: '', appealStatus: 'none', appealReason: '', appealImages: 0 },
+		{ id: 9003, reporter: '阿哲', reporterId: 10092, targetType: 'user', targetId: 10773, targetTitle: '用户：刷单小能手', targetSub: '主页简介含兼职刷单信息', regionId: 0, reason: 'fraud', detail: '私信拉人做刷单兼职，要求先垫付', images: 4, status: 'pending', result: '', remark: '', createdAt: '2026-12-31 21:05', handledAt: '', appealStatus: 'none', appealReason: '', appealImages: 0 },
+		{ id: 9004, reporter: '橘子汽水', reporterId: 10516, targetType: 'idle_item', targetId: 33981, targetTitle: '闲置：九成新电竞椅低价出', targetSub: '卖家：二手小铺', regionId: 2, reason: 'fraud', detail: '要求脱离平台转账，收款后拉黑', images: 2, status: 'handled', result: 'hide_content', remark: '核实聊天记录属实，闲置已下架', createdAt: '2026-12-30 19:32', handledAt: '2026-12-30 21:10', appealStatus: 'pending', appealReason: '已与买家协商退款，请求恢复闲置发布', appealImages: 1 },
+		{ id: 9005, reporter: '老周', reporterId: 10108, targetType: 'takeaway_order', targetId: 2026123007, targetTitle: '外卖订单 #2026123007', targetSub: '商家：巷子口烧烤', regionId: 1, reason: 'other', detail: '餐品与描述不符且商家拒绝退款', images: 1, status: 'pending', result: '', remark: '', createdAt: '2026-12-31 20:14', handledAt: '', appealStatus: 'none', appealReason: '', appealImages: 0 },
+		{ id: 9006, reporter: '桃桃乌龙', reporterId: 10664, targetType: 'circle', targetId: 512, targetTitle: '圈子：深夜资源分享站', targetSub: '圈主：夜猫子俱乐部', regionId: 0, reason: 'porn', detail: '圈内多次发布低俗引流内容', images: 5, status: 'handled', result: 'hide_content', remark: '圈子已封禁，相关内容下架', createdAt: '2026-12-29 23:47', handledAt: '2026-12-30 09:26', appealStatus: 'rejected', appealReason: '称是同名圈子误封', appealImages: 0 },
+		{ id: 9007, reporter: '南风', reporterId: 10455, targetType: 'gathering_activity', targetId: 7781, targetTitle: '组局：跨年夜江滩烟花局', targetSub: '主办：南风与朋友们', regionId: 1, reason: 'illegal', detail: '活动地点为禁放区域，存在安全隐患', images: 0, status: 'reviewing', result: '', remark: '', createdAt: '2026-12-31 18:02', handledAt: '', appealStatus: 'none', appealReason: '', appealImages: 0 },
+		{ id: 9008, reporter: '一颗柠檬', reporterId: 10931, targetType: 'note', targetId: 87954, targetTitle: '笔记：我拍的城市夜景合集', targetSub: '作者：光影猎手', regionId: 3, reason: 'infringement', detail: '多张图片盗用本人摄影作品，未授权商用', images: 6, status: 'handled', result: 'delete_content', remark: '比对原图水印属实，笔记已删除', createdAt: '2026-12-28 15:20', handledAt: '2026-12-28 18:44', appealStatus: 'approved', appealReason: '已补授权证明，请求恢复', appealImages: 2 },
+		{ id: 9009, reporter: '大刘', reporterId: 10037, targetType: 'message', targetId: 991204, targetTitle: '私信：加我看内部消息', targetSub: '发送者：内部渠道王哥', regionId: 2, reason: 'spam', detail: '陌生人批量私信推销付费群', images: 1, status: 'handled', result: 'ignore', remark: '核查为正常活动通知，非营销导流', createdAt: '2026-12-27 11:09', handledAt: '2026-12-27 14:31', appealStatus: 'none', appealReason: '', appealImages: 0 },
+		{ id: 9010, reporter: '可可', reporterId: 10802, targetType: 'topic', targetId: 2214, targetTitle: '话题：#同城交友速配#', targetSub: '话题主持：速配小助手', regionId: 0, reason: 'porn', detail: '话题下大量低俗擦边内容聚集', images: 3, status: 'pending', result: '', remark: '', createdAt: '2026-12-31 16:38', handledAt: '', appealStatus: 'none', appealReason: '', appealImages: 0 },
+		{ id: 9011, reporter: '山外山', reporterId: 10298, targetType: 'rating_item', targetId: 664, targetTitle: '评分项：全城最难吃餐厅榜', targetSub: '发起人：毒舌测评', regionId: 3, reason: 'abuse', detail: '评分项名称带人身攻击，评论区互骂', images: 0, status: 'handled', result: 'warn_user', remark: '已私信警告发起人修改名称', createdAt: '2026-12-26 20:51', handledAt: '2026-12-27 10:12', appealStatus: 'none', appealReason: '', appealImages: 0 },
+		{ id: 9012, reporter: '团团', reporterId: 10719, targetType: 'lottery', targetId: 4450, targetTitle: '抽奖：免费送演唱会门票', targetSub: '发起人：好运连连', regionId: 2, reason: 'fraud', detail: '中奖后要求先交保证金，疑似诈骗', images: 2, status: 'pending', result: '', remark: '', createdAt: '2026-12-31 15:26', handledAt: '', appealStatus: 'none', appealReason: '', appealImages: 0 }
+	] as Report[])
+
+	const statusOpts: Opt[] = [
+		{ label: '待处理', value: 'pending' },
+		{ label: '处理中', value: 'reviewing' },
+		{ label: '已处理', value: 'handled' },
+		{ label: '已忽略', value: 'ignore' }
+	]
+	const regionOpts: Opt[] = regionFilterOptions()
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const status = ref('')
+	const region = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, status, region], () => {
+		page.value = 1
+	})
+	function onReset(): void {
+		keyword.value = ''
+		status.value = ''
+		region.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+	}
+	function onPage(p: number): void {
+		page.value = p
+	}
+	function onSize(s: number): void {
+		pageSize.value = s
+	}
+
+	function targetTypeLabel(t: string): string {
+		if (t == 'user') return '用户'
+		if (t == 'note') return '笔记'
+		if (t == 'comment') return '评论'
+		if (t == 'message') return '私信'
+		if (t == 'topic') return '话题'
+		if (t == 'circle') return '圈子'
+		if (t == 'lottery') return '抽奖'
+		if (t == 'topic_pk') return '话题PK'
+		if (t == 'idle_item') return '闲置'
+		if (t == 'rating_item') return '评分项'
+		if (t == 'takeaway_order') return '外卖订单'
+		if (t == 'gathering_activity') return '组局活动'
+		return t.length > 0 ? t : '—'
+	}
+	function reasonLabel(r: string): string {
+		if (r == 'spam') return '垃圾广告'
+		if (r == 'porn') return '色情低俗'
+		if (r == 'abuse') return '辱骂骚扰'
+		if (r == 'fraud') return '欺诈诈骗'
+		if (r == 'illegal') return '违法违规'
+		if (r == 'infringement') return '侵权内容'
+		if (r == 'other') return '其他原因'
+		return r.length > 0 ? r : '—'
+	}
+	function statusLabel(s: string): string {
+		if (s == 'pending') return '待处理'
+		if (s == 'reviewing') return '处理中'
+		if (s == 'handled' || s == 'resolved') return '已处理'
+		if (s == 'rejected' || s == 'dismissed') return '已驳回'
+		if (s == 'cancelled') return '已取消'
+		return s.length > 0 ? s : '-'
+	}
+	function statusKind(s: string): string {
+		if (s == 'pending') return 'orange'
+		if (s == 'handled' || s == 'resolved') return 'green'
+		if (s == 'reviewing') return 'blue'
+		return 'gray'
+	}
+	function resultLabel(r: string): string {
+		if (r == 'hide_content') return '隐藏内容'
+		if (r == 'delete_content') return '删除内容'
+		if (r == 'warn_user') return '警告用户'
+		if (r == 'mute_user') return '禁言用户'
+		if (r == 'ban_user') return '封禁用户'
+		if (r == 'refund') return '触发退款'
+		if (r == 'custom') return '仅记录'
+		if (r == 'ignore') return '已忽略'
+		return '—'
+	}
+	function appealLabel(s: string): string {
+		if (s == 'pending') return '申诉待处理'
+		if (s == 'approved') return '申诉已通过'
+		if (s == 'rejected') return '申诉已驳回'
+		return '未申诉'
+	}
+	function appealKind(s: string): string {
+		if (s == 'pending') return 'red'
+		if (s == 'approved') return 'green'
+		return 'gray'
+	}
+	// 举证图/申诉图：模拟素材按举报 id 轮换取图，接接口后换真实图片地址数组
+	function evidenceImgs(c: Report): string[] {
+		const out: string[] = []
+		for (let i: number = 0; i < c.images; i++) {
+			out.push('../../static/mock/evidence-' + ((c.id + i) % 8 + 1).toString() + '.png')
+		}
+		return out
+	}
+	function appealImgs(c: Report): string[] {
+		const out: string[] = []
+		for (let i: number = 0; i < c.appealImages; i++) {
+			out.push('../../static/mock/photo-' + ((c.id + i) % 8 + 1).toString() + '.png')
+		}
+		return out
+	}
+	// 被举报对象封面：笔记/闲置/圈子等用配图，纯文字对象用举证图或系统 Logo 占位由 media 格兜底
+	function targetImg(c: Report): string {
+		if (c.targetType == 'note' || c.targetType == 'idle_item' || c.targetType == 'circle' || c.targetType == 'topic' || c.targetType == 'gathering_activity' || c.targetType == 'lottery') {
+			return '../../static/mock/photo-' + (c.id % 8 + 1).toString() + '.png'
+		}
+		if (c.images > 0) return evidenceImgs(c)[0]
+		return ''
+	}
+	function canHandle(c: Report): boolean {
+		return c.status == 'pending' || c.status == 'reviewing'
+	}
+	function findItem(id: number): Report | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function replaceItem(next: Report): void {
+		const list: Report[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			list.push(store.value[i].id == next.id ? next : store.value[i])
+		}
+		store.value = list
+	}
+	function cloneItem(c: Report): Report {
+		return {
+			id: c.id, reporter: c.reporter, reporterId: c.reporterId,
+			targetType: c.targetType, targetId: c.targetId, targetTitle: c.targetTitle, targetSub: c.targetSub,
+			regionId: c.regionId, reason: c.reason, detail: c.detail, images: c.images,
+			status: c.status, result: c.result, remark: c.remark,
+			createdAt: c.createdAt, handledAt: c.handledAt,
+			appealStatus: c.appealStatus, appealReason: c.appealReason, appealImages: c.appealImages
+		}
+	}
+
+	const filtered = computed<Report[]>(() => {
+		const out: Report[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const c: Report = store.value[i]
+			if (status.value == 'ignore') {
+				if (c.result != 'ignore') continue
+			} else if (status.value.length > 0 && c.status != status.value) continue
+			// 双模式：当前查看范围 + 区域筛选（0=平台，1武汉/2长沙/3郑州）
+			if (!rowInScope(c.regionId, region.value)) continue
+			if (kw.length > 0) {
+				const hay: string = c.id.toString() + ' ' + c.reporter + ' ' + c.reporterId.toString() + ' '
+					+ c.targetTitle + ' ' + c.targetSub + ' ' + reasonLabel(c.reason) + ' ' + c.detail
+				if (hay.indexOf(kw) < 0) continue
+			}
+			out.push(c)
+		}
+		return out
+	})
+	const pendingCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (canHandle(store.value[i]) && rowInScope(store.value[i].regionId, '')) n++
+		}
+		return n
+	})
+	const appealPendingCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].appealStatus == 'pending' && rowInScope(store.value[i].regionId, '')) n++
+		}
+		return n
+	})
+
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('rid', '举报ID', 100), ptCol('targetType', '目标类型', 100),
+		ptCol('target', '被举报对象', 300), ptCol('reporter', '举报人', 200), ptCol('region', '区域', 110),
+		ptCol('reason', '举报原因', 110), ptCol('evidence', '举证图', 170), ptCol('status', '状态', 100),
+		ptCol('result', '处理结果', 110), ptCol('appeal', '申诉状态', 130),
+		ptCol('created', '创建时间', 170), ptCol('ops', '操作', 260)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const c: Report = filtered.value[i]
+			const acts: PtAct[] = [ptLabelAct('detail', '详情', '#377DFF')]
+			if (canHandle(c)) {
+				acts.push(ptLabelAct('resolve', '去处理', '#0E9F6E'))
+				acts.push(ptLabelAct('ignore', '驳回', '#E5484D'))
+			}
+			if (c.appealStatus == 'pending') acts.push(ptLabelAct('appeal', '处理申诉', '#D97706'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(c.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptCell('rid', 'mono', '#' + c.id.toString()),
+				ptPill('targetType', targetTypeLabel(c.targetType), 'blue'),
+				// 被举报对象封面图 + 标题 + 说明
+				ptMedia('target', c.targetTitle, c.targetSub, targetImg(c)),
+				// 举报人头像（系统 Logo 占位）+ 昵称 + UID
+				ptPerson('reporter', c.reporter, 'UID ' + c.reporterId.toString(), ''),
+				ptCell('region', 'text', regionName(c.regionId)),
+				ptPill('reason', reasonLabel(c.reason), 'orange'),
+				// 举证图片缩略图组
+				ptThumbs('evidence', evidenceImgs(c)),
+				ptPill('status', statusLabel(c.status), statusKind(c.status)),
+				ptCell('result', 'text', resultLabel(c.result)),
+				ptPill('appeal', appealLabel(c.appealStatus), appealKind(c.appealStatus)),
+				ptCell('created', 'text', c.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+	// 详情
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detail = computed<Report>(() => {
+		const r: Report | null = findItem(detailId.value)
+		return r != null ? r : store.value[0]
+	})
+	function openDetail(id: number): void {
+		detailId.value = id
+		detailOpen.value = true
+	}
+
+	// 处理 / 驳回：处理结果选项按目标类型分组（同源 reportHandleOptions）
+	const handleOpen = ref(false)
+	const handleId = ref(0)
+	const handleMode = ref('resolve')
+	const handleResult = ref('hide_content')
+	const handleRemark = ref('')
+	function handleOptionsFor(targetType: string): Opt[] {
+		if (targetType == 'user') return [
+			{ label: '警告用户', value: 'warn_user' }, { label: '禁言用户', value: 'mute_user' },
+			{ label: '封禁用户', value: 'ban_user' }, { label: '仅记录', value: 'custom' }
+		]
+		if (targetType == 'takeaway_order') return [
+			{ label: '触发退款', value: 'refund' }, { label: '警告用户', value: 'warn_user' },
+			{ label: '仅记录', value: 'custom' }
+		]
+		if (targetType == 'gathering_activity') return [
+			{ label: '警告主办', value: 'warn_user' }, { label: '仅记录', value: 'custom' }
+		]
+		return [
+			{ label: '隐藏内容', value: 'hide_content' }, { label: '删除内容', value: 'delete_content' },
+			{ label: '警告用户', value: 'warn_user' }, { label: '禁言用户', value: 'mute_user' },
+			{ label: '封禁用户', value: 'ban_user' }, { label: '仅记录', value: 'custom' }
+		]
+	}
+	const handleOpts = computed<Opt[]>(() => {
+		const c: Report | null = findItem(handleId.value)
+		return handleOptionsFor(c != null ? c.targetType : '')
+	})
+	const handleHint = computed<string>(() => {
+		if (handleMode.value == 'ignore') return '将忽略本次举报，不会对目标内容或用户执行处置。'
+		if (handleResult.value == 'hide_content') return '笔记驳回、评论屏蔽、圈子/话题封禁、闲置下架、私信删除等'
+		if (handleResult.value == 'delete_content') return '笔记/评论软删除；评分项移除；对用户账号则执行封禁'
+		if (handleResult.value == 'warn_user') return '通过官方机器人私信警告内容发布者，不自动下架'
+		if (handleResult.value == 'mute_user') return '全局禁言 7 天，并发送机器人通知'
+		if (handleResult.value == 'ban_user') return '账号封禁 7 天，撤销会话并发送机器人通知'
+		if (handleResult.value == 'refund') return '外卖订单类举报，触发退款流程'
+		return '不执行自动处置，仅更新举报状态'
+	})
+	function openHandle(id: number, mode: string): void {
+		const c: Report | null = findItem(id)
+		if (c == null) return
+		handleId.value = id
+		handleMode.value = mode
+		handleRemark.value = ''
+		if (mode == 'ignore') handleResult.value = 'ignore'
+		else if (c.targetType == 'user') handleResult.value = 'warn_user'
+		else if (c.targetType == 'takeaway_order') handleResult.value = 'refund'
+		else handleResult.value = 'hide_content'
+		detailOpen.value = false
+		handleOpen.value = true
+	}
+	function submitHandle(): void {
+		const c: Report | null = findItem(handleId.value)
+		if (c == null) return
+		const result: string = handleMode.value == 'ignore' ? 'ignore' : handleResult.value
+		if (result.length == 0) {
+			uni.showToast({ title: '请选择处理结果', icon: 'none' })
+			return
+		}
+		const next: Report = cloneItem(c)
+		next.status = 'handled'
+		next.result = result
+		next.remark = handleRemark.value.trim()
+		next.handledAt = NOW
+		replaceItem(next)
+		handleOpen.value = false
+		uni.showToast({ title: handleMode.value == 'ignore' ? '已驳回举报 #' + c.id.toString() : '已处理 · ' + resultLabel(result), icon: 'none' })
+	}
+
+	// 申诉处理：通过恢复目标内容，驳回维持原处理结果
+	const confirmOpen = ref(false)
+	const appealResult = ref('approved')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		return {
+			title: '处理申诉',
+			desc: appealResult.value == 'approved' ? '通过申诉后将恢复目标内容，确认继续？' : '驳回申诉后维持原处理结果，确认继续？',
+			okText: '确定', primary: appealResult.value == 'approved'
+		}
+	})
+	function openAppealConfirm(result: string): void {
+		appealResult.value = result
+		confirmOpen.value = true
+	}
+	function onConfirmAppeal(): void {
+		confirmOpen.value = false
+		const c: Report | null = findItem(detailId.value)
+		if (c == null) return
+		const next: Report = cloneItem(c)
+		next.appealStatus = appealResult.value
+		if (appealResult.value == 'approved') {
+			next.remark = (next.remark.length > 0 ? next.remark + '；' : '') + '申诉通过，目标内容已恢复'
+		}
+		replaceItem(next)
+		detailOpen.value = false
+		uni.showToast({ title: appealResult.value == 'approved' ? '申诉已通过，目标内容已恢复' : '申诉已驳回，维持原处理', icon: 'none' })
+	}
+
+	function onRowAction(id: number, key: string): void {
+		if (key == 'detail' || key == 'appeal') {
+			openDetail(id)
+			return
+		}
+		openHandle(id, key)
+	}
+</script>
+
+<style>
+	@import './content.css';
+	@import '../../styles/lm-common.css';
+	.rp-hint { margin-bottom: 32rpx; }
+	.rp-target-img { width: 144rpx; height: 144rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); flex-shrink: 0; }
+	.rp-head-body { flex: 1; min-width: 0rpx; margin-left: 24rpx; }
+	.rp-head-sub { margin-top: 8rpx; font-size: 25rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.rp-reporter { flex-direction: row; align-items: center; margin-top: 12rpx; }
+	.rp-avatar-wrap { margin-right: 16rpx; flex-shrink: 0; }
+	.rp-imgs-t { margin-top: 24rpx; margin-bottom: 16rpx; font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.rp-img { width: 220rpx; height: 220rpx; border-radius: var(--lm-r6, 18rpx); margin-right: 16rpx; margin-bottom: 16rpx; background-color: var(--lm-gray200, #F2F4F5); }
+</style>

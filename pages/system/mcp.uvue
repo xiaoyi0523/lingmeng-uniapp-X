@@ -1,0 +1,581 @@
+<template>
+	<!-- MCP 管理：复刻 lingmeng admin settings/mcp.uvue 业务（统计卡 MCP 状态/协议入口/
+	     全量工具/Catalog 可见/Facade 入口，三页签 MCP Key·调用日志·工具策略，
+	     Key 状态+UID 筛选与吊销、日志状态+工具名筛选与详情弹窗、策略关键字筛选与
+	     编辑弹窗启用/风险等级/强制 reason/强制 confirm/备注），UI 用 Pro X 组件重构，
+	     模拟数据不对接接口，吊销与策略保存均真实作用于本地数据。
+	     工具策略平台与区域完全独立、无兜底继承，区域未配置时只能显式从平台复制 -->
+	<lm-shell title="MCP 管理" crumb="系统设置" active-module="settings" active-page="/system/mcp">
+		<view class="ct-page">
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33">
+					<lm-card>
+						<lm-stat-card variant="inline" sub-ellipsis :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<view class="lm-card-head">
+					<lm-seg v-model="activeTab" :options="tabOptions"></lm-seg>
+					<view class="lm-btn-row">
+						<lm-btn v-if="canCopyPolicies" text="从平台复制策略" @click="copyPolicies"></lm-btn>
+						<view class="lm-ml16"><lm-btn text="刷新" @click="onRefresh"></lm-btn></view>
+					</view>
+				</view>
+				<text class="sy-tabs-hint">{{ tabHint }}</text>
+				<text v-if="activeTab == 'policies'" class="lm-scope-state">{{ policyStateText }}</text>
+			</lm-card>
+
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card v-if="activeTab == 'keys'" cls="ct-table-card">
+				<lm-table title="MCP Key 列表" :columns="keyCols" :rows="keyRows" :selectable="true" :has-search="true"
+					empty-text="暂无 MCP Key，用户创建 Key 后将在此展示" :total="filteredKeys.length" :page="page" :size="pageSize"
+					@action="onKeyAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+
+			<lm-card v-else-if="activeTab == 'logs'" cls="ct-table-card">
+				<lm-table title="调用日志" :columns="logCols" :rows="logRows" :selectable="true" :has-search="true"
+					empty-text="暂无调用日志，MCP 工具调用后将在此记录" :total="filteredLogs.length" :page="page" :size="pageSize"
+					@action="onLogAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+
+			<lm-card v-else cls="ct-table-card">
+				<lm-table title="工具策略" :columns="policyCols" :rows="policyRows" :selectable="true" :has-search="true"
+					empty-text="暂无工具策略，后端未注册 MCP 工具或该区域尚未配置" :total="filteredPolicies.length" :page="page" :size="pageSize"
+					@action="onPolicyAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 调用日志详情（对照源弹窗字段） -->
+		<lm-form-dialog v-model="logOpen" title="调用日志详情" variant="legacy" :wide="true">
+			<view v-if="logDetail != null" class="ct-form">
+				<view class="ct-prev-kv">
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">工具</text><text class="ct-prev-v">{{ logDetail.toolName }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">动作</text><text class="ct-prev-v">{{ logDetail.action }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">状态</text><text class="ct-prev-v">{{ logStatusLabel(logDetail.status) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">风险</text><text class="ct-prev-v">{{ logDetail.risk }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">用户 / Key</text><text class="ct-prev-v">UID {{ logDetail.userId }} · Key {{ logDetail.keyId }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">所属区域</text><text class="ct-prev-v">{{ regionLabel(logDetail.regionId) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">IP</text><text class="ct-prev-v">{{ logDetail.ip }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">时间</text><text class="ct-prev-v">{{ logDetail.createdAt }}</text></view></view>
+				</view>
+				<view v-if="logDetail.reason.length > 0" class="sy-block">
+					<text class="sy-block-label">Reason</text>
+					<text class="sy-block-code">{{ logDetail.reason }}</text>
+				</view>
+				<view v-if="logDetail.inputSummary.length > 0" class="sy-block">
+					<text class="sy-block-label">Input</text>
+					<text class="sy-block-code">{{ logDetail.inputSummary }}</text>
+				</view>
+				<view v-if="logDetail.outputSummary.length > 0" class="sy-block">
+					<text class="sy-block-label">Output</text>
+					<text class="sy-block-code">{{ logDetail.outputSummary }}</text>
+				</view>
+				<view v-if="logDetail.errorMessage.length > 0" class="sy-block">
+					<text class="sy-block-label">错误</text>
+					<text class="sy-block-code sy-block-err">{{ logDetail.errorMessage }}</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="logOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 编辑工具策略（对照源弹窗） -->
+		<lm-form-dialog v-model="policyOpen" title="编辑工具策略" variant="legacy">
+			<view class="ct-form">
+				<text class="sy-sec-title">{{ pToolName }}</text>
+				<text class="lm-hint">{{ regionLabel(pRegionId) }}策略，与平台及其他区域完全独立</text>
+				<view class="ct-form-row lm-mt24">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">启用</text>
+							<view class="lm-flex-1"><lm-switch v-model="pEnabled" :label="pEnabled ? '启用' : '禁用'"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">运行期风险等级</text>
+							<view class="lm-flex-1"><lm-select v-model="pRisk" :options="riskOptions" placeholder="请选择"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">强制 reason</text>
+							<view class="lm-flex-1"><lm-switch v-model="pRequireReason" :label="pRequireReason ? '强制' : '不强制'"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">强制 confirm</text>
+							<view class="lm-flex-1"><lm-switch v-model="pRequireConfirm" :label="pRequireConfirm ? '强制' : '不强制'"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">备注</text>
+							<view class="lm-flex-1"><lm-input v-model="pRemark" placeholder="策略备注"></lm-input></view>
+						</view>
+					</view>
+				</view>
+				<text class="lm-hint">仅超级管理员可保存策略变更</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="policyOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="submitPolicy"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmRevoke"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 settings/mcp.uvue：状态 enabled/path/tool_count_full/tool_count_catalog/facade_count；
+	// Key name/key_prefix/nickname/username/user_id/status(1启用/0停用/2已吊销)/scopes/last_used_at/expires_at；
+	// 日志 tool_name/action/status(success/failed/rejected)/risk_level/user_id/key_id/summary/created_at/
+	// ip/reason/input_summary/output_summary/error_message；
+	// 策略 tool_name/description/enabled/effective_risk/default_risk/require_reason/require_confirm/require_scopes/remark
+	type KeyItem = {
+		id: number, name: string, prefix: string, nickname: string, userId: string,
+		status: number, scopes: string, lastUsedAt: string, expiresAt: string, regionId: number
+	}
+	type LogItem = {
+		id: number, toolName: string, action: string, status: string, risk: string,
+		userId: string, keyId: string, ip: string, createdAt: string, reason: string,
+		inputSummary: string, outputSummary: string, errorMessage: string, regionId: number
+	}
+	type PolicyItem = {
+		id: number, toolName: string, description: string, enabled: boolean, risk: string,
+		requireReason: boolean, requireConfirm: boolean, scopes: string, remark: string, regionId: number
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+
+	const keys = ref<KeyItem[]>([
+		{ id: 1, name: '运营助手', prefix: 'lm_mcp_8f3a…', nickname: '萧亦', userId: '10001', status: 1, scopes: 'note:read, order:read, user:read', lastUsedAt: '2026-12-31 22:10', expiresAt: '2027-06-30', regionId: 0 },
+		{ id: 2, name: '武汉区域巡检', prefix: 'lm_mcp_41bc…', nickname: '武汉管理员', userId: '10086', status: 1, scopes: 'note:read, report:write', lastUsedAt: '2026-12-31 18:42', expiresAt: '2027-03-31', regionId: 1 },
+		{ id: 3, name: '数据导出脚本', prefix: 'lm_mcp_77d0…', nickname: '数据同学', userId: '10120', status: 0, scopes: 'order:read, finance:read', lastUsedAt: '2026-12-25 09:15', expiresAt: '2027-01-15', regionId: 0 },
+		{ id: 4, name: '长沙客服机器人', prefix: 'lm_mcp_c902…', nickname: '长沙管理员', userId: '10233', status: 1, scopes: 'user:read, coupon:write', lastUsedAt: '2026-12-31 15:03', expiresAt: '永不过期', regionId: 2 },
+		{ id: 5, name: '旧版调试 Key', prefix: 'lm_mcp_0a1e…', nickname: '萧亦', userId: '10001', status: 2, scopes: 'note:read', lastUsedAt: '2026-11-18 20:31', expiresAt: '2026-12-01', regionId: 0 },
+		{ id: 6, name: '郑州活动运营', prefix: 'lm_mcp_5e66…', nickname: '郑州管理员', userId: '10310', status: 1, scopes: 'activity:write, note:read', lastUsedAt: '2026-12-30 21:47', expiresAt: '2027-05-31', regionId: 3 },
+		{ id: 7, name: '只读审计', prefix: 'lm_mcp_b318…', nickname: '审计账号', userId: '10402', status: 1, scopes: 'log:read, user:read', lastUsedAt: '2026-12-31 08:26', expiresAt: '2027-12-31', regionId: 0 },
+		{ id: 8, name: '武汉商城运营', prefix: 'lm_mcp_9d54…', nickname: '商城运营', userId: '10518', status: 0, scopes: 'mall:write, order:read', lastUsedAt: '2026-12-28 14:59', expiresAt: '2027-02-28', regionId: 1 }
+	])
+	const logs = ref<LogItem[]>([
+		{ id: 1, toolName: 'note.search', action: 'search', status: 'success', risk: 'low', userId: '10001', keyId: '1', ip: '113.57.**.**', createdAt: '2026-12-31 22:10:24', reason: '', inputSummary: 'keyword=武汉美食 page=1', outputSummary: '返回 20 条笔记', errorMessage: '', regionId: 0 },
+		{ id: 2, toolName: 'order.refund', action: 'refund', status: 'rejected', risk: 'high', userId: '10086', keyId: '2', ip: '27.18.**.**', createdAt: '2026-12-31 18:42:11', reason: '用户投诉商品破损', inputSummary: 'order_id=88213 amount=59.00', outputSummary: '', errorMessage: '策略要求 confirm，未提供确认标记', regionId: 1 },
+		{ id: 3, toolName: 'user.ban', action: 'ban', status: 'success', risk: 'critical', userId: '10001', keyId: '1', ip: '113.57.**.**', createdAt: '2026-12-31 17:05:40', reason: '多次发布引流内容', inputSummary: 'user_id=20931 days=7', outputSummary: '已封禁 7 天', errorMessage: '', regionId: 0 },
+		{ id: 4, toolName: 'coupon.issue', action: 'issue', status: 'failed', risk: 'medium', userId: '10233', keyId: '4', ip: '175.6.**.**', createdAt: '2026-12-31 15:03:58', reason: '活动补偿', inputSummary: 'coupon_id=512 count=100', outputSummary: '', errorMessage: '优惠券库存不足', regionId: 2 },
+		{ id: 5, toolName: 'report.handle', action: 'handle', status: 'success', risk: 'medium', userId: '10086', keyId: '2', ip: '27.18.**.**', createdAt: '2026-12-31 11:36:02', reason: '', inputSummary: 'report_id=7712 result=remove', outputSummary: '举报已处理，内容下架', errorMessage: '', regionId: 1 },
+		{ id: 6, toolName: 'finance.export', action: 'export', status: 'rejected', risk: 'high', userId: '10120', keyId: '3', ip: '58.48.**.**', createdAt: '2026-12-30 23:18:47', reason: '', inputSummary: 'month=2026-12', outputSummary: '', errorMessage: 'Key 已停用', regionId: 0 },
+		{ id: 7, toolName: 'activity.create', action: 'create', status: 'success', risk: 'low', userId: '10310', keyId: '6', ip: '125.46.**.**', createdAt: '2026-12-30 21:47:19', reason: '', inputSummary: 'title=郑州跨年组局', outputSummary: '活动已创建，编号 904', errorMessage: '', regionId: 3 },
+		{ id: 8, toolName: 'mall.product_update', action: 'update', status: 'failed', risk: 'medium', userId: '10518', keyId: '8', ip: '27.18.**.**', createdAt: '2026-12-28 14:59:33', reason: '调整库存', inputSummary: 'product_id=331 stock=0', outputSummary: '', errorMessage: '商品正在参加拼团，不可下架', regionId: 1 }
+	])
+	function policy(id: number, toolName: string, description: string, enabled: boolean, risk: string, rr: boolean, rc: boolean, scopes: string, remark: string, regionId: number): PolicyItem {
+		return { id: id, toolName: toolName, description: description, enabled: enabled, risk: risk, requireReason: rr, requireConfirm: rc, scopes: scopes, remark: remark, regionId: regionId }
+	}
+	const policies = ref<PolicyItem[]>([
+		policy(1, 'note.search', '搜索笔记列表', true, 'low', false, false, 'note:read', '', 0),
+		policy(2, 'note.delete', '删除笔记', true, 'high', true, true, 'note:write', '高危操作双确认', 0),
+		policy(3, 'order.refund', '订单退款', true, 'high', true, true, 'order:write', '', 0),
+		policy(4, 'user.ban', '封禁用户', true, 'critical', true, true, 'user:write', '仅超级管理员', 0),
+		policy(5, 'coupon.issue', '发放优惠券', true, 'medium', true, false, 'coupon:write', '', 0),
+		policy(6, 'finance.export', '导出财务数据', false, 'high', true, true, 'finance:read', '暂未开放', 0),
+		policy(7, 'report.handle', '处理举报', true, 'medium', false, false, 'report:write', '', 0),
+		policy(8, 'activity.create', '创建组局活动', true, 'low', false, false, 'activity:write', '', 0),
+		policy(11, 'note.search', '搜索笔记列表', true, 'low', false, false, 'note:read', '武汉区域独立策略', 1),
+		policy(12, 'order.refund', '订单退款', true, 'critical', true, true, 'order:write', '武汉区域提高风险等级', 1),
+		policy(13, 'report.handle', '处理举报', true, 'medium', true, false, 'report:write', '', 1),
+		policy(21, 'activity.create', '创建组局活动', true, 'medium', true, false, 'activity:write', '郑州区域独立策略', 3),
+		policy(22, 'note.search', '搜索笔记列表', false, 'low', false, false, 'note:read', '郑州区域暂关', 3)
+	])
+	let nextPolicyId: number = 100
+
+	function refreshAll(): void {
+		const ks: KeyItem[] = []
+		for (let i: number = 0; i < keys.value.length; i++) ks.push(keys.value[i])
+		keys.value = ks
+		const ls: LogItem[] = []
+		for (let i: number = 0; i < logs.value.length; i++) ls.push(logs.value[i])
+		logs.value = ls
+		const ps: PolicyItem[] = []
+		for (let i: number = 0; i < policies.value.length; i++) ps.push(policies.value[i])
+		policies.value = ps
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function keyStatusText(s: number): string {
+		if (s == 1) return '启用'
+		if (s == 0) return '停用'
+		if (s == 2) return '已吊销'
+		return '未知'
+	}
+	function logStatusLabel(s: string): string {
+		if (s == 'success') return '成功'
+		if (s == 'failed') return '失败'
+		if (s == 'rejected') return '拒绝'
+		return s.length > 0 ? s : '—'
+	}
+	function riskColor(risk: string): string {
+		if (risk == 'critical' || risk == 'high') return 'red'
+		if (risk == 'medium') return 'orange'
+		return 'blue'
+	}
+	function logSummary(r: LogItem): string {
+		if (r.outputSummary.length > 0) return r.outputSummary
+		if (r.inputSummary.length > 0) return r.inputSummary
+		if (r.errorMessage.length > 0) return r.errorMessage
+		return '—'
+	}
+
+	const activeTab = ref('keys')
+	const tabOptions: FilterOption[] = [
+		{ label: 'MCP Key', value: 'keys' }, { label: '调用日志', value: 'logs' }, { label: '工具策略', value: 'policies' }
+	]
+	const tabHint = computed<string>(() => {
+		if (activeTab.value == 'keys') return '用户创建的 MCP Key 列表，可按状态与用户 UID 筛选，吊销后不可恢复'
+		if (activeTab.value == 'logs') return 'MCP 工具调用记录，可按状态与工具名筛选，点详情查看输入输出与错误'
+		return '每个工具的启用、运行期风险等级与强制 reason / confirm 策略；平台与区域完全独立，区域未配置时不继承平台'
+	})
+	watch(activeTab, () => { page.value = 1 })
+
+	const statCards = computed<StatCard[]>(() => {
+		let toolCount: number = 0
+		for (let i: number = 0; i < policies.value.length; i++) {
+			if (policies.value[i].regionId == 0) toolCount = toolCount + 1
+		}
+		return [
+			{ key: 'status', label: 'MCP 状态', value: '已启用', sub: '服务运行状态', icon: 'activity', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'path', label: '协议入口', value: '/mcp', sub: 'HTTP 路径', icon: 'globe', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'tools', label: '全量工具', value: toolCount.toString(), sub: 'tool_count_full', icon: 'tool', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'catalog', label: 'Catalog 可见', value: toolCount.toString(), sub: 'deprecated 已隐藏', icon: 'list', color: '#D97706', bg: 'rgba(245, 158, 11, 0.14)' },
+			{ key: 'facade', label: 'Facade 入口', value: '6', sub: '模块聚合工具', icon: 'layers', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.12)' }
+		]
+	})
+
+	// 筛选（字段随页签切换，对照源三组 filters）
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const regionFilter = ref('')
+	const keyStatus = ref('')
+	const keyUserId = ref('')
+	const logStatus = ref('')
+	const logTool = ref('')
+	const policyKeyword = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([regionFilter, keyStatus, keyUserId, logStatus, logTool, policyKeyword], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => {
+		if (activeTab.value == 'keys') {
+			return [
+				{ label: '状态', key: 'kstatus', type: 'select', placeholder: '全部', value: keyStatus.value, options: [
+					{ label: '全部', value: '' }, { label: '启用', value: '1' }, { label: '停用', value: '0' }, { label: '已吊销', value: '2' }
+				] as FilterOption[] },
+				{ label: '用户 UID', key: 'kuid', type: '', placeholder: '输入用户 UID', value: keyUserId.value, options: [] as FilterOption[] }
+			]
+		}
+		if (activeTab.value == 'logs') {
+			return [
+				{ label: '状态', key: 'lstatus', type: 'select', placeholder: '全部', value: logStatus.value, options: [
+					{ label: '全部', value: '' }, { label: '成功', value: 'success' }, { label: '失败', value: 'failed' }, { label: '拒绝', value: 'rejected' }
+				] as FilterOption[] },
+				{ label: '工具名', key: 'ltool', type: '', placeholder: '工具名', value: logTool.value, options: [] as FilterOption[] }
+			]
+		}
+		return [
+			{ label: '关键字', key: 'pkw', type: '', placeholder: '搜索工具名', value: policyKeyword.value, options: [] as FilterOption[] }
+		]
+	})
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kstatus') keyStatus.value = value
+		else if (key == 'kuid') keyUserId.value = value
+		else if (key == 'lstatus') logStatus.value = value
+		else if (key == 'ltool') logTool.value = value
+		else if (key == 'pkw') policyKeyword.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		regionFilter.value = ''
+		keyStatus.value = ''
+		keyUserId.value = ''
+		logStatus.value = ''
+		logTool.value = ''
+		policyKeyword.value = ''
+		page.value = 1
+	}
+	function currentTotal(): number {
+		if (activeTab.value == 'keys') return filteredKeys.value.length
+		if (activeTab.value == 'logs') return filteredLogs.value.length
+		return filteredPolicies.value.length
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + currentTotal().toString() + ' 条', icon: 'none' })
+	}
+	function onRefresh(): void {
+		refreshAll()
+		uni.showToast({ title: '已刷新 MCP 管理', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	// Key 列表
+	const filteredKeys = computed<KeyItem[]>(() => {
+		const out: KeyItem[] = []
+		const uid: string = keyUserId.value.trim()
+		for (let i: number = 0; i < keys.value.length; i++) {
+			const r: KeyItem = keys.value[i]
+			if (keyStatus.value.length > 0 && r.status.toString() != keyStatus.value) continue
+			if (uid.length > 0 && r.userId.indexOf(uid) < 0) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const keyCols: PtCol[] = [
+		ptCol('name', '名称 / 前缀', 260), ptCol('user', '所属用户', 240), ptCol('region', '所属区域', 110),
+		ptCol('status', '状态', 100), ptCol('scopes', 'Scopes', 360),
+		ptCol('last', '最近使用', 190), ptCol('expires', '过期', 160), ptCol('ops', '操作', 90)
+	]
+	const keyRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filteredKeys.value.length && i < start + pageSize.value; i++) {
+			const r: KeyItem = filteredKeys.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			if (r.status != 2) ops.acts = [ptAct('revoke', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.12)')]
+			const nameCell: PtCell = ptCell('name', 'main', r.name)
+			nameCell.sub = r.prefix
+			out.push(ptRow(r.id, [
+				nameCell,
+				ptPerson('user', r.nickname, 'UID ' + r.userId, ''),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('status', keyStatusText(r.status), r.status == 1 ? 'green' : (r.status == 2 ? 'red' : 'orange')),
+				ptCell('scopes', 'mono', r.scopes),
+				ptCell('last', 'text', r.lastUsedAt),
+				ptCell('expires', 'text', r.expiresAt),
+				ops
+			]))
+		}
+		return out
+	})
+	const confirmOpen = ref(false)
+	const revokeId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		let name: string = ''
+		for (let i: number = 0; i < keys.value.length; i++) {
+			if (keys.value[i].id == revokeId.value) name = keys.value[i].name
+		}
+		return { title: '吊销 MCP Key', desc: '确定吊销「' + name + '」？吊销后不可恢复。', okText: '吊销', primary: false }
+	})
+	function onKeyAction(id: number, key: string): void {
+		if (key != 'revoke') return
+		revokeId.value = id
+		confirmOpen.value = true
+	}
+	function onConfirmRevoke(): void {
+		confirmOpen.value = false
+		for (let i: number = 0; i < keys.value.length; i++) {
+			if (keys.value[i].id == revokeId.value) keys.value[i].status = 2
+		}
+		refreshAll()
+		uni.showToast({ title: '已吊销', icon: 'none' })
+	}
+
+	// 调用日志
+	const filteredLogs = computed<LogItem[]>(() => {
+		const out: LogItem[] = []
+		const tool: string = logTool.value.trim()
+		for (let i: number = 0; i < logs.value.length; i++) {
+			const r: LogItem = logs.value[i]
+			if (logStatus.value.length > 0 && r.status != logStatus.value) continue
+			if (tool.length > 0 && r.toolName.indexOf(tool) < 0) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const logCols: PtCol[] = [
+		ptCol('tool', '工具 / 动作', 300), ptCol('status', '状态', 100), ptCol('risk', '风险', 110),
+		ptCol('user', '用户 / Key', 180), ptCol('region', '所属区域', 110),
+		ptCol('summary', '摘要', 340), ptCol('time', '时间', 210), ptCol('ops', '操作', 90)
+	]
+	const logRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filteredLogs.value.length && i < start + pageSize.value; i++) {
+			const r: LogItem = filteredLogs.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			const toolCell: PtCell = ptCell('tool', 'main', r.toolName)
+			toolCell.sub = r.action
+			out.push(ptRow(r.id, [
+				toolCell,
+				ptPill('status', logStatusLabel(r.status), r.status == 'success' ? 'green' : (r.status == 'failed' ? 'red' : 'orange')),
+				ptPill('risk', r.risk, riskColor(r.risk)),
+				ptCell('user', 'text', 'UID ' + r.userId + ' · Key ' + r.keyId),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptCell('summary', 'text', logSummary(r)),
+				ptCell('time', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+	const logOpen = ref(false)
+	const logDetail = ref<LogItem | null>(null)
+	function onLogAction(id: number, key: string): void {
+		if (key != 'detail') return
+		for (let i: number = 0; i < logs.value.length; i++) {
+			if (logs.value[i].id == id) logDetail.value = logs.value[i]
+		}
+		logOpen.value = true
+	}
+
+	// 工具策略
+	const filteredPolicies = computed<PolicyItem[]>(() => {
+		const out: PolicyItem[] = []
+		const kw: string = policyKeyword.value.trim()
+		for (let i: number = 0; i < policies.value.length; i++) {
+			const r: PolicyItem = policies.value[i]
+			if (kw.length > 0 && r.toolName.indexOf(kw) < 0 && r.description.indexOf(kw) < 0) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const policyStateText = computed<string>(() => {
+		if (regionFilter.value.length == 0) return '当前查看全部范围：平台与各区域策略混排，可按所属区域筛选后单独编辑'
+		const rid: number = parseInt(regionFilter.value)
+		let count: number = 0
+		for (let i: number = 0; i < policies.value.length; i++) {
+			if (policies.value[i].regionId == rid) count = count + 1
+		}
+		if (rid == 0) return '平台策略：共 ' + count.toString() + ' 个工具'
+		if (count == 0) return regionLabel(rid) + '尚未配置工具策略，当前为未配置状态（不继承平台），可显式从平台复制'
+		return regionLabel(rid) + '已配置独立工具策略：共 ' + count.toString() + ' 个工具'
+	})
+	const canCopyPolicies = computed<boolean>(() => {
+		if (activeTab.value != 'policies' || regionFilter.value.length == 0) return false
+		const rid: number = parseInt(regionFilter.value)
+		if (rid == 0) return false
+		for (let i: number = 0; i < policies.value.length; i++) {
+			if (policies.value[i].regionId == rid) return false
+		}
+		return true
+	})
+	function copyPolicies(): void {
+		const rid: number = parseInt(regionFilter.value)
+		let copied: number = 0
+		const src: PolicyItem[] = []
+		for (let i: number = 0; i < policies.value.length; i++) {
+			if (policies.value[i].regionId == 0) src.push(policies.value[i])
+		}
+		for (let i: number = 0; i < src.length; i++) {
+			const s: PolicyItem = src[i]
+			policies.value.push(policy(nextPolicyId, s.toolName, s.description, s.enabled, s.risk, s.requireReason, s.requireConfirm, s.scopes, s.remark, rid))
+			nextPolicyId = nextPolicyId + 1
+			copied = copied + 1
+		}
+		refreshAll()
+		uni.showToast({ title: '已从平台复制 ' + copied.toString() + ' 条工具策略到' + regionLabel(rid), icon: 'none' })
+	}
+	const policyCols: PtCol[] = [
+		ptCol('tool', '工具名', 300), ptCol('desc', '描述', 300), ptCol('region', '所属区域', 110),
+		ptCol('flags', '策略', 380), ptCol('scopes', 'Scopes', 220), ptCol('ops', '操作', 90)
+	]
+	const policyRows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filteredPolicies.value.length && i < start + pageSize.value; i++) {
+			const r: PolicyItem = filteredPolicies.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptAct('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)')]
+			let flags: string = (r.enabled ? '启用' : '禁用') + ' · 风险 ' + r.risk
+			if (r.requireReason) flags = flags + ' · 需 reason'
+			if (r.requireConfirm) flags = flags + ' · 需 confirm'
+			if (r.remark.length > 0) flags = flags + ' · ' + r.remark
+			out.push(ptRow(r.id, [
+				ptCell('tool', 'mono', r.toolName),
+				ptCell('desc', 'text', r.description),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptCell('flags', 'text', flags),
+				ptCell('scopes', 'mono', r.scopes),
+				ops
+			]))
+		}
+		return out
+	})
+	const riskOptions: FilterOption[] = [
+		{ label: 'low', value: 'low' }, { label: 'medium', value: 'medium' },
+		{ label: 'high', value: 'high' }, { label: 'critical', value: 'critical' }
+	]
+	const policyOpen = ref(false)
+	const pId = ref(0)
+	const pToolName = ref('')
+	const pRegionId = ref(0)
+	const pEnabled = ref(true)
+	const pRisk = ref('medium')
+	const pRequireReason = ref(false)
+	const pRequireConfirm = ref(false)
+	const pRemark = ref('')
+	function onPolicyAction(id: number, key: string): void {
+		if (key != 'edit') return
+		for (let i: number = 0; i < policies.value.length; i++) {
+			const r: PolicyItem = policies.value[i]
+			if (r.id != id) continue
+			pId.value = r.id
+			pToolName.value = r.toolName
+			pRegionId.value = r.regionId
+			pEnabled.value = r.enabled
+			pRisk.value = r.risk
+			pRequireReason.value = r.requireReason
+			pRequireConfirm.value = r.requireConfirm
+			pRemark.value = r.remark
+		}
+		policyOpen.value = true
+	}
+	function submitPolicy(): void {
+		for (let i: number = 0; i < policies.value.length; i++) {
+			const r: PolicyItem = policies.value[i]
+			if (r.id != pId.value) continue
+			r.enabled = pEnabled.value
+			r.risk = pRisk.value
+			r.requireReason = pRequireReason.value
+			r.requireConfirm = pRequireConfirm.value
+			r.remark = pRemark.value.trim()
+		}
+		refreshAll()
+		policyOpen.value = false
+		uni.showToast({ title: '工具策略已保存', icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.sy-tabs-hint { margin-top: 16rpx; font-size: 25rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+	.sy-sec-title { font-size: 30rpx; line-height: 42rpx; font-weight: 700; color: var(--lm-text, #303133); }
+	.sy-block { margin-top: 20rpx; flex-direction: column; }
+	.sy-block-label { font-size: 25rpx; line-height: 36rpx; font-weight: 600; color: var(--lm-text2, #606266); margin-bottom: 8rpx; }
+	.sy-block-code { padding-top: 16rpx; padding-bottom: 16rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); font-size: 25rpx; line-height: 38rpx; color: var(--lm-text, #303133); }
+	.sy-block-err { color: #E5484D; }
+</style>

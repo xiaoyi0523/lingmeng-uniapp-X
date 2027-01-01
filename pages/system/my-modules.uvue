@@ -1,0 +1,349 @@
+<template>
+	<!-- 我的模块：复刻 lingmeng admin system/my-modules.uvue 业务（授权状态/已开通与未解锁计数、
+	     客户·到期·最大版本摘要、分类筛选、已开通/未解锁模块卡片、模块详情弹窗、
+	     更新授权确认、刷新），UI 用 Pro X 组件重构，全模拟数据不接接口，
+	     更新授权真实作用于本地数据（解锁一个模块并顺延到期日）。
+	     本页为平台授权口径，不随区域切换，区域无独立授权配置、不做兜底继承 -->
+	<lm-shell title="我的模块" crumb="系统设置" active-module="settings" active-page="/system/my-modules">
+		<view class="ct-page">
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<view class="sy-head">
+					<view class="lm-person-body lm-person-body--mr24">
+						<view class="sy-badge-row">
+							<view :class="licenseState == 'valid' ? 'sy-badge lm-chip-on-ok' : 'sy-badge sy-badge-warn'">
+								<text :class="licenseState == 'valid' ? 'sy-badge-t sy-badge-t-ok' : 'sy-badge-t sy-badge-t-warn'">{{ licenseStateText }}</text>
+							</view>
+							<text class="sy-head-num">{{ ownedTotal }}</text>
+							<text class="sy-head-cap">已开通</text>
+							<text class="sy-head-num sy-head-num-muted">{{ lockedTotal }}</text>
+							<text class="sy-head-cap">未解锁</text>
+						</view>
+						<text v-if="summaryLine.length > 0" class="sy-desc">{{ summaryLine }}</text>
+						<text v-if="licenseMessage.length > 0" class="lm-hint lm-hint--lh36">{{ licenseMessage }}</text>
+					</view>
+					<view class="lm-btn-row">
+						<lm-btn :text="syncing ? '更新中…' : '更新授权'" @click="askSyncLicense"></lm-btn>
+						<view class="lm-ml16"><lm-btn cls="primary" :text="loading ? '刷新中…' : '刷新'" @click="onRefresh"></lm-btn></view>
+					</view>
+				</view>
+				<view class="lm-wrap-row lm-mt24">
+					<view v-for="opt in categoryFilters" :key="opt.value" :class="activeCategory == opt.value ? 'lm-chip lm-chip-on-soft' : 'lm-chip'" @click="setCategory(opt.value)">
+						<text :class="activeCategory == opt.value ? 'lm-chip-text sy-chip-t-on' : 'lm-chip-text'">{{ opt.label }}</text>
+					</view>
+				</view>
+			</lm-card>
+
+			<view class="sy-sec-head">
+				<text class="lm-card-title lm-card-title--w700">已开通模块</text>
+				<text class="sy-sec-count">{{ ownedModules.length }}</text>
+			</view>
+			<lm-card v-if="ownedModules.length == 0" cls="lm-pad-card lm-pad-card--mb32">
+				<text class="sy-empty-t">暂无已开通模块</text>
+				<text class="lm-hint lm-hint--lh36">{{ emptySubtitle }}</text>
+			</lm-card>
+			<view v-else class="ct-row">
+				<view v-for="m in ownedModules" :key="m.featureKey" class="ct-col ct-w33">
+					<lm-card cls="lm-pad-card">
+						<view @click="openDetail(m)">
+							<view class="lm-row-between">
+								<view class="sy-mod-ic" :style="'background-color:' + m.bg">
+									<lm-icon :name="m.icon" :size="20" :color="m.color"></lm-icon>
+								</view>
+								<text class="sy-mod-price">{{ priceLabel(m) }}</text>
+							</view>
+							<text class="sy-mod-name">{{ m.name }}</text>
+							<text class="sy-mod-desc">{{ m.description }}</text>
+							<view class="lm-wrap-row">
+								<lm-status-pill v-for="tag in frontTags(m)" :key="tag" variant="chip-sm" :text="(tag)"></lm-status-pill>
+							</view>
+							<text class="sy-mod-foot">已开通 · 点击查看详情</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+
+			<view class="sy-sec-head lm-mt32">
+				<text class="lm-card-title lm-card-title--w700">未解锁模块</text>
+				<text class="sy-sec-count">{{ lockedModules.length }}</text>
+			</view>
+			<lm-card v-if="lockedModules.length == 0" cls="lm-pad-card lm-pad-card--mb32">
+				<text class="sy-empty-t">当前分类下没有未解锁模块</text>
+			</lm-card>
+			<view v-else class="ct-row">
+				<view v-for="m in lockedModules" :key="m.featureKey" class="ct-col ct-w33">
+					<lm-card cls="lm-pad-card sy-mod-locked">
+						<view @click="openDetail(m)">
+							<view class="lm-row-between">
+								<view class="sy-mod-ic sy-mod-ic-locked">
+									<lm-icon name="lock" :size="20" color="#909399"></lm-icon>
+								</view>
+								<text class="sy-mod-price">{{ priceLabel(m) }}</text>
+							</view>
+							<text class="sy-mod-name">{{ m.name }}</text>
+							<text class="sy-mod-desc">{{ m.description }}</text>
+							<view class="lm-wrap-row">
+								<lm-status-pill v-for="tag in frontTags(m)" :key="tag" variant="chip-sm" :text="(tag)"></lm-status-pill>
+							</view>
+							<text class="sy-mod-foot">待开通 · 点击查看详情</text>
+						</view>
+					</lm-card>
+				</view>
+			</view>
+		</view>
+
+		<!-- 模块详情（对照源 module-detail-modal：状态/价格/标签/模块介绍/依赖模块/分类） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailItem != null ? detailItem.name : '模块详情'" variant="legacy">
+			<view v-if="detailItem != null" class="ct-form">
+				<view class="lm-row-center">
+					<view class="sy-mod-ic" :style="'background-color:' + detailItem.bg">
+						<lm-icon :name="detailItem.icon" :size="20" :color="detailItem.color"></lm-icon>
+					</view>
+					<view class="sy-detail-main">
+						<text class="sy-detail-name">{{ detailItem.name }}</text>
+						<text class="lm-hint lm-hint--lh36">{{ detailItem.owned ? '已开通模块' : '未解锁模块' }} · {{ detailItem.featureKey }}</text>
+					</view>
+					<text class="sy-mod-price">{{ priceLabel(detailItem) }}</text>
+				</view>
+				<view class="lm-wrap-row lm-mt24">
+					<lm-status-pill v-for="tag in frontTags(detailItem)" :key="tag" variant="chip-sm" :text="(tag)"></lm-status-pill>
+				</view>
+				<text class="lm-card-title lm-card-title--w700 sy-sec-gap">模块介绍</text>
+				<text class="sy-desc">{{ detailItem.description.length > 0 ? detailItem.description : '暂无模块介绍' }}</text>
+				<template v-if="hasDependencies(detailItem)">
+					<text class="lm-card-title lm-card-title--w700 sy-sec-gap">依赖模块</text>
+					<text class="sy-desc">{{ detailItem.dependencies }}</text>
+				</template>
+				<text class="lm-card-title lm-card-title--w700 sy-sec-gap">分类</text>
+				<text class="sy-desc">{{ categoryLabel(detailItem.category) }} · {{ typeLabel(detailItem.moduleType) }}</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmSync"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref } from 'vue'
+	import type { ConfirmInfo } from '../../utils/types.uts'
+
+	// 字段对照源 my-modules.uvue 与 licenseOwnedModules.types.uts：
+	// license_state/license_message/customer/expire_at/max_version/total/locked_total/
+	// modules/locked_modules(sort_no/name/feature_key/category/module_type/description/
+	// dependencies/price_yuan/owned)；分类对照 MODULE_CATEGORY_FORM_OPTIONS
+	type ModuleItem = {
+		sortNo: number, name: string, featureKey: string, category: string, moduleType: string,
+		description: string, dependencies: string, priceYuan: number, owned: boolean,
+		icon: string, color: string, bg: string
+	}
+	type CategoryOpt = { label: string, value: string }
+
+	function mod(sortNo: number, name: string, featureKey: string, category: string, moduleType: string, description: string, dependencies: string, priceYuan: number, owned: boolean, icon: string, color: string, bg: string): ModuleItem {
+		return { sortNo: sortNo, name: name, featureKey: featureKey, category: category, moduleType: moduleType, description: description, dependencies: dependencies, priceYuan: priceYuan, owned: owned, icon: icon, color: color, bg: bg }
+	}
+	const modules = ref<ModuleItem[]>([
+		mod(1, '基础功能', 'basic', 'bundled', 'bundled', '账号、区域与站点基础能力，全部模块的运行底座', '', 0, true, 'home', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+		mod(2, '笔记圈子', 'circle', 'community', 'bundled', '笔记发布、圈子、评论与互动信息流', '基础功能', 0, true, 'users', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'),
+		mod(3, '私信消息', 'message', 'message', 'bundled', '用户私信、群聊与消息通知中心', '基础功能', 0, true, 'message', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
+		mod(4, '微信支付', 'payment', 'commerce', 'addon', '微信支付下单、退款与分账对接', '基础功能', 299, true, 'wallet', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'),
+		mod(5, '商城', 'store', 'commerce', 'addon', '商品、订单、售后与虚拟权益全链路', '微信支付、基础功能', 599, true, 'store', '#D97706', 'rgba(217, 119, 6, 0.12)'),
+		mod(6, '优惠券', 'coupon', 'commerce', 'addon', '平台券与区域券发放、核销与抵扣结算', '商城', 199, true, 'ticket', '#E5484D', 'rgba(229, 72, 77, 0.12)'),
+		mod(7, '外卖', 'takeaway', 'local_life', 'addon', '商家入驻、点餐下单、骑手配送与结算', '微信支付', 699, true, 'truck', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+		mod(8, '自定义表单', 'errand', 'local_life', 'addon', '可配置表单、计价模式与接单员抢单派单', '微信支付', 399, true, 'form', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
+		mod(9, '组局活动', 'gathering', 'community', 'addon', '活动组局、报名与到场核销', '笔记圈子', 199, true, 'calendar', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'),
+		mod(10, '智能热度', 'note_hot', 'ops', 'addon', '机器人与人设、运营计划与任务审核', '笔记圈子、私信消息', 499, true, 'flame', '#E5484D', 'rgba(229, 72, 77, 0.12)'),
+		mod(11, '表情包', 'emoji', 'community', 'gift', '表情分组、上传与聊天发送', '私信消息', 0, true, 'smile', '#D97706', 'rgba(217, 119, 6, 0.12)'),
+		mod(12, '系统更新', 'local_update', 'infra', 'bundled', '在线检查、下载与部署新版本', '基础功能', 0, true, 'download', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+		mod(13, '消息红包', 'message_red_packet', 'message', 'addon', '私信与群聊红包发送、领取与退款', '私信消息、微信支付', 299, false, 'gift', '#E5484D', 'rgba(229, 72, 77, 0.12)'),
+		mod(14, '拼团', 'groupbuy', 'commerce', 'addon', '多人拼团、成团发货与未成团退款', '商城', 299, false, 'users', '#D97706', 'rgba(217, 119, 6, 0.12)'),
+		mod(15, '会员体系', 'membership', 'commerce', 'addon', '会员等级、积分签到与权益开通', '商城', 399, false, 'crown', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
+		mod(16, '抽奖', 'lottery', 'ops', 'addon', '抽奖活动、奖品发放与中奖记录', '基础功能', 199, false, 'sparkles', '#E5484D', 'rgba(229, 72, 77, 0.12)'),
+		mod(17, '全文搜索', 'meilisearch', 'infra', 'addon', '笔记、用户与商品的全文检索加速', '基础功能', 299, false, 'search', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+		mod(18, '云存储', 'cloud_storage', 'infra', 'addon', '图片与文件上云、访问加速与用量统计', '基础功能', 299, false, 'cloud', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'),
+		mod(19, '媒体解析', 'media_parse', 'ops', 'addon', '短视频与图文链接无水印解析', '基础功能', 199, false, 'link', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
+		mod(20, '大模型接入', 'llm', 'ops', 'addon', '多模型供应商接入、额度与调用审计', '基础功能', 499, false, 'bot', '#377DFF', 'rgba(55, 125, 255, 0.12)')
+	])
+
+	const categoryFilters: CategoryOpt[] = [
+		{ label: '全部', value: '' }, { label: '基础内置', value: 'bundled' },
+		{ label: '消息通讯', value: 'message' }, { label: '社区互动', value: 'community' },
+		{ label: '交易营销', value: 'commerce' }, { label: '本地生活', value: 'local_life' },
+		{ label: '基础设施', value: 'infra' }, { label: '运营智能化', value: 'ops' }
+	]
+	const activeCategory = ref('')
+	const loading = ref(false)
+	const syncing = ref(false)
+	const licenseState = ref('valid')
+	const licenseMessage = ref('')
+	const customer = ref('武汉演示站点')
+	const expireAt = ref('2027-12-31')
+	const maxVersion = ref('2.1.7')
+	const detailOpen = ref(false)
+	const detailItem = ref<ModuleItem | null>(null)
+	const confirmOpen = ref(false)
+	const confirmInfo: ConfirmInfo = { title: '更新授权文件', desc: '将从授权站拉取当前站点的最新授权文件并部署到本地，是否继续？', okText: '更新', primary: true }
+
+	function categoryLabel(category: string): string {
+		for (let i: number = 0; i < categoryFilters.length; i++) {
+			if (categoryFilters[i].value == category) return categoryFilters[i].label
+		}
+		return category.length > 0 ? category : '其他'
+	}
+	function typeLabel(type: string): string {
+		if (type == 'addon') return '增值'
+		if (type == 'bundled') return '内置'
+		if (type == 'gift') return '赠送'
+		return type.length > 0 ? type : '—'
+	}
+	function priceLabel(m: ModuleItem): string {
+		if (m.priceYuan <= 0) return '赠送'
+		return '¥' + m.priceYuan.toString()
+	}
+	function hasDependencies(m: ModuleItem): boolean {
+		return m.dependencies.length > 0 && m.dependencies != '—'
+	}
+	function dependencyTags(m: ModuleItem): string[] {
+		if (!hasDependencies(m)) return [] as string[]
+		const parts: string[] = m.dependencies.split('、')
+		const out: string[] = []
+		for (let i: number = 0; i < parts.length && out.length < 4; i++) {
+			const p: string = parts[i].trim()
+			if (p.length > 0 && p != '—' && p != '-') out.push(p.length > 8 ? p.substring(0, 8) + '…' : p)
+		}
+		return out
+	}
+	function frontTags(m: ModuleItem): string[] {
+		const tags: string[] = [typeLabel(m.moduleType), categoryLabel(m.category), m.owned ? '已开通' : '未解锁']
+		if (m.priceYuan <= 0) tags.push('赠送')
+		else if (m.priceYuan >= 50) tags.push('高价值')
+		else tags.push('增值项')
+		const deps: string[] = dependencyTags(m)
+		if (deps.length == 0) tags.push('可独立使用')
+		else for (let i: number = 0; i < deps.length; i++) tags.push(deps[i])
+		return tags
+	}
+	const licenseStateText = computed<string>(() => {
+		if (licenseState.value == 'valid') return '授权有效'
+		if (licenseState.value == 'expired') return '授权已过期'
+		if (licenseState.value == 'missing') return '未配置授权'
+		if (licenseState.value == 'version_limit') return '版本超限'
+		if (licenseState.value == 'domain_miss') return '域名不匹配'
+		if (licenseState.value == 'ip_miss') return 'IP 不匹配'
+		if (licenseState.value == 'machine_miss') return '机器码不匹配'
+		if (licenseState.value == 'tampered') return '授权被篡改'
+		return licenseState.value.length > 0 ? '授权异常' : '未知'
+	})
+	const summaryLine = computed<string>(() => {
+		const parts: string[] = []
+		if (customer.value.length > 0) parts.push('客户：' + customer.value)
+		if (expireAt.value.length > 0) parts.push('到期：' + expireAt.value)
+		if (maxVersion.value.length > 0) parts.push('最大版本：' + maxVersion.value)
+		return parts.join(' · ')
+	})
+	const emptySubtitle = computed<string>(() => {
+		if (licenseState.value == 'valid' || licenseState.value == 'expired') {
+			return activeCategory.value.length > 0 ? '当前分类下没有已开通模块' : '授权有效但未匹配到模块目录'
+		}
+		return '请检查授权文件是否已正确配置'
+	})
+	const ownedTotal = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < modules.value.length; i++) if (modules.value[i].owned) n = n + 1
+		return n
+	})
+	const lockedTotal = computed<number>(() => modules.value.length - ownedTotal.value)
+	const ownedModules = computed<ModuleItem[]>(() => {
+		const out: ModuleItem[] = []
+		for (let i: number = 0; i < modules.value.length; i++) {
+			const m: ModuleItem = modules.value[i]
+			if (m.owned && (activeCategory.value.length == 0 || m.category == activeCategory.value)) out.push(m)
+		}
+		return out
+	})
+	const lockedModules = computed<ModuleItem[]>(() => {
+		const out: ModuleItem[] = []
+		for (let i: number = 0; i < modules.value.length; i++) {
+			const m: ModuleItem = modules.value[i]
+			if (!m.owned && (activeCategory.value.length == 0 || m.category == activeCategory.value)) out.push(m)
+		}
+		return out
+	})
+
+	function setCategory(value: string): void {
+		activeCategory.value = value
+	}
+	function openDetail(m: ModuleItem): void {
+		detailItem.value = m
+		detailOpen.value = true
+	}
+	function refresh(): void {
+		const list: ModuleItem[] = []
+		for (let i: number = 0; i < modules.value.length; i++) list.push(modules.value[i])
+		modules.value = list
+	}
+	function onRefresh(): void {
+		if (loading.value || syncing.value) return
+		loading.value = true
+		setTimeout(() => {
+			loading.value = false
+			refresh()
+			uni.showToast({ title: '已刷新，共开通 ' + ownedTotal.value.toString() + ' 个模块', icon: 'none' })
+		}, 400)
+	}
+	function askSyncLicense(): void {
+		if (syncing.value || loading.value) return
+		confirmOpen.value = true
+	}
+	function onConfirmSync(): void {
+		confirmOpen.value = false
+		syncing.value = true
+		setTimeout(() => {
+			syncing.value = false
+			let unlocked: string = ''
+			for (let i: number = 0; i < modules.value.length; i++) {
+				if (!modules.value[i].owned) {
+					modules.value[i].owned = true
+					unlocked = modules.value[i].name
+					break
+				}
+			}
+			expireAt.value = '2028-12-31'
+			licenseState.value = 'valid'
+			licenseMessage.value = unlocked.length > 0 ? '授权文件已更新，新解锁模块：' + unlocked : '授权文件已更新，全部模块均已开通'
+			refresh()
+			uni.showToast({ title: '授权文件已更新', icon: 'none' })
+		}, 800)
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.sy-head { flex-direction: row; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; row-gap: 20rpx; }
+	.sy-badge-row { flex-direction: row; align-items: center; flex-wrap: wrap; row-gap: 12rpx; }
+	.sy-badge { border-radius: 1998rpx; padding-top: 8rpx; padding-bottom: 8rpx; padding-left: 24rpx; padding-right: 24rpx; margin-right: 24rpx; }
+	.sy-badge-warn { background-color: rgba(217, 119, 6, 0.12); }
+	.sy-badge-t { font-size: 25rpx; line-height: 34rpx; font-weight: 600; }
+	.sy-badge-t-ok { color: #0E9F6E; }
+	.sy-badge-t-warn { color: #D97706; }
+	.sy-head-num { font-size: 40rpx; line-height: 52rpx; font-weight: 700; color: var(--lm-text, #303133); margin-right: 10rpx; lines: 1; text-overflow: ellipsis; }
+	.sy-head-num-muted { color: var(--lm-text3, #909399); margin-left: 24rpx; }
+	.sy-head-cap { font-size: 25rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.sy-desc { margin-top: 12rpx; font-size: 26rpx; line-height: 40rpx; color: var(--lm-text2, #606266); }
+	.sy-chip-t-on { color: var(--lm-brand, #377DFF); font-weight: 600; }
+	.sy-sec-head { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 20rpx; }
+	.sy-sec-gap { margin-top: 32rpx; margin-bottom: 12rpx; }
+	.sy-sec-count { font-size: 26rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.sy-empty-t { font-size: 28rpx; line-height: 40rpx; color: var(--lm-text2, #606266); }
+	.sy-mod-locked { opacity: 0.72; }
+	.sy-mod-ic { width: 72rpx; height: 72rpx; border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; flex-shrink: 0; }
+	.sy-mod-ic-locked { background-color: var(--lm-hover, #F5F7FA); }
+	.sy-mod-price { font-size: 30rpx; line-height: 42rpx; font-weight: 700; color: var(--lm-text, #303133); margin-left: 16rpx; lines: 1; text-overflow: ellipsis; }
+	.sy-mod-name { margin-top: 20rpx; font-size: 30rpx; line-height: 42rpx; font-weight: 700; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.sy-mod-desc { margin-top: 8rpx; margin-bottom: 20rpx; font-size: 25rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+	.sy-mod-foot { margin-top: 8rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-brand, #377DFF); }
+	.sy-detail-main { flex: 1; min-width: 0rpx; flex-direction: column; margin-left: 20rpx; margin-right: 16rpx; }
+	.sy-detail-name { font-size: 32rpx; line-height: 44rpx; font-weight: 700; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+</style>

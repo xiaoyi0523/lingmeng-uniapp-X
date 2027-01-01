@@ -1,0 +1,454 @@
+<template>
+	<!-- 话题活动：复刻 lingmeng pages_admin/topic-activity/list.uvue + edit.uvue 业务
+	     （模拟数据，不对接接口）。筛选 关键字/话题/状态/类型 + 区域（scope-filter）+
+	     表格（活动/话题/类型/状态/时间/主办方）+ 新建编辑弹窗（所属话题/标题/类型/
+	     关联抽奖/封面/奖励文案/简介/起止时间/连续打卡天数/主办方，存草稿与发布）+
+	     发布/结束/取消，操作改本地数据。 -->
+	<lm-shell title="话题活动" crumb="社交圈子" active-module="social" active-page="/content/topic-activity">
+		<view class="ct-page">
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="活动列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无话题活动" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn cls="primary" text="新建活动" @click="openNew"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑活动 - ' + mTitle : '新建活动'" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<text v-if="readonly" class="ta-warn">活动已结束或已取消，仅可查看</text>
+				<view class="lm-head-row">
+					<image v-if="mCover.length > 0" class="lm-avatar" :src="mCover" mode="aspectFill"></image>
+					<image v-else class="lm-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
+					<view class="lm-flex-body">
+						<text class="lm-person-name lm-person-name--w500">封面图</text>
+						<text class="lm-hint">{{ mCover.length > 0 ? '已设置封面，活动卡片展示' : '未设置时用系统 Logo 占位' }}</text>
+					</view>
+					<lm-btn v-if="!readonly" :text="mCover.length > 0 ? '更换封面' : '选择封面'" @click="onPickCover"></lm-btn>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>所属话题</text>
+							<view class="lm-flex-1"><lm-select v-model="mTopic" :options="topicOpts" placeholder="请选择活动挂载的话题"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>活动标题</text>
+							<view class="lm-flex-1"><lm-input v-model="mTitle" placeholder="如：连续打卡7天"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">活动类型</text>
+							<view class="lm-flex-1"><lm-select v-model="mType" :options="typeFormOpts" placeholder="请选择类型"></lm-select></view>
+						</view>
+					</view>
+					<view v-if="mType == 'lottery'" class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>关联抽奖</text>
+							<view class="lm-flex-1"><lm-select v-model="mLottery" :options="lotteryOpts" placeholder="请选择挂载在当前话题下的抽奖活动"></lm-select></view>
+						</view>
+					</view>
+					<view v-if="mType == 'check_in'" class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>连续打卡天数</text>
+							<view class="lm-flex-1"><lm-input v-model="mCheckDays" placeholder="7"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">奖励文案</text>
+							<view class="lm-flex-1"><lm-input v-model="mReward" placeholder="完成打卡可得…"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">活动简介</text>
+							<view class="lm-flex-1"><lm-textarea v-model="mDesc" placeholder="可选" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>开始时间</text>
+							<view class="lm-flex-1"><lm-input v-model="mStart" placeholder="选择活动开始时间"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>结束时间</text>
+							<view class="lm-flex-1"><lm-input v-model="mEnd" placeholder="选择活动结束时间"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">主办方</text>
+							<view class="lm-flex-1"><lm-input v-model="mOrganizer" placeholder="官方 / 圈子名"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="lm-flex-1"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view v-if="!readonly" class="lm-ml24"><lm-btn text="存草稿" @click="onSave('0')"></lm-btn></view>
+				<view v-if="!readonly" class="lm-ml24"><lm-btn cls="primary" text="发布" @click="onSave('1')"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	// 字段对照源 topic-activity/list+edit：topic（所属话题）、title、type check_in 打卡 /
+	// lottery 抽奖、status 0草稿/1已发布/2已结束/3已取消、起止时间、主办方、
+	// 关联抽奖、封面、奖励文案、简介、连续打卡天数、参与人数
+	type ActivityItem = {
+		id: number, title: string, topic: string, type: string, status: string,
+		cover: string, reward: string, desc: string, lottery: string,
+		checkDays: number, start: string, end: string, organizer: string,
+		regionId: number, participants: number
+	}
+
+	const statusOpts: Opt[] = [
+		{ label: '全部状态', value: '' }, { label: '草稿', value: '0' },
+		{ label: '已发布', value: '1' }, { label: '已结束', value: '2' },
+		{ label: '已取消', value: '3' }
+	]
+	const typeOpts: Opt[] = [
+		{ label: '全部类型', value: '' }, { label: '打卡', value: 'check_in' },
+		{ label: '抽奖', value: 'lottery' }
+	]
+	const typeFormOpts: Opt[] = [
+		{ label: '打卡', value: 'check_in' }, { label: '抽奖', value: 'lottery' }
+	]
+	const topicFilterOpts: Opt[] = [
+		{ label: '全部话题', value: '' }, { label: '#校园日常', value: '校园日常' },
+		{ label: '#美食打卡', value: '美食打卡' }, { label: '#考研上岸', value: '考研上岸' },
+		{ label: '#萌宠日记', value: '萌宠日记' }, { label: '#夜跑打卡', value: '夜跑打卡' },
+		{ label: '#跨年打卡', value: '跨年打卡' }
+	]
+	const topicOpts: Opt[] = [
+		{ label: '#校园日常', value: '校园日常' }, { label: '#美食打卡', value: '美食打卡' },
+		{ label: '#考研上岸', value: '考研上岸' }, { label: '#萌宠日记', value: '萌宠日记' },
+		{ label: '#夜跑打卡', value: '夜跑打卡' }, { label: '#跨年打卡', value: '跨年打卡' }
+	]
+	const lotteryOpts: Opt[] = [
+		{ label: '新年幸运大抽奖', value: '新年幸运大抽奖' },
+		{ label: '美食探店免单抽奖', value: '美食探店免单抽奖' },
+		{ label: '萌宠用品福袋抽奖', value: '萌宠用品福袋抽奖' }
+	]
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+
+	const store = ref<ActivityItem[]>([
+		{ id: 1, title: '连续打卡7天赢考研资料包', topic: '考研上岸', type: 'check_in', status: '1', cover: '../../static/mock/photo-2.png', reward: '完成打卡可得考研资料包 + 专属徽章', desc: '每天发布一条学习打卡笔记，连续7天不断签', lottery: '', checkDays: 7, start: '2026-12-28 00:00', end: '2027-01-10 23:59', organizer: '考研互助联盟', regionId: 0, participants: 3420 },
+		{ id: 2, title: '新年幸运大抽奖', topic: '跨年打卡', type: 'lottery', status: '1', cover: '../../static/mock/photo-7.png', reward: '一等奖免单券，二等奖周边福袋', desc: '发布跨年打卡笔记即可参与抽奖', lottery: '新年幸运大抽奖', checkDays: 0, start: '2026-12-31 12:00', end: '2027-01-03 23:59', organizer: '官方', regionId: 0, participants: 12840 },
+		{ id: 3, title: '夜跑21天挑战', topic: '夜跑打卡', type: 'check_in', status: '1', cover: '../../static/mock/photo-8.png', reward: '完成挑战得夜跑团纪念T恤', desc: '21天内累计打卡15次，每次不少于3公里', lottery: '', checkDays: 21, start: '2026-12-20 00:00', end: '2027-01-15 23:59', organizer: '郑州夜跑团', regionId: 3, participants: 864 },
+		{ id: 4, title: '美食探店免单抽奖', topic: '美食打卡', type: 'lottery', status: '0', cover: '../../static/mock/photo-4.png', reward: '每周抽3名免单探店', desc: '草稿，待确认商家名单后发布', lottery: '美食探店免单抽奖', checkDays: 0, start: '2027-01-05 10:00', end: '2027-01-31 23:59', organizer: '长沙美食探店', regionId: 2, participants: 0 },
+		{ id: 5, title: '萌宠日常打卡14天', topic: '萌宠日记', type: 'check_in', status: '2', cover: '../../static/mock/photo-6.png', reward: '宠物用品福袋', desc: '连续14天发布萌宠日常', lottery: '', checkDays: 14, start: '2026-12-01 00:00', end: '2026-12-20 23:59', organizer: '萌宠日常', regionId: 0, participants: 5210 },
+		{ id: 6, title: '校园日常随手拍打卡', topic: '校园日常', type: 'check_in', status: '1', cover: '../../static/mock/photo-1.png', reward: '打卡满5天得校园徽章', desc: '记录校园里的小美好', lottery: '', checkDays: 5, start: '2026-12-25 00:00', end: '2027-01-08 23:59', organizer: '武汉校园生活圈', regionId: 1, participants: 6890 },
+		{ id: 7, title: '萌宠用品福袋抽奖', topic: '萌宠日记', type: 'lottery', status: '3', cover: '../../static/mock/photo-6.png', reward: '福袋含猫粮试吃装', desc: '因供应商延期取消', lottery: '萌宠用品福袋抽奖', checkDays: 0, start: '2026-12-15 10:00', end: '2026-12-25 23:59', organizer: '萌宠日常', regionId: 0, participants: 1280 },
+		{ id: 8, title: '武汉过早地图打卡', topic: '美食打卡', type: 'check_in', status: '1', cover: '../../static/mock/photo-1.png', reward: '集齐10家得过早达人称号', desc: '打卡武汉十家过早名店', lottery: '', checkDays: 10, start: '2026-12-26 00:00', end: '2027-01-20 23:59', organizer: '武汉校园生活圈', regionId: 1, participants: 2140 }
+	])
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const region = ref('')
+	const topicFilter = ref('')
+	const status = ref('')
+	const typeFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, region, topicFilter, status, typeFilter], () => { page.value = 1 })
+
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索活动标题 / 主办方', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '话题', key: 'topic', type: 'select', placeholder: '全部话题', value: topicFilter.value, options: topicFilterOpts as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: status.value, options: statusOpts as FilterOption[] },
+		{ label: '类型', key: 'type', type: 'select', placeholder: '全部类型', value: typeFilter.value, options: typeOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') region.value = value
+		else if (key == 'topic') topicFilter.value = value
+		else if (key == 'status') status.value = value
+		else if (key == 'type') typeFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		region.value = ''
+		topicFilter.value = ''
+		status.value = ''
+		typeFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	function statusLabel(s: string): string {
+		if (s == '1') return '已发布'
+		if (s == '2') return '已结束'
+		if (s == '3') return '已取消'
+		return '草稿'
+	}
+	function statusKind(s: string): string {
+		if (s == '1') return 'green'
+		if (s == '0') return 'orange'
+		if (s == '3') return 'red'
+		return 'gray'
+	}
+	function typeLabel(t: string): string {
+		return t == 'lottery' ? '抽奖' : '打卡'
+	}
+
+	const filtered = computed<ActivityItem[]>(() => {
+		const out: ActivityItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const a: ActivityItem = store.value[i]
+			if (kw.length > 0 && a.title.indexOf(kw) < 0 && a.organizer.indexOf(kw) < 0) continue
+			if (!rowInScope(a.regionId, region.value)) continue
+			if (topicFilter.value.length > 0 && a.topic != topicFilter.value) continue
+			if (status.value.length > 0 && a.status != status.value) continue
+			if (typeFilter.value.length > 0 && a.type != typeFilter.value) continue
+			out.push(a)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('title', '活动', 320), ptCol('topic', '话题', 140), ptCol('type', '类型', 90),
+		ptCol('status', '状态', 100), ptCol('time', '时间', 300),
+		ptCol('organizer', '主办方', 160), ptCol('region', '区域', 100),
+		ptCol('participants', '参与人数', 100), ptCol('ops', '操作', 280)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const a: ActivityItem = filtered.value[i]
+			const acts: PtAct[] = [ptLabelAct('edit', '编辑', '#377DFF')]
+			if (a.status == '0') acts.push(ptLabelAct('publish', '发布', '#0E9F6E'))
+			if (a.status == '1') acts.push(ptLabelAct('end', '结束', '#D97706'))
+			if (a.status == '0' || a.status == '1') acts.push(ptLabelAct('cancel', '取消', '#E5484D'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(a.id, [
+				ptMedia('title', a.title, a.reward.length > 0 ? a.reward : a.desc, a.cover),
+				ptCell('topic', 'text', '#' + a.topic),
+				ptPill('type', typeLabel(a.type), a.type == 'lottery' ? 'purple' : 'blue'),
+				ptPill('status', statusLabel(a.status), statusKind(a.status)),
+				ptCell('time', 'text', a.start + ' 至 ' + a.end),
+				ptCell('organizer', 'text', a.organizer),
+				ptCell('region', 'text', regionName(a.regionId)),
+				ptCell('participants', 'text', a.participants.toString()),
+				ops
+			]))
+		}
+		return out
+	})
+	function findItem(id: number): ActivityItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function replaceItem(next: ActivityItem): void {
+		const list: ActivityItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			list.push(store.value[i].id == next.id ? next : store.value[i])
+		}
+		store.value = list
+	}
+	function cloneItem(a: ActivityItem): ActivityItem {
+		return {
+			id: a.id, title: a.title, topic: a.topic, type: a.type, status: a.status,
+			cover: a.cover, reward: a.reward, desc: a.desc, lottery: a.lottery,
+			checkDays: a.checkDays, start: a.start, end: a.end, organizer: a.organizer,
+			regionId: a.regionId, participants: a.participants
+		}
+	}
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const readonly = ref(false)
+	const mTopic = ref('')
+	const mTitle = ref('')
+	const mType = ref('check_in')
+	const mLottery = ref('')
+	const mCover = ref('')
+	const mReward = ref('')
+	const mDesc = ref('')
+	const mStart = ref('')
+	const mEnd = ref('')
+	const mCheckDays = ref('7')
+	const mOrganizer = ref('')
+	const mRegion = ref('0')
+	function openNew(): void {
+		editId.value = 0
+		readonly.value = false
+		mTopic.value = ''
+		mTitle.value = ''
+		mType.value = 'check_in'
+		mLottery.value = ''
+		mCover.value = ''
+		mReward.value = ''
+		mDesc.value = ''
+		mStart.value = ''
+		mEnd.value = ''
+		mCheckDays.value = '7'
+		mOrganizer.value = ''
+		mRegion.value = '0'
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const a: ActivityItem | null = findItem(id)
+		if (a == null) return
+		editId.value = id
+		readonly.value = a.status == '2' || a.status == '3'
+		mTopic.value = a.topic
+		mTitle.value = a.title
+		mType.value = a.type
+		mLottery.value = a.lottery
+		mCover.value = a.cover
+		mReward.value = a.reward
+		mDesc.value = a.desc
+		mStart.value = a.start
+		mEnd.value = a.end
+		mCheckDays.value = a.checkDays > 0 ? a.checkDays.toString() : '7'
+		mOrganizer.value = a.organizer
+		mRegion.value = a.regionId.toString()
+		dialogOpen.value = true
+	}
+	function onPickCover(): void {
+		mCover.value = '../../static/mock/photo-7.png'
+		uni.showToast({ title: '已选用演示封面，接接口后走文件中心选图', icon: 'none' })
+	}
+	function onSave(targetStatus: string): void {
+		if (mTopic.value.length == 0) {
+			uni.showToast({ title: '请选择活动挂载的话题', icon: 'none' })
+			return
+		}
+		const title: string = mTitle.value.trim()
+		if (title.length == 0) {
+			uni.showToast({ title: '请输入活动标题', icon: 'none' })
+			return
+		}
+		if (mType.value == 'lottery' && mLottery.value.length == 0) {
+			uni.showToast({ title: '请选择关联抽奖活动', icon: 'none' })
+			return
+		}
+		let days: number = parseInt(mCheckDays.value)
+		if (mType.value == 'check_in' && (isNaN(days) || days <= 0)) {
+			uni.showToast({ title: '请填写连续打卡天数', icon: 'none' })
+			return
+		}
+		if (isNaN(days)) days = 0
+		if (mStart.value.trim().length == 0 || mEnd.value.trim().length == 0) {
+			uni.showToast({ title: '请填写开始与结束时间', icon: 'none' })
+			return
+		}
+		let regionId: number = parseInt(mRegion.value)
+		if (isNaN(regionId)) regionId = 0
+		if (editId.value > 0) {
+			const a: ActivityItem | null = findItem(editId.value)
+			if (a == null) return
+			const next: ActivityItem = cloneItem(a)
+			next.topic = mTopic.value
+			next.title = title
+			next.type = mType.value
+			next.lottery = mType.value == 'lottery' ? mLottery.value : ''
+			next.cover = mCover.value
+			next.reward = mReward.value.trim()
+			next.desc = mDesc.value.trim()
+			next.start = mStart.value.trim()
+			next.end = mEnd.value.trim()
+			next.checkDays = mType.value == 'check_in' ? days : 0
+			next.organizer = mOrganizer.value.trim().length > 0 ? mOrganizer.value.trim() : '官方'
+			next.regionId = regionId
+			next.status = targetStatus
+			replaceItem(next)
+			uni.showToast({ title: (targetStatus == '1' ? '已发布 · ' : '草稿已保存 · ') + title, icon: 'none' })
+		} else {
+			const item: ActivityItem = {
+				id: Date.now() % 100000, title: title, topic: mTopic.value, type: mType.value,
+				status: targetStatus, cover: mCover.value, reward: mReward.value.trim(),
+				desc: mDesc.value.trim(), lottery: mType.value == 'lottery' ? mLottery.value : '',
+				checkDays: mType.value == 'check_in' ? days : 0,
+				start: mStart.value.trim(), end: mEnd.value.trim(),
+				organizer: mOrganizer.value.trim().length > 0 ? mOrganizer.value.trim() : '官方',
+				regionId: regionId, participants: 0
+			}
+			const list: ActivityItem[] = [item]
+			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+			store.value = list
+			uni.showToast({ title: (targetStatus == '1' ? '已发布 · ' : '草稿已保存 · ') + title, icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const a: ActivityItem | null = findItem(confirmId.value)
+		const name: string = a != null ? a.title : ''
+		if (confirmKind.value == 'publish') {
+			return { title: '发布确认', desc: '确认发布活动“' + name + '”吗？发布后用户即可参与。', okText: '确定发布', primary: true }
+		}
+		if (confirmKind.value == 'end') {
+			return { title: '结束确认', desc: '确认提前结束活动“' + name + '”吗？结束后不可再参与。', okText: '确定结束', primary: false }
+		}
+		return { title: '取消确认', desc: '确认取消活动“' + name + '”吗？取消后仅可查看。', okText: '确定取消', primary: false }
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') { openEdit(id); return }
+		confirmId.value = id
+		confirmKind.value = key
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const a: ActivityItem | null = findItem(confirmId.value)
+		if (a == null) return
+		const next: ActivityItem = cloneItem(a)
+		if (confirmKind.value == 'publish') next.status = '1'
+		else if (confirmKind.value == 'end') next.status = '2'
+		else next.status = '3'
+		replaceItem(next)
+		uni.showToast({ title: statusLabel(next.status) + ' · ' + a.title, icon: 'none' })
+	}
+</script>
+
+<style>
+	@import './content.css';
+	@import '../../styles/lm-common.css';
+	.ta-warn { font-size: 26rpx; line-height: 40rpx; color: #D97706; margin-bottom: 24rpx; }
+</style>

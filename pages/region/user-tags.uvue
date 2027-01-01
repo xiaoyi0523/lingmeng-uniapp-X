@@ -1,0 +1,428 @@
+<template>
+	<!-- 用户标签：复刻 lingmeng pages_admin/user-tags/list.uvue 业务（模拟数据，不对接接口）。
+	     平台/区域标签完全独立、未配置区域为空；筛选（区域手机单列）+ lm-table 全功能
+	     （操作列固定右侧）+ 新增/编辑弹窗（字段整行）+ 从平台复制/删除区域配置，改本地数据。 -->
+	<lm-shell title="用户标签" crumb="区域管理" active-module="region" active-page="/region/user-tags">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="用户标签列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无用户标签，切换区域筛选或点击新增标签" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="从平台复制" @click="onCopyFromPlatform"></lm-btn>
+					<view class="lm-ml24"><lm-btn text="删除区域配置" @click="onDeleteRegionConfig"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn cls="primary" text="新增标签" @click="openCreate"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新增 / 编辑标签（字段整行；所属区域仅新增时可选，编辑不改归属，与源一致） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑标签' : '新增标签'" variant="legacy">
+			<view class="ct-form">
+				<view v-if="editId > 0" class="lm-head-row">
+					<image v-if="regionLogo(editRegionId).length > 0" class="lm-avatar" :src="regionLogo(editRegionId)" mode="aspectFill"></image>
+					<image v-else class="lm-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
+					<view class="lm-person-body lm-person-body--ml24">
+						<text class="lm-card-title">{{ mName.length > 0 ? mName : '未命名标签' }}</text>
+						<text class="lm-hint">编号 {{ editId }} · {{ regionLabel(editRegionId) }} · {{ mEnabled ? '启用' : '停用' }}</text>
+					</view>
+				</view>
+				<view class="ct-form-row">
+					<view v-if="editId == 0" class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="lm-flex-1">
+								<lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select>
+								<text class="lm-hint">平台标签可全站使用；区域标签仅在该区域生效，两边完全独立</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>标签名称</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="mName" placeholder="如：考研"></lm-input>
+								<text class="lm-hint">用户在选择个人标签时看到的名称，如「考研」「篮球」</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">内部标识</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="mSlug" placeholder="留空将根据名称自动生成"></lm-input>
+								<text class="lm-hint">系统内部识别用，选填；留空自动生成，一般无需填写</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">展示样式</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="mStyleKey" placeholder="留空则与内部标识一致"></lm-input>
+								<text class="lm-hint">对应后台「标签样式」里的配置名，决定笔记与资料卡上的颜色外观，选填</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">排序</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="mSort" placeholder="0"></lm-input>
+								<text class="lm-hint">数字越大，在用户可选列表里越靠前</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">状态</text>
+							<view class="lm-flex-1">
+								<view class="lm-pill-row"><lm-switch v-model="mEnabled" label="启用"></lm-switch></view>
+								<text class="lm-hint">停用后用户将无法再选择此标签</text>
+							</view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	// 字段对照源 UserTagItem：name/slug/style_key/sort_order/region_id/enabled
+	// regionId 0=平台标签，>0=区域标签；平台与区域完全独立，未配置区域为空（郑州演示为空）
+	type UserTag = {
+		id: number, name: string, slug: string, styleKey: string,
+		sortOrder: number, regionId: number, enabled: boolean
+	}
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+
+	const store = ref<UserTag[]>([
+		{ id: 1, name: '考研', slug: 'kaoyan', styleKey: 'kaoyan', sortOrder: 100, regionId: 0, enabled: true },
+		{ id: 2, name: '篮球', slug: 'basketball', styleKey: 'sport-orange', sortOrder: 90, regionId: 0, enabled: true },
+		{ id: 3, name: '美食', slug: 'foodie', styleKey: 'foodie', sortOrder: 85, regionId: 0, enabled: true },
+		{ id: 4, name: '摄影', slug: 'photography', styleKey: 'photography', sortOrder: 80, regionId: 0, enabled: true },
+		{ id: 5, name: '旅行', slug: 'travel', styleKey: 'travel', sortOrder: 75, regionId: 0, enabled: true },
+		{ id: 6, name: '猫奴', slug: 'cat-lover', styleKey: 'cat-lover', sortOrder: 70, regionId: 0, enabled: true },
+		{ id: 7, name: '健身', slug: 'fitness', styleKey: 'sport-orange', sortOrder: 65, regionId: 0, enabled: true },
+		{ id: 8, name: '音乐', slug: 'music', styleKey: 'music', sortOrder: 60, regionId: 0, enabled: true },
+		{ id: 9, name: '夜猫子', slug: 'night-owl', styleKey: 'night-owl', sortOrder: 10, regionId: 0, enabled: false },
+		{ id: 11, name: '热干面', slug: 'reganmian', styleKey: 'foodie', sortOrder: 95, regionId: 1, enabled: true },
+		{ id: 12, name: '江滩夜跑', slug: 'jiangtan-run', styleKey: 'sport-orange', sortOrder: 88, regionId: 1, enabled: true },
+		{ id: 13, name: '樱花季', slug: 'sakura', styleKey: 'sakura', sortOrder: 82, regionId: 1, enabled: true },
+		{ id: 14, name: '武大校友', slug: 'whu-alumni', styleKey: 'whu-alumni', sortOrder: 50, regionId: 1, enabled: true },
+		{ id: 21, name: '湘菜', slug: 'xiangcai', styleKey: 'foodie', sortOrder: 92, regionId: 2, enabled: true },
+		{ id: 22, name: '橘子洲', slug: 'juzizhou', styleKey: 'travel', sortOrder: 78, regionId: 2, enabled: true },
+		{ id: 23, name: '茶颜打卡', slug: 'chayan', styleKey: 'chayan', sortOrder: 66, regionId: 2, enabled: false }
+	])
+
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	// 行图片：区域 Logo（平台为空走系统 Logo 占位），标签本身无图片字段
+	function regionLogo(regionId: number): string {
+		if (regionId == 1) return '../../static/mock/logo-region-1.png'
+		if (regionId == 2) return '../../static/mock/logo-region-3.png'
+		if (regionId == 3) return '../../static/mock/logo-region-5.png'
+		return ''
+	}
+	function findItem(id: number): UserTag | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: UserTag[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function regionTagCount(regionId: number): number {
+		let n: number = 0
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].regionId == regionId) n++
+		}
+		return n
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const enabledFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, regionFilter, enabledFilter], () => {
+		page.value = 1
+	})
+	// lm-filter-card 字段（所属区域由 scope-filter 注入，手机端单列）
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索标签名称、内部标识、展示样式', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'enabled', type: 'select', placeholder: '全部状态', value: enabledFilter.value, options: [
+			{ label: '全部状态', value: '' }, { label: '启用', value: '1' }, { label: '停用', value: '0' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'enabled') enabledFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		enabledFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个用户标签', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<UserTag[]>(() => {
+		const out: UserTag[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < store.value.length; i++) {
+			const t: UserTag = store.value[i]
+			if (kw.length > 0 && t.name.indexOf(kw) < 0 && t.slug.indexOf(kw) < 0 && t.styleKey.indexOf(kw) < 0) continue
+			// 双模式：当前查看范围收敛 + 列表内所属区域筛选
+			if (!rowInScope(t.regionId, regionFilter.value)) continue
+			if (enabledFilter.value == '1' && !t.enabled) continue
+			if (enabledFilter.value == '0' && t.enabled) continue
+			out.push(t)
+		}
+		// 排序值越大越靠前（源口径），同值按编号升序
+		for (let i: number = 0; i < out.length; i++) {
+			for (let j: number = 0; j + 1 < out.length - i; j++) {
+				const a: UserTag = out[j]
+				const b: UserTag = out[j + 1]
+				if (a.sortOrder < b.sortOrder || (a.sortOrder == b.sortOrder && a.id > b.id)) {
+					out[j] = b
+					out[j + 1] = a
+				}
+			}
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '标签名称', 260), ptCol('slug', '内部标识', 200),
+		ptCol('styleKey', '展示样式', 200), ptCol('sort', '排序', 90), ptCol('region', '区域', 130),
+		ptCol('status', '状态', 100), ptCol('ops', '操作', 110)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const t: UserTag = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptLabelAct('edit', '编辑', '#377DFF')]
+			out.push(ptRow(t.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 区域 Logo + 标签名称 + 归属说明；平台标签系统 Logo 占位
+				ptMedia('name', t.name, regionLabel(t.regionId) + (t.regionId == 0 ? '标签 · 全站可用' : '标签 · 仅本区域'), regionLogo(t.regionId)),
+				ptCell('slug', 'mono', t.slug.length > 0 ? t.slug : '—'),
+				ptCell('styleKey', 'mono', t.styleKey.length > 0 ? t.styleKey : (t.slug.length > 0 ? t.slug : '—')),
+				ptCell('sort', 'text', t.sortOrder.toString()),
+				ptPill('region', regionLabel(t.regionId), t.regionId == 0 ? 'blue' : 'green'),
+				ptPill('status', t.enabled ? '启用' : '停用', t.enabled ? 'green' : 'gray'),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 新增 / 编辑弹窗
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const editRegionId = ref(0)
+	const mRegion = ref('0')
+	const mName = ref('')
+	const mSlug = ref('')
+	const mStyleKey = ref('')
+	const mSort = ref('0')
+	const mEnabled = ref(true)
+	function openCreate(): void {
+		editId.value = 0
+		editRegionId.value = 0
+		// 默认归属：列表筛了具体范围用该范围，否则跟当前查看范围（源 openCreate 同口径）
+		if (regionFilter.value.length > 0) mRegion.value = regionFilter.value
+		else mRegion.value = defaultRegionIdForNew().toString()
+		mName.value = ''
+		mSlug.value = ''
+		mStyleKey.value = ''
+		mSort.value = '0'
+		mEnabled.value = true
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const t: UserTag | null = findItem(id)
+		if (t == null) return
+		editId.value = id
+		editRegionId.value = t.regionId
+		mRegion.value = t.regionId.toString()
+		mName.value = t.name
+		mSlug.value = t.slug
+		mStyleKey.value = t.styleKey
+		mSort.value = t.sortOrder.toString()
+		mEnabled.value = t.enabled
+		dialogOpen.value = true
+	}
+	function onSave(): void {
+		const name: string = mName.value.trim()
+		if (name.length == 0) {
+			uni.showToast({ title: '请填写标签名称', icon: 'none' })
+			return
+		}
+		let regionId: number = editId.value > 0 ? editRegionId.value : parseInt(mRegion.value)
+		if (isNaN(regionId)) regionId = 0
+		// 同范围名称不重复（平台与区域之间互不影响）
+		for (let i: number = 0; i < store.value.length; i++) {
+			const t: UserTag = store.value[i]
+			if (t.regionId == regionId && t.name == name && t.id != editId.value) {
+				uni.showToast({ title: regionLabel(regionId) + '已有同名标签「' + name + '」', icon: 'none' })
+				return
+			}
+		}
+		let sort: number = parseInt(mSort.value.trim())
+		if (isNaN(sort)) sort = 0
+		let slug: string = mSlug.value.trim()
+		if (slug.length == 0) slug = 'tag-' + Date.now().toString()
+		let styleKey: string = mStyleKey.value.trim()
+		if (styleKey.length == 0) styleKey = slug
+		if (editId.value > 0) {
+			const t: UserTag | null = findItem(editId.value)
+			if (t == null) return
+			t.name = name
+			t.slug = slug
+			t.styleKey = styleKey
+			t.sortOrder = sort
+			t.enabled = mEnabled.value
+			refresh()
+			uni.showToast({ title: '已保存 · ' + name, icon: 'none' })
+		} else {
+			const item: UserTag = {
+				id: Date.now(), name: name, slug: slug, styleKey: styleKey,
+				sortOrder: sort, regionId: regionId, enabled: mEnabled.value
+			}
+			const list: UserTag[] = [item]
+			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+			store.value = list
+			uni.showToast({ title: '已新增 · ' + regionLabel(regionId) + '「' + name + '」', icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') openEdit(id)
+	}
+
+	// 配置范围动作（源 admin-region-config-state）：先在区域筛选选定具体区域再操作，
+	// 从平台复制整份覆盖本区标签、删除区域配置清空本区标签，复制后与平台完全独立
+	const confirmOpen = ref(false)
+	const confirmKind = ref('')
+	const confirmRegionId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const name: string = regionLabel(confirmRegionId.value)
+		if (confirmKind.value == 'copy') {
+			const has: boolean = regionTagCount(confirmRegionId.value) > 0
+			return {
+				title: '从平台复制',
+				desc: has
+					? name + '已有 ' + regionTagCount(confirmRegionId.value).toString() + ' 个标签，从平台复制将整份覆盖本区现有标签，覆盖后与平台完全独立。确定继续？'
+					: '将把平台 ' + regionTagCount(0).toString() + ' 个标签整份复制为' + name + '标签，复制后与平台完全独立。确定继续？',
+				okText: '确定复制', primary: true
+			}
+		}
+		return {
+			title: '删除区域配置',
+			desc: '确定删除' + name + '的 ' + regionTagCount(confirmRegionId.value).toString() + ' 个标签？删除后本区域回到未配置状态（为空），不会使用平台标签。',
+			okText: '确定删除', primary: false
+		}
+	})
+	function pickConfigRegion(): number {
+		const rid: number = parseInt(regionFilter.value)
+		if (isNaN(rid) || rid <= 0) {
+			uni.showToast({ title: '请先在「所属区域」筛选里选择具体区域', icon: 'none' })
+			return 0
+		}
+		return rid
+	}
+	function onCopyFromPlatform(): void {
+		const rid: number = pickConfigRegion()
+		if (rid == 0) return
+		if (regionTagCount(0) == 0) {
+			uni.showToast({ title: '平台标签未配置，无法复制，请先配置平台标签', icon: 'none' })
+			return
+		}
+		confirmRegionId.value = rid
+		confirmKind.value = 'copy'
+		confirmOpen.value = true
+	}
+	function onDeleteRegionConfig(): void {
+		const rid: number = pickConfigRegion()
+		if (rid == 0) return
+		if (regionTagCount(rid) == 0) {
+			uni.showToast({ title: regionLabel(rid) + '尚未配置，无需删除', icon: 'none' })
+			return
+		}
+		confirmRegionId.value = rid
+		confirmKind.value = 'delete'
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const rid: number = confirmRegionId.value
+		if (confirmKind.value == 'copy') {
+			const list: UserTag[] = []
+			for (let i: number = 0; i < store.value.length; i++) {
+				if (store.value[i].regionId != rid) list.push(store.value[i])
+			}
+			let seq: number = 0
+			for (let i: number = 0; i < store.value.length; i++) {
+				const t: UserTag = store.value[i]
+				if (t.regionId != 0) continue
+				seq++
+				list.push({
+					id: Date.now() + seq, name: t.name, slug: t.slug, styleKey: t.styleKey,
+					sortOrder: t.sortOrder, regionId: rid, enabled: t.enabled
+				})
+			}
+			store.value = list
+			uni.showToast({ title: '已从平台复制到' + regionLabel(rid), icon: 'none' })
+			return
+		}
+		const rest: UserTag[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].regionId != rid) rest.push(store.value[i])
+		}
+		store.value = rest
+		uni.showToast({ title: '已删除' + regionLabel(rid) + '配置', icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+</style>

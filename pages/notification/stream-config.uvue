@@ -1,0 +1,396 @@
+<template>
+	<!-- 流配置：复刻 lingmeng admin open-stream/region-config.uvue（对外事件流配置）
+	     对照字段 region_id/enabled/allow_callback/allow_content_pull/allow_ws/max_endpoints/
+	     allow_event_types/payload_profile/callback_retry_max/callback_timeout_ms/
+	     callback_concurrency/dlq_max_attempts/callback_circuit_threshold/
+	     key_rotation_grace_hours/rate_limit(events_pull/long_poll/notes_pull/orders_pull/
+	     callback_out)/max_limit_ceiling(仅平台)/remark/configured/updated_at。
+	     平台与区域配置完全独立，未配置为内置默认关。模拟数据，作用于本地数据 -->
+	<lm-shell title="流配置" crumb="通知控制台" active-module="notification" active-page="/notification/stream-config">
+		<view class="ct-page">
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33">
+					<lm-card><lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card></lm-card>
+				</view>
+			</view>
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			<lm-card cls="ct-table-card">
+				<lm-table title="对外事件流配置列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无匹配配置，可新增区域专属配置或编辑平台配置" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml24"><lm-btn cls="primary" text="新增区域配置" @click="openCreate"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+			<text class="lm-hint lm-hint--lh36 lm-hint--mt16">平台配置与区域配置完全独立，未配置区域为内置默认关，不回退平台配置；从平台复制只能走编辑弹窗里的显式复制按钮。</text>
+		</view>
+
+		<lm-form-dialog v-model="formOpen" :title="formTitle" variant="legacy" :wide="true">
+			<view class="ct-form"><view class="ct-form-row">
+				<view v-if="isNew" class="ct-form-col ct-w100"><view class="ct-ffield"><text class="ct-ffield-label"><text class="lm-status-danger">*</text>目标区域</text>
+					<view class="lm-flex-1"><lm-select v-model="mRegion" :options="targetOpts" placeholder="请选择目标区域"></lm-select>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">选择具体区域创建专属配置；平台配置请直接编辑列表中的平台配置行。</text></view></view></view>
+				<view v-if="!isNew && editingRegionId > 0" class="ct-form-col ct-w100">
+					<view class="nt-sec-head"><text class="nt-sec-t">开放流区域配置</text><lm-btn text="从平台复制" @click="copyFromPlatform"></lm-btn></view>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">{{ mConfigured ? '本区域已配置，保存后覆盖本区配置行。' : '本区域未配置（内置默认关），保存后新建本区配置行。' }}</text>
+				</view>
+				<view class="ct-form-col ct-w100"><text class="nt-sec-t">总开关</text></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">启用对外事件流</text>
+					<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mEnabled" :label="mEnabled ? '已启用' : '已关闭'"></lm-switch></view>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">关闭后该区域不写入事件、不可创建接入点。</text></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">最大接入点 / 区域</text>
+					<view class="lm-flex-1"><lm-input v-model="mMaxEndpoints" placeholder="如 20"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w100"><text class="nt-sec-t">能力与限制</text></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">允许 HTTP 回调</text>
+					<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mAllowCallback" label="开启"></lm-switch></view></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">允许内容拉取 API</text>
+					<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mAllowPull" label="开启"></lm-switch></view></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">允许 WebSocket</text>
+					<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mAllowWs" label="开启"></lm-switch></view></view></view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield"><text class="ct-ffield-label">允许事件类型</text>
+					<view class="lm-flex-1"><view class="lm-wrap-row">
+						<view v-for="ev in eventOpts" :key="ev.value" :class="isEventOn(ev.value) ? 'nt-chip nt-chip-on' : 'nt-chip'" @click="toggleEvent(ev.value)">
+							<text :class="isEventOn(ev.value) ? 'nt-chip-t nt-chip-t-on' : 'nt-chip-t'">{{ ev.label }}</text>
+						</view>
+					</view><text class="lm-hint lm-hint--lh36 lm-hint--mt16">至少保留一种事件。</text></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">笔记 Payload 档位</text>
+					<view class="lm-flex-1"><lm-select v-model="mPayload" :options="payloadOpts" placeholder="请选择档位"></lm-select></view></view></view>
+				<view class="ct-form-col ct-w100"><text class="nt-sec-t">回调与限流</text></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">回调重试次数</text>
+					<view class="lm-flex-1"><lm-input v-model="mRetry" placeholder="如 5"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">回调超时（毫秒）</text>
+					<view class="lm-flex-1"><lm-input v-model="mTimeout" placeholder="如 5000"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">回调并发上限</text>
+					<view class="lm-flex-1"><lm-input v-model="mConcurrency" placeholder="如 10"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">DLQ 最大重试次数</text>
+					<view class="lm-flex-1"><lm-input v-model="mDlq" placeholder="如 10"></lm-input>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">超过后自动 discarded 并通知运营。</text></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">连续失败熔断阈值</text>
+					<view class="lm-flex-1"><lm-input v-model="mCircuit" placeholder="如 10"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">Key 轮换宽限（小时）</text>
+					<view class="lm-flex-1"><lm-input v-model="mGrace" placeholder="默认 72"></lm-input>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">轮换后旧 Key 仍有效的时长，范围 1～168 小时。</text></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">events_pull 限流</text>
+					<view class="lm-flex-1"><lm-input v-model="mRlEvents" placeholder="次/分钟"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">long_poll 限流</text>
+					<view class="lm-flex-1"><lm-input v-model="mRlLong" placeholder="次/分钟"></lm-input>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">长轮询 wait 大于 0 时单独计数。</text></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">notes_pull 限流</text>
+					<view class="lm-flex-1"><lm-input v-model="mRlNotes" placeholder="次/分钟"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">orders_pull 限流</text>
+					<view class="lm-flex-1"><lm-input v-model="mRlOrders" placeholder="次/分钟"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">callback_out 限流</text>
+					<view class="lm-flex-1"><lm-input v-model="mRlCallback" placeholder="次/分钟"></lm-input></view></view></view>
+				<view v-if="editingRegionId == 0 && !isNew" class="ct-form-col ct-w100">
+					<text class="nt-sec-t">限流硬顶 max_limit_ceiling</text>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">仅平台配置可配（安全硬顶）；区域与接入点不得超过下列上限。</text>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">events_pull</text><view class="lm-flex-1"><lm-input v-model="mCeilEvents" placeholder="上限"></lm-input></view></view></view>
+						<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">long_poll</text><view class="lm-flex-1"><lm-input v-model="mCeilLong" placeholder="上限"></lm-input></view></view></view>
+						<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">notes_pull</text><view class="lm-flex-1"><lm-input v-model="mCeilNotes" placeholder="上限"></lm-input></view></view></view>
+						<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">orders_pull</text><view class="lm-flex-1"><lm-input v-model="mCeilOrders" placeholder="上限"></lm-input></view></view></view>
+						<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">callback_out</text><view class="lm-flex-1"><lm-input v-model="mCeilCallback" placeholder="上限"></lm-input></view></view></view>
+						<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">ws_ticket</text><view class="lm-flex-1"><lm-input v-model="mCeilTicket" placeholder="上限"></lm-input></view></view></view>
+						<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">ws_conn</text><view class="lm-flex-1"><lm-input v-model="mCeilConn" placeholder="上限"></lm-input></view></view></view>
+					</view>
+				</view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield"><text class="ct-ffield-label">备注</text>
+					<view class="lm-flex-1"><lm-textarea v-model="mRemark" placeholder="运营备注" :rows="2"></lm-textarea></view></view></view>
+			</view></view>
+			<template v-slot:footer>
+				<lm-btn v-if="!isNew && editingRegionId > 0 && mConfigured" text="删除配置" @click="askDelete"></lm-btn>
+				<lm-btn text="取消" @click="formOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="submitForm"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmDelete"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Cfg = { id: number, regionId: number, configured: boolean, enabled: boolean, allowCallback: boolean, allowPull: boolean, allowWs: boolean, maxEndpoints: number, events: string[], payload: string, retry: number, timeout: number, concurrency: number, dlq: number, circuit: number, grace: number, rlEvents: number, rlLong: number, rlNotes: number, rlOrders: number, rlCallback: number, ceilEvents: number, ceilLong: number, ceilNotes: number, ceilOrders: number, ceilCallback: number, ceilTicket: number, ceilConn: number, remark: string, updatedAt: string }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type Opt = { label: string, value: string }
+	function regionLabel(id: number): string { return id == 0 ? '平台配置' : regionName(id) }
+	// 事件目录对照 openStream.types.uts OPEN_STREAM_EVENT_TYPE_OPTIONS（排除 hidden）
+	const eventOpts: Opt[] = [
+		{ label: '笔记发布', value: 'note.published' }, { label: '笔记点赞', value: 'note.liked' },
+		{ label: '笔记评论', value: 'note.commented' }, { label: '评论回复', value: 'comment.replied' },
+		{ label: '圈子公告', value: 'circle.announcement.updated' }, { label: '入圈申请', value: 'circle.member.apply' },
+		{ label: '入圈通过', value: 'circle.member.approved' }, { label: '入圈拒绝', value: 'circle.member.rejected' },
+		{ label: '圈子邀请', value: 'circle.invite' }, { label: '邀请已接受', value: 'circle.invite.accepted' },
+		{ label: '新增关注', value: 'user.follow.created' }, { label: '统一认证结果', value: 'user.identity.result' },
+		{ label: '抽奖开始', value: 'lottery.published' }, { label: '抽奖开奖', value: 'lottery.drawn' },
+		{ label: '服务表单新订单', value: 'errand.order.created' }, { label: '服务表单状态', value: 'errand.order.status' },
+		{ label: '服务表单派单', value: 'errand.rider.assigned' }, { label: '外卖新订单', value: 'takeaway.order.new' },
+		{ label: '外卖已接单', value: 'takeaway.order.accepted' }, { label: '外卖已取消', value: 'takeaway.order.cancelled' },
+		{ label: '外卖骑手派单', value: 'takeaway.rider.assigned' }, { label: '商城订单已支付', value: 'store.order.paid' },
+		{ label: '商城订单已发货', value: 'store.order.shipped' }, { label: '商城订单已完成', value: 'store.order.completed' }
+	]
+	const payloadOpts: Opt[] = [
+		{ label: '精简 minimal', value: 'minimal' }, { label: '标准 standard', value: 'standard' }, { label: '完整 full', value: 'full' }
+	]
+	const targetOpts: Opt[] = [
+		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function eventLabels(evs: string[]): string {
+		const out: string[] = []
+		for (let i: number = 0; i < evs.length && i < 4; i++) {
+			let lab: string = evs[i]
+			for (let j: number = 0; j < eventOpts.length; j++) if (eventOpts[j].value == evs[i]) lab = eventOpts[j].label
+			out.push(lab)
+		}
+		if (evs.length > 4) out.push('+' + (evs.length - 4).toString())
+		return out.length > 0 ? out.join('、') : '—'
+	}
+	function mk(id: number, regionId: number, configured: boolean, enabled: boolean, cb: boolean, pull: boolean, ws: boolean, maxEp: number, payload: string, remark: string, updatedAt: string): Cfg {
+		return { id: id, regionId: regionId, configured: configured, enabled: enabled, allowCallback: cb, allowPull: pull, allowWs: ws,
+			maxEndpoints: maxEp, events: ['note.published', 'note.liked', 'circle.member.apply', 'user.follow.created'] as string[],
+			payload: payload, retry: 5, timeout: 5000, concurrency: 10, dlq: 10, circuit: 10, grace: 72,
+			rlEvents: 600, rlLong: 120, rlNotes: 300, rlOrders: 300, rlCallback: 600,
+			ceilEvents: 3000, ceilLong: 600, ceilNotes: 1500, ceilOrders: 1500, ceilCallback: 3000, ceilTicket: 600, ceilConn: 200,
+			remark: remark, updatedAt: updatedAt }
+	}
+	// 演示 8 行：平台+三区域配置/未配置混排（同区域多行仅为演示筛选，真实一区一行）
+	const items = ref<Cfg[]>([
+		mk(1, 0, true, true, true, true, true, 50, 'standard', '平台配置，含限流硬顶', '2026-12-31 21:14'),
+		mk(2, 1, true, true, true, true, true, 20, 'full', '武汉机器人活跃', '2026-12-31 20:42'),
+		mk(3, 2, true, true, true, true, false, 15, 'standard', '长沙未开 WS', '2026-12-30 18:03'),
+		mk(4, 3, false, false, false, false, false, 0, 'standard', '未配置，内置默认关', '—'),
+		mk(5, 1, true, true, false, true, true, 10, 'minimal', '仅拉取与 WS', '2026-12-29 11:08'),
+		mk(6, 2, true, false, true, true, true, 8, 'standard', '暂停对外推送', '2026-12-28 22:15'),
+		mk(7, 3, true, true, true, false, true, 12, 'standard', '郑州回调为主', '2026-12-27 08:00'),
+		mk(8, 0, true, true, true, true, false, 30, 'minimal', '平台精简档演示行', '2026-12-26 15:31')
+	])
+	function refresh(): void { const l: Cfg[] = []; for (let i: number = 0; i < items.value.length; i++) l.push(items.value[i]); items.value = l }
+	function findItem(id: number): Cfg | null { for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id == id) return items.value[i]; return null }
+	function platformCfg(): Cfg | null { for (let i: number = 0; i < items.value.length; i++) if (items.value[i].regionId == 0) return items.value[i]; return null }
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const statusFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([statusFilter, regionFilter], () => { page.value = 1 })
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部', value: statusFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '已启用', value: 'enabled' }, { label: '已关闭', value: 'disabled' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'status') statusFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void { filterState.value = {}; statusFilter.value = ''; regionFilter.value = ''; page.value = 1 }
+	function onQuery(): void { page.value = 1; uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条配置', icon: 'none' }) }
+	function onRefresh(): void { uni.showToast({ title: '已刷新流配置，共 ' + items.value.length.toString() + ' 条', icon: 'none' }) }
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<Cfg[]>(() => {
+		const out: Cfg[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: Cfg = items.value[i]
+			if (statusFilter.value == 'enabled' && !r.enabled) continue
+			if (statusFilter.value == 'disabled' && r.enabled) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let enabled: number = 0
+		let configured: number = 0
+		let maxEp: number = 0
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			if (filtered.value[i].enabled) enabled = enabled + 1
+			if (filtered.value[i].configured) configured = configured + 1
+			maxEp = maxEp + filtered.value[i].maxEndpoints
+		}
+		return [
+			{ key: 'total', label: '配置合计', value: filtered.value.length.toString(), sub: '符合当前筛选', icon: 'rss', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'enabled', label: '已启用', value: enabled.toString(), sub: '已配置 ' + configured.toString() + ' 条', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'max', label: '接入点上限合计', value: maxEp.toString(), sub: '各配置 max_endpoints 合计', icon: 'bot', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' }
+		]
+	})
+	const cols: PtCol[] = [
+		ptCol('region', '区域', 300), ptCol('status', '状态', 140), ptCol('callback', '回调', 140),
+		ptCol('max', '接入点上限', 150), ptCol('payload', 'Payload 档位', 170), ptCol('events', '允许事件', 360),
+		ptCol('remark', '备注', 280), ptCol('updated', '更新时间', 190), ptCol('ops', '操作', 170)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Cfg = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts = [ptAct('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
+				ptAct('toggle', 'toggle', '#0E9F6E', 'rgba(19, 185, 129, 0.12)')]
+			if (r.regionId > 0 && r.configured) acts.push(ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)'))
+			ops.acts = acts
+			out.push(ptRow(r.id, [
+				ptMedia('region', regionLabel(r.regionId), 'region_id=' + r.regionId.toString() + (r.regionId == 0 ? ' · 平台' : (r.configured ? '' : ' · 未配置')), '../../static/mock/logo-region-' + (r.regionId + 1).toString() + '.png'),
+				ptPill('status', r.enabled ? '已启用' : '已关闭', r.enabled ? 'green' : 'gray'),
+				ptPill('callback', r.allowCallback ? '允许回调' : '禁回调', r.allowCallback ? 'blue' : 'gray'),
+				ptCell('max', 'bold', r.maxEndpoints.toString()),
+				ptCell('payload', 'mono', r.payload),
+				ptCell('events', 'text', eventLabels(r.events)),
+				ptCell('remark', 'text', r.remark.length > 0 ? r.remark : '—'),
+				ptCell('updated', 'text', r.updatedAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const formOpen = ref(false)
+	const isNew = ref(false)
+	const editingId = ref(0)
+	const editingRegionId = ref(0)
+	const mConfigured = ref(true)
+	const mRegion = ref('1')
+	const mEnabled = ref(true)
+	const mAllowCallback = ref(true)
+	const mAllowPull = ref(true)
+	const mAllowWs = ref(true)
+	const mMaxEndpoints = ref('20')
+	const mEvents = ref<string[]>(['note.published'])
+	const mPayload = ref('standard')
+	const mRetry = ref('5'); const mTimeout = ref('5000'); const mConcurrency = ref('10')
+	const mDlq = ref('10'); const mCircuit = ref('10'); const mGrace = ref('72')
+	const mRlEvents = ref('600'); const mRlLong = ref('120'); const mRlNotes = ref('300')
+	const mRlOrders = ref('300'); const mRlCallback = ref('600')
+	const mCeilEvents = ref('3000'); const mCeilLong = ref('600'); const mCeilNotes = ref('1500')
+	const mCeilOrders = ref('1500'); const mCeilCallback = ref('3000'); const mCeilTicket = ref('600'); const mCeilConn = ref('200')
+	const mRemark = ref('')
+	const formTitle = computed<string>(() => isNew.value ? '新增区域配置' : (editingRegionId.value == 0 ? '编辑平台配置' : '编辑区域配置'))
+	function fillForm(r: Cfg): void {
+		mEnabled.value = r.enabled; mAllowCallback.value = r.allowCallback; mAllowPull.value = r.allowPull; mAllowWs.value = r.allowWs
+		mMaxEndpoints.value = r.maxEndpoints.toString(); mPayload.value = r.payload; mRemark.value = r.remark
+		const evs: string[] = []; for (let i: number = 0; i < r.events.length; i++) evs.push(r.events[i]); mEvents.value = evs
+		mRetry.value = r.retry.toString(); mTimeout.value = r.timeout.toString(); mConcurrency.value = r.concurrency.toString()
+		mDlq.value = r.dlq.toString(); mCircuit.value = r.circuit.toString(); mGrace.value = r.grace.toString()
+		mRlEvents.value = r.rlEvents.toString(); mRlLong.value = r.rlLong.toString(); mRlNotes.value = r.rlNotes.toString()
+		mRlOrders.value = r.rlOrders.toString(); mRlCallback.value = r.rlCallback.toString()
+		mCeilEvents.value = r.ceilEvents.toString(); mCeilLong.value = r.ceilLong.toString(); mCeilNotes.value = r.ceilNotes.toString()
+		mCeilOrders.value = r.ceilOrders.toString(); mCeilCallback.value = r.ceilCallback.toString()
+		mCeilTicket.value = r.ceilTicket.toString(); mCeilConn.value = r.ceilConn.toString()
+	}
+	function openCreate(): void {
+		isNew.value = true; editingId.value = 0; editingRegionId.value = 1; mConfigured.value = false; mRegion.value = '1'
+		const base: Cfg = mk(0, 1, false, true, true, true, true, 20, 'standard', '', '')
+		fillForm(base); formOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const r: Cfg | null = findItem(id)
+		if (r == null) return
+		isNew.value = false; editingId.value = r.id; editingRegionId.value = r.regionId; mConfigured.value = r.configured
+		fillForm(r); formOpen.value = true
+	}
+	function copyFromPlatform(): void {
+		const p: Cfg | null = platformCfg()
+		if (p == null) { uni.showToast({ title: '平台配置不存在，无法复制', icon: 'none' }); return }
+		fillForm(p)
+		uni.showToast({ title: '已从平台复制到表单，保存后写入本区配置', icon: 'none' })
+	}
+	function isEventOn(v: string): boolean { return mEvents.value.indexOf(v) >= 0 }
+	function toggleEvent(v: string): void {
+		const out: string[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < mEvents.value.length; i++) {
+			if (mEvents.value[i] == v) found = true
+			else out.push(mEvents.value[i])
+		}
+		if (!found) out.push(v)
+		mEvents.value = out
+	}
+	function num(v: string, fallback: number): number { const n: number = parseInt(v.trim()); return isNaN(n) ? fallback : n }
+	function applyForm(r: Cfg): void {
+		r.enabled = mEnabled.value; r.allowCallback = mAllowCallback.value; r.allowPull = mAllowPull.value; r.allowWs = mAllowWs.value
+		r.maxEndpoints = num(mMaxEndpoints.value, 20); r.payload = mPayload.value; r.remark = mRemark.value.trim()
+		const evs: string[] = []; for (let i: number = 0; i < mEvents.value.length; i++) evs.push(mEvents.value[i]); r.events = evs
+		r.retry = num(mRetry.value, 5); r.timeout = num(mTimeout.value, 5000); r.concurrency = num(mConcurrency.value, 10)
+		r.dlq = num(mDlq.value, 10); r.circuit = num(mCircuit.value, 10); r.grace = num(mGrace.value, 72)
+		r.rlEvents = num(mRlEvents.value, 600); r.rlLong = num(mRlLong.value, 120); r.rlNotes = num(mRlNotes.value, 300)
+		r.rlOrders = num(mRlOrders.value, 300); r.rlCallback = num(mRlCallback.value, 600)
+		if (r.regionId == 0) {
+			r.ceilEvents = num(mCeilEvents.value, 3000); r.ceilLong = num(mCeilLong.value, 600); r.ceilNotes = num(mCeilNotes.value, 1500)
+			r.ceilOrders = num(mCeilOrders.value, 1500); r.ceilCallback = num(mCeilCallback.value, 3000)
+			r.ceilTicket = num(mCeilTicket.value, 600); r.ceilConn = num(mCeilConn.value, 200)
+		}
+		r.configured = true; r.updatedAt = '2027-01-01 07:46'
+	}
+	function submitForm(): void {
+		if (mEvents.value.length == 0) { uni.showToast({ title: '至少保留一种事件', icon: 'none' }); return }
+		const grace: number = num(mGrace.value, 72)
+		if (grace < 1 || grace > 168) { uni.showToast({ title: 'Key 轮换宽限范围 1～168 小时', icon: 'none' }); return }
+		if (isNew.value) {
+			const rid: number = parseInt(mRegion.value)
+			if (isNaN(rid) || rid <= 0) { uni.showToast({ title: '请选择区域', icon: 'none' }); return }
+			for (let i: number = 0; i < items.value.length; i++) {
+				if (items.value[i].regionId == rid && items.value[i].configured) {
+					uni.showToast({ title: '该区域已有配置，请从列表编辑', icon: 'none' }); return
+				}
+			}
+			let maxId: number = 0
+			for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id > maxId) maxId = items.value[i].id
+			const item: Cfg = mk(maxId + 1, rid, true, true, true, true, true, 20, 'standard', '', '')
+			applyForm(item)
+			const list: Cfg[] = [item]
+			for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+			items.value = list; formOpen.value = false; uni.showToast({ title: '已保存', icon: 'none' }); return
+		}
+		const r: Cfg | null = findItem(editingId.value)
+		if (r != null) applyForm(r)
+		refresh(); formOpen.value = false; uni.showToast({ title: '已保存', icon: 'none' })
+	}
+
+	const confirmOpen = ref(false)
+	const deleteId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const r: Cfg | null = findItem(deleteId.value)
+		return { title: '删除区域配置', desc: '删除后' + (r != null ? regionLabel(r.regionId) : '本区域') + '回到未配置状态（内置默认关），不会使用平台配置。确认继续？', okText: '确定', primary: false }
+	})
+	function askDelete(): void { deleteId.value = editingId.value; confirmOpen.value = true }
+	function onConfirmDelete(): void {
+		const r: Cfg | null = findItem(deleteId.value)
+		if (r != null) {
+			r.configured = false; r.enabled = false; r.allowCallback = false; r.allowPull = false; r.allowWs = false
+			r.maxEndpoints = 0; r.remark = '未配置，内置默认关'; r.updatedAt = '—'
+		}
+		refresh(); confirmOpen.value = false; formOpen.value = false; uni.showToast({ title: '已删除', icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'toggle') {
+			const r: Cfg | null = findItem(id)
+			if (r != null) {
+				if (!r.configured && !r.enabled) { openEdit(id); uni.showToast({ title: '本区域未配置，请先保存配置再启用', icon: 'none' }); return }
+				r.enabled = !r.enabled; r.updatedAt = '2027-01-01 07:46'; refresh()
+				uni.showToast({ title: r.enabled ? '已启用' : '已关闭', icon: 'none' })
+			}
+			return
+		}
+		if (key == 'delete') { deleteId.value = id; confirmOpen.value = true }
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.nt-sec-head { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 8rpx; }
+	.nt-sec-t { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); margin-top: 12rpx; margin-bottom: 12rpx; }
+	.nt-chip { padding-top: 10rpx; padding-bottom: 10rpx; padding-left: 22rpx; padding-right: 22rpx; margin-right: 16rpx; margin-bottom: 16rpx; border-radius: 1998rpx; background-color: var(--lm-hover, #F5F7FA); }
+	.nt-chip-on { background-color: rgba(55, 125, 255, 0.12); }
+	.nt-chip-t { font-size: 25rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.nt-chip-t-on { color: #377DFF; font-weight: 600; }
+</style>

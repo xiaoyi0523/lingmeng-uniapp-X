@@ -1,0 +1,325 @@
+<template>
+	<!-- 通知记录：复刻 lingmeng admin notification/list.uvue 业务（统计卡通知合计/未读/已读、
+	     筛选通知类型/关键字/区域/接收用户/创建日期、列通知ID/接收用户/类型/标题/内容摘要/状态/创建时间、
+	     详情弹窗全字段含发送者/目标/扩展数据、删除确认、系统广播入口），UI 用 Pro X 组件重构，
+	     模拟数据不对接接口，筛选/详情/删除均真实作用于本地数据 -->
+	<lm-shell title="通知记录" crumb="通知控制台" active-module="notification" active-page="/notification/notification-list">
+		<view class="ct-page">
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33">
+					<lm-card>
+						<lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="通知记录列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无通知记录，有通知时将在此展示" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml24"><lm-btn cls="primary" text="系统广播" @click="openBroadcast"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 通知详情（对照源详情弹窗：标题/内容/接收用户/发送者/类型/目标类型/目标ID/已读/创建时间/扩展数据） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="lm-person">
+					<view class="lm-avatar-wrap"><lm-avatar :name="detailItem.nickname" :src="detailItem.avatar" :size="40"></lm-avatar></view>
+					<view class="lm-person-body">
+						<text class="lm-person-name">{{ detailItem.nickname }}</text>
+						<text class="lm-meta">接收用户 ID {{ detailItem.userId }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+					<lm-status-pill variant="soft" :color="detailItem.isRead ? 'gray' : 'orange-bright'" :text="(detailItem.isRead ? '已读' : '未读')"></lm-status-pill>
+				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">标题</text><text class="lm-kv-v">{{ detailItem.title.length > 0 ? detailItem.title : '-' }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">内容</text><text class="lm-kv-v">{{ detailItem.content.length > 0 ? detailItem.content : '-' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">发送者</text><text class="lm-kv-v">{{ detailItem.senderName }}（ID {{ detailItem.senderId.length > 0 ? detailItem.senderId : '系统' }}）</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">类型</text><text class="lm-kv-v">{{ typeCategory(detailItem.type) }} · {{ typeLabel(detailItem.type) }}（{{ detailItem.type }}）</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">目标类型</text><text class="lm-kv-v">{{ detailItem.targetType.length > 0 ? detailItem.targetType : '-' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">目标 ID</text><text class="lm-kv-v">{{ detailItem.targetId.length > 0 ? detailItem.targetId : '—' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">已读</text><text class="lm-kv-v">{{ detailItem.isRead ? '是' : '否' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">创建时间</text><text class="lm-kv-v">{{ detailItem.createdAt }}</text></view></view>
+					<view v-if="detailItem.extra.length > 0" class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">扩展数据</text><text class="lm-kv-v">{{ detailItem.extra }}</text></view></view>
+				</view>
+				<view v-if="showMemberApplies" class="nt-jump" @click="goMemberApplies">
+					<text class="nt-jump-t">打开入圈申请处理</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn v-if="!detailItem.isRead" text="标记已读" @click="markRead"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 notification/list.uvue：id/user_id/user.nickname/user.avatar/region_id/
+	// sender_id/sender.nickname/type/type中文与分类(notificationTypeLabels)/title/content/
+	// target_type/target_id/is_read/extra/created_at；统计对照 content-stats notifications 三卡
+	type NotifItem = {
+		id: number, userId: string, nickname: string, avatar: string, regionId: number,
+		senderId: string, senderName: string, type: string, title: string, content: string,
+		targetType: string, targetId: string, isRead: boolean, extra: string, createdAt: string
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	const items = ref<NotifItem[]>([
+		{ id: 581204, userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', regionId: 1, senderId: '100512', senderName: '过早达人', type: 'comment', title: '有人评论了你的笔记', content: '过早达人评论了你的笔记「汉口江滩夜跑路线」：这条路线晚上人少吗？', targetType: 'note', targetId: '88231', isRead: false, extra: '', createdAt: '2027-01-01 06:42' },
+		{ id: 581203, userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', regionId: 2, senderId: '', senderName: '系统', type: 'system', title: '元旦活动开启', content: '元旦打卡活动已开启，完成 3 次笔记打卡可领取优惠券一张。', targetType: 'activity', targetId: '331', isRead: false, extra: 'deep_link: lingmeng://activity/331', createdAt: '2027-01-01 06:00' },
+		{ id: 581202, userId: '100429', nickname: '橙子汽水', avatar: '../../static/mock/photo-4.png', regionId: 2, senderId: '100902', senderName: '铲屎官阿橘', type: 'note_liked', title: '你的笔记收到一个赞', content: '铲屎官阿橘赞了你的笔记「长沙南门口小吃地图」。', targetType: 'note', targetId: '88190', isRead: true, extra: '', createdAt: '2026-12-31 23:18' },
+		{ id: 581201, userId: '100720', nickname: '黄河风', avatar: '../../static/mock/photo-6.png', regionId: 3, senderId: '', senderName: '系统', type: 'refund_success', title: '退款到账', content: '你的外卖订单退款 29.90 元已退回余额，请注意查收。', targetType: 'takeout_order', targetId: '88177', isRead: true, extra: '', createdAt: '2026-12-31 22:05' },
+		{ id: 581200, userId: '100118', nickname: '武昌鱼', avatar: '../../static/mock/photo-7.png', regionId: 1, senderId: '100238', senderName: '江边散步', type: 'circle_member_apply', title: '新的入圈申请', content: '江边散步申请加入圈子「武汉夜跑团」，请及时审核。', targetType: 'circle', targetId: '1024', isRead: false, extra: 'circle_id: 1024', createdAt: '2026-12-31 21:47' },
+		{ id: 581199, userId: '100855', nickname: '嵩山夜跑', avatar: '../../static/mock/photo-8.png', regionId: 3, senderId: '', senderName: '系统', type: 'order_paid', title: '订单已支付', content: '商城订单 77120 已支付成功，商家正在备货。', targetType: 'store_order', targetId: '77120', isRead: true, extra: '', createdAt: '2026-12-31 20:31' },
+		{ id: 581198, userId: '100512', nickname: '过早达人', avatar: '../../static/mock/photo-2.png', regionId: 1, senderId: '100118', senderName: '武昌鱼', type: 'new_follower', title: '新增一位关注者', content: '武昌鱼关注了你，去看看他的主页吧。', targetType: 'user', targetId: '100118', isRead: false, extra: '', createdAt: '2026-12-31 19:12' },
+		{ id: 581197, userId: '100902', nickname: '铲屎官阿橘', avatar: '../../static/mock/photo-3.png', regionId: 2, senderId: '', senderName: '系统', type: 'member_approved', title: '入圈审核通过', content: '你加入圈子「长沙猫友会」的申请已通过，欢迎入圈。', targetType: 'circle', targetId: '2048', isRead: true, extra: 'circle_id: 2048', createdAt: '2026-12-31 18:26' },
+		{ id: 581196, userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', regionId: 1, senderId: '', senderName: '系统', type: 'coupon', title: '优惠券到账', content: '一张满 30 减 8 元外卖券已放入你的卡包，3 天内有效。', targetType: 'coupon', targetId: '5521', isRead: false, extra: '', createdAt: '2026-12-31 17:40' },
+		{ id: 581195, userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', regionId: 2, senderId: '', senderName: '系统', type: 'takeaway_order_status', title: '外卖订单状态更新', content: '你的外卖订单已送达，请及时取餐并确认收货。', targetType: 'takeout_order', targetId: '88213', isRead: true, extra: '', createdAt: '2026-12-31 16:08' },
+		{ id: 581194, userId: '100720', nickname: '黄河风', avatar: '../../static/mock/photo-6.png', regionId: 3, senderId: '', senderName: '系统', type: 'wallet_change', title: '钱包变动提醒', content: '你的余额增加 68.90 元，来源：接单员收益结算。', targetType: 'wallet', targetId: '90211', isRead: true, extra: '', createdAt: '2026-12-31 14:52' },
+		{ id: 581193, userId: '100429', nickname: '橙子汽水', avatar: '../../static/mock/photo-4.png', regionId: 2, senderId: '', senderName: '系统', type: 'report_handled', title: '举报处理结果', content: '你举报的内容已核实处理，感谢你维护社区环境。', targetType: 'report', targetId: '731', isRead: false, extra: '', createdAt: '2026-12-31 11:20' }
+	])
+	function refresh(): void {
+		const list: NotifItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		items.value = list
+	}
+	function findItem(id: number): NotifItem | null {
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (items.value[i].id == id) return items.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	// 类型中文与分类对照源 notificationTypeLabels.uts（节选本页出现类型）
+	function typeLabel(t: string): string {
+		if (t == 'note_liked') return '笔记点赞'
+		if (t == 'comment') return '评论笔记'
+		if (t == 'reply') return '回复评论'
+		if (t == 'new_follower') return '新增关注'
+		if (t == 'circle_member_apply') return '入圈申请'
+		if (t == 'member_approved') return '入圈审核通过'
+		if (t == 'member_rejected') return '入圈审核拒绝'
+		if (t == 'system') return '系统广播'
+		if (t == 'wallet_change') return '钱包变动'
+		if (t == 'refund_success') return '退款到账'
+		if (t == 'order_paid') return '订单已支付'
+		if (t == 'order_completed') return '订单已完成'
+		if (t == 'coupon') return '优惠券'
+		if (t == 'takeaway_order_status') return '外卖订单状态'
+		if (t == 'report_handled') return '举报处理结果'
+		return t.length > 0 ? t : '其他'
+	}
+	function typeCategory(t: string): string {
+		if (t == 'note_liked' || t == 'comment' || t == 'reply') return '笔记互动'
+		if (t == 'new_follower') return '社交关系'
+		if (t == 'circle_member_apply' || t == 'member_approved' || t == 'member_rejected') return '圈子治理'
+		if (t == 'system') return '系统通知'
+		if (t == 'wallet_change' || t == 'refund_success') return '钱包资金'
+		if (t == 'order_paid' || t == 'order_completed') return '商城订单'
+		if (t == 'takeaway_order_status') return '外卖订单'
+		if (t == 'coupon') return '优惠券'
+		if (t == 'report_handled') return '举报处理'
+		return ''
+	}
+	function summarize(text: string): string {
+		if (text.length == 0) return '-'
+		return text.length <= 48 ? text : text.substring(0, 48) + '…'
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const typeFilter = ref('')
+	const userFilter = ref('')
+	const startDate = ref('')
+	const endDate = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, typeFilter, userFilter, startDate, endDate, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	// 筛选项对照源 tableFilters：通知类型/关键字/区域(scope-filter 注入)/接收用户/创建日期
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '通知类型', key: 'type', type: 'select', placeholder: '全部类型', value: typeFilter.value, options: [
+			{ label: '全部类型', value: '' }, { label: '笔记点赞', value: 'note_liked' },
+			{ label: '评论笔记', value: 'comment' }, { label: '新增关注', value: 'new_follower' },
+			{ label: '入圈申请', value: 'circle_member_apply' }, { label: '入圈审核通过', value: 'member_approved' },
+			{ label: '系统广播', value: 'system' }, { label: '钱包变动', value: 'wallet_change' },
+			{ label: '退款到账', value: 'refund_success' }, { label: '订单已支付', value: 'order_paid' },
+			{ label: '优惠券', value: 'coupon' }, { label: '外卖订单状态', value: 'takeaway_order_status' },
+			{ label: '举报处理结果', value: 'report_handled' }
+		] as FilterOption[] },
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索标题或内容', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '接收用户', key: 'user', type: 'select', placeholder: '全部用户', value: userFilter.value, options: [
+			{ label: '全部用户', value: '' }, { label: '江边散步 · 100238', value: '100238' },
+			{ label: '过早达人 · 100512', value: '100512' }, { label: '橙子汽水 · 100429', value: '100429' },
+			{ label: '星城吃货 · 100601', value: '100601' }, { label: '黄河风 · 100720', value: '100720' },
+			{ label: '铲屎官阿橘 · 100902', value: '100902' }, { label: '武昌鱼 · 100118', value: '100118' },
+			{ label: '嵩山夜跑 · 100855', value: '100855' }
+		] as FilterOption[] },
+		{ label: '开始日期', key: 'start', type: 'date', placeholder: '创建日期起', value: startDate.value, options: [] as FilterOption[] },
+		{ label: '结束日期', key: 'end', type: 'date', placeholder: '创建日期止', value: endDate.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'type') typeFilter.value = value
+		else if (key == 'user') userFilter.value = value
+		else if (key == 'start') startDate.value = value
+		else if (key == 'end') endDate.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		typeFilter.value = ''
+		userFilter.value = ''
+		startDate.value = ''
+		endDate.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条通知记录', icon: 'none' })
+	}
+	function onRefresh(): void {
+		uni.showToast({ title: '已刷新通知记录，共 ' + items.value.length.toString() + ' 条', icon: 'none' })
+	}
+	function openBroadcast(): void {
+		uni.showToast({ title: '前往系统广播页发送站内通知', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<NotifItem[]>(() => {
+		const out: NotifItem[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: NotifItem = items.value[i]
+			if (kw.length > 0 && r.title.indexOf(kw) < 0 && r.content.indexOf(kw) < 0) continue
+			if (typeFilter.value.length > 0 && r.type != typeFilter.value) continue
+			if (userFilter.value.length > 0 && r.userId != userFilter.value) continue
+			const day: string = r.createdAt.substring(0, 10)
+			if (startDate.value.length >= 10 && day < startDate.value.substring(0, 10)) continue
+			if (endDate.value.length >= 10 && day > endDate.value.substring(0, 10)) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let unread: number = 0
+		let read: number = 0
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: NotifItem = items.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			total = total + 1
+			if (r.isRead) read = read + 1
+			else unread = unread + 1
+		}
+		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
+		return [
+			{ key: 'total', label: '通知合计', value: total.toString(), sub: scope, icon: 'bell', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'unread', label: '未读', value: unread.toString(), sub: '接口汇总', icon: 'message', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)' },
+			{ key: 'read', label: '已读', value: read.toString(), sub: '接口汇总', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' }
+		]
+	})
+	const cols: PtCol[] = [
+		ptCol('id', '通知 ID', 130), ptCol('user', '接收用户', 240), ptCol('region', '所属区域', 110),
+		ptCol('type', '类型', 220), ptCol('title', '标题', 300), ptCol('content', '内容摘要', 340),
+		ptCol('status', '状态', 110), ptCol('time', '创建时间', 190), ptCol('ops', '操作', 130)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: NotifItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [
+				ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
+				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')
+			]
+			const cat: string = typeCategory(r.type)
+			out.push(ptRow(r.id, [
+				ptCell('id', 'mono', r.id.toString()),
+				ptPerson('user', r.nickname, 'ID ' + r.userId, r.avatar),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptCell('type', 'main', (cat.length > 0 ? cat + ' · ' : '') + typeLabel(r.type)),
+				ptCell('title', 'bold', r.title.length > 0 ? r.title : '—'),
+				ptCell('content', 'text', summarize(r.content)),
+				ptPill('status', r.isRead ? '已读' : '未读', r.isRead ? 'gray' : 'orange'),
+				ptCell('time', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<NotifItem>(() => {
+		const r: NotifItem | null = findItem(detailId.value)
+		return r != null ? r : items.value[0]
+	})
+	const detailTitle = computed<string>(() => '通知详情 #' + detailItem.value.id.toString())
+	// 入圈审核类通知可跳入圈申请处理（对照源 showMemberAppliesLink）
+	const showMemberApplies = computed<boolean>(() => {
+		const t: string = detailItem.value.type
+		return (t == 'member_approved' || t == 'member_rejected' || t == 'circle_member_apply') && detailItem.value.targetId.length > 0
+	})
+	function goMemberApplies(): void {
+		uni.showToast({ title: '打开入圈申请处理，圈子 ' + detailItem.value.targetId, icon: 'none' })
+	}
+	function markRead(): void {
+		detailItem.value.isRead = true
+		refresh()
+		uni.showToast({ title: '已标记为已读', icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		const r: NotifItem | null = findItem(id)
+		if (r == null) return
+		if (key == 'detail') {
+			detailId.value = id
+			detailOpen.value = true
+		} else if (key == 'delete') {
+			uni.showModal({
+				title: '删除通知',
+				content: '删除后不可恢复，确定继续？',
+				success: (res) => {
+					if (!res.confirm) return
+					const list: NotifItem[] = []
+					for (let i: number = 0; i < items.value.length; i++) {
+						if (items.value[i].id != id) list.push(items.value[i])
+					}
+					items.value = list
+					uni.showToast({ title: '已删除', icon: 'none' })
+				}
+			})
+		}
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.nt-jump { margin-top: 20rpx; padding-top: 22rpx; padding-bottom: 22rpx; border-radius: 1998rpx; background-color: var(--lm-soft, #EEF4FF); align-items: center; justify-content: center; }
+	.nt-jump-t { font-size: 28rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-brand, #377DFF); }
+</style>

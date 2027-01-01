@@ -1,0 +1,472 @@
+<template>
+	<!-- 身份认证：复刻 lingmeng pages_admin/identity/list.uvue 业务（模拟数据，不对接接口）。
+	     筛选 关键字/认证类型/状态 + 表格（头像/类型/摘要/材料缩略图）+ 详情（材料大图）+ 修改认证信息 + 通过/拒绝 + 身份类型设置，操作改本地数据。 -->
+	<lm-shell title="身份认证" crumb="用户体系" active-module="user" active-page="/user/identity">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="认证申请列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无认证申请记录，有新申请时将在此显示" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="身份类型设置" @click="typeSettingOpen = true"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 修改认证信息（字段整行，手机端单列） -->
+		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '修改认证信息' : '修改认证信息'" variant="legacy">
+			<view class="ct-form">
+
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>学校名称</text>
+							<view class="lm-flex-1"><lm-input v-model="mSchool" placeholder="请输入学校名称"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">真实姓名</text>
+							<view class="lm-flex-1"><lm-input v-model="mRealName" placeholder="请输入真实姓名"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">学号</text>
+							<view class="lm-flex-1"><lm-input v-model="mStudentNo" placeholder="请输入学号"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">扩展信息</text>
+							<view class="lm-flex-1"><lm-input v-model="mExtra" placeholder="如 学院 / 年级"></lm-input></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<!-- 详情弹窗 -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy">
+			<view class="ct-form">
+				<view class="lm-head-row">
+					<image v-if="detailItem.avatar.length > 0" class="lm-avatar lm-avatar--round" :src="detailItem.avatar" mode="aspectFill"></image>
+					<image v-else class="lm-avatar-ph lm-avatar-ph--round" src="../../static/logo.png" mode="aspectFit"></image>
+					<view class="lm-person-body lm-person-body--ml24">
+						<text class="lm-card-title">{{ detailItem.nickname }} · {{ optLabel(typeOpts, detailItem.type) }}</text>
+						<text class="lm-hint">{{ regionLabel(detailItem.regionId) }} · {{ optLabel(statusOpts, detailItem.status) }}</text>
+					</view>
+				</view>
+				<view v-if="detailItem.materials.length > 0" class="lm-wrap-row lm-wrap-row--mb8">
+					<image v-for="(img, idx) in detailItem.materials" :key="idx" class="lm-thumb" :src="img" mode="aspectFill"></image>
+				</view>
+				<text v-else class="lm-hint">无材料</text>
+				<view class="ct-prev-kv">
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">用户</text><text class="ct-prev-v">{{ detailItem.nickname }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">学校名称</text><text class="ct-prev-v">{{ detailItem.school.length > 0 ? detailItem.school : '—' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">真实姓名</text><text class="ct-prev-v">{{ detailItem.realName }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">学号</text><text class="ct-prev-v">{{ detailItem.studentNo.length > 0 ? detailItem.studentNo : '—' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">提交时间</text><text class="ct-prev-v">{{ detailItem.submittedAt }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">审核时间</text><text class="ct-prev-v">{{ detailItem.reviewedAt.length > 0 ? detailItem.reviewedAt : '—' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">审核员</text><text class="ct-prev-v">{{ detailItem.reviewer.length > 0 ? detailItem.reviewer : '—' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">审核备注</text><text class="ct-prev-v">{{ detailItem.reviewNote.length > 0 ? detailItem.reviewNote : '—' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">扩展信息</text><text class="ct-prev-v">{{ detailItem.extra.length > 0 ? detailItem.extra : '—' }}</text>
+					</view></view>
+				</view>
+
+			</view>
+			<template v-slot:footer>
+				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn text="拒绝申请" @click="reviewFromDetail(false)"></lm-btn></view>
+				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn cls="primary" text="通过申请" @click="reviewFromDetail(true)"></lm-btn></view>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+		<!-- 通过 / 拒绝认证 -->
+		<lm-form-dialog v-model="reviewOpen" :title="reviewApprove ? '通过认证申请' : '拒绝认证申请'" variant="legacy">
+			<view class="ct-form"><view class="ct-form-row">
+				<view v-if="!reviewApprove" class="ct-form-col ct-w100"><view class="ct-ffield">
+					<text class="ct-ffield-label"><text class="lm-status-danger">*</text>拒绝原因</text>
+					<view class="lm-flex-1"><lm-input v-model="rReason" placeholder="拒绝原因（必填）"></lm-input></view>
+				</view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield">
+					<text class="ct-ffield-label">审核备注</text>
+					<view class="lm-flex-1"><lm-input v-model="rNote" placeholder="审核备注（选填）"></lm-input></view>
+				</view></view>
+			</view></view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="reviewOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" :text="reviewApprove ? '通过申请' : '拒绝申请'" @click="onReview"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 身份类型设置（关闭后新用户不能再提交，已在审核中仍可办理） -->
+		<lm-form-dialog v-model="typeSettingOpen" title="身份类型设置" variant="legacy">
+			<view class="ct-form">
+				<text class="lm-hint">关闭某类型后，新用户不能再提交该认证；已在审核中的申请仍可继续办理。</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">学生认证</text>
+						<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="tsStudent" label="开启"></lm-switch></view></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">实名认证</text>
+						<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="tsRealname" label="开启"></lm-switch></view></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">教师认证</text>
+						<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="tsTeacher" label="开启"></lm-switch></view></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">校友认证</text>
+						<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="tsAlumni" label="开启"></lm-switch></view></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">类型说明</text>
+						<view class="lm-flex-1"><lm-input v-model="tsDesc" placeholder="类型说明（选填）"></lm-input></view>
+					</view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="typeSettingOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="onSaveTypeSetting"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function optLabel(opts: Opt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) {
+			if (opts[i].value == v) return opts[i].label
+		}
+		return v.length > 0 ? v : '—'
+	}
+	function numOf(s: string, dflt: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+	function intOf(s: string, dflt: number): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+
+	const typeOpts: Opt[] = [
+		{ label: '全部类型', value: '' }, { label: '学生认证', value: 'student' },
+		{ label: '实名认证', value: 'realname' }, { label: '教师认证', value: 'teacher' },
+		{ label: '校友认证', value: 'alumni' }, { label: '社区居民认证', value: 'resident' },
+		{ label: '商家认证', value: 'merchant' }
+	]
+	const statusOpts: Opt[] = [
+		{ label: '全部状态', value: '' }, { label: '待审核', value: 'pending' },
+		{ label: '已通过', value: 'approved' }, { label: '已拒绝', value: 'rejected' }
+	]
+	function statusKind(s: string): string {
+		if (s == 'pending') return 'orange'
+		if (s == 'approved') return 'green'
+		return 'red'
+	}
+
+	// 字段对照源 IdentityApplication：user.nickname/avatar/type/school_name/real_name/student_no/materials/status/submitted_at/reviewed_at/reviewer_id/review_note/extra
+	type IdentityItem = {
+		id: number, nickname: string, avatar: string, type: string, school: string,
+		realName: string, studentNo: string, materials: string[], status: string,
+		submittedAt: string, reviewedAt: string, reviewer: string, reviewNote: string,
+		extra: string, regionId: number
+	}
+	const store = ref<IdentityItem[]>([
+		{ id: 1, nickname: '江城小亦', avatar: '../../static/mock/photo-1.png', type: 'student', school: '武汉大学', realName: '杨*亦', studentNo: '2023****0523', materials: ['../../static/mock/evidence-1.png', '../../static/mock/evidence-2.png'], status: 'pending', submittedAt: '2026-12-31 09:20', reviewedAt: '', reviewer: '', reviewNote: '', extra: '计算机学院 2023 级', regionId: 1 },
+		{ id: 2, nickname: '珞珈山下', avatar: '../../static/mock/photo-2.png', type: 'student', school: '武汉大学', realName: '陈*欣', studentNo: '2024****7781', materials: ['../../static/mock/evidence-3.png'], status: 'approved', submittedAt: '2026-12-28 14:05', reviewedAt: '2026-12-28 15:30', reviewer: 'admin', reviewNote: '学生证清晰', extra: '文学院', regionId: 1 },
+		{ id: 3, nickname: '星城吃货', avatar: '../../static/mock/photo-3.png', type: 'realname', school: '', realName: '沙*怡', studentNo: '', materials: ['../../static/mock/evidence-4.png'], status: 'pending', submittedAt: '2026-12-31 11:47', reviewedAt: '', reviewer: '', reviewNote: '', extra: '', regionId: 2 },
+		{ id: 4, nickname: '上岸学姐', avatar: '../../static/mock/photo-4.png', type: 'alumni', school: '华中科技大学', realName: '刘*姗', studentNo: '2019****6607', materials: ['../../static/mock/evidence-5.png', '../../static/mock/evidence-6.png'], status: 'approved', submittedAt: '2026-12-20 10:12', reviewedAt: '2026-12-20 11:00', reviewer: 'admin', reviewNote: '', extra: '毕业证已核', regionId: 0 },
+		{ id: 5, nickname: '黄河风', avatar: '../../static/mock/photo-5.png', type: 'student', school: '郑州大学', realName: '张*淳', studentNo: '2022****3345', materials: [], status: 'rejected', submittedAt: '2026-12-25 19:38', reviewedAt: '2026-12-25 20:15', reviewer: '郑州管理员', reviewNote: '未上传认证材料', extra: '', regionId: 3 },
+		{ id: 6, nickname: '铲屎官阿橘', avatar: '../../static/mock/photo-6.png', type: 'realname', school: '', realName: '单*凡', studentNo: '', materials: ['../../static/mock/evidence-7.png'], status: 'approved', submittedAt: '2026-12-22 16:54', reviewedAt: '2026-12-22 17:20', reviewer: 'admin', reviewNote: '', extra: '', regionId: 0 },
+		{ id: 7, nickname: '嵩山路少年', avatar: '../../static/mock/photo-7.png', type: 'student', school: '河南大学', realName: '王*萌', studentNo: '2025****8890', materials: ['../../static/mock/evidence-8.png'], status: 'pending', submittedAt: '2026-12-31 13:06', reviewedAt: '', reviewer: '', reviewNote: '', extra: '新生入学证明', regionId: 3 },
+		{ id: 8, nickname: '清晨瑜伽', avatar: '../../static/mock/photo-8.png', type: 'teacher', school: '长沙理工大学', realName: '李*娜', studentNo: 'T****4432', materials: ['../../static/mock/evidence-2.png'], status: 'pending', submittedAt: '2026-12-30 07:31', reviewedAt: '', reviewer: '', reviewNote: '', extra: '体育学院教师', regionId: 2 },
+		{ id: 9, nickname: '过早达人', avatar: '../../static/mock/photo-1.png', type: 'merchant', school: '', realName: '周*强', studentNo: '', materials: ['../../static/mock/evidence-1.png', '../../static/mock/evidence-4.png', '../../static/mock/evidence-6.png'], status: 'approved', submittedAt: '2026-12-18 08:40', reviewedAt: '2026-12-18 10:05', reviewer: '武汉管理员', reviewNote: '营业执照已核', extra: '个体工商户', regionId: 1 },
+		{ id: 10, nickname: '橘子洲头', avatar: '../../static/mock/photo-2.png', type: 'resident', school: '', realName: '吴*洲', studentNo: '', materials: ['../../static/mock/evidence-3.png'], status: 'rejected', submittedAt: '2026-12-26 21:17', reviewedAt: '2026-12-26 22:00', reviewer: '长沙管理员', reviewNote: '居住证明不清晰', extra: '', regionId: 2 }
+	])
+	function findItem(id: number): IdentityItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: IdentityItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function removeItem(id: number): void {
+		const list: IdentityItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != id) list.push(store.value[i])
+		}
+		store.value = list
+	}
+	function prependItem(item: IdentityItem): void {
+		const list: IdentityItem[] = [item]
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const f_kw = ref('')
+	const f_type = ref('')
+	const f_status = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([f_kw, f_type, f_status, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索姓名 / 学校 / 用户编号', value: f_kw.value, options: [] as FilterOption[] },
+		{ label: '认证类型', key: 'type', type: 'select', placeholder: '全部类型', value: f_type.value, options: typeOpts as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: f_status.value, options: statusOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kw') f_kw.value = value
+		else if (key == 'type') f_type.value = value
+		else if (key == 'status') f_status.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		f_kw.value = ''
+		f_type.value = ''
+		f_status.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条条申请', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<IdentityItem[]>(() => {
+		const out: IdentityItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const it: IdentityItem = store.value[i]
+			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0 && it.nickname.indexOf(kw) < 0 && it.realName.indexOf(kw) < 0 && it.school.indexOf(kw) < 0 && it.studentNo.indexOf(kw) < 0) continue
+			if (f_type.value.length > 0 && it.type != f_type.value) continue
+			if (f_status.value.length > 0 && it.status != f_status.value) continue
+			out.push(it)
+		}
+
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('user', '用户信息', 240), ptCol('type', '认证类型', 130),
+		ptCol('summary', '摘要', 280), ptCol('materials', '认证材料', 150), ptCol('status', '状态', 100),
+		ptCol('submitted', '提交时间', 170), ptCol('ops', '操作', 300)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const it: IdentityItem = filtered.value[i]
+			const acts: PtAct[] = []
+			acts.push(ptLabelAct('detail', '详情', '#377DFF'))
+			acts.push(ptLabelAct('edit', '修改', '#606266'))
+			if (it.status == 'pending') {
+				acts.push(ptLabelAct('approve', '通过', '#0E9F6E'))
+				acts.push(ptLabelAct('reject', '拒绝', '#E5484D'))
+			}
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(it.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptPerson('user', it.nickname, it.realName + (it.school.length > 0 ? ' · ' + it.school : ''), it.avatar),
+				ptPill('type', optLabel(typeOpts, it.type), 'blue'),
+				ptCell('summary', 'text', (it.school.length > 0 ? it.school : '—') + (it.studentNo.length > 0 ? ' · 学号 ' + it.studentNo : '') + (it.extra.length > 0 ? ' · ' + it.extra : '')),
+				ptThumbs('materials', it.materials),
+				ptPill('status', optLabel(statusOpts, it.status), statusKind(it.status)),
+				ptCell('submitted', 'text', it.submittedAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<IdentityItem>(() => {
+		const it: IdentityItem | null = findItem(detailId.value)
+		return it != null ? it : { id: 0, nickname: '', avatar: '', type: '', school: '', realName: '', studentNo: '', materials: [] as string[], status: '', submittedAt: '', reviewedAt: '', reviewer: '', reviewNote: '', extra: '', regionId: 0 }
+	})
+	const detailTitle = computed<string>(() => '认证详情 #' + detailItem.value.id.toString())
+	function openDetail(id: number): void {
+		detailId.value = id
+		detailOpen.value = true
+	}
+
+	const dialogOpen = ref(false)
+	const editId = ref(0)
+	const mSchool = ref('')
+	const mRealName = ref('')
+	const mStudentNo = ref('')
+	const mExtra = ref('')
+	const mMaterials = ref(0)
+	function openNew(): void {
+		editId.value = 0
+		mSchool.value = ''
+		dialogOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const it: IdentityItem | null = findItem(id)
+		if (it == null) return
+		editId.value = id
+		mSchool.value = it.school
+		mRealName.value = it.realName
+		mStudentNo.value = it.studentNo
+		mExtra.value = it.extra
+		mMaterials.value = it.materials.length
+		dialogOpen.value = true
+	}
+	function onSave(): void {
+		if (mSchool.value.trim().length == 0) {
+			uni.showToast({ title: '请填写学校名称', icon: 'none' })
+			return
+		}
+		if (mMaterials.value <= 0) {
+			uni.showToast({ title: '至少保留一张认证材料', icon: 'none' })
+			return
+		}
+		if (editId.value > 0) {
+			const it: IdentityItem | null = findItem(editId.value)
+			if (it == null) return
+			it.school = mSchool.value.trim()
+			it.realName = mRealName.value.trim()
+			it.studentNo = mStudentNo.value.trim()
+			it.extra = mExtra.value.trim()
+			refresh()
+			uni.showToast({ title: '已保存认证信息 · ' + mRealName.value.trim(), icon: 'none' })
+		} else {
+			uni.showToast({ title: '认证由用户提交，后台不直接新建', icon: 'none' })
+		}
+		dialogOpen.value = false
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const it: IdentityItem | null = findItem(confirmId.value)
+		const name: string = it != null ? (it.nickname) : ''
+
+		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
+	})
+	function askConfirm(id: number, kind: string): void {
+		confirmId.value = id
+		confirmKind.value = kind
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const it: IdentityItem | null = findItem(id)
+		if (it == null) return
+		if (key == 'detail') { openDetail(id); return }
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'approve') { openReview(id, true); return }
+		if (key == 'reject') { openReview(id, false); return }
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const it: IdentityItem | null = findItem(confirmId.value)
+		if (it == null) return
+
+	}
+
+	const reviewOpen = ref(false)
+	const reviewId = ref(0)
+	const reviewApprove = ref(true)
+	const rReason = ref('')
+	const rNote = ref('')
+	function openReview(id: number, approve: boolean): void {
+		reviewId.value = id
+		reviewApprove.value = approve
+		rReason.value = ''
+		rNote.value = ''
+		reviewOpen.value = true
+	}
+	function reviewFromDetail(approve: boolean): void {
+		detailOpen.value = false
+		openReview(detailId.value, approve)
+	}
+	function onReview(): void {
+		const it: IdentityItem | null = findItem(reviewId.value)
+		if (it == null) return
+		if (!reviewApprove.value && rReason.value.trim().length == 0) {
+			uni.showToast({ title: '请填写拒绝原因', icon: 'none' })
+			return
+		}
+		it.status = reviewApprove.value ? 'approved' : 'rejected'
+		it.reviewedAt = '刚刚'
+		it.reviewer = 'admin'
+		it.reviewNote = reviewApprove.value ? rNote.value.trim() : rReason.value.trim()
+		refresh()
+		reviewOpen.value = false
+		uni.showToast({ title: (reviewApprove.value ? '已通过认证 · ' : '已拒绝认证 · ') + it.nickname, icon: 'none' })
+	}
+	const typeSettingOpen = ref(false)
+	const tsStudent = ref(true)
+	const tsRealname = ref(true)
+	const tsTeacher = ref(true)
+	const tsAlumni = ref(false)
+	const tsDesc = ref('')
+	function onSaveTypeSetting(): void {
+		typeSettingOpen.value = false
+		uni.showToast({ title: '身份类型设置已保存', icon: 'none' })
+	}
+
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+
+</style>

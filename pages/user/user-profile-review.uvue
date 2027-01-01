@@ -1,0 +1,322 @@
+<template>
+	<!-- 用户资料审核：复刻 lingmeng pages_admin/user/profile-review.uvue 业务（模拟数据，不对接接口）。
+	     筛选 状态/关键字 + 表格（头像/变更字段/提交时间）+ 详情（原值→新值对照）+ 通过/拒绝（拒绝原因必填），操作改本地数据。 -->
+	<lm-shell title="用户资料审核" crumb="用户体系" active-module="user" active-page="/user/user-profile-review">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="资料审核列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无资料审核，当前筛选条件下没有用户资料修改申请" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 详情弹窗 -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy">
+			<view class="ct-form">
+				<view class="lm-head-row">
+					<image v-if="detailItem.avatar.length > 0" class="lm-avatar lm-avatar--round" :src="detailItem.avatar" mode="aspectFill"></image>
+					<image v-else class="lm-avatar-ph lm-avatar-ph--round" src="../../static/logo.png" mode="aspectFit"></image>
+					<view class="lm-person-body lm-person-body--ml24">
+						<text class="lm-card-title">{{ detailItem.nickname }}</text>
+						<text class="lm-hint">@{{ detailItem.username }} · 任务编号 #{{ detailItem.id.toString() }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+				</view>
+				<view class="ct-prev-kv">
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">变更字段</text><text class="ct-prev-v">{{ detailItem.field }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">原值</text><text class="ct-prev-v">{{ detailItem.oldValue }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">新值</text><text class="ct-prev-v">{{ detailItem.newValue }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">状态</text><text class="ct-prev-v">{{ optLabel(statusOpts, detailItem.status) }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">提交时间</text><text class="ct-prev-v">{{ detailItem.submittedAt }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">审核时间</text><text class="ct-prev-v">{{ detailItem.reviewedAt.length > 0 ? detailItem.reviewedAt : '—' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">审核说明</text><text class="ct-prev-v">{{ detailItem.reviewNote.length > 0 ? detailItem.reviewNote : '—' }}</text>
+					</view></view>
+				</view>
+
+			</view>
+			<template v-slot:footer>
+				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn text="拒绝申请" @click="reviewFromDetail(false)"></lm-btn></view>
+				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn cls="primary" text="通过申请" @click="reviewFromDetail(true)"></lm-btn></view>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+		<!-- 通过 / 拒绝弹窗（拒绝原因必填，备注可选） -->
+		<lm-form-dialog v-model="reviewOpen" :title="reviewApprove ? '通过资料修改' : '拒绝资料修改'" variant="legacy">
+			<view class="ct-form"><view class="ct-form-row">
+				<view v-if="!reviewApprove" class="ct-form-col ct-w100"><view class="ct-ffield">
+					<text class="ct-ffield-label"><text class="lm-status-danger">*</text>拒绝原因</text>
+					<view class="lm-flex-1"><lm-input v-model="rReason" placeholder="请填写拒绝原因"></lm-input></view>
+				</view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield">
+					<text class="ct-ffield-label">备注（可选）</text>
+					<view class="lm-flex-1"><lm-input v-model="rNote" placeholder="审核备注"></lm-input></view>
+				</view></view>
+			</view></view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="reviewOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" :text="reviewApprove ? '通过申请' : '拒绝申请'" @click="onReview"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function optLabel(opts: Opt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) {
+			if (opts[i].value == v) return opts[i].label
+		}
+		return v.length > 0 ? v : '—'
+	}
+	function numOf(s: string, dflt: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+	function intOf(s: string, dflt: number): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+
+	const statusOpts: Opt[] = [
+		{ label: '全部状态', value: '' }, { label: '待审核', value: 'pending' },
+		{ label: '已通过', value: 'approved' }, { label: '已拒绝', value: 'rejected' }
+	]
+	function statusKind(s: string): string {
+		if (s == 'pending') return 'orange'
+		if (s == 'approved') return 'green'
+		return 'red'
+	}
+
+	// 字段对照源 ReviewTaskItem：user.nickname/avatar/region_id/status/changed_fields/submitted_at/reviewed_at/review_note
+	type ProfileReview = {
+		id: number, nickname: string, username: string, avatar: string, regionId: number,
+		status: string, field: string, oldValue: string, newValue: string,
+		submittedAt: string, reviewedAt: string, reviewNote: string
+	}
+	const store = ref<ProfileReview[]>([
+		{ id: 501, nickname: '江城小亦', username: 'xiaoyi0523', avatar: '../../static/mock/photo-1.png', regionId: 1, status: 'pending', field: '昵称', oldValue: '小亦', newValue: '江城小亦', submittedAt: '2026-12-31 22:14', reviewedAt: '', reviewNote: '' },
+		{ id: 502, nickname: '珞珈山下', username: 'luojia2024', avatar: '../../static/mock/photo-2.png', regionId: 1, status: 'pending', field: '个人简介', oldValue: '武大学生', newValue: '武大二手闲置管理员，出教材找我', submittedAt: '2026-12-31 20:47', reviewedAt: '', reviewNote: '' },
+		{ id: 503, nickname: '星城吃货', username: 'xingchi', avatar: '../../static/mock/photo-3.png', regionId: 2, status: 'pending', field: '头像', oldValue: '旧头像', newValue: '新头像（探店照）', submittedAt: '2026-12-31 18:03', reviewedAt: '', reviewNote: '' },
+		{ id: 504, nickname: '上岸学姐', username: 'shangan', avatar: '../../static/mock/photo-4.png', regionId: 0, status: 'approved', field: '学校', oldValue: '华中科技大学', newValue: '武汉大学', submittedAt: '2026-12-30 15:26', reviewedAt: '2026-12-30 16:01', reviewNote: '已核对学生认证' },
+		{ id: 505, nickname: '黄河风', username: 'huanghefeng', avatar: '../../static/mock/photo-5.png', regionId: 3, status: 'rejected', field: '昵称', oldValue: '黄河风', newValue: '官方客服', submittedAt: '2026-12-30 09:38', reviewedAt: '2026-12-30 10:12', reviewNote: '昵称易与官方混淆' },
+		{ id: 506, nickname: '铲屎官阿橘', username: 'aju_cat', avatar: '../../static/mock/photo-6.png', regionId: 0, status: 'approved', field: '微信号', oldValue: 'aju_old', newValue: 'aju_cat', submittedAt: '2026-12-29 21:55', reviewedAt: '2026-12-29 22:20', reviewNote: '' },
+		{ id: 507, nickname: '嵩山路少年', username: 'songshan', avatar: '../../static/mock/photo-7.png', regionId: 3, status: 'pending', field: '生日', oldValue: '2006-04-25', newValue: '2005-04-25', submittedAt: '2026-12-31 12:30', reviewedAt: '', reviewNote: '' },
+		{ id: 508, nickname: '过早达人', username: 'guozao', avatar: '../../static/mock/photo-8.png', regionId: 1, status: 'approved', field: '个人简介', oldValue: '武汉美食', newValue: '武汉美食地图，本地商家，热干面测评', submittedAt: '2026-12-28 08:16', reviewedAt: '2026-12-28 09:02', reviewNote: '' },
+		{ id: 509, nickname: '清晨瑜伽', username: 'yoga_am', avatar: '../../static/mock/photo-1.png', regionId: 2, status: 'pending', field: '个人简介', oldValue: '瑜伽教练', newValue: '瑜伽教练，加微信领免费课', submittedAt: '2026-12-31 06:41', reviewedAt: '', reviewNote: '' },
+		{ id: 510, nickname: '橘子洲头', username: 'juzizhou', avatar: '../../static/mock/photo-2.png', regionId: 2, status: 'rejected', field: '头像', oldValue: '风景照', newValue: '含二维码图片', submittedAt: '2026-12-27 19:24', reviewedAt: '2026-12-27 20:00', reviewNote: '头像不得含二维码' }
+	])
+	function findItem(id: number): ProfileReview | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: ProfileReview[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function removeItem(id: number): void {
+		const list: ProfileReview[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != id) list.push(store.value[i])
+		}
+		store.value = list
+	}
+	function prependItem(item: ProfileReview): void {
+		const list: ProfileReview[] = [item]
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const f_kw = ref('')
+	const f_status = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([f_kw, f_status, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索昵称、用户名、变更字段', value: f_kw.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: f_status.value, options: statusOpts as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kw') f_kw.value = value
+		else if (key == 'status') f_status.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		f_kw.value = ''
+		f_status.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条条审核', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<ProfileReview[]>(() => {
+		const out: ProfileReview[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const it: ProfileReview = store.value[i]
+			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0 && it.nickname.indexOf(kw) < 0 && it.username.indexOf(kw) < 0 && it.field.indexOf(kw) < 0) continue
+			if (f_status.value.length > 0 && it.status != f_status.value) continue
+			out.push(it)
+		}
+
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('user', '用户', 240), ptCol('field', '变更字段', 110),
+		ptCol('change', '原值 → 新值', 320), ptCol('region', '区域', 110), ptCol('status', '状态', 100),
+		ptCol('submitted', '提交时间', 170), ptCol('reviewed', '审核时间 / 说明', 240), ptCol('ops', '操作', 220)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const it: ProfileReview = filtered.value[i]
+			const acts: PtAct[] = []
+			acts.push(ptLabelAct('detail', '详情', '#377DFF'))
+			if (it.status == 'pending') {
+				acts.push(ptLabelAct('approve', '通过', '#0E9F6E'))
+				acts.push(ptLabelAct('reject', '拒绝', '#E5484D'))
+			}
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(it.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptPerson('user', it.nickname, '@' + it.username, it.avatar),
+				ptPill('field', it.field, 'blue'),
+				ptCell('change', 'text', it.oldValue + ' → ' + it.newValue),
+				ptCell('region', 'text', regionLabel(it.regionId)),
+				ptPill('status', optLabel(statusOpts, it.status), statusKind(it.status)),
+				ptCell('submitted', 'text', it.submittedAt),
+				ptCell('reviewed', 'text', it.reviewedAt.length > 0 ? it.reviewedAt + (it.reviewNote.length > 0 ? ' · ' + it.reviewNote : '') : '—'),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<ProfileReview>(() => {
+		const it: ProfileReview | null = findItem(detailId.value)
+		return it != null ? it : { id: 0, nickname: '', username: '', avatar: '', regionId: 0, status: '', field: '', oldValue: '', newValue: '', submittedAt: '', reviewedAt: '', reviewNote: '' }
+	})
+	const detailTitle = computed<string>(() => '资料审核详情 #' + detailItem.value.id.toString())
+	function openDetail(id: number): void {
+		detailId.value = id
+		detailOpen.value = true
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const it: ProfileReview | null = findItem(confirmId.value)
+		const name: string = it != null ? (it.nickname) : ''
+
+		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
+	})
+	function askConfirm(id: number, kind: string): void {
+		confirmId.value = id
+		confirmKind.value = kind
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const it: ProfileReview | null = findItem(id)
+		if (it == null) return
+		if (key == 'detail') { openDetail(id); return }
+		if (key == 'approve') { openReview(id, true); return }
+		if (key == 'reject') { openReview(id, false); return }
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const it: ProfileReview | null = findItem(confirmId.value)
+		if (it == null) return
+
+	}
+
+	const reviewOpen = ref(false)
+	const reviewId = ref(0)
+	const reviewApprove = ref(true)
+	const rReason = ref('')
+	const rNote = ref('')
+	function openReview(id: number, approve: boolean): void {
+		reviewId.value = id
+		reviewApprove.value = approve
+		rReason.value = ''
+		rNote.value = ''
+		reviewOpen.value = true
+	}
+	function reviewFromDetail(approve: boolean): void {
+		detailOpen.value = false
+		openReview(detailId.value, approve)
+	}
+	function onReview(): void {
+		const it: ProfileReview | null = findItem(reviewId.value)
+		if (it == null) return
+		if (!reviewApprove.value && rReason.value.trim().length == 0) {
+			uni.showToast({ title: '请填写拒绝原因', icon: 'none' })
+			return
+		}
+		it.status = reviewApprove.value ? 'approved' : 'rejected'
+		it.reviewedAt = '刚刚'
+		it.reviewNote = reviewApprove.value ? rNote.value.trim() : rReason.value.trim()
+		refresh()
+		reviewOpen.value = false
+		uni.showToast({ title: (reviewApprove.value ? '已通过 · ' : '已拒绝 · ') + it.nickname + ' 的' + it.field + '修改', icon: 'none' })
+	}
+
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+
+</style>

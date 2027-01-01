@@ -1,0 +1,449 @@
+<template>
+	<!-- 接入点：复刻 lingmeng admin open-stream/endpoints.uvue（推送机器人接入点）
+	     对照字段 id/region_id/name/kind/environment/api_key_prefix/event_types/
+	     callback_url/has_callback_secret/delivery_modes/ip_allowlist/scope_all_regions/
+	     enabled/callback_paused/callback_paused_reason/consecutive_callback_failures/
+	     last_used_at/rate_limit_override(events_pull)/remark/created_at/updated_at。
+	     筛选状态+分类+搜索名称，操作新建/编辑/轮换Key/测试回调/恢复回调/启停/删除。
+	     模拟数据不对接接口，Key 为演示串，作用于本地数据 -->
+	<lm-shell title="接入点" crumb="通知控制台" active-module="notification" active-page="/notification/stream-endpoints">
+		<view class="ct-page">
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33">
+					<lm-card><lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card></lm-card>
+				</view>
+			</view>
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			<lm-card cls="ct-table-card">
+				<lm-table title="推送机器人接入点列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无接入点，创建后请妥善保存 API Key" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml24"><lm-btn cls="primary" text="新建接入点" @click="openCreate"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+			<text class="lm-hint lm-hint--lh36 lm-hint--mt16">外部脚本/服务用 API Key 拉取事件或接收 HTTP 回调；行操作依次为编辑、轮换 Key、测试回调、恢复回调（熔断时）、启停、删除。</text>
+		</view>
+
+		<lm-form-dialog v-model="formOpen" :title="isNew ? '新建接入点' : '编辑接入点'" variant="legacy" :wide="true">
+			<view class="ct-form"><view class="ct-form-row">
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label"><text class="lm-status-danger">*</text>所属区域</text>
+					<view class="lm-flex-1"><lm-select v-model="mRegion" :options="regionOpts" placeholder="请选择所属区域"></lm-select>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">{{ isNew ? '可选平台配置或具体区域；跨区拉取见下方开关。' : '区域创建后不可修改。' }}</text></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label"><text class="lm-status-danger">*</text>名称</text>
+					<view class="lm-flex-1"><lm-input v-model="mName" placeholder="如：校园 QQ 群机器人"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">分类</text>
+					<view class="lm-flex-1"><lm-select v-model="mKind" :options="kindOpts" placeholder="请选择分类"></lm-select></view></view></view>
+				<view v-if="isNew" class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">环境</text>
+					<view class="lm-flex-1"><lm-select v-model="mEnv" :options="envOpts" placeholder="请选择环境"></lm-select>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">沙箱 Key 前缀 osk_test_，测试回调带 test 标记，不计入生产统计。</text></view></view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield"><text class="ct-ffield-label"><text class="lm-status-danger">*</text>订阅事件</text>
+					<view class="lm-flex-1"><view class="lm-wrap-row">
+						<view v-for="ev in eventOpts" :key="ev.value" :class="isEventOn(ev.value) ? 'nt-chip nt-chip-on' : 'nt-chip'" @click="toggleEvent(ev.value)">
+							<text :class="isEventOn(ev.value) ? 'nt-chip-t nt-chip-t-on' : 'nt-chip-t'">{{ ev.label }}</text>
+						</view>
+					</view><text class="lm-hint lm-hint--lh36 lm-hint--mt16">未开放事件请先在流配置勾选对应事件类型；至少订阅一种事件。</text></view></view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield"><text class="ct-ffield-label"><text class="lm-status-danger">*</text>取数方式</text>
+					<view class="lm-flex-1"><view class="lm-wrap-row">
+						<view v-for="dm in deliveryOpts" :key="dm.value" :class="isModeOn(dm.value) ? 'nt-chip nt-chip-on' : 'nt-chip'" @click="toggleMode(dm.value)">
+							<text :class="isModeOn(dm.value) ? 'nt-chip-t nt-chip-t-on' : 'nt-chip-t'">{{ dm.label }}</text>
+						</view>
+					</view><text class="lm-hint lm-hint--lh36 lm-hint--mt16">至少选一种；HTTP 回调须填写下方 URL；WS 须区域流配置开启 allow_ws。</text></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">回调 URL（可选）</text>
+					<view class="lm-flex-1"><lm-input v-model="mCallbackUrl" placeholder="https://example.com/hook"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">回调 Secret（可选）</text>
+					<view class="lm-flex-1"><lm-input v-model="mCallbackSecret" placeholder="留空不修改"></lm-input></view></view></view>
+				<view v-if="!isNew" class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">启用状态</text>
+					<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mEnabled" :label="mEnabled ? '启用' : '停用'"></lm-switch></view></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">跨区拉取（全平台事件）</text>
+					<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="mScopeAll" label="开启"></lm-switch></view>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">启用后可通过 region_id 单独拉取任意区域，事件/内容 API 与 WS 均支持。</text></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">IP 白名单（可选）</text>
+					<view class="lm-flex-1"><lm-input v-model="mIpAllow" placeholder="逗号分隔，留空不限制"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w50"><view class="ct-ffield"><text class="ct-ffield-label">events_pull 限流覆盖</text>
+					<view class="lm-flex-1"><lm-input v-model="mRlOverride" placeholder="次/分钟，留空继承区域"></lm-input></view></view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield"><text class="ct-ffield-label">备注</text>
+					<view class="lm-flex-1"><lm-input v-model="mRemark" placeholder="可选"></lm-input></view></view></view>
+				<view v-if="plainKey.length > 0" class="ct-form-col ct-w100">
+					<view class="nt-key-box">
+						<text class="nt-key-label">API Key（仅显示一次，请复制保存）</text>
+						<text class="nt-key-val">{{ plainKey }}</text>
+						<text v-if="keyHint.length > 0" class="lm-hint lm-hint--lh36 lm-hint--mt16">{{ keyHint }}</text>
+					</view>
+				</view>
+			</view></view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="formOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="submitForm"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-form-dialog v-model="rotateOpen" title="轮换 API Key" variant="legacy" :wide="true">
+			<view class="ct-form"><view class="ct-form-row">
+				<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">接入点</text><text class="lm-kv-v">{{ rotateName }}</text></view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield"><text class="ct-ffield-label">旧 Key 宽限（小时）</text>
+					<view class="lm-flex-1"><lm-input v-model="rotateGrace" placeholder="默认 72 小时"></lm-input>
+					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">轮换后旧 Key 仍可用的时长，范围 1～168；留空使用区域流配置默认。</text></view></view></view>
+				<view v-if="plainKey.length > 0" class="ct-form-col ct-w100">
+					<view class="nt-key-box">
+						<text class="nt-key-label">新 API Key（仅显示一次，请复制保存）</text>
+						<text class="nt-key-val">{{ plainKey }}</text>
+						<text v-if="keyHint.length > 0" class="lm-hint lm-hint--lh36 lm-hint--mt16">{{ keyHint }}</text>
+					</view>
+				</view>
+			</view></view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="rotateOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="确认轮换" @click="confirmRotate"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirmDelete"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Ep = { id: number, regionId: number, name: string, kind: string, env: string, keyPrefix: string, events: string[], callbackUrl: string, hasSecret: boolean, modes: string[], ipAllow: string, scopeAll: boolean, enabled: boolean, paused: boolean, pausedReason: string, failures: number, lastUsed: string, rlOverride: string, remark: string, updatedAt: string }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type Opt = { label: string, value: string }
+	function regionLabel(id: number): string { return id == 0 ? '平台' : regionName(id) }
+	const kindOpts: Opt[] = [
+		{ label: '笔记转发', value: 'note_forward' }, { label: '社交通知', value: 'social_alert' },
+		{ label: '外卖告警', value: 'takeaway_alert' }, { label: '服务表单', value: 'errand_alert' },
+		{ label: '混合', value: 'mixed' }
+	]
+	const envOpts: Opt[] = [
+		{ label: '生产 (osk_live_)', value: 'live' }, { label: '沙箱 (osk_test_)', value: 'test' }
+	]
+	const deliveryOpts: Opt[] = [
+		{ label: 'Pull 拉取', value: 'pull' }, { label: 'HTTP 回调', value: 'callback' }, { label: 'WebSocket', value: 'ws' }
+	]
+	const regionOpts: Opt[] = [
+		{ label: '平台配置', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	// 事件目录对照 openStream.types.uts（节选常用，含五分类默认事件）
+	const eventOpts: Opt[] = [
+		{ label: '笔记发布', value: 'note.published' }, { label: '笔记点赞', value: 'note.liked' },
+		{ label: '笔记评论', value: 'note.commented' }, { label: '评论回复', value: 'comment.replied' },
+		{ label: '圈子公告', value: 'circle.announcement.updated' }, { label: '入圈申请', value: 'circle.member.apply' },
+		{ label: '入圈通过', value: 'circle.member.approved' }, { label: '新增关注', value: 'user.follow.created' },
+		{ label: '抽奖开始', value: 'lottery.published' }, { label: '抽奖开奖', value: 'lottery.drawn' },
+		{ label: '服务表单新订单', value: 'errand.order.created' }, { label: '服务表单派单', value: 'errand.rider.assigned' },
+		{ label: '外卖新订单', value: 'takeaway.order.new' }, { label: '外卖已接单', value: 'takeaway.order.accepted' },
+		{ label: '商城订单已支付', value: 'store.order.paid' }, { label: '商城订单已发货', value: 'store.order.shipped' }
+	]
+	function kindLabel(v: string): string {
+		for (let i: number = 0; i < kindOpts.length; i++) if (kindOpts[i].value == v) return kindOpts[i].label
+		return v.length > 0 ? v : '—'
+	}
+	function labelsOf(opts: Opt[], vals: string[], max: number): string {
+		const out: string[] = []
+		for (let i: number = 0; i < vals.length && i < max; i++) {
+			let lab: string = vals[i]
+			for (let j: number = 0; j < opts.length; j++) if (opts[j].value == vals[i]) lab = opts[j].label
+			out.push(lab)
+		}
+		if (vals.length > max) out.push('+' + (vals.length - max).toString())
+		return out.length > 0 ? out.join(' · ') : '—'
+	}
+	function mk(id: number, regionId: number, name: string, kind: string, env: string, prefix: string, events: string[], url: string, modes: string[], enabled: boolean, paused: boolean, reason: string, failures: number, lastUsed: string, remark: string): Ep {
+		return { id: id, regionId: regionId, name: name, kind: kind, env: env, keyPrefix: prefix, events: events,
+			callbackUrl: url, hasSecret: url.length > 0, modes: modes, ipAllow: '', scopeAll: regionId == 0,
+			enabled: enabled, paused: paused, pausedReason: reason, failures: failures, lastUsed: lastUsed,
+			rlOverride: '', remark: remark, updatedAt: '2026-12-31 21:14' }
+	}
+	const items = ref<Ep[]>([
+		mk(1, 1, '校园 QQ 群机器人', 'note_forward', 'live', 'osk_live_wh01', ['note.published'], 'https://bot.example.com/qq/hook', ['callback', 'pull'], true, false, '', 0, '2027-01-01 07:20', '武汉笔记转发'),
+		mk(2, 1, '武汉社交通知助手', 'social_alert', 'live', 'osk_live_wh02', ['note.published', 'circle.member.apply', 'user.follow.created'], '', ['pull', 'ws'], true, false, '', 1, '2027-01-01 06:58', ''),
+		mk(3, 2, '长沙外卖告警', 'takeaway_alert', 'live', 'osk_live_cs01', ['takeaway.order.new', 'takeaway.order.accepted'], 'https://alert.example.com/takeaway', ['callback'], true, true, '连续失败 10 次已熔断', 10, '2026-12-31 23:41', '待恢复回调'),
+		mk(4, 2, '星城服务表单机器人', 'errand_alert', 'live', 'osk_live_cs02', ['errand.order.created', 'errand.rider.assigned'], '', ['pull'], true, false, '', 0, '2026-12-31 22:10', ''),
+		mk(5, 3, '郑州混合推送', 'mixed', 'live', 'osk_live_zz01', ['note.published', 'circle.member.apply', 'user.follow.created'], 'https://push.example.com/zz', ['callback', 'ws'], true, false, '', 2, '2026-12-31 21:03', ''),
+		mk(6, 0, '平台数据同步', 'mixed', 'live', 'osk_live_pl01', ['note.published', 'store.order.paid'], '', ['pull'], true, false, '', 0, '2027-01-01 07:31', '跨区拉取'),
+		mk(7, 1, '沙箱联调机器人', 'mixed', 'test', 'osk_test_wh01', ['note.published'], 'https://sandbox.example.com/hook', ['callback'], true, false, '', 0, '2026-12-30 16:20', '联调用'),
+		mk(8, 3, '郑州笔记转发（停用）', 'note_forward', 'live', 'osk_live_zz02', ['note.published'], '', ['pull'], false, false, '', 0, '2026-12-20 10:05', '已停用'),
+		mk(9, 2, '长沙抽奖通知', 'social_alert', 'live', 'osk_live_cs03', ['lottery.published', 'lottery.drawn'], 'https://bot.example.com/lottery', ['callback', 'pull'], true, false, '', 0, '2026-12-31 19:44', ''),
+		mk(10, 0, '商城订单同步', 'mixed', 'live', 'osk_live_pl02', ['store.order.paid', 'store.order.shipped'], 'https://erp.example.com/orders', ['callback'], true, true, '回调返回 500 连续熔断', 12, '2026-12-31 18:31', ''),
+		mk(11, 1, '武汉圈子审核助手', 'social_alert', 'live', 'osk_live_wh03', ['circle.member.apply', 'circle.member.approved'], '', ['ws'], true, false, '', 0, '2027-01-01 07:12', ''),
+		mk(12, 3, '郑州外卖骑手派单', 'takeaway_alert', 'test', 'osk_test_zz01', ['takeaway.order.new'], '', ['pull'], false, false, '', 0, '—', '沙箱未启用')
+	])
+	function refresh(): void { const l: Ep[] = []; for (let i: number = 0; i < items.value.length; i++) l.push(items.value[i]); items.value = l }
+	function findItem(id: number): Ep | null { for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id == id) return items.value[i]; return null }
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const statusFilter = ref('')
+	const kindFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, statusFilter, kindFilter, regionFilter], () => { page.value = 1 })
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => {
+		const kinds: FilterOption[] = [{ label: '全部分类', value: '' }]
+		for (let i: number = 0; i < kindOpts.length; i++) kinds.push({ label: kindOpts[i].label, value: kindOpts[i].value })
+		return [
+			{ label: '搜索名称', key: 'kw', type: '', placeholder: '搜索名称', value: keyword.value, options: [] as FilterOption[] },
+			{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+				{ label: '全部状态', value: '' }, { label: '已启用', value: 'enabled' }, { label: '已停用', value: 'disabled' }
+			] as FilterOption[] },
+			{ label: '分类', key: 'kind', type: 'select', placeholder: '全部分类', value: kindFilter.value, options: kinds }
+		]
+	})
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'kind') kindFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void { filterState.value = {}; keyword.value = ''; statusFilter.value = ''; kindFilter.value = ''; regionFilter.value = ''; page.value = 1 }
+	function onQuery(): void { page.value = 1; uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个接入点', icon: 'none' }) }
+	function onRefresh(): void { uni.showToast({ title: '已刷新接入点，共 ' + items.value.length.toString() + ' 条', icon: 'none' }) }
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<Ep[]>(() => {
+		const out: Ep[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: Ep = items.value[i]
+			if (kw.length > 0 && r.name.indexOf(kw) < 0) continue
+			if (statusFilter.value == 'enabled' && !r.enabled) continue
+			if (statusFilter.value == 'disabled' && r.enabled) continue
+			if (kindFilter.value.length > 0 && r.kind != kindFilter.value) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let enabled: number = 0
+		let paused: number = 0
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			if (filtered.value[i].enabled) enabled = enabled + 1
+			if (filtered.value[i].paused) paused = paused + 1
+		}
+		return [
+			{ key: 'total', label: '接入点合计', value: filtered.value.length.toString(), sub: '符合当前筛选', icon: 'bot', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'enabled', label: '已启用', value: enabled.toString(), sub: '停用 ' + (filtered.value.length - enabled).toString() + ' 个', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'paused', label: '回调熔断', value: paused.toString(), sub: paused > 0 ? '需恢复回调' : '正常', icon: 'alert', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.1)' }
+		]
+	})
+	const cols: PtCol[] = [
+		ptCol('ep', '接入点', 340), ptCol('status', '状态', 150), ptCol('kind', '分类', 150),
+		ptCol('events', '订阅事件', 360), ptCol('modes', '取数方式', 240), ptCol('callback', '回调', 320),
+		ptCol('last', '最近活跃', 190), ptCol('ops', '操作', 300)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Ep = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts = [ptAct('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
+				ptAct('rotate', 'key', '#F59E0B', 'rgba(245, 158, 11, 0.14)'),
+				ptAct('test', 'send', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			if (r.paused) acts.push(ptAct('resume', 'restart', '#F59E0B', 'rgba(245, 158, 11, 0.14)'))
+			acts.push(ptAct('toggle', 'toggle', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'))
+			acts.push(ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)'))
+			ops.acts = acts
+			let statusText: string = r.enabled ? '启用' : '停用'
+			if (r.env == 'test') statusText = statusText + ' · 沙箱'
+			if (r.paused) statusText = '回调熔断'
+			if (r.scopeAll) statusText = statusText + ' · 跨区'
+			out.push(ptRow(r.id, [
+				ptMedia('ep', r.name, regionLabel(r.regionId) + ' · Key ' + r.keyPrefix + '***', '../../static/mock/logo-circle-' + ((r.id % 12) + 1).toString() + '.png'),
+				ptPill('status', statusText, r.paused ? 'red' : (r.enabled ? 'green' : 'gray')),
+				ptPill('kind', kindLabel(r.kind), 'blue'),
+				ptCell('events', 'text', labelsOf(eventOpts, r.events, 4)),
+				ptCell('modes', 'text', labelsOf(deliveryOpts, r.modes, 3)),
+				ptCell('callback', 'text', r.paused && r.pausedReason.length > 0 ? r.pausedReason : (r.callbackUrl.length > 0 ? '回调 ' + r.callbackUrl : '—')),
+				ptCell('last', 'text', r.lastUsed),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const formOpen = ref(false)
+	const isNew = ref(true)
+	const editingId = ref(0)
+	const mRegion = ref('0')
+	const mName = ref('')
+	const mKind = ref('mixed')
+	const mEnv = ref('live')
+	const mEvents = ref<string[]>(['note.published'])
+	const mModes = ref<string[]>(['pull'])
+	const mCallbackUrl = ref('')
+	const mCallbackSecret = ref('')
+	const mEnabled = ref(true)
+	const mScopeAll = ref(false)
+	const mIpAllow = ref('')
+	const mRlOverride = ref('')
+	const mRemark = ref('')
+	const plainKey = ref('')
+	const keyHint = ref('')
+	function defaultEvents(kind: string): string[] {
+		if (kind == 'note_forward') return ['note.published']
+		if (kind == 'social_alert') return ['note.published', 'circle.member.apply', 'user.follow.created']
+		if (kind == 'takeaway_alert') return ['takeaway.order.new']
+		if (kind == 'errand_alert') return ['errand.order.created', 'errand.rider.assigned']
+		return ['note.published', 'circle.member.apply', 'user.follow.created']
+	}
+	function openCreate(): void {
+		isNew.value = true; editingId.value = 0
+		mRegion.value = regionFilter.value.length > 0 ? regionFilter.value : '0'
+		mName.value = ''; mKind.value = 'mixed'; mEnv.value = 'live'
+		mEvents.value = defaultEvents('mixed'); mModes.value = ['pull']
+		mCallbackUrl.value = ''; mCallbackSecret.value = ''; mEnabled.value = true; mScopeAll.value = false
+		mIpAllow.value = ''; mRlOverride.value = ''; mRemark.value = ''; plainKey.value = ''; keyHint.value = ''
+		formOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const r: Ep | null = findItem(id)
+		if (r == null) return
+		isNew.value = false; editingId.value = r.id; mRegion.value = r.regionId.toString(); mName.value = r.name
+		mKind.value = r.kind; mEnv.value = r.env; mCallbackUrl.value = r.callbackUrl; mCallbackSecret.value = ''
+		mEnabled.value = r.enabled; mScopeAll.value = r.scopeAll; mIpAllow.value = r.ipAllow
+		mRlOverride.value = r.rlOverride; mRemark.value = r.remark; plainKey.value = ''; keyHint.value = ''
+		const evs: string[] = []; for (let i: number = 0; i < r.events.length; i++) evs.push(r.events[i]); mEvents.value = evs
+		const ms: string[] = []; for (let i: number = 0; i < r.modes.length; i++) ms.push(r.modes[i]); mModes.value = ms
+		formOpen.value = true
+	}
+	function isEventOn(v: string): boolean { return mEvents.value.indexOf(v) >= 0 }
+	function toggleEvent(v: string): void {
+		const out: string[] = []; let found: boolean = false
+		for (let i: number = 0; i < mEvents.value.length; i++) {
+			if (mEvents.value[i] == v) found = true
+			else out.push(mEvents.value[i])
+		}
+		if (!found) out.push(v)
+		mEvents.value = out
+	}
+	function isModeOn(v: string): boolean { return mModes.value.indexOf(v) >= 0 }
+	function toggleMode(v: string): void {
+		const out: string[] = []; let found: boolean = false
+		for (let i: number = 0; i < mModes.value.length; i++) {
+			if (mModes.value[i] == v) found = true
+			else out.push(mModes.value[i])
+		}
+		if (!found) out.push(v)
+		mModes.value = out
+	}
+	function submitForm(): void {
+		if (mName.value.trim().length == 0) { uni.showToast({ title: '请填写名称', icon: 'none' }); return }
+		if (mEvents.value.length == 0) { uni.showToast({ title: '请至少选择一种订阅事件', icon: 'none' }); return }
+		if (mModes.value.length == 0) { uni.showToast({ title: '至少启用一种取数方式', icon: 'none' }); return }
+		if (mModes.value.indexOf('callback') >= 0 && mCallbackUrl.value.trim().length == 0) {
+			uni.showToast({ title: '启用 HTTP 回调须填写 URL', icon: 'none' }); return
+		}
+		const evs: string[] = []; for (let i: number = 0; i < mEvents.value.length; i++) evs.push(mEvents.value[i])
+		const ms: string[] = []; for (let i: number = 0; i < mModes.value.length; i++) ms.push(mModes.value[i])
+		if (!isNew.value) {
+			const r: Ep | null = findItem(editingId.value)
+			if (r != null) {
+				r.name = mName.value.trim(); r.kind = mKind.value; r.events = evs; r.modes = ms
+				r.callbackUrl = mCallbackUrl.value.trim()
+				if (mCallbackSecret.value.trim().length > 0) r.hasSecret = true
+				r.enabled = mEnabled.value; r.scopeAll = mScopeAll.value; r.ipAllow = mIpAllow.value.trim()
+				r.rlOverride = mRlOverride.value.trim(); r.remark = mRemark.value.trim(); r.updatedAt = '2027-01-01 07:46'
+			}
+			refresh(); formOpen.value = false; uni.showToast({ title: '已保存', icon: 'none' }); return
+		}
+		let maxId: number = 0
+		for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id > maxId) maxId = items.value[i].id
+		const prefix: string = mEnv.value == 'test' ? 'osk_test_demo' + (maxId + 1).toString() : 'osk_live_demo' + (maxId + 1).toString()
+		const item: Ep = mk(maxId + 1, parseInt(mRegion.value), mName.value.trim(), mKind.value, mEnv.value, prefix,
+			evs, mCallbackUrl.value.trim(), ms, true, false, '', 0, '—', mRemark.value.trim())
+		item.scopeAll = mScopeAll.value; item.ipAllow = mIpAllow.value.trim(); item.rlOverride = mRlOverride.value.trim()
+		const list: Ep[] = [item]
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		items.value = list
+		plainKey.value = prefix + '_demoOnlyKey' + (maxId + 1).toString() + 'xYz'
+		keyHint.value = '演示 Key，仅本地模拟；关闭弹窗后不再显示。'
+		isNew.value = false; editingId.value = item.id
+		uni.showToast({ title: '已创建，请复制保存 API Key', icon: 'none' })
+	}
+
+	const rotateOpen = ref(false)
+	const rotateId = ref(0)
+	const rotateGrace = ref('')
+	const rotateName = computed<string>(() => {
+		const r: Ep | null = findItem(rotateId.value)
+		return r != null ? r.name + ' · Key ' + r.keyPrefix + '***' : '—'
+	})
+	function openRotate(id: number): void { rotateId.value = id; rotateGrace.value = ''; plainKey.value = ''; keyHint.value = ''; rotateOpen.value = true }
+	function confirmRotate(): void {
+		const r: Ep | null = findItem(rotateId.value)
+		if (r == null) return
+		let grace: number = 72
+		if (rotateGrace.value.trim().length > 0) {
+			grace = parseInt(rotateGrace.value.trim())
+			if (isNaN(grace) || grace < 1 || grace > 168) { uni.showToast({ title: '旧 Key 宽限范围 1～168 小时', icon: 'none' }); return }
+		}
+		const base: string = r.env == 'test' ? 'osk_test_rot' : 'osk_live_rot'
+		r.keyPrefix = base + r.id.toString() + 'n'
+		r.updatedAt = '2027-01-01 07:46'
+		plainKey.value = r.keyPrefix + '_demoRotatedKey' + r.id.toString()
+		keyHint.value = '旧 Key 将于宽限 ' + grace.toString() + ' 小时后失效。'
+		refresh()
+		uni.showToast({ title: '已轮换 Key，旧 Key 宽限 ' + grace.toString() + ' 小时', icon: 'none' })
+	}
+	function testCallback(id: number): void {
+		const r: Ep | null = findItem(id)
+		if (r == null) return
+		if (r.callbackUrl.length == 0) { uni.showToast({ title: '该接入点未填写回调 URL，无法测试回调', icon: 'none' }); return }
+		if (r.paused) { uni.showToast({ title: '回调已熔断，请先恢复回调再测试', icon: 'none' }); return }
+		r.lastUsed = '2027-01-01 07:46'; refresh()
+		uni.showToast({ title: '已发送测试回调' + (r.env == 'test' ? '（沙箱 test 标记）' : ''), icon: 'none' })
+	}
+	function resumeCallback(id: number): void {
+		const r: Ep | null = findItem(id)
+		if (r == null) return
+		r.paused = false; r.pausedReason = ''; r.failures = 0; r.updatedAt = '2027-01-01 07:46'; refresh()
+		uni.showToast({ title: '已恢复回调投递', icon: 'none' })
+	}
+
+	const confirmOpen = ref(false)
+	const deleteId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const r: Ep | null = findItem(deleteId.value)
+		return { title: '删除接入点', desc: '删除接入点' + (r != null ? '「' + r.name + '」' : '') + '后将停用该 Key，确认继续？', okText: '确定', primary: false }
+	})
+	function onConfirmDelete(): void {
+		const list: Ep[] = []
+		for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id != deleteId.value) list.push(items.value[i])
+		items.value = list; confirmOpen.value = false; uni.showToast({ title: '已删除', icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') { openEdit(id); return }
+		if (key == 'rotate') { openRotate(id); return }
+		if (key == 'test') { testCallback(id); return }
+		if (key == 'resume') { resumeCallback(id); return }
+		if (key == 'toggle') {
+			const r: Ep | null = findItem(id)
+			if (r != null) { r.enabled = !r.enabled; r.updatedAt = '2027-01-01 07:46'; refresh(); uni.showToast({ title: r.enabled ? '已启用' : '已停用', icon: 'none' }) }
+			return
+		}
+		if (key == 'delete') { deleteId.value = id; confirmOpen.value = true }
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.nt-chip { padding-top: 10rpx; padding-bottom: 10rpx; padding-left: 22rpx; padding-right: 22rpx; margin-right: 16rpx; margin-bottom: 16rpx; border-radius: 1998rpx; background-color: var(--lm-hover, #F5F7FA); }
+	.nt-chip-on { background-color: rgba(55, 125, 255, 0.12); }
+	.nt-chip-t { font-size: 25rpx; line-height: 36rpx; color: var(--lm-text2, #606266); }
+	.nt-chip-t-on { color: #377DFF; font-weight: 600; }
+	.nt-key-box { flex-direction: column; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.nt-key-label { font-size: 25rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.nt-key-val { margin-top: 8rpx; font-size: 27rpx; line-height: 40rpx; font-weight: 600; color: var(--lm-text, #303133); }
+</style>

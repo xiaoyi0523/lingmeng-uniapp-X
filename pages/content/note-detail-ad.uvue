@@ -1,0 +1,749 @@
+<template>
+	<!-- 笔记详情广告：复刻 lingmeng pages_admin/note-detail-ad/index.uvue 业务（模拟数据，不对接接口）。
+	     笔记详情评论区上方广告：平台/区域配置完全独立、未配置为内置默认关；筛选（区域手机单列）
+	     + lm-table 全功能（操作列固定右侧、广告图片展示）+ 预览/编辑弹窗（字段整行）
+	     + 从平台复制/删除区域配置，保存改本地数据。 -->
+	<lm-shell title="笔记详情广告" crumb="内容治理" active-module="content-gov" active-page="/content/note-detail-ad">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="广告配置列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无数据" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 展示预览（对照源语义：评论区上方竖排堆叠 / 轮播横滑；关闭或未配置不展示） -->
+		<lm-form-dialog v-model="previewOpen" :title="previewTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="lm-wrap-row lm-wrap-row--mb12">
+					<lm-status-pill variant="chip" :on="previewItem.enabled && previewItem.configured" :text="(previewItem.configured ? (previewItem.enabled ? '广告位已开启' : '广告位已关闭') : '尚未配置 · 内置默认关')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(displayLabel(previewItem.display))"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="'共 ' + (previewItem.items.length) + ' 条'"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(sourceHint(previewItem))"></lm-status-pill>
+				</view>
+				<text class="lm-hint">笔记详情评论区上方展示位预览（仅启用中的广告条）</text>
+				<view v-if="previewItems.length == 0" class="na-empty">
+					<image class="na-empty-img" src="../../static/logo.png" mode="aspectFit"></image>
+					<text class="na-empty-t">{{ previewItem.configured ? '广告位已关闭或暂无启用中的广告，不展示任何广告' : '本范围尚未配置，内置默认关，不会使用其他范围配置' }}</text>
+				</view>
+				<scroll-view v-else-if="previewItem.display == 'swiper'" class="lm-mt20" scroll-x="true" :show-scrollbar="false">
+					<view class="na-swiper-row">
+						<view v-for="(it, ii) in previewItems" :key="it.id" class="na-slide">
+							<image v-if="itemImage(it).length > 0" class="na-slide-img" :src="itemImage(it)" mode="aspectFill"></image>
+							<image v-else class="na-slide-img na-ph" src="../../static/logo.png" mode="aspectFit"></image>
+							<text class="na-cap">{{ ii + 1 }}. {{ itemCaption(it) }}</text>
+						</view>
+					</view>
+				</scroll-view>
+				<view v-else class="na-stack">
+					<view v-for="(it, ii) in previewItems" :key="it.id" class="na-stack-item">
+						<image v-if="itemImage(it).length > 0" class="na-stack-img" :src="itemImage(it)" mode="aspectFill"></image>
+						<image v-else class="na-stack-img na-ph" src="../../static/logo.png" mode="aspectFit"></image>
+						<text class="na-cap">{{ ii + 1 }}. {{ itemCaption(it) }}</text>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="previewOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" :text="previewItem.configured ? '编辑配置' : '填写配置'" @click="editFromPreview"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 编辑配置（总开关/展示方式/广告列表，字段整行；最多 10 条，微信与图片可混排） -->
+		<lm-form-dialog v-model="dialogOpen" :title="dialogTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view v-if="!editConfigured" class="na-intro">
+					<text class="lm-person-name">{{ editRegionId == 0 ? '平台配置尚未配置' : '本区域尚未配置' }}</text>
+					<text class="lm-hint">当前为内置默认关，不会使用{{ editRegionId == 0 ? '任何区域' : '平台' }}配置。填写后保存即生成本范围配置{{ editRegionId == 0 ? '' : '，或在列表从平台复制一份' }}。</text>
+				</view>
+				<view class="lm-sec"><text class="lm-sec-title">总开关</text><text class="lm-hint">关闭后笔记详情评论上方不展示任何广告</text></view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">启用广告位</text>
+							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="mEnabled" label="开启"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">展示方式</text>
+							<view class="lm-flex-1"><lm-select v-model="mDisplay" :options="displayOpts" placeholder="请选择展示方式"></lm-select></view>
+						</view>
+					</view>
+					<view v-if="mDisplay == 'swiper'" class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">自动轮播</text>
+							<view class="lm-flex-1">
+								<view class="lm-pill-row"><lm-switch v-model="mAutoplay" label="开启"></lm-switch></view>
+								<text class="lm-hint">开启后按间隔自动切换；仍可手动横滑</text>
+							</view>
+						</view>
+					</view>
+					<view v-if="mDisplay == 'swiper'" class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">切换间隔</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="mInterval" placeholder="默认 4000，最小 2000（毫秒）"></lm-input>
+								<text class="lm-hint">单位毫秒，小于 2000 将按 2000 保存</text>
+							</view>
+						</view>
+					</view>
+					<view v-else class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">广告间距</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="mItemGap" placeholder="默认 16，范围 1～200"></lm-input>
+								<text class="lm-hint">仅竖排堆叠生效，设计稿数值；数值越大广告之间空隙越大</text>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<view class="lm-sec"><text class="lm-sec-title">广告列表</text><text class="lm-hint">最多 10 条；{{ mDisplay == 'swiper' ? '轮播横滑按顺序切换' : '按顺序竖排堆叠' }}；支持微信广告与自定义图片混排</text></view>
+				<view v-if="mItems.length == 0" class="na-empty">
+					<text class="na-empty-t">暂无广告，点击下方添加</text>
+				</view>
+				<view v-for="(it, idx) in mItems" :key="it.id" class="na-item">
+					<view class="na-item-head">
+						<text class="na-item-t">第 {{ idx + 1 }} 条 · {{ typeLabel(it.type) }}</text>
+						<view class="lm-row-wrap">
+							<lm-btn text="上移" @click="moveItem(idx, -1)"></lm-btn>
+							<view class="lm-ml16"><lm-btn text="下移" @click="moveItem(idx, 1)"></lm-btn></view>
+							<view class="lm-ml16"><lm-btn text="删除" @click="removeItem(idx)"></lm-btn></view>
+						</view>
+					</view>
+					<image v-if="itemImage(it).length > 0" class="na-item-img" :src="itemImage(it)" mode="aspectFill"></image>
+					<image v-else class="na-item-img na-ph" src="../../static/logo.png" mode="aspectFit"></image>
+					<text class="na-cap">{{ it.type == 'wechat' ? '占位图（非微信端或加载失败时展示）' : '广告图片预览' }}</text>
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">启用本条</text>
+								<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="it.enabled" label="开启"></lm-switch></view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">广告类型</text>
+								<view class="lm-flex-1"><lm-select v-model="it.type" :options="typeOpts" placeholder="请选择广告类型"></lm-select></view>
+							</view>
+						</view>
+						<view v-if="it.type == 'wechat'" class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label"><text class="lm-status-danger">*</text>广告单元编号</text>
+								<view class="lm-flex-1"><lm-input v-model="it.unitId" placeholder="在微信流量主后台获取"></lm-input></view>
+							</view>
+						</view>
+						<view v-if="it.type == 'wechat'" class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">自动刷新间隔</text>
+								<view class="lm-flex-1">
+									<lm-input v-model="it.adIntervals" placeholder="0 表示不自动刷新，填写时须不小于 30（秒）"></lm-input>
+									<text class="lm-hint">单位秒；0 表示不自动刷新</text>
+								</view>
+							</view>
+						</view>
+						<view v-if="it.type == 'wechat'" class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">占位图</text>
+								<view class="lm-flex-1">
+									<view class="lm-pill-row">
+										<lm-btn :text="it.fallbackImage.length > 0 ? '更换占位图' : '选择占位图'" @click="pickImage(idx)"></lm-btn>
+										<view v-if="it.fallbackImage.length > 0" class="lm-ml16"><lm-btn text="清除" @click="clearImage(idx)"></lm-btn></view>
+									</view>
+									<text class="lm-hint">非微信端或广告加载失败时展示（演示层从模拟图库轮换）</text>
+								</view>
+							</view>
+						</view>
+						<view v-if="it.type == 'wechat'" class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">占位图高度</text>
+								<view class="lm-flex-1"><lm-input v-model="it.fallbackHeight" placeholder="例如 200rpx"></lm-input></view>
+							</view>
+						</view>
+						<view v-if="it.type == 'image'" class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label"><text class="lm-status-danger">*</text>广告图片</text>
+								<view class="lm-flex-1">
+									<view class="lm-pill-row">
+										<lm-btn :text="it.image.length > 0 ? '更换图片' : '选择图片'" @click="pickImage(idx)"></lm-btn>
+										<view v-if="it.image.length > 0" class="lm-ml16"><lm-btn text="清除" @click="clearImage(idx)"></lm-btn></view>
+									</view>
+									<text class="lm-hint">演示层从模拟图库轮换，接接口后走文件中心选图</text>
+								</view>
+							</view>
+						</view>
+						<view v-if="it.type == 'image'" class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">图片高度</text>
+								<view class="lm-flex-1"><lm-input v-model="it.height" placeholder="例如 200rpx"></lm-input></view>
+							</view>
+						</view>
+						<view v-if="it.type == 'image'" class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">圆角</text>
+								<view class="lm-flex-1"><lm-input v-model="it.borderRadius" placeholder="例如 16rpx"></lm-input></view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w100">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">点击动作</text>
+								<view class="lm-flex-1"><lm-select v-model="it.clickAction" :options="actionOpts" placeholder="未设置"></lm-select></view>
+							</view>
+						</view>
+					</view>
+				</view>
+				<view v-if="mItems.length < 10" class="na-add" @click="addItem">
+					<text class="na-add-t">+ 添加广告</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn cls="primary" text="保存配置" @click="onSave"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	// 字段对照源 NoteDetailAdItem / Config：type(wechat|image)/enabled/unit_id/ad_intervals/
+	// fallback_image/fallback_height/image/height/border_radius/click_action；
+	// enabled/display(stack|swiper)/autoplay/interval/item_gap_rpx/items（最多 10 条）
+	// regionId 0=平台配置，>0=区域配置，完全独立；configured=false 为内置默认关（郑州演示）
+	type AdItem = {
+		id: string, type: string, enabled: boolean, unitId: string, adIntervals: string,
+		fallbackImage: string, fallbackHeight: string,
+		image: string, height: string, borderRadius: string, clickAction: string
+	}
+	type AdConfig = {
+		regionId: number, name: string, logo: string, configured: boolean,
+		enabled: boolean, display: string, autoplay: boolean, interval: number, itemGap: number,
+		items: AdItem[]
+	}
+	const displayOpts: Opt[] = [
+		{ label: '竖排堆叠', value: 'stack' }, { label: '轮播横滑', value: 'swiper' }
+	]
+	const typeOpts: Opt[] = [
+		{ label: '微信小程序广告', value: 'wechat' }, { label: '自定义图片', value: 'image' }
+	]
+	// 点击动作对照源 admin-action-picker 常用项（演示层只选动作类型，参数接接口后补）
+	const actionOpts: Opt[] = [
+		{ label: '未设置', value: '' }, { label: '无', value: 'none' },
+		{ label: '发布弹窗', value: 'publishPopup' }, { label: 'TabBar 页面', value: 'switchTab' },
+		{ label: '普通页面 · 保留上一页', value: 'navigate' }, { label: '普通页面 · 关闭当前页', value: 'redirect' },
+		{ label: '关闭所有页面', value: 'reLaunch' }, { label: '打开外部链接', value: 'external' },
+		{ label: '打开其他小程序', value: 'miniProgram' }, { label: '打开半屏小程序', value: 'miniProgramHalf' },
+		{ label: '视频号主页', value: 'channelsProfile' }, { label: '视频号视频', value: 'channelsVideo' },
+		{ label: '视频号直播', value: 'channelsLive' }, { label: '视频号活动', value: 'channelsEvent' },
+		{ label: '拨打电话', value: 'phone' }, { label: '发送邮件', value: 'email' },
+		{ label: '复制到剪贴板', value: 'copy' }, { label: '预览图片', value: 'image' }
+	]
+	const PHOTOS: string[] = [
+		'../../static/mock/photo-1.png', '../../static/mock/photo-2.png',
+		'../../static/mock/photo-3.png', '../../static/mock/photo-4.png',
+		'../../static/mock/photo-5.png', '../../static/mock/photo-6.png',
+		'../../static/mock/photo-7.png', '../../static/mock/photo-8.png'
+	]
+
+	const configs = ref<AdConfig[]>([
+		{ regionId: 0, name: '平台配置', logo: '', configured: true, enabled: true, display: 'swiper', autoplay: true, interval: 4000, itemGap: 16, items: [
+			{ id: 'ad_p1', type: 'wechat', enabled: true, unitId: 'adunit-platform-001', adIntervals: '30', fallbackImage: '../../static/mock/photo-1.png', fallbackHeight: '200rpx', image: '', height: '200rpx', borderRadius: '16rpx', clickAction: '' },
+			{ id: 'ad_p2', type: 'image', enabled: true, unitId: '', adIntervals: '0', fallbackImage: '', fallbackHeight: '200rpx', image: '../../static/mock/photo-2.png', height: '220rpx', borderRadius: '16rpx', clickAction: 'navigate' },
+			{ id: 'ad_p3', type: 'image', enabled: false, unitId: '', adIntervals: '0', fallbackImage: '', fallbackHeight: '200rpx', image: '../../static/mock/photo-3.png', height: '200rpx', borderRadius: '24rpx', clickAction: 'external' }
+		] },
+		{ regionId: 1, name: '武汉区域', logo: '../../static/mock/logo-region-1.png', configured: true, enabled: true, display: 'stack', autoplay: true, interval: 4000, itemGap: 24, items: [
+			{ id: 'ad_w1', type: 'image', enabled: true, unitId: '', adIntervals: '0', fallbackImage: '', fallbackHeight: '200rpx', image: '../../static/mock/photo-4.png', height: '240rpx', borderRadius: '16rpx', clickAction: 'switchTab' },
+			{ id: 'ad_w2', type: 'wechat', enabled: true, unitId: 'adunit-wuhan-002', adIntervals: '0', fallbackImage: '../../static/mock/photo-5.png', fallbackHeight: '200rpx', image: '', height: '200rpx', borderRadius: '16rpx', clickAction: '' }
+		] },
+		{ regionId: 2, name: '长沙区域', logo: '../../static/mock/logo-region-3.png', configured: true, enabled: false, display: 'stack', autoplay: false, interval: 4000, itemGap: 16, items: [
+			{ id: 'ad_c1', type: 'image', enabled: true, unitId: '', adIntervals: '0', fallbackImage: '', fallbackHeight: '200rpx', image: '../../static/mock/photo-6.png', height: '200rpx', borderRadius: '16rpx', clickAction: 'miniProgram' }
+		] },
+		{ regionId: 3, name: '郑州区域', logo: '../../static/mock/logo-region-5.png', configured: false, enabled: false, display: 'stack', autoplay: true, interval: 4000, itemGap: 16, items: [] as AdItem[] }
+	])
+
+	function displayLabel(v: string): string { return v == 'swiper' ? '轮播横滑' : '竖排堆叠' }
+	function typeLabel(v: string): string { return v == 'wechat' ? '微信小程序广告' : '自定义图片' }
+	function actionLabel(v: string): string {
+		for (let i: number = 0; i < actionOpts.length; i++) {
+			if (actionOpts[i].value == v) return actionOpts[i].label
+		}
+		return '未设置'
+	}
+	function sourceHint(c: AdConfig): string {
+		if (!c.configured) return '尚未配置 · 内置默认关'
+		return c.regionId == 0 ? '平台配置' : '本区独立配置'
+	}
+	function itemImage(it: AdItem): string {
+		return it.type == 'wechat' ? it.fallbackImage : it.image
+	}
+	function itemCaption(it: AdItem): string {
+		if (it.type == 'wechat') {
+			let s: string = '微信小程序广告 · ' + (it.unitId.length > 0 ? it.unitId : '未填单元编号')
+			const n: number = parseInt(it.adIntervals)
+			s += isNaN(n) || n <= 0 ? ' · 不自动刷新' : ' · 每 ' + n.toString() + ' 秒刷新'
+			return s
+		}
+		return '自定义图片 · 高 ' + it.height + ' · 圆角 ' + it.borderRadius + ' · 点击' + actionLabel(it.clickAction)
+	}
+	function findItem(regionId: number): AdConfig | null {
+		for (let i: number = 0; i < configs.value.length; i++) {
+			if (configs.value[i].regionId == regionId) return configs.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: AdConfig[] = []
+		for (let i: number = 0; i < configs.value.length; i++) list.push(configs.value[i])
+		configs.value = list
+	}
+	function cloneItems(items: AdItem[]): AdItem[] {
+		const out: AdItem[] = []
+		for (let i: number = 0; i < items.length; i++) {
+			const it: AdItem = items[i]
+			out.push({
+				id: it.id, type: it.type, enabled: it.enabled, unitId: it.unitId, adIntervals: it.adIntervals,
+				fallbackImage: it.fallbackImage, fallbackHeight: it.fallbackHeight,
+				image: it.image, height: it.height, borderRadius: it.borderRadius, clickAction: it.clickAction
+			})
+		}
+		return out
+	}
+	function enabledCount(c: AdConfig): number {
+		let n: number = 0
+		for (let i: number = 0; i < c.items.length; i++) {
+			if (c.items[i].enabled) n++
+		}
+		return n
+	}
+	function typeSummary(c: AdConfig): string {
+		let wx: number = 0
+		let img: number = 0
+		for (let i: number = 0; i < c.items.length; i++) {
+			if (c.items[i].type == 'wechat') wx++
+			else img++
+		}
+		if (c.items.length == 0) return '暂无广告'
+		return '微信 ' + wx.toString() + ' · 图片 ' + img.toString()
+	}
+	function playSummary(c: AdConfig): string {
+		if (!c.configured) return '—'
+		if (c.display == 'swiper') return c.autoplay ? '自动轮播 · ' + c.interval.toString() + 'ms' : '手动横滑'
+		return '间距 ' + c.itemGap.toString()
+	}
+	function actionSummary(c: AdConfig): string {
+		const seen: string[] = []
+		for (let i: number = 0; i < c.items.length; i++) {
+			const label: string = actionLabel(c.items[i].clickAction)
+			if (seen.indexOf(label) < 0) seen.push(label)
+		}
+		return seen.length > 0 ? seen.join('、') : '—'
+	}
+	function itemImages(c: AdConfig): string[] {
+		const out: string[] = []
+		for (let i: number = 0; i < c.items.length; i++) {
+			const src: string = itemImage(c.items[i])
+			if (src.length > 0) out.push(src)
+		}
+		return out
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const regionFilter = ref('')
+	const configuredFilter = ref('')
+	const enabledFilter = ref('')
+	const displayFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, regionFilter, configuredFilter, enabledFilter, displayFilter], () => {
+		page.value = 1
+	})
+	// lm-filter-card 字段（所属区域由 scope-filter 注入，手机端单列）
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索配置范围、广告单元编号', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '配置状态', key: 'configured', type: 'select', placeholder: '全部', value: configuredFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '已配置', value: 'yes' }, { label: '尚未配置', value: 'no' }
+		] as FilterOption[] },
+		{ label: '广告位', key: 'enabled', type: 'select', placeholder: '不限', value: enabledFilter.value, options: [
+			{ label: '不限', value: '' }, { label: '已开启', value: 'on' }, { label: '已关闭', value: 'off' }
+		] as FilterOption[] },
+		{ label: '展示方式', key: 'display', type: 'select', placeholder: '全部方式', value: displayFilter.value, options: [
+			{ label: '全部方式', value: '' }, { label: '竖排堆叠', value: 'stack' }, { label: '轮播横滑', value: 'swiper' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'configured') configuredFilter.value = value
+		else if (key == 'enabled') enabledFilter.value = value
+		else if (key == 'display') displayFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		configuredFilter.value = ''
+		enabledFilter.value = ''
+		displayFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
+	}
+	function onRefresh(): void {
+		refresh()
+		uni.showToast({ title: '已刷新广告配置', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<AdConfig[]>(() => {
+		const out: AdConfig[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < configs.value.length; i++) {
+			const c: AdConfig = configs.value[i]
+			if (kw.length > 0) {
+				let hit: boolean = c.name.indexOf(kw) >= 0
+				for (let j: number = 0; j < c.items.length; j++) {
+					if (c.items[j].unitId.indexOf(kw) >= 0) hit = true
+				}
+				if (!hit) continue
+			}
+			// 双模式：当前查看范围收敛 + 列表内所属区域筛选
+			if (!rowInScope(c.regionId, regionFilter.value)) continue
+			if (configuredFilter.value == 'yes' && !c.configured) continue
+			if (configuredFilter.value == 'no' && c.configured) continue
+			if (enabledFilter.value == 'on' && !(c.configured && c.enabled)) continue
+			if (enabledFilter.value == 'off' && c.configured && c.enabled) continue
+			if (displayFilter.value.length > 0 && c.display != displayFilter.value) continue
+			out.push(c)
+		}
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('name', '配置范围', 260), ptCol('configured', '配置状态', 130),
+		ptCol('enabled', '广告位', 100), ptCol('display', '展示方式', 110), ptCol('count', '广告条数', 130),
+		ptCol('types', '类型构成', 150), ptCol('play', '轮播 / 间距', 170), ptCol('images', '广告图片', 170),
+		ptCol('actions', '点击动作', 200), ptCol('ops', '操作', 330)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const c: AdConfig = filtered.value[i]
+			const acts: PtAct[] = [
+				ptLabelAct('preview', '预览', '#377DFF'),
+				ptLabelAct('edit', '编辑', '#7C5CD6')
+			]
+			if (c.regionId > 0) acts.push(ptLabelAct('copy', '复制平台', '#0E9F6E'))
+			if (c.regionId > 0 && c.configured) acts.push(ptLabelAct('delete', '删除配置', '#E5484D'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(c.regionId, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				// 范围 Logo + 名称 + 来源说明；平台无 Logo 时系统 Logo 占位
+				ptMedia('name', c.name, sourceHint(c) + ' · 评论区上方', c.logo),
+				ptPill('configured', c.configured ? '已配置' : '尚未配置', c.configured ? 'green' : 'orange'),
+				ptPill('enabled', c.configured && c.enabled ? '已开启' : '已关闭', c.configured && c.enabled ? 'green' : 'red'),
+				ptCell('display', 'text', c.configured ? displayLabel(c.display) : '—'),
+				ptCell('count', 'text', c.items.length.toString() + ' 条 · 启用 ' + enabledCount(c).toString()),
+				ptCell('types', 'text', typeSummary(c)),
+				ptCell('play', 'text', playSummary(c)),
+				ptThumbs('images', itemImages(c)),
+				ptCell('actions', 'text', actionSummary(c)),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 展示预览弹窗
+	const previewOpen = ref(false)
+	const previewRegionId = ref(0)
+	const previewItem = computed<AdConfig>(() => {
+		const c: AdConfig | null = findItem(previewRegionId.value)
+		return c != null ? c : configs.value[0]
+	})
+	const previewTitle = computed<string>(() => '广告预览 · ' + previewItem.value.name)
+	const previewItems = computed<AdItem[]>(() => {
+		const out: AdItem[] = []
+		const c: AdConfig = previewItem.value
+		if (!c.configured || !c.enabled) return out
+		for (let i: number = 0; i < c.items.length; i++) {
+			if (c.items[i].enabled) out.push(c.items[i])
+		}
+		return out
+	})
+	function editFromPreview(): void {
+		previewOpen.value = false
+		openEdit(previewRegionId.value)
+	}
+
+	// 编辑弹窗（未配置时以内置默认关为空表单，与源一致）
+	const dialogOpen = ref(false)
+	const editRegionId = ref(0)
+	const editConfigured = ref(false)
+	const dialogTitle = computed<string>(() => {
+		const c: AdConfig | null = findItem(editRegionId.value)
+		return '笔记详情广告 · ' + (c != null ? c.name : '')
+	})
+	const mEnabled = ref(false)
+	const mDisplay = ref('stack')
+	const mAutoplay = ref(true)
+	const mInterval = ref('4000')
+	const mItemGap = ref('16')
+	const mItems = ref<AdItem[]>([])
+	const snapshot = ref('')
+	function formSnapshot(): string {
+		let s: string = (mEnabled.value ? '1' : '0') + '|' + mDisplay.value + '|' +
+			(mAutoplay.value ? '1' : '0') + '|' + mInterval.value + '|' + mItemGap.value
+		for (let i: number = 0; i < mItems.value.length; i++) {
+			const it: AdItem = mItems.value[i]
+			s += '|' + it.id + ',' + it.type + ',' + (it.enabled ? '1' : '0') + ',' + it.unitId + ',' +
+				it.adIntervals + ',' + it.fallbackImage + ',' + it.fallbackHeight + ',' + it.image + ',' +
+				it.height + ',' + it.borderRadius + ',' + it.clickAction
+		}
+		return s
+	}
+	function openEdit(regionId: number): void {
+		const c: AdConfig | null = findItem(regionId)
+		if (c == null) return
+		editRegionId.value = regionId
+		editConfigured.value = c.configured
+		mEnabled.value = c.configured ? c.enabled : false
+		mDisplay.value = c.configured ? c.display : 'stack'
+		mAutoplay.value = c.autoplay
+		mInterval.value = c.interval.toString()
+		mItemGap.value = c.itemGap.toString()
+		mItems.value = c.configured ? cloneItems(c.items) : [] as AdItem[]
+		snapshot.value = formSnapshot()
+		dialogOpen.value = true
+	}
+	function addItem(): void {
+		if (mItems.value.length >= 10) {
+			uni.showToast({ title: '最多添加 10 条广告', icon: 'none' })
+			return
+		}
+		const list: AdItem[] = cloneItems(mItems.value)
+		list.push({
+			id: 'ad_' + Date.now().toString(), type: 'image', enabled: true, unitId: '', adIntervals: '0',
+			fallbackImage: '', fallbackHeight: '200rpx', image: '', height: '200rpx',
+			borderRadius: '16rpx', clickAction: ''
+		})
+		mItems.value = list
+	}
+	function removeItem(idx: number): void {
+		const list: AdItem[] = []
+		for (let i: number = 0; i < mItems.value.length; i++) {
+			if (i != idx) list.push(mItems.value[i])
+		}
+		mItems.value = list
+	}
+	function moveItem(idx: number, delta: number): void {
+		const target: number = idx + delta
+		if (idx < 0 || idx >= mItems.value.length || target < 0 || target >= mItems.value.length) return
+		const list: AdItem[] = cloneItems(mItems.value)
+		const tmp: AdItem = list[idx]
+		list[idx] = list[target]
+		list[target] = tmp
+		mItems.value = list
+	}
+	// 演示选图：从模拟图库轮换下一张（接接口后走文件中心），整项替换保证预览刷新
+	function pickImage(idx: number): void {
+		if (idx < 0 || idx >= mItems.value.length) return
+		const list: AdItem[] = cloneItems(mItems.value)
+		const cur: string = itemImage(list[idx])
+		let next: string = PHOTOS[0]
+		for (let i: number = 0; i < PHOTOS.length; i++) {
+			if (PHOTOS[i] == cur) next = PHOTOS[(i + 1) % PHOTOS.length]
+		}
+		if (list[idx].type == 'wechat') list[idx].fallbackImage = next
+		else list[idx].image = next
+		mItems.value = list
+	}
+	function clearImage(idx: number): void {
+		if (idx < 0 || idx >= mItems.value.length) return
+		const list: AdItem[] = cloneItems(mItems.value)
+		if (list[idx].type == 'wechat') list[idx].fallbackImage = ''
+		else list[idx].image = ''
+		mItems.value = list
+	}
+	function validateForm(): boolean {
+		for (let i: number = 0; i < mItems.value.length; i++) {
+			const it: AdItem = mItems.value[i]
+			if (!it.enabled) continue
+			if (it.type == 'wechat') {
+				if (it.unitId.trim().length == 0) {
+					uni.showToast({ title: '第 ' + (i + 1).toString() + ' 条请填写广告单元编号', icon: 'none' })
+					return false
+				}
+				const n: number = parseInt(it.adIntervals.trim())
+				if (isNaN(n) || n < 0 || (n > 0 && n < 30)) {
+					uni.showToast({ title: '第 ' + (i + 1).toString() + ' 条自动刷新间隔须为 0 或不小于 30 秒', icon: 'none' })
+					return false
+				}
+			} else if (it.image.length == 0) {
+				uni.showToast({ title: '第 ' + (i + 1).toString() + ' 条请选择广告图片', icon: 'none' })
+				return false
+			}
+		}
+		return true
+	}
+	function onSave(): void {
+		// 未配置且未改动不保存，避免把内置默认关固化成本区配置（源口径）
+		if (!editConfigured.value && formSnapshot() == snapshot.value) {
+			uni.showToast({ title: '本范围尚未配置且未做修改，未保存', icon: 'none' })
+			return
+		}
+		if (!validateForm()) return
+		confirmRegionId.value = editRegionId.value
+		confirmKind.value = 'save'
+		confirmOpen.value = true
+	}
+	function applySave(): void {
+		const c: AdConfig | null = findItem(editRegionId.value)
+		if (c == null) return
+		let interval: number = parseInt(mInterval.value.trim())
+		if (isNaN(interval) || interval <= 0) interval = 4000
+		if (interval < 2000) interval = 2000
+		let gap: number = parseInt(mItemGap.value.trim())
+		if (isNaN(gap) || gap <= 0) gap = 16
+		if (gap > 200) gap = 200
+		c.configured = true
+		c.enabled = mEnabled.value
+		c.display = mDisplay.value == 'swiper' ? 'swiper' : 'stack'
+		c.autoplay = c.display == 'swiper' && mAutoplay.value
+		c.interval = interval
+		c.itemGap = gap
+		c.items = cloneItems(mItems.value)
+		refresh()
+		dialogOpen.value = false
+		uni.showToast({ title: '广告配置已保存 · ' + c.name, icon: 'none' })
+	}
+
+	// 行操作与确认（保存 / 从平台复制 / 删除区域配置，文案对照源）
+	const confirmOpen = ref(false)
+	const confirmKind = ref('')
+	const confirmRegionId = ref(0)
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const c: AdConfig | null = findItem(confirmRegionId.value)
+		const name: string = c != null ? c.name : regionName(confirmRegionId.value)
+		if (confirmKind.value == 'save') {
+			return {
+				title: '保存确认',
+				desc: confirmRegionId.value == 0 ? '确定保存平台广告配置？只对平台范围生效。' : '确定保存' + name + '广告配置？保存后与平台完全独立。',
+				okText: '确定保存', primary: true
+			}
+		}
+		if (confirmKind.value == 'copy') {
+			const has: boolean = c != null && c.configured
+			return {
+				title: '从平台复制',
+				desc: has
+					? name + '已有广告配置，从平台复制将整份覆盖本区现有配置，覆盖后与平台完全独立。确定继续？'
+					: '将把平台广告配置整份复制为' + name + '配置，复制后与平台完全独立。确定继续？',
+				okText: '确定复制', primary: true
+			}
+		}
+		return {
+			title: '删除区域配置',
+			desc: '确定删除' + name + '广告配置？删除后本区域回到未配置状态（内置默认关），不会使用平台配置。',
+			okText: '确定删除', primary: false
+		}
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key == 'preview') {
+			previewRegionId.value = id
+			previewOpen.value = true
+			return
+		}
+		if (key == 'edit') {
+			openEdit(id)
+			return
+		}
+		if (key == 'copy') {
+			const p: AdConfig | null = findItem(0)
+			if (p == null || !p.configured) {
+				uni.showToast({ title: '平台广告配置未配置，无法复制，请先配置平台配置', icon: 'none' })
+				return
+			}
+		}
+		confirmRegionId.value = id
+		confirmKind.value = key
+		confirmOpen.value = true
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		if (confirmKind.value == 'save') {
+			applySave()
+			return
+		}
+		const c: AdConfig | null = findItem(confirmRegionId.value)
+		if (c == null) return
+		if (confirmKind.value == 'copy') {
+			const p: AdConfig | null = findItem(0)
+			if (p == null) return
+			c.configured = true
+			c.enabled = p.enabled
+			c.display = p.display
+			c.autoplay = p.autoplay
+			c.interval = p.interval
+			c.itemGap = p.itemGap
+			c.items = cloneItems(p.items)
+			refresh()
+			uni.showToast({ title: '已从平台复制到' + c.name, icon: 'none' })
+			return
+		}
+		c.configured = false
+		c.enabled = false
+		c.display = 'stack'
+		c.autoplay = true
+		c.interval = 4000
+		c.itemGap = 16
+		c.items = [] as AdItem[]
+		refresh()
+		uni.showToast({ title: '已删除区域配置 · ' + c.name, icon: 'none' })
+	}
+</script>
+
+<style>
+	@import './content.css';
+	@import '../../styles/lm-common.css';
+	.na-intro { flex-direction: column; border-radius: var(--lm-r8, 24rpx); padding: 24rpx 28rpx; margin-bottom: 24rpx; background-color: var(--lm-soft, #EEF4FF); }
+	.na-empty { flex-direction: column; align-items: center; padding-top: 48rpx; padding-bottom: 48rpx; }
+	.na-empty-img { width: 140rpx; height: 140rpx; margin-bottom: 20rpx; }
+	.na-empty-t { font-size: 26rpx; line-height: 38rpx; color: var(--lm-text3, #909399); text-align: center; }
+	.na-stack { flex-direction: column; margin-top: 20rpx; }
+	.na-stack-item { flex-direction: column; margin-bottom: 28rpx; }
+	.na-stack-img { width: 100%; height: 300rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); }
+	.na-swiper-row { flex-direction: row; }
+	.na-slide { flex-direction: column; width: 560rpx; margin-right: 28rpx; flex-shrink: 0; }
+	.na-slide-img { width: 560rpx; height: 300rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); }
+	.na-ph { background-color: var(--lm-soft, #EEF4FF); }
+	.na-cap { margin-top: 12rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.na-item { flex-direction: column; border-width: 2rpx; border-style: solid; border-color: var(--lm-border, #EBEEF5); border-radius: var(--lm-r8, 24rpx); padding: 28rpx; margin-bottom: 28rpx; }
+	.na-item-head { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: 20rpx; }
+	.na-item-t { font-size: 29rpx; line-height: 42rpx; font-weight: 600; color: var(--lm-text, #303133); margin-right: 24rpx; }
+	.na-item-img { width: 100%; height: 280rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); }
+	.na-add { align-items: center; justify-content: center; padding-top: 28rpx; padding-bottom: 28rpx; border-width: 2rpx; border-style: dashed; border-color: var(--lm-border, #EBEEF5); border-radius: var(--lm-r8, 24rpx); margin-bottom: 24rpx; }
+	.na-add-t { font-size: 28rpx; line-height: 40rpx; color: #377DFF; }
+</style>

@@ -1,0 +1,305 @@
+<template>
+	<!-- 用户任务进度：复刻 lingmeng pages_admin/user-task/list.uvue 业务（模拟数据，不对接接口）。
+	     筛选 用户/任务类型/完成状态/奖励状态/日期范围 + 表格（头像/任务/进度/奖励）+ 详情弹窗 + 手动完成，操作改本地数据。 -->
+	<lm-shell title="用户任务进度" crumb="用户体系" active-module="user" active-page="/user/user-task">
+		<view class="ct-page">
+			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
+			<lm-card cls="ct-table-card">
+				<lm-table title="任务进度列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无用户任务进度，用户领取任务后将在此展示" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="返回用户管理" @click="backToUsers"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 详情弹窗 -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy">
+			<view class="ct-form">
+				<view class="lm-head-row">
+					<image v-if="detailItem.avatar.length > 0" class="lm-avatar lm-avatar--round" :src="detailItem.avatar" mode="aspectFill"></image>
+					<image v-else class="lm-avatar-ph lm-avatar-ph--round" src="../../static/logo.png" mode="aspectFit"></image>
+					<view class="lm-person-body lm-person-body--ml24">
+						<text class="lm-card-title">{{ detailItem.nickname }} · {{ detailItem.taskTitle }}</text>
+						<text class="lm-hint">{{ optLabel(categoryOpts, detailItem.category) }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+				</view>
+				<view class="ct-prev-kv">
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">进度</text><text class="ct-prev-v">{{ detailItem.progress.toString() + ' / ' + detailItem.target.toString() }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">完成状态</text><text class="ct-prev-v">{{ detailItem.completed ? '已完成' : '未完成' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">奖励状态</text><text class="ct-prev-v">{{ detailItem.rewardClaimed ? '已领奖' : '未领奖' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">奖励</text><text class="ct-prev-v">{{ detailItem.rewardPoints.toString() + ' 积分 / ' + detailItem.rewardExp.toString() + ' 经验' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">日期</text><text class="ct-prev-v">{{ detailItem.date }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">完成时间</text><text class="ct-prev-v">{{ detailItem.completedAt.length > 0 ? detailItem.completedAt : '—' }}</text>
+					</view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
+						<text class="ct-prev-k">创建时间</text><text class="ct-prev-v">{{ detailItem.createdAt }}</text>
+					</view></view>
+				</view>
+
+			</view>
+			<template v-slot:footer>
+
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+
+	type Opt = { label: string, value: string }
+	const regionFormOpts: Opt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	]
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function optLabel(opts: Opt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) {
+			if (opts[i].value == v) return opts[i].label
+		}
+		return v.length > 0 ? v : '—'
+	}
+	function numOf(s: string, dflt: number): number {
+		const n: number = parseFloat(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+	function intOf(s: string, dflt: number): number {
+		const n: number = parseInt(s.trim())
+		return isNaN(n) ? dflt : n
+	}
+
+	const categoryOpts: Opt[] = [
+		{ label: '全部类型', value: '' }, { label: '日常任务', value: 'daily' }, { label: '成长任务', value: 'growth' }
+	]
+	const doneOpts: Opt[] = [
+		{ label: '全部状态', value: '' }, { label: '已完成', value: '1' }, { label: '未完成', value: '0' }
+	]
+	const rewardOpts: Opt[] = [
+		{ label: '全部奖励', value: '' }, { label: '已领奖', value: '1' }, { label: '未领奖', value: '0' }
+	]
+
+	// 字段对照源 UserTaskProgressItem：user/task.title/category/progress/target/completed/reward_status/reward_points/reward_exp/date/completed_at/created_at
+	type UserTaskItem = {
+		id: number, nickname: string, avatar: string, taskTitle: string, category: string,
+		progress: number, target: number, completed: boolean, rewardClaimed: boolean,
+		rewardPoints: number, rewardExp: number, date: string, completedAt: string,
+		createdAt: string, regionId: number
+	}
+	const store = ref<UserTaskItem[]>([
+		{ id: 1, nickname: '江城小亦', avatar: '../../static/mock/photo-1.png', taskTitle: '每日签到', category: 'daily', progress: 1, target: 1, completed: true, rewardClaimed: true, rewardPoints: 10, rewardExp: 5, date: '2026-12-31', completedAt: '2026-12-31 08:12', createdAt: '2026-12-31 00:05', regionId: 1 },
+		{ id: 2, nickname: '江城小亦', avatar: '../../static/mock/photo-1.png', taskTitle: '发布 1 篇笔记', category: 'daily', progress: 0, target: 1, completed: false, rewardClaimed: false, rewardPoints: 20, rewardExp: 10, date: '2026-12-31', completedAt: '', createdAt: '2026-12-31 00:05', regionId: 1 },
+		{ id: 3, nickname: '珞珈山下', avatar: '../../static/mock/photo-2.png', taskTitle: '评论 3 次', category: 'daily', progress: 3, target: 3, completed: true, rewardClaimed: false, rewardPoints: 15, rewardExp: 8, date: '2026-12-31', completedAt: '2026-12-31 11:26', createdAt: '2026-12-31 00:05', regionId: 1 },
+		{ id: 4, nickname: '星城吃货', avatar: '../../static/mock/photo-3.png', taskTitle: '探店打卡 5 家', category: 'growth', progress: 3, target: 5, completed: false, rewardClaimed: false, rewardPoints: 100, rewardExp: 50, date: '2026-12-01', completedAt: '', createdAt: '2026-12-01 09:00', regionId: 2 },
+		{ id: 5, nickname: '上岸学姐', avatar: '../../static/mock/photo-5.png', taskTitle: '连续签到 30 天', category: 'growth', progress: 30, target: 30, completed: true, rewardClaimed: true, rewardPoints: 300, rewardExp: 150, date: '2026-12-15', completedAt: '2026-12-15 06:30', createdAt: '2026-11-16 06:30', regionId: 0 },
+		{ id: 6, nickname: '黄河风', avatar: '../../static/mock/photo-6.png', taskTitle: '完成 1 单跑腿', category: 'daily', progress: 1, target: 1, completed: true, rewardClaimed: true, rewardPoints: 25, rewardExp: 12, date: '2026-12-30', completedAt: '2026-12-30 19:44', createdAt: '2026-12-30 00:05', regionId: 3 },
+		{ id: 7, nickname: '铲屎官阿橘', avatar: '../../static/mock/photo-7.png', taskTitle: '发布萌宠笔记 10 篇', category: 'growth', progress: 7, target: 10, completed: false, rewardClaimed: false, rewardPoints: 200, rewardExp: 100, date: '2026-12-10', completedAt: '', createdAt: '2026-12-10 10:20', regionId: 0 },
+		{ id: 8, nickname: '嵩山路少年', avatar: '../../static/mock/photo-8.png', taskTitle: '点赞 10 次', category: 'daily', progress: 6, target: 10, completed: false, rewardClaimed: false, rewardPoints: 10, rewardExp: 5, date: '2026-12-31', completedAt: '', createdAt: '2026-12-31 00:05', regionId: 3 },
+		{ id: 9, nickname: '过早达人', avatar: '../../static/mock/photo-1.png', taskTitle: '商家上架 3 件商品', category: 'growth', progress: 3, target: 3, completed: true, rewardClaimed: false, rewardPoints: 150, rewardExp: 60, date: '2026-12-20', completedAt: '2026-12-20 08:15', createdAt: '2026-12-05 08:00', regionId: 1 },
+		{ id: 10, nickname: '清晨瑜伽', avatar: '../../static/mock/photo-2.png', taskTitle: '每日签到', category: 'daily', progress: 1, target: 1, completed: true, rewardClaimed: true, rewardPoints: 10, rewardExp: 5, date: '2026-12-29', completedAt: '2026-12-29 06:15', createdAt: '2026-12-29 00:05', regionId: 2 }
+	])
+	function findItem(id: number): UserTaskItem | null {
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id == id) return store.value[i]
+		}
+		return null
+	}
+	function refresh(): void {
+		const list: UserTaskItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+	function removeItem(id: number): void {
+		const list: UserTaskItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].id != id) list.push(store.value[i])
+		}
+		store.value = list
+	}
+	function prependItem(item: UserTaskItem): void {
+		const list: UserTaskItem[] = [item]
+		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
+		store.value = list
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const f_kw = ref('')
+	const f_category = ref('')
+	const f_done = ref('')
+	const f_reward = ref('')
+	const f_date = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([f_kw, f_category, f_done, f_reward, f_date, regionFilter], () => {
+		page.value = 1
+	})
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '用户', key: 'kw', type: '', placeholder: '搜索用户昵称或任务名称', value: f_kw.value, options: [] as FilterOption[] },
+		{ label: '任务类型', key: 'category', type: 'select', placeholder: '全部类型', value: f_category.value, options: categoryOpts as FilterOption[] },
+		{ label: '完成状态', key: 'done', type: 'select', placeholder: '全部状态', value: f_done.value, options: doneOpts as FilterOption[] },
+		{ label: '奖励状态', key: 'reward', type: 'select', placeholder: '全部奖励', value: f_reward.value, options: rewardOpts as FilterOption[] },
+		{ label: '日期', key: 'date', type: 'date', placeholder: '请选择日期', value: f_date.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'region') regionFilter.value = value
+		else if (key == 'kw') f_kw.value = value
+		else if (key == 'category') f_category.value = value
+		else if (key == 'done') f_done.value = value
+		else if (key == 'reward') f_reward.value = value
+		else if (key == 'date') f_date.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		f_kw.value = ''
+		f_category.value = ''
+		f_done.value = ''
+		f_reward.value = ''
+		f_date.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条条进度', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<UserTaskItem[]>(() => {
+		const out: UserTaskItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			const it: UserTaskItem = store.value[i]
+			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0 && it.nickname.indexOf(kw) < 0 && it.taskTitle.indexOf(kw) < 0) continue
+			if (f_category.value.length > 0 && it.category != f_category.value) continue
+			if (f_done.value == '1' && !it.completed) continue
+			if (f_done.value == '0' && it.completed) continue
+			if (f_reward.value == '1' && !it.rewardClaimed) continue
+			if (f_reward.value == '0' && it.rewardClaimed) continue
+			if (f_date.value.length >= 10 && it.date != f_date.value.substring(0, 10)) continue
+			out.push(it)
+		}
+
+		return out
+	})
+	const cols: PtCol[] = [
+		ptCol('idx', '序号', 60), ptCol('user', '用户', 220), ptCol('task', '任务', 240),
+		ptCol('progress', '进度', 130), ptCol('done', '完成状态', 110), ptCol('rewardState', '奖励状态', 110),
+		ptCol('reward', '奖励', 170), ptCol('date', '日期', 120), ptCol('times', '完成 / 创建时间', 260), ptCol('ops', '操作', 200)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const it: UserTaskItem = filtered.value[i]
+			const acts: PtAct[] = []
+			acts.push(ptLabelAct('detail', '详情', '#377DFF'))
+			if (!it.completed) acts.push(ptLabelAct('complete', '手动完成', '#0E9F6E'))
+			else if (!it.rewardClaimed) acts.push(ptLabelAct('grant', '补发奖励', '#D97706'))
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = acts
+			out.push(ptRow(it.id, [
+				ptCell('idx', 'text', (i + 1).toString()),
+				ptPerson('user', it.nickname, regionLabel(it.regionId), it.avatar),
+				ptMedia('task', it.taskTitle, optLabel(categoryOpts, it.category), ''),
+				ptCell('progress', 'text', it.progress.toString() + ' / ' + it.target.toString()),
+				ptPill('done', it.completed ? '已完成' : '未完成', it.completed ? 'green' : 'orange'),
+				ptPill('rewardState', it.rewardClaimed ? '已领奖' : '未领奖', it.rewardClaimed ? 'green' : 'gray'),
+				ptCell('reward', 'text', it.rewardPoints.toString() + ' 积分 / ' + it.rewardExp.toString() + ' 经验'),
+				ptCell('date', 'text', it.date),
+				ptCell('times', 'text', (it.completedAt.length > 0 ? it.completedAt : '—') + ' / ' + it.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<UserTaskItem>(() => {
+		const it: UserTaskItem | null = findItem(detailId.value)
+		return it != null ? it : { id: 0, nickname: '', avatar: '', taskTitle: '', category: '', progress: 0, target: 0, completed: false, rewardClaimed: false, rewardPoints: 0, rewardExp: 0, date: '', completedAt: '', createdAt: '', regionId: 0 }
+	})
+	const detailTitle = computed<string>(() => '任务进度详情 #' + detailItem.value.id.toString())
+	function openDetail(id: number): void {
+		detailId.value = id
+		detailOpen.value = true
+	}
+
+	const confirmOpen = ref(false)
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const it: UserTaskItem | null = findItem(confirmId.value)
+		const name: string = it != null ? (it.nickname) : ''
+		if (confirmKind.value == 'complete') {
+			return { title: '手动完成', desc: '确认手动完成「' + name + '」的任务吗？进度将补满并可领取奖励。', okText: '确定完成', primary: true }
+		}
+		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
+	})
+	function askConfirm(id: number, kind: string): void {
+		confirmId.value = id
+		confirmKind.value = kind
+		confirmOpen.value = true
+	}
+	function onRowAction(id: number, key: string): void {
+		const it: UserTaskItem | null = findItem(id)
+		if (it == null) return
+		if (key == 'detail') { openDetail(id); return }
+		if (key == 'complete') { askConfirm(id, 'complete'); return }
+		if (key == 'grant') {
+			it.rewardClaimed = true
+			refresh()
+			uni.showToast({ title: '已补发奖励 · ' + it.nickname, icon: 'none' })
+			return
+		}
+	}
+	function onConfirm(): void {
+		confirmOpen.value = false
+		const it: UserTaskItem | null = findItem(confirmId.value)
+		if (it == null) return
+		it.progress = it.target
+		it.completed = true
+		it.completedAt = '刚刚'
+		refresh()
+		uni.showToast({ title: '已手动完成 · ' + it.nickname + '「' + it.taskTitle + '」', icon: 'none' })
+	}
+
+	function backToUsers(): void {
+		uni.showToast({ title: '返回用户管理（演示层不跳转）', icon: 'none' })
+	}
+
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+
+</style>

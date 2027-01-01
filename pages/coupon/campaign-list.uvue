@@ -1,0 +1,461 @@
+<template>
+	<!-- 营销活动：复刻 lingmeng admin coupon/campaign-list.uvue（活动/预算消耗/活动时间/状态列、
+	     状态页签+区域+关键字筛选、新建活动表单、启动/暂停/结束状态流转），UI 用 Pro X 组件重构，
+	     全模拟数据，本地新建与状态流转真实回写列表，统计与效果图随之重算 -->
+	<lm-shell title="营销活动" crumb="平台推广" active-module="promotion" active-page="/coupon/campaign-list">
+		<view class="ct-page">
+			<lm-hero variant="content" title="营销活动" :desc="'共 ' + campaigns.length.toString() + ' 个营销活动 · 可按状态与区域筛选，创建活动后可关联券模板并追踪转化'" :stats="heroStats">
+				<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				<view class="lm-ml24"><lm-btn perm="lingmeng:coupon-campaign:create" cls="primary" text="+ 新建活动" @click="openCreate"></lm-btn></view>
+			</lm-hero>
+
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<lm-chart-card title="活动效果 · 预算消耗" sub="预算消耗前 8 的营销活动（元），启停与新建后实时重算" type="bar" :data="chartData" :labels="chartLabels" :height="230"></lm-chart-card>
+
+			<view class="lm-mt32">
+				<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			</view>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="营销活动" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无营销活动" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新建活动（对照源 modalForm：name/campaign_type/objective/template_id/budget_fen/landing_page/cover_image/priority/remark，创建在当前筛选区域） -->
+		<lm-form-dialog v-model="createOpen" title="新建营销活动" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>活动名称</text>
+							<view class="lm-flex-1"><lm-input v-model="fName" placeholder="如：开学季大促"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>活动类型</text>
+							<view class="lm-flex-1"><lm-select v-model="fType" :options="typeOptions" placeholder="请选择"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>活动目标</text>
+							<view class="lm-flex-1"><lm-select v-model="fObjective" :options="objectiveOptions" placeholder="请选择"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">所属区域</text>
+							<view class="lm-flex-1"><lm-select v-model="fRegion" :options="regionOptions" placeholder="平台"></lm-select></view>
+						</view>
+						<text class="lm-hint">默认跟随当前筛选区域，活动创建后归属该区域</text>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">关联券模板编号</text>
+							<view class="lm-flex-1"><lm-input v-model="fTemplateId" placeholder="可选，绑定主券"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">活动预算（分）</text>
+							<view class="lm-flex-1"><lm-input v-model="fBudgetFen" type="number" placeholder="0 表示不限"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">落地页路径</text>
+							<view class="lm-flex-1"><lm-input v-model="fLandingPage" placeholder="如：领券中心页面路径"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">封面图 URL</text>
+							<view class="lm-flex-1"><lm-input v-model="fCover" placeholder="可选"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">优先级</text>
+							<view class="lm-flex-1"><lm-input v-model="fPriority" type="number" placeholder="数值越大越靠前"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">备注</text>
+							<view class="lm-flex-1"><lm-input v-model="fRemark" placeholder="可选"></lm-input></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="createOpen = false"></lm-btn>
+				<view class="lm-ml24"><lm-btn perm="lingmeng:coupon-campaign:create" cls="primary" text="保存" @click="saveCreate"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<lm-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption, SelOpt } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { fmtInt, money } from '../../utils/format.uts'
+	import { toast } from '../../utils/feedback.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
+
+	// 字段对照源 campaign-list.uvue + couponOptions.uts：name/campaign_type/objective/template_id/
+	// budget_fen/used_budget_fen/start_at/end_at/status/region_id/landing_page/cover_image/priority/remark
+	// 类型：new_user 新客拉新/recall 沉默召回/festival 节日大促/merchant_growth 商家增长/
+	// content_conversion 内容转化/rating_reward 评价激励；目标：claim 提升领券/order 促进下单/
+	// reorder 促进复购/review 促进评价/share 促进分享/merchant_new_customer 商家拉新
+	// 状态：draft 草稿/active 进行中/paused 已暂停/ended 已结束
+	type Campaign = {
+		id: number, name: string, campaignType: string, objective: string, templateId: string,
+		templateName: string, budgetFen: number, usedBudgetFen: number, startAt: string, endAt: string,
+		status: string, regionId: number, cover: string, priority: number, landingPage: string,
+		remark: string, claims: number, redeems: number
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type HeroStat = { label: string, value: string, sub: string, tag: string, tagColor: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+
+	const campaigns = ref<Campaign[]>([
+		{ id: 101, name: '元旦跨年大促', campaignType: 'festival', objective: 'order', templateId: '8801', templateName: '满 50 减 12', budgetFen: 5000000, usedBudgetFen: 3864200, startAt: '2026-12-28 00:00', endAt: '2027-01-03 23:59', status: 'active', regionId: 0, cover: '../../static/mock/evidence-1.png', priority: 90, landingPage: '/pages/coupon/center', remark: '平台主会场', claims: 48210, redeems: 31986 },
+		{ id: 102, name: '武汉新客首单礼', campaignType: 'new_user', objective: 'claim', templateId: '8802', templateName: '新客立减 8 元', budgetFen: 2000000, usedBudgetFen: 1248600, startAt: '2026-12-01 00:00', endAt: '2027-01-31 23:59', status: 'active', regionId: 1, cover: '../../static/mock/evidence-2.png', priority: 80, landingPage: '/pages/coupon/center', remark: '仅新注册用户', claims: 21540, redeems: 15602 },
+		{ id: 103, name: '长沙美食节商家增长', campaignType: 'merchant_growth', objective: 'merchant_new_customer', templateId: '8803', templateName: '满 80 减 20', budgetFen: 3000000, usedBudgetFen: 1987300, startAt: '2026-12-20 00:00', endAt: '2027-01-10 23:59', status: 'active', regionId: 2, cover: '../../static/mock/evidence-3.png', priority: 75, landingPage: '/pages/activity/food', remark: '商家共同出资', claims: 18930, redeems: 12475 },
+		{ id: 104, name: '郑州沉默用户召回', campaignType: 'recall', objective: 'reorder', templateId: '8804', templateName: '回归立减 10 元', budgetFen: 1200000, usedBudgetFen: 432100, startAt: '2026-12-15 00:00', endAt: '2027-01-15 23:59', status: 'active', regionId: 3, cover: '../../static/mock/evidence-4.png', priority: 60, landingPage: '/pages/coupon/center', remark: '30 天未下单用户', claims: 8620, redeems: 4318 },
+		{ id: 105, name: '笔记种草转化季', campaignType: 'content_conversion', objective: 'order', templateId: '8805', templateName: '同款满 100 减 25', budgetFen: 0, usedBudgetFen: 864500, startAt: '2026-11-20 00:00', endAt: '2027-02-20 23:59', status: 'active', regionId: 0, cover: '../../static/mock/evidence-5.png', priority: 70, landingPage: '/pages/note/feed', remark: '预算不限', claims: 15480, redeems: 9230 },
+		{ id: 106, name: '评价有礼·武汉', campaignType: 'rating_reward', objective: 'review', templateId: '8806', templateName: '评价返 5 元券', budgetFen: 800000, usedBudgetFen: 512300, startAt: '2026-12-01 00:00', endAt: '2027-03-01 23:59', status: 'active', regionId: 1, cover: '../../static/mock/evidence-6.png', priority: 50, landingPage: '/pages/order/review', remark: '五星评价触发', claims: 12840, redeems: 10246 },
+		{ id: 107, name: '春节年货节预热', campaignType: 'festival', objective: 'claim', templateId: '8807', templateName: '年货满 199 减 40', budgetFen: 8000000, usedBudgetFen: 0, startAt: '2027-01-20 00:00', endAt: '2027-02-06 23:59', status: 'draft', regionId: 0, cover: '../../static/mock/evidence-7.png', priority: 95, landingPage: '/pages/mall/newyear', remark: '待排期启动', claims: 0, redeems: 0 },
+		{ id: 108, name: '长沙夜市分享裂变', campaignType: 'content_conversion', objective: 'share', templateId: '8808', templateName: '分享得 6 元券', budgetFen: 600000, usedBudgetFen: 298400, startAt: '2026-12-10 00:00', endAt: '2027-01-10 23:59', status: 'paused', regionId: 2, cover: '../../static/mock/evidence-8.png', priority: 45, landingPage: '/pages/activity/night', remark: '分享链路调整中暂停', claims: 9640, redeems: 4972 },
+		{ id: 109, name: '郑州新商家扶持', campaignType: 'merchant_growth', objective: 'merchant_new_customer', templateId: '8809', templateName: '新店满 30 减 9', budgetFen: 1000000, usedBudgetFen: 0, startAt: '2027-01-05 00:00', endAt: '2027-02-05 23:59', status: 'draft', regionId: 3, cover: '', priority: 55, landingPage: '/pages/merchant/new', remark: '', claims: 0, redeems: 0 },
+		{ id: 110, name: '双十二返场', campaignType: 'festival', objective: 'reorder', templateId: '8810', templateName: '满 120 减 30', budgetFen: 4000000, usedBudgetFen: 3975600, startAt: '2026-12-12 00:00', endAt: '2026-12-18 23:59', status: 'ended', regionId: 0, cover: '../../static/mock/evidence-2.png', priority: 85, landingPage: '/pages/coupon/center', remark: '预算基本耗尽', claims: 42680, redeems: 33120 },
+		{ id: 111, name: '武汉周末外卖日', campaignType: 'festival', objective: 'order', templateId: '8811', templateName: '周末免配送费', budgetFen: 1500000, usedBudgetFen: 1102300, startAt: '2026-12-05 00:00', endAt: '2027-01-25 23:59', status: 'active', regionId: 1, cover: '../../static/mock/evidence-3.png', priority: 65, landingPage: '/pages/takeaway/home', remark: '仅周六日生效', claims: 28410, redeems: 22036 },
+		{ id: 112, name: '长沙老客复购周', campaignType: 'recall', objective: 'reorder', templateId: '8812', templateName: '复购满 60 减 15', budgetFen: 900000, usedBudgetFen: 864200, startAt: '2026-12-22 00:00', endAt: '2026-12-29 23:59', status: 'ended', regionId: 2, cover: '', priority: 40, landingPage: '/pages/coupon/center', remark: '', claims: 11230, redeems: 8642 },
+		{ id: 113, name: '平台会员日', campaignType: 'festival', objective: 'claim', templateId: '8813', templateName: '会员专享 9 折', budgetFen: 2500000, usedBudgetFen: 1732900, startAt: '2026-12-18 00:00', endAt: '2027-01-18 23:59', status: 'active', regionId: 0, cover: '../../static/mock/evidence-4.png', priority: 88, landingPage: '/pages/membership/home', remark: '会员专属', claims: 19860, redeems: 14427 },
+		{ id: 114, name: '郑州评价激励二期', campaignType: 'rating_reward', objective: 'review', templateId: '8814', templateName: '评价返 3 元券', budgetFen: 500000, usedBudgetFen: 0, startAt: '2027-01-08 00:00', endAt: '2027-03-08 23:59', status: 'draft', regionId: 3, cover: '', priority: 35, landingPage: '/pages/order/review', remark: '', claims: 0, redeems: 0 },
+		{ id: 115, name: '武汉圈子拉新', campaignType: 'new_user', objective: 'share', templateId: '8815', templateName: '邀请立减 7 元', budgetFen: 700000, usedBudgetFen: 341800, startAt: '2026-12-08 00:00', endAt: '2027-01-08 23:59', status: 'paused', regionId: 1, cover: '../../static/mock/evidence-6.png', priority: 48, landingPage: '/pages/circle/home', remark: '防刷策略升级暂停', claims: 7420, redeems: 4882 },
+		{ id: 116, name: '跨年直播专场', campaignType: 'content_conversion', objective: 'order', templateId: '8816', templateName: '直播间满 99 减 22', budgetFen: 1800000, usedBudgetFen: 1765400, startAt: '2026-12-31 19:00', endAt: '2027-01-01 02:00', status: 'ended', regionId: 0, cover: '../../static/mock/evidence-7.png', priority: 92, landingPage: '/pages/live/room', remark: '', claims: 21340, redeems: 16049 }
+	])
+
+	function typeLabel(v: string): string {
+		if (v == 'new_user') return '新客拉新'
+		if (v == 'recall') return '沉默召回'
+		if (v == 'festival') return '节日大促'
+		if (v == 'merchant_growth') return '商家增长'
+		if (v == 'content_conversion') return '内容转化'
+		if (v == 'rating_reward') return '评价激励'
+		return v
+	}
+	function objectiveLabel(v: string): string {
+		if (v == 'claim') return '提升领券'
+		if (v == 'order') return '促进下单'
+		if (v == 'reorder') return '促进复购'
+		if (v == 'review') return '促进评价'
+		if (v == 'share') return '促进分享'
+		if (v == 'merchant_new_customer') return '商家拉新'
+		return v
+	}
+	function statusLabel(v: string): string {
+		if (v == 'draft') return '草稿'
+		if (v == 'active') return '进行中'
+		if (v == 'paused') return '已暂停'
+		if (v == 'ended') return '已结束'
+		return v
+	}
+	function statusColor(v: string): string {
+		if (v == 'active') return 'green'
+		if (v == 'paused') return 'orange'
+		if (v == 'ended') return 'gray'
+		return 'blue'
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function countStatus(s: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < campaigns.value.length; i++) {
+			if (campaigns.value[i].status == s) n++
+		}
+		return n
+	}
+	function findCampaign(id: number): Campaign | null {
+		for (let i: number = 0; i < campaigns.value.length; i++) {
+			if (campaigns.value[i].id == id) return campaigns.value[i]
+		}
+		return null
+	}
+	function refreshList(): void {
+		const list: Campaign[] = []
+		for (let i: number = 0; i < campaigns.value.length; i++) list.push(campaigns.value[i])
+		campaigns.value = list
+	}
+
+	const typeOptions: SelOpt[] = [
+		{ label: '新客拉新', value: 'new_user' }, { label: '沉默召回', value: 'recall' },
+		{ label: '节日大促', value: 'festival' }, { label: '商家增长', value: 'merchant_growth' },
+		{ label: '内容转化', value: 'content_conversion' }, { label: '评价激励', value: 'rating_reward' }
+	] as SelOpt[]
+	const objectiveOptions: SelOpt[] = [
+		{ label: '提升领券', value: 'claim' }, { label: '促进下单', value: 'order' },
+		{ label: '促进复购', value: 'reorder' }, { label: '促进评价', value: 'review' },
+		{ label: '促进分享', value: 'share' }, { label: '商家拉新', value: 'merchant_new_customer' }
+	] as SelOpt[]
+	const regionOptions: SelOpt[] = [
+		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	] as SelOpt[]
+
+	// 筛选（对照源 status 页签 + region_id 区域 + keyword 搜索活动名称）
+	const searchBarOn = ref(true)
+	const keyword = ref('')
+	const statusFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, statusFilter, regionFilter], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '活动名称', key: 'kw', type: '', placeholder: '搜索活动名称...', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '活动状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+			{ label: '全部状态', value: '' }, { label: '草稿', value: 'draft' }, { label: '进行中', value: 'active' },
+			{ label: '已暂停', value: 'paused' }, { label: '已结束', value: 'ended' }
+		] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		statusFilter.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		toast('查询完成，共 ' + filtered.value.length.toString() + ' 个营销活动')
+	}
+	function onRefresh(): void {
+		refreshList()
+		toast('已刷新营销活动，共 ' + campaigns.value.length.toString() + ' 个')
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<Campaign[]>(() => {
+		const out: Campaign[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < campaigns.value.length; i++) {
+			const r: Campaign = campaigns.value[i]
+			if (kw.length > 0 && r.name.indexOf(kw) < 0 && r.templateName.indexOf(kw) < 0) continue
+			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+
+	const heroStats = computed<HeroStat[]>(() => [
+		{ label: '活动总数', value: campaigns.value.length.toString(), sub: '平台与各区域合计', tag: '全部', tagColor: 'blue' },
+		{ label: '进行中', value: countStatus('active').toString(), sub: '正在投放的活动', tag: '投放中', tagColor: 'green' },
+		{ label: '草稿 / 已暂停', value: countStatus('draft').toString() + ' / ' + countStatus('paused').toString(), sub: '可启动或恢复投放', tag: '待启动', tagColor: 'orange' },
+		{ label: '已结束', value: countStatus('ended').toString(), sub: '结束后不可再启动', tag: '已归档', tagColor: 'gray' }
+	])
+	const statCards = computed<StatCard[]>(() => {
+		let budget: number = 0
+		let used: number = 0
+		let claims: number = 0
+		let redeems: number = 0
+		for (let i: number = 0; i < campaigns.value.length; i++) {
+			const r: Campaign = campaigns.value[i]
+			budget += r.budgetFen
+			used += r.usedBudgetFen
+			claims += r.claims
+			redeems += r.redeems
+		}
+		const rate: string = claims > 0 ? (redeems / claims * 100).toFixed(1) + '%' : '0%'
+		return [
+			{ key: 'budget', label: '活动预算合计', value: money(budget / 100), sub: '不含不限预算活动', icon: 'wallet', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'used', label: '预算已消耗', value: money(used / 100), sub: '消耗率 ' + (budget > 0 ? (used / budget * 100).toFixed(1) : '0') + '%', icon: 'trend', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'claims', label: '累计领券', value: fmtInt(claims), sub: '全部活动合计', icon: 'tag', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'redeems', label: '累计核销', value: fmtInt(redeems), sub: '核销转化率 ' + rate, icon: 'check', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' }
+		] as StatCard[]
+	})
+
+	function topByUsed(): Campaign[] {
+		const sorted: Campaign[] = campaigns.value.slice()
+		for (let a: number = 0; a < sorted.length; a++) {
+			for (let b: number = a + 1; b < sorted.length; b++) {
+				if (sorted[b].usedBudgetFen > sorted[a].usedBudgetFen) {
+					const tmp: Campaign = sorted[a]
+					sorted[a] = sorted[b]
+					sorted[b] = tmp
+				}
+			}
+		}
+		const out: Campaign[] = []
+		for (let i: number = 0; i < sorted.length && i < 8; i++) out.push(sorted[i])
+		return out
+	}
+	const chartData = computed<number[]>(() => {
+		const top: Campaign[] = topByUsed()
+		const out: number[] = []
+		for (let i: number = 0; i < top.length; i++) out.push(Math.round(top[i].usedBudgetFen / 100))
+		return out
+	})
+	const chartLabels = computed<string[]>(() => {
+		const top: Campaign[] = topByUsed()
+		const out: string[] = []
+		for (let i: number = 0; i < top.length; i++) out.push(top[i].name)
+		return out
+	})
+
+	const cols: PtCol[] = [
+		ptCol('name', '活动', 340), ptCol('region', '所属区域', 120), ptCol('template', '关联券模板', 200),
+		ptCol('budget', '预算消耗', 240), ptCol('effect', '领券 / 核销', 170), ptCol('period', '活动时间', 320),
+		ptCol('priority', '优先级', 100), ptCol('status', '状态', 120), ptCol('ops', '操作', 260)
+	]
+	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
+		const a: PtAct = ptLabelAct(key, label, color)
+		a.perm = perm
+		return a
+	}
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Campaign = filtered.value[i]
+			const budgetText: string = money(r.usedBudgetFen / 100) + ' / ' + (r.budgetFen > 0 ? money(r.budgetFen / 100) : '不限')
+			const budgetCell: PtCell = ptCell('budget', 'text', budgetText)
+			budgetCell.sub = r.budgetFen > 0 ? '已消耗 ' + (r.usedBudgetFen / r.budgetFen * 100).toFixed(1) + '%' : '不限预算'
+			const tplCell: PtCell = ptCell('template', 'text', r.templateName.length > 0 ? r.templateName : '未绑定主券')
+			tplCell.sub = r.templateId.length > 0 ? '模板编号 ' + r.templateId : '—'
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts: PtAct[] = []
+			if (r.status == 'draft' || r.status == 'paused') acts.push(labelAct('activate', '启动', '#377DFF', 'lingmeng:coupon-campaign:activate'))
+			if (r.status == 'active') acts.push(labelAct('pause', '暂停', '#606266', 'lingmeng:coupon-campaign:pause'))
+			if (r.status != 'ended') acts.push(labelAct('end', '结束', '#E5484D', 'lingmeng:coupon-campaign:end'))
+			ops.acts = acts
+			out.push(ptRow(r.id, [
+				ptMedia('name', r.name, typeLabel(r.campaignType) + ' · ' + objectiveLabel(r.objective), r.cover),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				tplCell, budgetCell,
+				ptCell('effect', 'text', fmtInt(r.claims) + ' / ' + fmtInt(r.redeems)),
+				ptCell('period', 'text', r.startAt + ' ~ ' + r.endAt),
+				ptCell('priority', 'text', r.priority.toString()),
+				ptPill('status', statusLabel(r.status), statusColor(r.status)),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 状态流转（对照源 doActivate/doPause/doEnd：结束需确认且不可再启动）
+	const confirmState = useConfirm()
+	const confirmTitle = confirmState.title
+	const confirmInfo = confirmState.info
+	const closeConfirm = confirmState.close
+	const confirmId = ref(0)
+	function onRowAction(id: number, key: string): void {
+		const r: Campaign | null = findCampaign(id)
+		if (r == null) return
+		if (key == 'activate') {
+			r.status = 'active'
+			refreshList()
+			toast('活动「' + r.name + '」已启动')
+		} else if (key == 'pause') {
+			r.status = 'paused'
+			refreshList()
+			toast('活动「' + r.name + '」已暂停')
+		} else if (key == 'end') {
+			confirmId.value = id
+			confirmState.open('确认结束', '结束后「' + r.name + '」不可再启动', '结束', false)
+		}
+	}
+	function doConfirm(): void {
+		const r: Campaign | null = findCampaign(confirmId.value)
+		closeConfirm()
+		if (r == null) return
+		r.status = 'ended'
+		refreshList()
+		toast('活动「' + r.name + '」已结束')
+	}
+
+	// 新建活动（对照源 openCreate/saveModal：名称必填，预算分 0=不限，模板绑定主券 role=main）
+	const createOpen = ref(false)
+	const fName = ref('')
+	const fType = ref('festival')
+	const fObjective = ref('claim')
+	const fRegion = ref('0')
+	const fTemplateId = ref('')
+	const fBudgetFen = ref('0')
+	const fLandingPage = ref('')
+	const fCover = ref('')
+	const fPriority = ref('0')
+	const fRemark = ref('')
+	function openCreate(): void {
+		fName.value = ''
+		fType.value = 'festival'
+		fObjective.value = 'claim'
+		fRegion.value = regionFilter.value.length > 0 ? regionFilter.value : '0'
+		fTemplateId.value = ''
+		fBudgetFen.value = '0'
+		fLandingPage.value = ''
+		fCover.value = ''
+		fPriority.value = '0'
+		fRemark.value = ''
+		createOpen.value = true
+	}
+	function saveCreate(): void {
+		const name: string = fName.value.trim()
+		if (name.length == 0) {
+			toast('请填写活动名称')
+			return
+		}
+		let maxId: number = 0
+		for (let i: number = 0; i < campaigns.value.length; i++) {
+			if (campaigns.value[i].id > maxId) maxId = campaigns.value[i].id
+		}
+		const tplId: string = fTemplateId.value.trim()
+		const row: Campaign = {
+			id: maxId + 1, name: name, campaignType: fType.value, objective: fObjective.value,
+			templateId: tplId, templateName: tplId.length > 0 && tplId != '0' ? '主券模板 ' + tplId : '',
+			budgetFen: parseInt(fBudgetFen.value) || 0, usedBudgetFen: 0,
+			startAt: '2027-01-01 20:00', endAt: '—', status: 'draft',
+			regionId: parseInt(fRegion.value) || 0, cover: fCover.value.trim(),
+			priority: parseInt(fPriority.value) || 0, landingPage: fLandingPage.value.trim(),
+			remark: fRemark.value.trim(), claims: 0, redeems: 0
+		}
+		const list: Campaign[] = [row]
+		for (let i: number = 0; i < campaigns.value.length; i++) list.push(campaigns.value[i])
+		campaigns.value = list
+		createOpen.value = false
+		page.value = 1
+		toast('活动已创建（草稿），可在列表启动')
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+</style>

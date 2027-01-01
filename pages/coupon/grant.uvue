@@ -1,0 +1,525 @@
+<template>
+	<!-- 发放营销券：复刻 lingmeng admin coupon/grant.uvue（区域筛选模板、已上架模板下拉+权益摘要、
+	     用户选择器、发放数量 1～100、确认发放结果、该用户当前可用券），UI 用 Pro X 组件重构，
+	     全模拟数据；补发放记录列表，发放后记录与用户可用券真实联动更新 -->
+	<lm-shell title="发放营销券" crumb="平台推广" active-module="promotion" active-page="/coupon/grant">
+		<view class="ct-page">
+			<lm-hero variant="content" title="发放营销券" desc="选择已上架模板，向指定用户发放券实例" :stats="heroStats">
+				<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+			</lm-hero>
+
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 发放表单（对照源 regionId 区域筛选 + selectedTemplateId/userId/count） -->
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<view class="lm-card-head">
+					<text class="lm-card-title lm-card-title--w700">向用户发放</text>
+				</view>
+				<text class="cp-card-desc">先按区域筛选已上架模板，再选择目标用户与发放数量</text>
+				<view class="ct-form">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">模板区域</text>
+								<view class="lm-flex-1"><lm-select v-model="regionFilter" :options="regionOptions" placeholder="全部区域"></lm-select></view>
+							</view>
+							<text class="lm-hint">切换区域后模板下拉只显示该区域已上架模板</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label"><text class="lm-status-danger">*</text>券模板</text>
+								<view class="lm-flex-1"><lm-select v-model="selectedTemplateId" :options="templateOptions" placeholder="请选择已上架模板"></lm-select></view>
+							</view>
+							<text v-if="selectedTemplateSummary.length > 0" class="lm-hint">{{ selectedTemplateSummary }}</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label"><text class="lm-status-danger">*</text>用户编号</text>
+								<view class="lm-flex-1">
+									<view class="lm-row-center">
+										<view class="lm-flex-1"><lm-input :model-value="userLabel" placeholder="选择用户" :disabled="true"></lm-input></view>
+										<view class="lm-ml16"><lm-btn text="选择" @click="userPickerOpen = true"></lm-btn></view>
+										<view v-if="userId.length > 0" class="lm-ml16"><lm-btn text="清除" @click="clearUser"></lm-btn></view>
+									</view>
+								</view>
+							</view>
+							<text class="lm-hint">选择要发放营销券的目标用户</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label"><text class="lm-status-danger">*</text>发放数量</text>
+								<view class="lm-flex-1"><lm-input v-model="countText" type="number" placeholder="1～100"></lm-input></view>
+							</view>
+							<text class="lm-hint">单次发放 1～100 张</text>
+						</view>
+					</view>
+
+					<view v-if="hasTemplate" class="cp-preview">
+						<image v-if="selectedTemplate.cover.length > 0" class="cp-preview-img" :src="selectedTemplate.cover" mode="aspectFill"></image>
+						<view class="lm-flex-1">
+							<text class="lm-person-name">{{ selectedTemplate.name }}（{{ selectedTemplate.code }}）</text>
+							<text class="lm-hint">{{ selectedTemplateSummary }}</text>
+							<text class="lm-hint">所属区域 {{ regionLabel(selectedTemplate.regionId) }} · 已发放 {{ fmtInt(selectedTemplate.issued) }} 张 · 剩余库存 {{ fmtInt(selectedTemplate.stock) }} 张</text>
+						</view>
+					</view>
+
+					<view class="cp-form-acts">
+						<lm-btn perm="lingmeng:coupon-grant:grant" cls="primary" text="确认发放" @click="handleGrant"></lm-btn>
+					</view>
+				</view>
+			</lm-card>
+
+			<lm-card v-if="resultText.length > 0" cls="lm-pad-card lm-pad-card--mb32">
+				<text class="lm-card-title lm-card-title--w700">发放结果</text>
+				<text class="cp-result">{{ resultText }}</text>
+			</lm-card>
+
+			<lm-card v-if="userId.length > 0" cls="lm-pad-card lm-pad-card--mb32">
+				<view class="lm-card-head">
+					<text class="lm-card-title lm-card-title--w700">该用户当前可用券（最近 {{ userCoupons.length }} 条）</text>
+					<lm-status-pill :text="userLabel" color="blue"></lm-status-pill>
+				</view>
+				<view v-if="userCoupons.length > 0" class="lm-mt24">
+					<view v-for="uc in userCoupons" :key="uc.id" class="cp-coupon-row">
+						<image v-if="uc.cover.length > 0" class="cp-coupon-img" :src="uc.cover" mode="aspectFill"></image>
+						<view class="lm-flex-1">
+							<text class="lm-person-name">#{{ uc.id }} · {{ uc.templateName }}</text>
+							<text class="lm-hint">{{ userCouponStatusLabel(uc.status) }} · {{ uc.createdAt }}</text>
+						</view>
+						<lm-status-pill :text="userCouponStatusLabel(uc.status)" color="green"></lm-status-pill>
+					</view>
+				</view>
+				<text v-else class="cp-card-desc">该用户暂无可用券，发放后将在此展示</text>
+			</lm-card>
+
+			<lm-chart-card title="近 7 日发放量" sub="按发放记录汇总的每日发券张数，确认发放后实时重算" type="bar" :data="chartData" :labels="dayLabels" :height="230"></lm-chart-card>
+
+			<view class="lm-mt32">
+				<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			</view>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="发放记录" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无发放记录" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 选择用户（对照源 admin-entity-picker entity-type=user） -->
+		<lm-form-dialog v-model="userPickerOpen" title="选择用户" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view v-for="u in users" :key="u.id" class="cp-user-row" @click="onUserSelected(u)">
+					<image v-if="u.avatar.length > 0" class="cp-user-avatar" :src="u.avatar" mode="aspectFill"></image>
+					<view class="lm-flex-1">
+						<text class="lm-person-name">{{ u.nickname }}</text>
+						<text class="lm-hint">用户编号 {{ u.id }} · {{ regionLabel(u.regionId) }} · {{ u.phone }}</text>
+					</view>
+					<lm-status-pill :text="'可用券 ' + userCouponCount(u.id).toString() + ' 张'" color="blue"></lm-status-pill>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="userPickerOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption, SelOpt } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { fmtInt } from '../../utils/format.uts'
+	import { toast } from '../../utils/feedback.uts'
+
+	// 字段对照源 grant.uvue：regionId 区域筛选（全部/平台/区域）、已上架模板 status=active、
+	// 模板摘要 benefit_type + formatBenefitSummary + 出资 cost_bearer、用户选择器、
+	// count 1～100、发放结果 granted_count/user_coupon_ids、用户可用券 status=available
+	// 权益类型：fixed_amount 立减券/percent 折扣券/threshold_fixed 满减券/tiered_threshold 阶梯满减/
+	// random_amount 随机立减/free_delivery 免配送费；用户券状态：available 可用/locked 锁定中/
+	// used 已使用/expired 已过期/void 已作废
+	type Template = {
+		id: string, name: string, code: string, cover: string, regionId: number,
+		benefitType: string, benefitSummary: string, costBearer: string, stock: number, issued: number
+	}
+	type GrantUser = { id: string, nickname: string, avatar: string, regionId: number, phone: string }
+	type UserCoupon = { id: number, userId: string, templateName: string, cover: string, status: string, createdAt: string }
+	type GrantRecord = {
+		id: number, templateId: string, templateName: string, cover: string,
+		userId: string, userName: string, userAvatar: string, count: number,
+		regionId: number, operator: string, createdAt: string, day: string, couponIds: string
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type HeroStat = { label: string, value: string, sub: string, tag: string, tagColor: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+
+	const templates = ref<Template[]>([
+		{ id: '8801', name: '满 50 减 12', code: 'CPN-8801', cover: '../../static/mock/evidence-1.png', regionId: 0, benefitType: 'threshold_fixed', benefitSummary: '满 5000 减 1200 分', costBearer: 'platform', stock: 48210, issued: 31986 },
+		{ id: '8802', name: '新客立减 8 元', code: 'CPN-8802', cover: '../../static/mock/evidence-2.png', regionId: 1, benefitType: 'fixed_amount', benefitSummary: '立减 800 分', costBearer: 'region_leader', stock: 21540, issued: 15602 },
+		{ id: '8803', name: '满 80 减 20', code: 'CPN-8803', cover: '../../static/mock/evidence-3.png', regionId: 2, benefitType: 'threshold_fixed', benefitSummary: '满 8000 减 2000 分', costBearer: 'split', stock: 18930, issued: 12475 },
+		{ id: '8804', name: '回归立减 10 元', code: 'CPN-8804', cover: '../../static/mock/evidence-4.png', regionId: 3, benefitType: 'fixed_amount', benefitSummary: '立减 1000 分', costBearer: 'platform', stock: 8620, issued: 4318 },
+		{ id: '8805', name: '同款满 100 减 25', code: 'CPN-8805', cover: '../../static/mock/evidence-5.png', regionId: 0, benefitType: 'threshold_fixed', benefitSummary: '满 10000 减 2500 分', costBearer: 'split', stock: 15480, issued: 9230 },
+		{ id: '8806', name: '评价返 5 元券', code: 'CPN-8806', cover: '../../static/mock/evidence-6.png', regionId: 1, benefitType: 'fixed_amount', benefitSummary: '立减 500 分', costBearer: 'merchant', stock: 12840, issued: 10246 },
+		{ id: '8807', name: '年货满 199 减 40', code: 'CPN-8807', cover: '../../static/mock/evidence-7.png', regionId: 0, benefitType: 'threshold_fixed', benefitSummary: '满 19900 减 4000 分', costBearer: 'platform', stock: 30000, issued: 0 },
+		{ id: '8808', name: '分享得 6 元券', code: 'CPN-8808', cover: '../../static/mock/evidence-8.png', regionId: 2, benefitType: 'fixed_amount', benefitSummary: '立减 600 分', costBearer: 'platform', stock: 9640, issued: 4972 },
+		{ id: '8811', name: '周末免配送费', code: 'CPN-8811', cover: '../../static/mock/evidence-3.png', regionId: 1, benefitType: 'free_delivery', benefitSummary: '免配送费', costBearer: 'region_leader', stock: 28410, issued: 22036 },
+		{ id: '8813', name: '会员专享 9 折', code: 'CPN-8813', cover: '../../static/mock/evidence-4.png', regionId: 0, benefitType: 'percent', benefitSummary: '9 折，封顶 3000 分', costBearer: 'platform', stock: 19860, issued: 14427 },
+		{ id: '8814', name: '评价返 3 元券', code: 'CPN-8814', cover: '', regionId: 3, benefitType: 'fixed_amount', benefitSummary: '立减 300 分', costBearer: 'merchant', stock: 8000, issued: 0 },
+		{ id: '8815', name: '邀请立减 7 元', code: 'CPN-8815', cover: '../../static/mock/evidence-6.png', regionId: 1, benefitType: 'random_amount', benefitSummary: '随机立减', costBearer: 'sponsor_user', stock: 7420, issued: 4882 }
+	])
+
+	const users: GrantUser[] = [
+		{ id: '10086', nickname: '江边散步的人', avatar: '../../static/mock/evidence-1.png', regionId: 1, phone: '138****2048' },
+		{ id: '10087', nickname: '长沙夜宵王', avatar: '../../static/mock/evidence-2.png', regionId: 2, phone: '139****3072' },
+		{ id: '10088', nickname: '郑州老饕', avatar: '../../static/mock/evidence-3.png', regionId: 3, phone: '137****4096' },
+		{ id: '10089', nickname: '平台体验官', avatar: '../../static/mock/evidence-4.png', regionId: 0, phone: '136****5120' },
+		{ id: '10090', nickname: '武昌鱼粉丝', avatar: '../../static/mock/evidence-5.png', regionId: 1, phone: '135****6144' },
+		{ id: '10091', nickname: '岳麓山茶客', avatar: '../../static/mock/evidence-6.png', regionId: 2, phone: '134****7168' },
+		{ id: '10092', nickname: '二七塔常客', avatar: '', regionId: 3, phone: '133****8192' },
+		{ id: '10093', nickname: '光谷程序员', avatar: '../../static/mock/evidence-8.png', regionId: 1, phone: '132****9216' }
+	] as GrantUser[]
+
+	const coupons = ref<UserCoupon[]>([
+		{ id: 90001, userId: '10086', templateName: '新客立减 8 元', cover: '../../static/mock/evidence-2.png', status: 'available', createdAt: '2026-12-30 12:20' },
+		{ id: 90002, userId: '10086', templateName: '周末免配送费', cover: '../../static/mock/evidence-3.png', status: 'available', createdAt: '2026-12-31 09:05' },
+		{ id: 90003, userId: '10087', templateName: '满 80 减 20', cover: '../../static/mock/evidence-3.png', status: 'available', createdAt: '2026-12-29 18:42' },
+		{ id: 90004, userId: '10088', templateName: '回归立减 10 元', cover: '../../static/mock/evidence-4.png', status: 'available', createdAt: '2026-12-28 20:15' },
+		{ id: 90005, userId: '10089', templateName: '会员专享 9 折', cover: '../../static/mock/evidence-4.png', status: 'available', createdAt: '2026-12-27 10:30' },
+		{ id: 90006, userId: '10090', templateName: '评价返 5 元券', cover: '../../static/mock/evidence-6.png', status: 'available', createdAt: '2026-12-26 21:48' }
+	])
+
+	const records = ref<GrantRecord[]>([
+		{ id: 401, templateId: '8801', templateName: '满 50 减 12', cover: '../../static/mock/evidence-1.png', userId: '10089', userName: '平台体验官', userAvatar: '../../static/mock/evidence-4.png', count: 5, regionId: 0, operator: 'admin', createdAt: '2027-01-01 10:24', day: '01-01', couponIds: '90101~90105' },
+		{ id: 402, templateId: '8802', templateName: '新客立减 8 元', cover: '../../static/mock/evidence-2.png', userId: '10086', userName: '江边散步的人', userAvatar: '../../static/mock/evidence-1.png', count: 3, regionId: 1, operator: '武汉管理员', createdAt: '2027-01-01 09:12', day: '01-01', couponIds: '90096~90098' },
+		{ id: 403, templateId: '8803', templateName: '满 80 减 20', cover: '../../static/mock/evidence-3.png', userId: '10087', userName: '长沙夜宵王', userAvatar: '../../static/mock/evidence-2.png', count: 2, regionId: 2, operator: '长沙管理员', createdAt: '2026-12-31 20:40', day: '12-31', couponIds: '90091~90092' },
+		{ id: 404, templateId: '8804', templateName: '回归立减 10 元', cover: '../../static/mock/evidence-4.png', userId: '10088', userName: '郑州老饕', userAvatar: '../../static/mock/evidence-3.png', count: 4, regionId: 3, operator: '郑州管理员', createdAt: '2026-12-31 16:18', day: '12-31', couponIds: '90086~90089' },
+		{ id: 405, templateId: '8813', templateName: '会员专享 9 折', cover: '../../static/mock/evidence-4.png', userId: '10089', userName: '平台体验官', userAvatar: '../../static/mock/evidence-4.png', count: 10, regionId: 0, operator: 'admin', createdAt: '2026-12-31 11:02', day: '12-31', couponIds: '90076~90085' },
+		{ id: 406, templateId: '8811', templateName: '周末免配送费', cover: '../../static/mock/evidence-3.png', userId: '10090', userName: '武昌鱼粉丝', userAvatar: '../../static/mock/evidence-5.png', count: 6, regionId: 1, operator: '武汉管理员', createdAt: '2026-12-30 19:35', day: '12-30', couponIds: '90069~90074' },
+		{ id: 407, templateId: '8808', templateName: '分享得 6 元券', cover: '../../static/mock/evidence-8.png', userId: '10091', userName: '岳麓山茶客', userAvatar: '../../static/mock/evidence-6.png', count: 8, regionId: 2, operator: '长沙管理员', createdAt: '2026-12-30 14:26', day: '12-30', couponIds: '90060~90067' },
+		{ id: 408, templateId: '8814', templateName: '评价返 3 元券', cover: '', userId: '10092', userName: '二七塔常客', userAvatar: '', count: 1, regionId: 3, operator: '郑州管理员', createdAt: '2026-12-29 21:14', day: '12-29', couponIds: '90059' },
+		{ id: 409, templateId: '8805', templateName: '同款满 100 减 25', cover: '../../static/mock/evidence-5.png', userId: '10089', userName: '平台体验官', userAvatar: '../../static/mock/evidence-4.png', count: 12, regionId: 0, operator: 'admin', createdAt: '2026-12-29 15:47', day: '12-29', couponIds: '90046~90057' },
+		{ id: 410, templateId: '8806', templateName: '评价返 5 元券', cover: '../../static/mock/evidence-6.png', userId: '10093', userName: '光谷程序员', userAvatar: '../../static/mock/evidence-8.png', count: 2, regionId: 1, operator: '武汉管理员', createdAt: '2026-12-28 22:03', day: '12-28', couponIds: '90043~90044' },
+		{ id: 411, templateId: '8803', templateName: '满 80 减 20', cover: '../../static/mock/evidence-3.png', userId: '10087', userName: '长沙夜宵王', userAvatar: '../../static/mock/evidence-2.png', count: 5, regionId: 2, operator: '长沙管理员', createdAt: '2026-12-28 17:29', day: '12-28', couponIds: '90037~90041' },
+		{ id: 412, templateId: '8804', templateName: '回归立减 10 元', cover: '../../static/mock/evidence-4.png', userId: '10088', userName: '郑州老饕', userAvatar: '../../static/mock/evidence-3.png', count: 3, regionId: 3, operator: '郑州管理员', createdAt: '2026-12-27 20:51', day: '12-27', couponIds: '90033~90035' },
+		{ id: 413, templateId: '8807', templateName: '年货满 199 减 40', cover: '../../static/mock/evidence-7.png', userId: '10089', userName: '平台体验官', userAvatar: '../../static/mock/evidence-4.png', count: 20, regionId: 0, operator: 'admin', createdAt: '2026-12-27 10:16', day: '12-27', couponIds: '90012~90031' },
+		{ id: 414, templateId: '8815', templateName: '邀请立减 7 元', cover: '../../static/mock/evidence-6.png', userId: '10086', userName: '江边散步的人', userAvatar: '../../static/mock/evidence-1.png', count: 4, regionId: 1, operator: '武汉管理员', createdAt: '2026-12-26 19:44', day: '12-26', couponIds: '90007~90010' },
+		{ id: 415, templateId: '8808', templateName: '分享得 6 元券', cover: '../../static/mock/evidence-8.png', userId: '10091', userName: '岳麓山茶客', userAvatar: '../../static/mock/evidence-6.png', count: 6, regionId: 2, operator: '长沙管理员', createdAt: '2026-12-26 13:08', day: '12-26', couponIds: '90000~90005' },
+		{ id: 416, templateId: '8811', templateName: '周末免配送费', cover: '../../static/mock/evidence-3.png', userId: '10090', userName: '武昌鱼粉丝', userAvatar: '../../static/mock/evidence-5.png', count: 3, regionId: 1, operator: '武汉管理员', createdAt: '2026-12-26 09:37', day: '12-26', couponIds: '89996~89998' }
+	])
+
+	function benefitTypeLabel(v: string): string {
+		if (v == 'fixed_amount') return '立减券 / 无门槛'
+		if (v == 'percent') return '折扣券'
+		if (v == 'threshold_fixed') return '满减券'
+		if (v == 'tiered_threshold') return '阶梯满减'
+		if (v == 'random_amount') return '随机立减'
+		if (v == 'free_delivery') return '免配送费'
+		return v
+	}
+	function costBearerLabel(v: string): string {
+		if (v == 'platform') return '平台出资'
+		if (v == 'merchant') return '商家出资'
+		if (v == 'region_leader') return '区域负责人出资'
+		if (v == 'sponsor_user') return '用户出资（赠券/赞助）'
+		if (v == 'split') return '混合分摊'
+		return v
+	}
+	function userCouponStatusLabel(v: string): string {
+		if (v == 'available') return '可用'
+		if (v == 'locked') return '锁定中'
+		if (v == 'used') return '已使用'
+		if (v == 'expired') return '已过期'
+		if (v == 'void') return '已作废'
+		return v
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function findTemplate(id: string): Template | null {
+		for (let i: number = 0; i < templates.value.length; i++) {
+			if (templates.value[i].id == id) return templates.value[i]
+		}
+		return null
+	}
+	function userCouponCount(uid: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < coupons.value.length; i++) {
+			if (coupons.value[i].userId == uid && coupons.value[i].status == 'available') n++
+		}
+		return n
+	}
+
+	const regionOptions: SelOpt[] = [
+		{ label: '全部区域', value: '' }, { label: '平台', value: '0' },
+		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' },
+		{ label: '郑州区域', value: '3' }
+	] as SelOpt[]
+	const dayLabels: string[] = ['12-26', '12-27', '12-28', '12-29', '12-30', '12-31', '01-01'] as string[]
+
+	// 发放表单（对照源 regionId/selectedTemplateId/userId/count/resultText）
+	const regionFilter = ref('')
+	const selectedTemplateId = ref('')
+	const userId = ref('')
+	const userLabel = ref('')
+	const userPickerOpen = ref(false)
+	const countText = ref('1')
+	const resultText = ref('')
+
+	const templateOptions = computed<SelOpt[]>(() => {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < templates.value.length; i++) {
+			const t: Template = templates.value[i]
+			if (!rowInScope(t.regionId, regionFilter.value)) continue
+			out.push({ label: t.name + '（' + t.code + '）', value: t.id })
+		}
+		return out
+	})
+	const hasTemplate = computed<boolean>(() => findTemplate(selectedTemplateId.value) != null)
+	const selectedTemplate = computed<Template>(() => {
+		const t: Template | null = findTemplate(selectedTemplateId.value)
+		if (t != null) return t
+		return templates.value[0]
+	})
+	const selectedTemplateSummary = computed<string>(() => {
+		if (!hasTemplate.value) return ''
+		const t: Template = selectedTemplate.value
+		return benefitTypeLabel(t.benefitType) + ' · ' + t.benefitSummary + ' · 出资 ' + costBearerLabel(t.costBearer)
+	})
+	const userCoupons = computed<UserCoupon[]>(() => {
+		const out: UserCoupon[] = []
+		for (let i: number = 0; i < coupons.value.length && out.length < 10; i++) {
+			const uc: UserCoupon = coupons.value[i]
+			if (uc.userId == userId.value && uc.status == 'available') out.push(uc)
+		}
+		return out
+	})
+	watch(regionFilter, () => {
+		if (hasTemplate.value && !rowInScope(selectedTemplate.value.regionId, regionFilter.value)) selectedTemplateId.value = ''
+	})
+
+	function clearUser(): void {
+		userId.value = ''
+		userLabel.value = ''
+	}
+	function onUserSelected(u: GrantUser): void {
+		userId.value = u.id
+		userLabel.value = u.nickname + ' · ' + u.id
+		userPickerOpen.value = false
+	}
+	function handleGrant(): void {
+		if (!hasTemplate.value) {
+			toast('请选择券模板')
+			return
+		}
+		const t: Template = selectedTemplate.value
+		if (userId.value.length == 0 || userId.value == '0') {
+			toast('请选择有效用户')
+			return
+		}
+		const c: number = parseInt(countText.value)
+		if (isNaN(c) || c < 1 || c > 100) {
+			toast('数量须在 1～100')
+			return
+		}
+		if (c > t.stock) {
+			toast('模板剩余库存不足，仅剩 ' + t.stock.toString() + ' 张')
+			return
+		}
+		let maxCouponId: number = 90000
+		for (let i: number = 0; i < coupons.value.length; i++) {
+			if (coupons.value[i].id > maxCouponId) maxCouponId = coupons.value[i].id
+		}
+		const newCoupons: UserCoupon[] = []
+		const ids: string[] = []
+		for (let i: number = 0; i < c; i++) {
+			maxCouponId++
+			ids.push(maxCouponId.toString())
+			newCoupons.push({
+				id: maxCouponId, userId: userId.value, templateName: t.name, cover: t.cover,
+				status: 'available', createdAt: '2027-01-01 20:15'
+			})
+		}
+		const couponList: UserCoupon[] = []
+		for (let i: number = 0; i < newCoupons.length; i++) couponList.push(newCoupons[i])
+		for (let i: number = 0; i < coupons.value.length; i++) couponList.push(coupons.value[i])
+		coupons.value = couponList
+		t.stock -= c
+		t.issued += c
+		const tplList: Template[] = []
+		for (let i: number = 0; i < templates.value.length; i++) tplList.push(templates.value[i])
+		templates.value = tplList
+
+		let userName: string = userLabel.value
+		let userAvatar: string = ''
+		for (let i: number = 0; i < users.length; i++) {
+			if (users[i].id == userId.value) {
+				userName = users[i].nickname
+				userAvatar = users[i].avatar
+			}
+		}
+		let maxRecordId: number = 0
+		for (let i: number = 0; i < records.value.length; i++) {
+			if (records.value[i].id > maxRecordId) maxRecordId = records.value[i].id
+		}
+		const record: GrantRecord = {
+			id: maxRecordId + 1, templateId: t.id, templateName: t.name, cover: t.cover,
+			userId: userId.value, userName: userName, userAvatar: userAvatar, count: c,
+			regionId: t.regionId, operator: 'admin', createdAt: '2027-01-01 20:15', day: '01-01',
+			couponIds: c == 1 ? ids[0] : ids[0] + '~' + ids[ids.length - 1]
+		}
+		const recordList: GrantRecord[] = [record]
+		for (let i: number = 0; i < records.value.length; i++) recordList.push(records.value[i])
+		records.value = recordList
+		resultText.value = '已向用户 ' + userId.value + ' 发放 ' + c.toString() + ' 张（券 ID：' + ids.join(', ') + '）'
+		page.value = 1
+		toast('发放成功')
+	}
+
+	// 发放记录筛选（关键字 + 区域范围）
+	const searchBarOn = ref(true)
+	const keyword = ref('')
+	const recordRegionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(20)
+	watch([keyword, recordRegionFilter], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索模板 / 用户 / 操作人', value: keyword.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') recordRegionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		recordRegionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		toast('查询完成，共 ' + filtered.value.length.toString() + ' 条发放记录')
+	}
+	function onRefresh(): void {
+		const list: GrantRecord[] = []
+		for (let i: number = 0; i < records.value.length; i++) list.push(records.value[i])
+		records.value = list
+		toast('已刷新发放记录，共 ' + records.value.length.toString() + ' 条')
+	}
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<GrantRecord[]>(() => {
+		const out: GrantRecord[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < records.value.length; i++) {
+			const r: GrantRecord = records.value[i]
+			if (kw.length > 0 && r.templateName.indexOf(kw) < 0 && r.userName.indexOf(kw) < 0 && r.operator.indexOf(kw) < 0) continue
+			if (!rowInScope(r.regionId, recordRegionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+
+	const heroStats = computed<HeroStat[]>(() => {
+		let total: number = 0
+		for (let i: number = 0; i < records.value.length; i++) total += records.value[i].count
+		return [
+			{ label: '已上架模板', value: templates.value.length.toString(), sub: '可直接发放', tag: '已上架', tagColor: 'green' },
+			{ label: '发放记录', value: records.value.length.toString(), sub: '近 7 日后台发放', tag: '记录', tagColor: 'blue' },
+			{ label: '累计发放', value: fmtInt(total), sub: '张券实例已到账', tag: '已到账', tagColor: 'green' },
+			{ label: '可选用户', value: users.length.toString(), sub: '演示用户目录', tag: '用户', tagColor: 'orange' }
+		] as HeroStat[]
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let today: number = 0
+		let stock: number = 0
+		let issued: number = 0
+		for (let i: number = 0; i < records.value.length; i++) {
+			if (records.value[i].day == '01-01') today += records.value[i].count
+		}
+		for (let i: number = 0; i < templates.value.length; i++) {
+			stock += templates.value[i].stock
+			issued += templates.value[i].issued
+		}
+		return [
+			{ key: 'today', label: '今日发放', value: fmtInt(today), sub: '张券实例', icon: 'send', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'templates', label: '已上架模板', value: templates.value.length.toString(), sub: '按区域筛选发放', icon: 'tag', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'stock', label: '模板剩余库存', value: fmtInt(stock), sub: '全部已上架模板合计', icon: 'layers', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'issued', label: '模板累计发放', value: fmtInt(issued), sub: '含用户自助领取', icon: 'check', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' }
+		] as StatCard[]
+	})
+	const chartData = computed<number[]>(() => {
+		const out: number[] = [0, 0, 0, 0, 0, 0, 0] as number[]
+		for (let i: number = 0; i < records.value.length; i++) {
+			const idx: number = dayLabels.indexOf(records.value[i].day)
+			if (idx >= 0) out[idx] += records.value[i].count
+		}
+		return out
+	})
+
+	const cols: PtCol[] = [
+		ptCol('template', '券模板', 320), ptCol('user', '接收用户', 280), ptCol('region', '所属区域', 120),
+		ptCol('count', '发放数量', 130), ptCol('couponIds', '券 ID', 200), ptCol('operator', '操作人', 160),
+		ptCol('time', '发放时间', 180), ptCol('ops', '操作', 160)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: GrantRecord = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			ops.acts = [ptLabelAct('again', '再发一张', '#377DFF')]
+			out.push(ptRow(r.id, [
+				ptMedia('template', r.templateName, '模板编号 ' + r.templateId, r.cover),
+				ptPerson('user', r.userName, '用户编号 ' + r.userId, r.userAvatar),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptCell('count', 'bold', r.count.toString() + ' 张'),
+				ptCell('couponIds', 'mono', r.couponIds),
+				ptCell('operator', 'text', r.operator),
+				ptCell('time', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+	function onRowAction(id: number, key: string): void {
+		if (key != 'again') return
+		for (let i: number = 0; i < records.value.length; i++) {
+			const r: GrantRecord = records.value[i]
+			if (r.id == id) {
+				regionFilter.value = r.regionId.toString()
+				selectedTemplateId.value = r.templateId
+				userId.value = r.userId
+				userLabel.value = r.userName + ' · ' + r.userId
+				countText.value = '1'
+				toast('已带入模板与用户，确认数量后点确认发放')
+				return
+			}
+		}
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.cp-card-desc { margin-top: 8rpx; margin-bottom: 24rpx; font-size: 25rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.cp-form-acts { margin-top: 28rpx; flex-direction: row; align-items: center; justify-content: flex-end; flex-wrap: wrap; row-gap: 20rpx; }
+	.cp-preview { margin-top: 8rpx; flex-direction: row; align-items: center; padding-top: 24rpx; padding-bottom: 24rpx; padding-left: 28rpx; padding-right: 28rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.cp-preview-img { width: 160rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); margin-right: 24rpx; flex-shrink: 0; }
+	.cp-result { margin-top: 16rpx; font-size: 27rpx; line-height: 42rpx; color: var(--lm-text2, #606266); }
+	.cp-coupon-row { flex-direction: row; align-items: center; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 16rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.cp-coupon-img { width: 112rpx; height: 112rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-gray200, #F2F4F5); margin-right: 24rpx; flex-shrink: 0; }
+	.cp-user-row { flex-direction: row; align-items: center; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 16rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.cp-user-avatar { width: 96rpx; height: 96rpx; border-radius: 48rpx; background-color: var(--lm-gray200, #F2F4F5); margin-right: 24rpx; flex-shrink: 0; }
+</style>

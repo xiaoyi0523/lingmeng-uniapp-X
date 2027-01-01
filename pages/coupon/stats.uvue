@@ -1,0 +1,218 @@
+<template>
+	<!-- 运营看板：复刻 lingmeng admin coupon/stats.uvue（概览 9 指标/过期预警 3 指标/
+	     营销投入产出漏斗 6 指标/营销分析快捷入口，源带区域筛选），UI 用 Pro X 组件重构，
+	     模拟数据不对接接口，区域档与日期档切换本地重算全部指标与趋势 -->
+	<lm-shell title="运营看板" crumb="平台推广" active-module="promotion" active-page="/coupon/stats">
+		<view class="cp-page">
+			<lm-page-header variant="monitor" title="运营看板" desc="核销、发放与预算概览；可按区域筛选查看平台营销券中心运营数据。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="cp-act"><view class="cp-sel"><lm-select v-model="regionFilter" :options="regionOpts" placeholder="全部区域"></lm-select></view></view>
+					<view class="cp-act"><lm-seg variant="chips" :options="dateTabs" :current="dateTab" @select="onDateTab"></lm-seg></view>
+					<view class="cp-act"><lm-btn cls="primary" text="导出看板" perm="lingmeng:coupon-stats:export" @click="exportData"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<!-- 概览核心指标（对照源 overviewStatCards 前四项大卡） -->
+			<view class="cp-row">
+				<view v-for="m in metrics" :key="m.label" class="cp-col cp-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+			<!-- 概览其余指标（生效模板/券包售出/平台承担/商家承担，回滚次数见漏斗区） -->
+			<view class="cp-row">
+				<view v-for="t in tiles" :key="t.l" class="cp-col cp-w25">
+					<view class="cp-block"><text class="cp-block-l">{{ t.l }}</text><text class="cp-block-v">{{ t.v }}</text></view>
+				</view>
+			</view>
+
+			<!-- 发放核销趋势 + 过期预警（对照源 expiryStatCards） -->
+			<view class="cp-row">
+				<view class="cp-col cp-w62">
+					<lm-chart-card variant="monitor" title="发放与核销趋势" sub="统计周期内按段发放量与核销量双线对比。" type="line" :data="trendIssued" :data2="trendRedeemed" :labels="trendLabels" :height="230"></lm-chart-card>
+				</view>
+				<view class="cp-col cp-w38">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="过期预警" sub="可用券临期与已过期未用" head-style="padding:0rpx"></lm-card-head>
+						<view class="cp-list">
+							<view v-for="e in expiryRows" :key="e.label" class="cp-muted cp-expiry-row">
+								<view class="cp-dual-hd"><text class="cp-dual-l">{{ e.label }}</text><text class="cp-dual-v">{{ e.value }} 张</text></view>
+								<lm-progress :value="e.pct" :color="e.color"></lm-progress>
+								<text class="cp-expiry-sub">{{ e.sub }}</text>
+							</view>
+						</view>
+					</lm-section-card>
+				</view>
+			</view>
+
+			<!-- 营销投入产出漏斗（对照源 funnelStatCards 六指标 + 回滚次数） -->
+			<lm-section-card cls="lm-pad-card">
+				<lm-card-head title="营销投入产出漏斗" :sub="scopeText + ' · ' + dateRangeText" head-style="padding:0rpx">
+					<lm-btn text="归因漏斗" @click="goFunnel"></lm-btn>
+				</lm-card-head>
+				<view class="cp-row cp-row-inner">
+					<view v-for="f in funnelCards" :key="f.key" class="cp-col cp-w33">
+						<lm-card><lm-stat-card variant="inline-wrap" :label="f.label" :value="f.value" :sub="f.sub" :icon="f.icon" :color="f.color" :bg="f.bg"></lm-stat-card></lm-card>
+					</view>
+				</view>
+			</lm-section-card>
+
+			<!-- 营销分析快捷入口（对照源 quick-link-row 三入口） -->
+			<lm-section-card cls="lm-pad-card cp-sec-gap">
+				<lm-card-head title="营销分析" sub="跳转到归因、活动与营销配置" head-style="padding:0rpx"></lm-card-head>
+				<view class="cp-btn-row">
+					<view class="cp-btn-gap"><lm-btn cls="primary" text="归因漏斗" @click="goFunnel"></lm-btn></view>
+					<view class="cp-btn-gap"><lm-btn text="营销活动" @click="goCampaigns"></lm-btn></view>
+					<view class="cp-btn-gap"><lm-btn text="营销配置" @click="goMarketingOps"></lm-btn></view>
+				</view>
+			</lm-section-card>
+		</view>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 运营看板：源 coupon/stats。指标口径同源 OverviewStats（active_template_count/
+	// total_issued/total_redeemed/total_discount_fen/platform_borne_fen/merchant_borne_fen/
+	// rollback_count/available_coupons/product_sold_count）+ 过期预警（expire_in_24h/
+	// expire_in_3d/expired_unused）+ 漏斗（impressions/claims/redeems/claim_rate/
+	// redeem_rate/roi）。区域档与日期档按倍率重算；生效模板/可用券/过期预警为存量，
+	// 只随区域档变化、不随日期档缩放。
+	import { ref, computed } from 'vue'
+	import { fmtInt } from '../../utils/format.uts'
+	import { regionFilterOptions, regionName } from '../../utils/scope.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type Metric = { label: string, value: string, unit: string, icon: string, color: string, footL: string, footLv: string, footR: string, footRv: string }
+	type Tile = { l: string, v: string }
+	type ExpiryRow = { label: string, value: string, pct: number, color: string, sub: string }
+	type FunnelCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+
+	const C_PRIMARY: string = '#377DFF'
+	const C_SUCCESS: string = '#0E9F6E'
+	const C_WARNING: string = '#D97706'
+	const C_DANGER: string = '#E5484D'
+	const C_INFO: string = '#7C5CD6'
+
+	const regionFilter = ref('')
+	const dateTab = ref('d90')
+	const regionOpts: FilterOption[] = regionFilterOptions() as FilterOption[]
+	const dateTabs: SegOpt[] = [{ label: '近7天', value: 'd7' }, { label: '近30天', value: 'd30' }, { label: '近90天', value: 'd90' }]
+
+	// 区域倍率：全部=1，平台/武汉/长沙/郑州按演示占比拆分（合计为全部口径）
+	const regionFactor = computed<number>(() => {
+		if (regionFilter.value == '0') return 0.44
+		if (regionFilter.value == '1') return 0.27
+		if (regionFilter.value == '2') return 0.17
+		if (regionFilter.value == '3') return 0.12
+		return 1
+	})
+	const dateFactor = computed<number>(() => dateTab.value == 'd7' ? 0.16 : dateTab.value == 'd30' ? 0.52 : 1)
+	const dateRangeText = computed<string>(() => dateTab.value == 'd7' ? '近7天' : dateTab.value == 'd30' ? '近30天' : '近90天')
+	const scopeText = computed<string>(() => regionFilter.value.length > 0 ? regionName(parseInt(regionFilter.value)) : '全部区域')
+
+	// 基准值 = 全部区域近 90 天口径（金额单位分，同源 *_fen 字段）
+	function scaled(base: number): number { return Math.round(base * regionFactor.value * dateFactor.value) }
+	function stocked(base: number): number { return Math.round(base * regionFactor.value) }
+	function yuan(fen: number): string { return '¥' + fmtInt(Math.round(fen / 100)) }
+	function pctText(rate: number): string { return (rate * 100).toFixed(1) + '%' }
+
+	const issued = computed<number>(() => scaled(486320))
+	const redeemed = computed<number>(() => scaled(312480))
+	const discountFen = computed<number>(() => scaled(684250000))
+	const available = computed<number>(() => stocked(98420))
+	const impressions = computed<number>(() => scaled(2864000))
+	const claimRate = computed<number>(() => impressions.value > 0 ? issued.value / impressions.value : 0)
+	const redeemRate = computed<number>(() => issued.value > 0 ? redeemed.value / issued.value : 0)
+
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '统计范围', value: scopeText.value + ' · ' + dateRangeText.value, badge: dateRangeText.value },
+		{ label: '累计核销', value: fmtInt(redeemed.value) + ' 张', badge: '核销率 ' + pctText(redeemRate.value) },
+		{ label: '核销优惠额', value: yuan(discountFen.value), badge: '回滚 ' + fmtInt(scaled(1246)) + ' 次' },
+	])
+	const metrics = computed((): Metric[] => [
+		{ label: '累计发放', value: fmtInt(issued.value), unit: '张', icon: 'ticket', color: C_PRIMARY, footL: '范围', footLv: scopeText.value, footR: '领券率', footRv: pctText(claimRate.value) },
+		{ label: '累计核销', value: fmtInt(redeemed.value), unit: '张', icon: 'check', color: C_SUCCESS, footL: '核销率', footLv: pctText(redeemRate.value), footR: '回滚', footRv: fmtInt(scaled(1246)) + ' 次' },
+		{ label: '核销优惠额', value: yuan(discountFen.value), unit: '', icon: 'wallet', color: C_WARNING, footL: '单均优惠', footLv: redeemed.value > 0 ? '¥' + (discountFen.value / redeemed.value / 100).toFixed(2) : '¥0.00', footR: '范围', footRv: dateRangeText.value },
+		{ label: '可用券实例', value: fmtInt(available.value), unit: '张', icon: 'gift', color: C_INFO, footL: '口径', footLv: '当前存量', footR: '临期3天', footRv: fmtInt(stocked(9640)) + ' 张' },
+	])
+	const tiles = computed((): Tile[] => [
+		{ l: '生效模板', v: fmtInt(stocked(128)) + ' 个' },
+		{ l: '券包售出', v: fmtInt(scaled(18640)) + ' 份' },
+		{ l: '平台承担', v: yuan(scaled(412380000)) },
+		{ l: '商家承担', v: yuan(scaled(271870000)) },
+	])
+	const expiryRows = computed((): ExpiryRow[] => {
+		const d1: number = stocked(3280)
+		const d3: number = stocked(9640)
+		const unused: number = stocked(45210)
+		const base: number = Math.max(1, available.value)
+		return [
+			{ label: '24h 内过期', value: fmtInt(d1), pct: Math.min(100, Math.round(d1 / base * 100)), color: C_DANGER, sub: '占可用券 ' + pctText(d1 / base) + '，建议推送临期提醒' },
+			{ label: '3 天内过期', value: fmtInt(d3), pct: Math.min(100, Math.round(d3 / base * 100)), color: C_WARNING, sub: '占可用券 ' + pctText(d3 / base) + '，含 24h 内过期部分' },
+			{ label: '已过期未用', value: fmtInt(unused), pct: Math.min(100, Math.round(unused / Math.max(1, unused + base) * 100)), color: '#909399', sub: '历史过期沉淀，可评估发放面额与有效期' },
+		] as ExpiryRow[]
+	})
+	const funnelCards = computed((): FunnelCard[] => [
+		{ key: 'impressions', label: '曝光', value: fmtInt(impressions.value), sub: scopeText.value + ' · ' + dateRangeText.value, icon: 'eye', color: C_PRIMARY, bg: 'rgba(55, 125, 255, 0.12)' },
+		{ key: 'claims', label: '领取', value: fmtInt(issued.value), sub: '领券率 ' + pctText(claimRate.value), icon: 'ticket', color: C_INFO, bg: 'rgba(124, 92, 214, 0.12)' },
+		{ key: 'redeems', label: '核销', value: fmtInt(redeemed.value), sub: '核销率 ' + pctText(redeemRate.value), icon: 'check', color: C_SUCCESS, bg: 'rgba(19, 185, 129, 0.12)' },
+		{ key: 'claim_rate', label: '领券率', value: pctText(claimRate.value), sub: '领取 / 曝光', icon: 'percent', color: C_WARNING, bg: 'rgba(245, 158, 11, 0.12)' },
+		{ key: 'redeem_rate', label: '核销率', value: pctText(redeemRate.value), sub: '核销 / 领取', icon: 'chart', color: C_SUCCESS, bg: 'rgba(19, 185, 129, 0.12)' },
+		{ key: 'roi', label: '投入产出比', value: (4.86 * (regionFilter.value == '1' ? 1.06 : regionFilter.value == '3' ? 0.92 : 1)).toFixed(2), sub: '回滚 ' + fmtInt(scaled(1246)) + ' 次', icon: 'wallet', color: C_DANGER, bg: 'rgba(229, 72, 77, 0.1)' },
+	])
+
+	// 趋势 7 段：基准段量随区域/日期倍率缩放，核销恒低于发放
+	const trendBaseIssued: number[] = [58240, 62480, 59860, 68920, 74260, 80140, 62420]
+	const trendBaseRedeemed: number[] = [36480, 39860, 38240, 44120, 47980, 51460, 44290]
+	const trendIssued = computed<number[]>(() => {
+		const out: number[] = []
+		for (let i: number = 0; i < trendBaseIssued.length; i++) out.push(scaled(trendBaseIssued[i]))
+		return out
+	})
+	const trendRedeemed = computed<number[]>(() => {
+		const out: number[] = []
+		for (let i: number = 0; i < trendBaseRedeemed.length; i++) out.push(scaled(trendBaseRedeemed[i]))
+		return out
+	})
+	const trendLabels = computed<string[]>(() => {
+		if (dateTab.value == 'd7') return ['12-26', '12-27', '12-28', '12-29', '12-30', '12-31', '01-01'] as string[]
+		if (dateTab.value == 'd30') return ['第1周', '第2周', '第3周', '第4周', '近3天', '昨日', '今日'] as string[]
+		return ['10月下', '11月上', '11月下', '12月上', '12月中', '12月下', '01月'] as string[]
+	})
+
+	function onDateTab(v: string): void { dateTab.value = v }
+	function exportData(): void { uni.showToast({ title: '看板导出已开始（演示）· ' + scopeText.value + ' ' + dateRangeText.value, icon: 'none' }) }
+	function goFunnel(): void { uni.redirectTo({ url: '/pages/coupon/funnel-stats' }) }
+	function goCampaigns(): void { uni.redirectTo({ url: '/pages/coupon/campaign-list' }) }
+	function goMarketingOps(): void { uni.redirectTo({ url: '/pages/coupon/marketing-ops' }) }
+</script>
+
+<style>
+	@import '../../styles/lm-common.css';
+	.cp-page { flex-direction: column; padding-bottom: 8rpx; }
+	.cp-row { flex-direction: row; flex-wrap: wrap; margin-left: -16rpx; margin-right: -16rpx; }
+	.cp-row-inner { margin-top: 32rpx; margin-bottom: -32rpx; }
+	.cp-col { padding-left: 16rpx; padding-right: 16rpx; padding-bottom: 32rpx; flex-grow: 1; min-width: 0rpx; }
+	.cp-w25 { width: var(--lm-w4, 25%); }
+	.cp-w33 { width: var(--lm-w3, 33.33%); }
+	.cp-w62 { width: var(--lm-w-main, 62%); }
+	.cp-w38 { width: var(--lm-w-side, 38%); }
+	.cp-act { margin-right: 20rpx; margin-top: 20rpx; flex-direction: row; align-items: center; }
+	.cp-sel { width: 300rpx; max-width: 100%; }
+	.cp-block { background-color: var(--lm-muted, #F7F9FC); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r4, 12rpx); padding: 26rpx 28rpx; }
+	.cp-block-l { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.cp-block-v { margin-top: 12rpx; font-size: 28rpx; font-weight: 600; line-height: 38rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.cp-list { margin-top: 32rpx; }
+	.cp-muted { background-color: var(--lm-muted, #F7F9FC); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); }
+	.cp-expiry-row { padding: 24rpx 28rpx; margin-bottom: 24rpx; }
+	.cp-dual-hd { flex-direction: row; justify-content: space-between; margin-bottom: 16rpx; }
+	.cp-dual-l { font-size: 26rpx; font-weight: 600; color: var(--lm-text, #303133); }
+	.cp-dual-v { font-size: 26rpx; font-weight: 600; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.cp-expiry-sub { margin-top: 14rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.cp-sec-gap { margin-top: 32rpx; }
+	.cp-btn-row { flex-direction: row; flex-wrap: wrap; row-gap: 20rpx; margin-top: 32rpx; }
+	.cp-btn-gap { margin-right: 20rpx; flex-direction: row; align-items: center; }
+</style>

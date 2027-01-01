@@ -1,0 +1,362 @@
+<template>
+	<!-- 营销券列表：复刻 lingmeng admin coupon/user-coupon-list.uvue（券信息/用户/区域/
+	     状态/来源/过期时间/领取时间，源带状态页签与区域/用户/模板/来源筛选），
+	     UI 用 Pro X 组件重构，模拟数据不对接接口，筛选分页与作废/延期真实作用于本地数据 -->
+	<lm-shell title="营销券列表" crumb="平台推广" active-module="promotion" active-page="/coupon/user-coupon-list">
+		<view class="cp-page">
+			<lm-page-header variant="monitor" title="营销券列表" :desc="headDesc" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="cp-act"><lm-btn text="刷新" @click="onRefresh"></lm-btn></view>
+					<view class="cp-act"><lm-btn cls="primary" text="导出券实例" perm="lingmeng:coupon-user-coupon:export" @click="exportData"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<!-- 状态统计卡（随筛选重算） -->
+			<view class="cp-row">
+				<view v-for="k in statCards" :key="k.key" class="cp-col cp-w25">
+					<lm-card><lm-stat-card variant="inline-wrap" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card></lm-card>
+				</view>
+			</view>
+
+			<!-- 筛选卡（scope-filter 自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：功能全开、操作列固定右侧、券面图与用户头像展示 -->
+			<lm-card cls="cp-table-card">
+				<lm-table title="营销券实例" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无营销券实例，可调整筛选条件或向用户发放营销券" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="soft" :text="'当前页 ' + rows.length + ' 条'" color="gray"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 券实例详情（对照源行字段全量） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="cp-form">
+				<view class="lm-person">
+					<view class="lm-avatar-wrap"><lm-avatar :name="detailItem.nickname" :src="detailItem.avatar" :size="40"></lm-avatar></view>
+					<view class="lm-person-body">
+						<text class="lm-person-name">{{ detailItem.nickname.length > 0 ? detailItem.nickname : '未设置昵称' }}</text>
+						<text class="lm-meta">用户 {{ detailItem.userId }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+					<lm-status-pill variant="soft" :color="statusColor(detailItem.status)" :text="statusLabel(detailItem.status)"></lm-status-pill>
+				</view>
+				<view class="cp-form-row">
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">券名称</text><text class="lm-kv-v">{{ detailItem.templateName }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">券面</text><text class="lm-kv-v">{{ detailItem.face }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">券编号</text><text class="lm-kv-v">#{{ detailItem.id }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">模板编号</text><text class="lm-kv-v">{{ detailItem.templateId }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">状态</text><text class="lm-kv-v">{{ statusLabel(detailItem.status) }}（{{ detailItem.status }}）</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">来源</text><text class="lm-kv-v">{{ obtainedLabel(detailItem.obtainedFrom) }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">所属区域</text><text class="lm-kv-v">{{ regionLabel(detailItem.regionId) }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">领取时间</text><text class="lm-kv-v">{{ detailItem.createdAt }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">过期时间</text><text class="lm-kv-v">{{ detailItem.expiresAt }}</text></view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn v-if="detailItem.status == 'available'" perm="lingmeng:coupon-user-coupon:void" text="作废此券" @click="voidFromDetail"></lm-btn>
+				<view v-if="detailItem.status == 'available'" class="lm-ml24"><lm-btn perm="lingmeng:coupon-user-coupon:extend" text="延期 7 天" @click="extendFromDetail"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 营销券列表：源 coupon/user-coupon-list。字段对照 UserCouponItem（id/template_id/
+	// template_name/user_id/user_nickname/user_avatar/region_id/status/obtained_from/
+	// expires_at/created_at），状态与来源枚举对照 couponOptions（available/locked/used/
+	// expired/void；claim/admin_grant/purchase/gift/membership_level）。源页只读，
+	// 演示层补作废/延期写操作并回写本地列表，统计随筛选与状态变更重算。
+	import { ref, computed, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
+
+	type CouponItem = {
+		id: number, templateId: string, templateName: string, face: string, cover: string,
+		userId: string, nickname: string, avatar: string, regionId: number,
+		status: string, obtainedFrom: string, expiresAt: string, createdAt: string
+	}
+	type HeadBlock = { label: string, value: string, badge: string }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+
+	const items = ref<CouponItem[]>([
+		{ id: 880121, templateId: '1002', templateName: '满100减20', face: '满100减20', cover: '../../static/mock/photo-1.png', userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', regionId: 1, status: 'available', obtainedFrom: 'claim', expiresAt: '2027-01-08 23:59', createdAt: '2026-12-31 21:14' },
+		{ id: 880120, templateId: '1001', templateName: '满30减8', face: '满30减8', cover: '../../static/mock/photo-2.png', userId: '100512', nickname: '过早达人', avatar: '../../static/mock/photo-2.png', regionId: 1, status: 'locked', obtainedFrom: 'claim', expiresAt: '2027-01-02 23:59', createdAt: '2026-12-31 20:42' },
+		{ id: 880119, templateId: '1003', templateName: '免配送费', face: '免配送费', cover: '../../static/mock/photo-3.png', userId: '100429', nickname: '橙子汽水', avatar: '../../static/mock/photo-4.png', regionId: 2, status: 'available', obtainedFrom: 'purchase', expiresAt: '2027-01-15 23:59', createdAt: '2026-12-31 19:05' },
+		{ id: 880118, templateId: '1004', templateName: '九折券', face: '9 折 · 最高减30', cover: '../../static/mock/photo-4.png', userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', regionId: 2, status: 'used', obtainedFrom: 'membership_level', expiresAt: '2027-01-20 23:59', createdAt: '2026-12-31 18:31' },
+		{ id: 880117, templateId: '1002', templateName: '满100减20', face: '满100减20', cover: '../../static/mock/photo-5.png', userId: '100720', nickname: '黄河风', avatar: '../../static/mock/photo-6.png', regionId: 3, status: 'available', obtainedFrom: 'admin_grant', expiresAt: '2027-01-03 23:59', createdAt: '2026-12-31 17:12' },
+		{ id: 880116, templateId: '1001', templateName: '满30减8', face: '满30减8', cover: '../../static/mock/photo-6.png', userId: '100902', nickname: '铲屎官阿橘', avatar: '../../static/mock/photo-3.png', regionId: 2, status: 'expired', obtainedFrom: 'claim', expiresAt: '2026-12-30 23:59', createdAt: '2026-12-23 16:00' },
+		{ id: 880115, templateId: '1005', templateName: '新客首单立减15', face: '无门槛减15', cover: '../../static/mock/photo-7.png', userId: '100118', nickname: '武昌鱼', avatar: '../../static/mock/photo-7.png', regionId: 0, status: 'available', obtainedFrom: 'claim', expiresAt: '2027-01-06 23:59', createdAt: '2026-12-31 15:26' },
+		{ id: 880114, templateId: '1003', templateName: '免配送费', face: '免配送费', cover: '../../static/mock/photo-8.png', userId: '100855', nickname: '嵩山夜跑', avatar: '../../static/mock/photo-8.png', regionId: 3, status: 'used', obtainedFrom: 'purchase', expiresAt: '2027-01-10 23:59', createdAt: '2026-12-31 14:48' },
+		{ id: 880113, templateId: '1002', templateName: '满100减20', face: '满100减20', cover: '../../static/mock/photo-1.png', userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', regionId: 1, status: 'void', obtainedFrom: 'admin_grant', expiresAt: '2027-01-12 23:59', createdAt: '2026-12-30 22:10' },
+		{ id: 880112, templateId: '1006', templateName: '商城满200减40', face: '满200减40', cover: '../../static/mock/photo-2.png', userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', regionId: 0, status: 'available', obtainedFrom: 'gift', expiresAt: '2027-01-18 23:59', createdAt: '2026-12-30 20:15' },
+		{ id: 880111, templateId: '1001', templateName: '满30减8', face: '满30减8', cover: '../../static/mock/photo-3.png', userId: '100512', nickname: '过早达人', avatar: '../../static/mock/photo-2.png', regionId: 1, status: 'available', obtainedFrom: 'claim', expiresAt: '2027-01-01 23:59', createdAt: '2026-12-30 18:03' },
+		{ id: 880110, templateId: '1004', templateName: '九折券', face: '9 折 · 最高减30', cover: '../../static/mock/photo-4.png', userId: '100429', nickname: '橙子汽水', avatar: '../../static/mock/photo-4.png', regionId: 2, status: 'locked', obtainedFrom: 'membership_level', expiresAt: '2027-01-09 23:59', createdAt: '2026-12-30 09:30' },
+		{ id: 880109, templateId: '1003', templateName: '免配送费', face: '免配送费', cover: '../../static/mock/photo-5.png', userId: '100720', nickname: '黄河风', avatar: '../../static/mock/photo-6.png', regionId: 3, status: 'expired', obtainedFrom: 'claim', expiresAt: '2026-12-28 23:59', createdAt: '2026-12-21 12:44' },
+		{ id: 880108, templateId: '1005', templateName: '新客首单立减15', face: '无门槛减15', cover: '../../static/mock/photo-6.png', userId: '100902', nickname: '铲屎官阿橘', avatar: '../../static/mock/photo-3.png', regionId: 0, status: 'used', obtainedFrom: 'claim', expiresAt: '2027-01-05 23:59', createdAt: '2026-12-29 19:22' },
+		{ id: 880107, templateId: '1002', templateName: '满100减20', face: '满100减20', cover: '../../static/mock/photo-7.png', userId: '100118', nickname: '武昌鱼', avatar: '../../static/mock/photo-7.png', regionId: 1, status: 'available', obtainedFrom: 'purchase', expiresAt: '2027-01-22 23:59', createdAt: '2026-12-29 16:18' },
+		{ id: 880106, templateId: '1001', templateName: '满30减8', face: '满30减8', cover: '../../static/mock/photo-8.png', userId: '100855', nickname: '嵩山夜跑', avatar: '../../static/mock/photo-8.png', regionId: 3, status: 'available', obtainedFrom: 'gift', expiresAt: '2027-01-07 23:59', createdAt: '2026-12-29 11:06' },
+		{ id: 880105, templateId: '1006', templateName: '商城满200减40', face: '满200减40', cover: '../../static/mock/photo-1.png', userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', regionId: 2, status: 'used', obtainedFrom: 'purchase', expiresAt: '2027-01-14 23:59', createdAt: '2026-12-28 20:51' },
+		{ id: 880104, templateId: '1003', templateName: '免配送费', face: '免配送费', cover: '../../static/mock/photo-2.png', userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', regionId: 1, status: 'available', obtainedFrom: 'membership_level', expiresAt: '2027-01-25 23:59', createdAt: '2026-12-28 09:37' },
+	])
+	function refresh(): void {
+		const list: CouponItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		items.value = list
+	}
+	function findItem(id: number): CouponItem | null {
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (items.value[i].id == id) return items.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string { return regionId == 0 ? '全平台' : regionName(regionId) }
+	// 状态中文对照源 couponUserCouponStatusLabel
+	function statusLabel(s: string): string {
+		if (s == 'available') return '可用'
+		if (s == 'locked') return '锁定中'
+		if (s == 'used') return '已使用'
+		if (s == 'expired') return '已过期'
+		if (s == 'void') return '已作废'
+		return s
+	}
+	function statusColor(s: string): string {
+		if (s == 'available') return 'green'
+		if (s == 'locked') return 'orange'
+		if (s == 'used') return 'blue'
+		if (s == 'void') return 'red'
+		return 'gray'
+	}
+	// 来源中文对照源 couponObtainedFromLabel（gift 源展示为赠券）
+	function obtainedLabel(s: string): string {
+		if (s == 'claim') return '用户领取'
+		if (s == 'admin_grant') return '后台发放'
+		if (s == 'purchase') return '购买券包'
+		if (s == 'gift') return '赠券'
+		if (s == 'membership_level') return '等级权益'
+		return s
+	}
+	// 过期时间顺延天数（按月长进位，含闰年 2 月）
+	function addDays(text: string, days: number): string {
+		let y: number = parseInt(text.substring(0, 4))
+		let m: number = parseInt(text.substring(5, 7))
+		let d: number = parseInt(text.substring(8, 10)) + days
+		const rest: string = text.length > 10 ? text.substring(10) : ''
+		while (true) {
+			const leap: boolean = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+			const lens: number[] = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+			if (d <= lens[m - 1]) break
+			d = d - lens[m - 1]
+			m = m + 1
+			if (m > 12) { m = 1; y = y + 1 }
+		}
+		const mm: string = m < 10 ? '0' + m.toString() : m.toString()
+		const dd: string = d < 10 ? '0' + d.toString() : d.toString()
+		return y.toString() + '-' + mm + '-' + dd + rest
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const statusFilter = ref('')
+	const obtainedFilter = ref('')
+	const templateFilter = ref('')
+	const startDate = ref('')
+	const endDate = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(10)
+	watch([keyword, statusFilter, obtainedFilter, templateFilter, startDate, endDate, regionFilter], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	// 筛选对照源 tableFilters：状态/区域(scope-filter 注入)/用户(关键字代)/模板编号/来源，
+	// 另加领取日期范围（lm-date-picker）
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '券名 / 券编号 / 用户昵称或ID', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+			{ label: '全部状态', value: '' }, { label: '可用', value: 'available' },
+			{ label: '锁定中', value: 'locked' }, { label: '已使用', value: 'used' },
+			{ label: '已过期', value: 'expired' }, { label: '已作废', value: 'void' }
+		] as FilterOption[] },
+		{ label: '来源', key: 'obtained', type: 'select', placeholder: '全部来源', value: obtainedFilter.value, options: [
+			{ label: '全部来源', value: '' }, { label: '用户领取', value: 'claim' },
+			{ label: '后台发放', value: 'admin_grant' }, { label: '购买券包', value: 'purchase' },
+			{ label: '赠券领取', value: 'gift' }, { label: '会员/等级权益', value: 'membership_level' }
+		] as FilterOption[] },
+		{ label: '模板编号', key: 'template', type: '', placeholder: '输入模板编号', value: templateFilter.value, options: [] as FilterOption[] },
+		{ label: '领取起', key: 'start', type: 'date', placeholder: '领取日期起', value: startDate.value, options: [] as FilterOption[] },
+		{ label: '领取止', key: 'end', type: 'date', placeholder: '领取日期止', value: endDate.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'obtained') obtainedFilter.value = value
+		else if (key == 'template') templateFilter.value = value
+		else if (key == 'start') startDate.value = value
+		else if (key == 'end') endDate.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		statusFilter.value = ''
+		obtainedFilter.value = ''
+		templateFilter.value = ''
+		startDate.value = ''
+		endDate.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 张营销券', icon: 'none' })
+	}
+	function onRefresh(): void { uni.showToast({ title: '已刷新营销券列表，共 ' + items.value.length.toString() + ' 张', icon: 'none' }) }
+	function exportData(): void { uni.showToast({ title: '券实例导出已开始（演示），共 ' + filtered.value.length.toString() + ' 条', icon: 'none' }) }
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<CouponItem[]>(() => {
+		const out: CouponItem[] = []
+		const kw: string = keyword.value.trim()
+		const tid: string = templateFilter.value.trim()
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: CouponItem = items.value[i]
+			if (kw.length > 0 && r.templateName.indexOf(kw) < 0 && r.id.toString().indexOf(kw) < 0 &&
+				r.nickname.indexOf(kw) < 0 && r.userId.indexOf(kw) < 0) continue
+			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
+			if (obtainedFilter.value.length > 0 && r.obtainedFrom != obtainedFilter.value) continue
+			if (tid.length > 0 && r.templateId.indexOf(tid) < 0) continue
+			const day: string = r.createdAt.substring(0, 10)
+			if (startDate.value.length >= 10 && day < startDate.value.substring(0, 10)) continue
+			if (endDate.value.length >= 10 && day > endDate.value.substring(0, 10)) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const headDesc = computed<string>(() => '共 ' + filtered.value.length.toString() + ' 张营销券 · 可按状态、来源与区域筛选')
+	function countStatus(s: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			if (filtered.value[i].status == s) n++
+		}
+		return n
+	}
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '筛选结果', value: filtered.value.length.toString() + ' 张营销券', badge: '可用 ' + countStatus('available').toString() },
+		{ label: '锁定中', value: countStatus('locked').toString() + ' 张下单锁定', badge: '已使用 ' + countStatus('used').toString() },
+		{ label: '已过期 / 已作废', value: countStatus('expired').toString() + ' / ' + countStatus('void').toString() + ' 张', badge: regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域' },
+	])
+	const statCards = computed<StatCard[]>(() => [
+		{ key: 'total', label: '营销券实例', value: filtered.value.length.toString(), sub: '当前筛选结果', icon: 'ticket', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+		{ key: 'available', label: '可用', value: countStatus('available').toString(), sub: '可作废 / 可延期', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+		{ key: 'locked', label: '锁定中', value: countStatus('locked').toString(), sub: '下单未支付锁定', icon: 'clock', color: '#D97706', bg: 'rgba(245, 158, 11, 0.12)' },
+		{ key: 'used', label: '已使用', value: countStatus('used').toString(), sub: '已过期 ' + countStatus('expired').toString() + ' · 已作废 ' + countStatus('void').toString(), icon: 'wallet', color: '#7C5CD6', bg: 'rgba(124, 92, 214, 0.12)' },
+	])
+
+	// 列对照源 tableColumns：券信息/用户/区域/状态/来源/过期时间/领取时间 + 操作
+	const cols: PtCol[] = [
+		ptCol('coupon', '券信息', 260), ptCol('user', '用户', 220), ptCol('region', '区域', 110),
+		ptCol('status', '状态', 110), ptCol('obtained', '来源', 120), ptCol('face', '券面', 150),
+		ptCol('expires', '过期时间', 170), ptCol('created', '领取时间', 170), ptCol('ops', '操作', 210)
+	]
+	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
+		const a: PtAct = ptLabelAct(key, label, color)
+		a.perm = perm
+		return a
+	}
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: CouponItem = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts: PtAct[] = [labelAct('detail', '详情', '#377DFF', '')]
+			if (r.status == 'available') {
+				acts.push(labelAct('extend', '延期', '#0E9F6E', 'lingmeng:coupon-user-coupon:extend'))
+				acts.push(labelAct('void', '作废', '#E5484D', 'lingmeng:coupon-user-coupon:void'))
+			}
+			ops.acts = acts
+			out.push(ptRow(r.id, [
+				ptMedia('coupon', r.templateName, '券编号 #' + r.id.toString() + ' · 模板 ' + r.templateId, r.cover),
+				ptPerson('user', r.nickname.length > 0 ? r.nickname : '未设置昵称', r.userId, r.avatar),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('status', statusLabel(r.status), statusColor(r.status)),
+				ptCell('obtained', 'text', obtainedLabel(r.obtainedFrom)),
+				ptCell('face', 'bold', r.face),
+				ptCell('expires', 'text', r.expiresAt),
+				ptCell('created', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<CouponItem>(() => {
+		const r: CouponItem | null = findItem(detailId.value)
+		return r != null ? r : items.value[0]
+	})
+	const detailTitle = computed<string>(() => '营销券详情 #' + detailItem.value.id.toString())
+
+	const confirmState = useConfirm()
+	const confirmTitle = confirmState.title
+	const confirmInfo = confirmState.info
+	const closeConfirm = confirmState.close
+	const confirmId = ref(0)
+
+	function doExtend(r: CouponItem): void {
+		r.expiresAt = addDays(r.expiresAt, 7)
+		refresh()
+		uni.showToast({ title: '已延期 7 天，新过期时间 ' + r.expiresAt, icon: 'none' })
+	}
+	function askVoid(r: CouponItem): void {
+		confirmId.value = r.id
+		confirmState.open('作废营销券', '确定作废「' + r.templateName + '」（券编号 #' + r.id.toString() + '，用户 ' + r.nickname + '）？作废后不可恢复。', '作废', false)
+	}
+	function doConfirm(): void {
+		const r: CouponItem | null = findItem(confirmId.value)
+		closeConfirm()
+		if (r == null) return
+		r.status = 'void'
+		refresh()
+		detailOpen.value = false
+		uni.showToast({ title: '已作废券 #' + r.id.toString(), icon: 'none' })
+	}
+	function voidFromDetail(): void { askVoid(detailItem.value) }
+	function extendFromDetail(): void { doExtend(detailItem.value) }
+	function onRowAction(id: number, key: string): void {
+		const r: CouponItem | null = findItem(id)
+		if (r == null) return
+		if (key == 'detail') {
+			detailId.value = id
+			detailOpen.value = true
+		} else if (key == 'extend') {
+			doExtend(r)
+		} else if (key == 'void') {
+			askVoid(r)
+		}
+	}
+</script>
+
+<style>
+	@import '../../styles/lm-common.css';
+	.cp-page { flex-direction: column; padding-bottom: 8rpx; }
+	.cp-row { flex-direction: row; flex-wrap: wrap; margin-left: -16rpx; margin-right: -16rpx; }
+	.cp-col { padding-left: 16rpx; padding-right: 16rpx; padding-bottom: 32rpx; flex-grow: 1; min-width: 0rpx; }
+	.cp-w25 { width: var(--lm-w4, 25%); }
+	.cp-w50 { width: var(--lm-w2, 50%); }
+	.cp-act { margin-right: 20rpx; margin-top: 20rpx; flex-direction: row; align-items: center; }
+	.cp-table-card { margin-top: 24rpx; overflow: hidden; }
+	.cp-form { flex-direction: column; padding-top: 8rpx; }
+	.cp-form-row { flex-direction: row; flex-wrap: wrap; margin-left: -16rpx; margin-right: -16rpx; }
+	.cp-form-col { padding-left: 16rpx; padding-right: 16rpx; padding-bottom: 24rpx; flex-grow: 1; min-width: 0rpx; }
+</style>

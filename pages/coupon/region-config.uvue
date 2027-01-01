@@ -1,0 +1,335 @@
+<template>
+	<!-- 区域配置：复刻 lingmeng admin coupon/region-config.uvue（总开关/发券能力/券种开关/出资方/
+	     业务与限额五组共 24 个开关 + 5 项限额），UI 用 Pro X 组件重构，模拟数据不对接接口。
+	     区域语义照源：平台/武汉/长沙/郑州四套完全独立，区域未配置为内置默认关、不回退平台，
+	     从平台复制只能走显式按钮，保存/删除只作用于当前所选范围。 -->
+	<lm-shell title="区域配置" crumb="平台推广" active-module="promotion" active-page="/coupon/region-config">
+		<view class="ct-page">
+			<lm-hero variant="content" title="区域配置" desc="按区域配置发券能力、券种与限额" :stats="heroStats">
+				<view class="lm-btn-row lm-btn-row--rg20">
+					<lm-btn v-if="selRegion > 0" perm="lingmeng:coupon-region-config:copy" text="从平台复制" @click="copyFromPlatform"></lm-btn>
+					<view v-if="selRegion > 0 && configured" class="lm-ml16"><lm-btn perm="lingmeng:coupon-region-config:delete" text="删除区域配置" @click="deleteConfig"></lm-btn></view>
+					<view class="lm-ml16"><lm-btn perm="lingmeng:coupon-region-config:save" cls="primary" :text="dirty ? '保存配置（有未保存修改）' : '保存配置'" @click="saveConfig"></lm-btn></view>
+				</view>
+			</lm-hero>
+
+			<view class="ct-row lm-mt32">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<!-- 范围选择（对照源 admin-region-filter：平台配置/具体区域，区域身份只见管辖区域） -->
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<view class="lm-card-head">
+					<text class="lm-card-title">配置范围</text>
+					<lm-status-pill :text="scopeStateText" :color="configured ? (form.toggles[0] ? 'green' : 'gray') : 'orange'"></lm-status-pill>
+				</view>
+				<view class="cp-scope-row">
+					<lm-seg v-model="selScope" :options="scopeOptions" @update:model-value="onScopeChange"></lm-seg>
+				</view>
+				<text class="lm-scope-state">{{ scopeHint }}</text>
+			</lm-card>
+
+			<lm-chart-card title="各范围开启开关数" sub="未配置区域为内置默认关，计 0；保存后实时重算" type="bar" :data="chartData" :labels="chartLabels" :height="220"></lm-chart-card>
+
+			<!-- 五组开关（对照源 form 的 24 个 allow_*/enabled 字段，顺序与源一致） -->
+			<lm-card v-for="g in groups" :key="g.title" cls="lm-pad-card lm-pad-card--mb32 cp-mt32">
+				<text class="lm-card-title">{{ g.title }}</text>
+				<view v-for="it in g.items" :key="it.idx" class="cp-switch-row">
+					<view class="lm-flex-1">
+						<text class="cp-switch-label">{{ it.label }}</text>
+						<text v-if="it.hint.length > 0" class="lm-hint">{{ it.hint }}</text>
+					</view>
+					<lm-switch perm="lingmeng:coupon-region-config:save" :model-value="form.toggles[it.idx]" @update:model-value="onToggle(it.idx, $event)"></lm-switch>
+				</view>
+			</lm-card>
+
+			<!-- 限额（对照源 max_coupons_per_order 与四项金额，金额以元填写、源以分存储） -->
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<text class="lm-card-title">限额</text>
+				<view class="ct-form">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">单笔最多用券数</text>
+								<view class="lm-flex-1"><lm-input v-model="form.maxPerOrder" type="number" placeholder="1"></lm-input></view>
+							</view>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">单笔最高优惠（元）</text>
+								<view class="lm-flex-1"><lm-input v-model="form.maxDiscountYuan" type="digit" placeholder="0"></lm-input></view>
+							</view>
+							<text class="lm-hint">填写金额，单位：元</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">最低实付（元）</text>
+								<view class="lm-flex-1"><lm-input v-model="form.minPayableYuan" type="digit" placeholder="0"></lm-input></view>
+							</view>
+							<text class="lm-hint">填写金额，单位：元</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">单券最高优惠（元）</text>
+								<view class="lm-flex-1"><lm-input v-model="form.maxSingleYuan" type="digit" placeholder="0"></lm-input></view>
+							</view>
+							<text class="lm-hint">填写金额，单位：元</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">模板预算上限（元）</text>
+								<view class="lm-flex-1"><lm-input v-model="form.maxBudgetYuan" type="digit" placeholder="0"></lm-input></view>
+							</view>
+							<text class="lm-hint">填写金额，单位：元；0 表示不限</text>
+						</view>
+					</view>
+					<view class="lm-btn-row lm-btn-row--end">
+						<lm-btn text="重新加载" @click="reloadForm"></lm-btn>
+						<view class="lm-ml16"><lm-btn perm="lingmeng:coupon-region-config:save" cls="primary" text="保存配置" @click="saveConfig"></lm-btn></view>
+					</view>
+				</view>
+			</lm-card>
+		</view>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed } from 'vue'
+	import { effectiveRegionId, isPlatformIdentity, regionName, scopeRegionIds } from '../../utils/scope.uts'
+
+	// 字段对照源 region-config.uvue form：enabled、allow_platform_issue/allow_merchant_issue/
+	// allow_user_claim/allow_stack_coupons、allow_fixed_amount/allow_percent/allow_threshold_fixed/
+	// allow_free_delivery/allow_fixed_price/allow_tiered_threshold/allow_random_amount、
+	// allow_bearer_platform/merchant/region_leader/sponsor_user/split、
+	// allow_biz_takeaway/errand/idle/store/gathering/group_buy/membership（共 24 个开关，顺序同源），
+	// max_coupons_per_order、max_discount_fen_per_order、min_payable_fen_per_order、
+	// max_single_coupon_amount_fen、max_template_budget_fen（金额表单以元填写）
+	type Cfg = {
+		toggles: boolean[], maxPerOrder: string, maxDiscountYuan: string,
+		minPayableYuan: string, maxSingleYuan: string, maxBudgetYuan: string
+	}
+	type ToggleDef = { idx: number, label: string, hint: string }
+	type ToggleGroup = { title: string, items: ToggleDef[] }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type HeroStat = { label: string, value: string, sub: string }
+	type SelOpt = { label: string, value: string }
+
+	const DEFS: ToggleDef[] = [
+		{ idx: 0, label: '启用营销券', hint: '关闭后该区域用户下单不可用券' },
+		{ idx: 1, label: '平台发券', hint: '' }, { idx: 2, label: '商家发券', hint: '' },
+		{ idx: 3, label: '用户领券', hint: '' }, { idx: 4, label: '多券叠加', hint: '' },
+		{ idx: 5, label: '立减券', hint: '' }, { idx: 6, label: '折扣券', hint: '' },
+		{ idx: 7, label: '满减券', hint: '' }, { idx: 8, label: '免配送费', hint: '' },
+		{ idx: 9, label: '特价券', hint: '' }, { idx: 10, label: '阶梯满减', hint: '' },
+		{ idx: 11, label: '随机立减', hint: '' },
+		{ idx: 12, label: '平台承担', hint: '' }, { idx: 13, label: '商家承担', hint: '' },
+		{ idx: 14, label: '区域负责人承担', hint: '' },
+		{ idx: 15, label: '用户出资', hint: '赠券/赞助场景' },
+		{ idx: 16, label: '混合分摊', hint: '区域级开关；模板配置分摊规则后可单独生效' },
+		{ idx: 17, label: '外卖可用', hint: '' }, { idx: 18, label: '服务表单可用', hint: '' },
+		{ idx: 19, label: '闲置可用', hint: '' }, { idx: 20, label: '商城可用', hint: '' },
+		{ idx: 21, label: '活动组局可用', hint: '' }, { idx: 22, label: '团购可用', hint: '' },
+		{ idx: 23, label: '会员可用', hint: '' }
+	] as ToggleDef[]
+	const groups: ToggleGroup[] = [
+		{ title: '总开关', items: DEFS.slice(0, 1) },
+		{ title: '发券能力', items: DEFS.slice(1, 5) },
+		{ title: '券种开关', items: DEFS.slice(5, 12) },
+		{ title: '出资方', items: DEFS.slice(12, 17) },
+		{ title: '业务与限额', items: DEFS.slice(17, 24) }
+	] as ToggleGroup[]
+
+	// 内置默认（对照源 emptyForm）：总开关关，其余子开关按源默认值，限额按源默认值
+	function defaultCfg(): Cfg {
+		return {
+			toggles: [false, true, true, true, false, true, true, true, true, false, false, false,
+				true, true, true, false, false, true, true, true, true, true, false, false] as boolean[],
+			maxPerOrder: '1', maxDiscountYuan: '5000', minPayableYuan: '0.01', maxSingleYuan: '1000', maxBudgetYuan: '0'
+		}
+	}
+	function cloneCfg(c: Cfg): Cfg {
+		return {
+			toggles: c.toggles.slice(), maxPerOrder: c.maxPerOrder, maxDiscountYuan: c.maxDiscountYuan,
+			minPayableYuan: c.minPayableYuan, maxSingleYuan: c.maxSingleYuan, maxBudgetYuan: c.maxBudgetYuan
+		}
+	}
+	function onCount(c: Cfg | null): number {
+		if (c == null) return 0
+		let n: number = 0
+		for (let i: number = 0; i < c.toggles.length; i++) if (c.toggles[i]) n++
+		return n
+	}
+
+	// 四套独立配置（下标=regionId，0=平台）；郑州演示为未配置（null，内置默认关）
+	const platformCfg: Cfg = defaultCfg()
+	platformCfg.toggles = [true, true, true, true, true, true, true, true, true, true, true, false,
+		true, true, true, true, true, true, true, true, true, true, true, true] as boolean[]
+	platformCfg.maxPerOrder = '3'
+	const wuhanCfg: Cfg = defaultCfg()
+	wuhanCfg.toggles = [true, true, true, true, false, true, true, true, true, false, true, false,
+		true, true, true, false, true, true, true, false, true, true, false, true] as boolean[]
+	wuhanCfg.maxPerOrder = '2'
+	wuhanCfg.maxDiscountYuan = '200'
+	wuhanCfg.maxSingleYuan = '100'
+	wuhanCfg.maxBudgetYuan = '50000'
+	const changshaCfg: Cfg = defaultCfg()
+	changshaCfg.toggles = [true, true, false, true, false, true, false, true, true, false, false, false,
+		true, false, true, false, false, true, false, false, true, false, false, false] as boolean[]
+	changshaCfg.maxDiscountYuan = '100'
+	changshaCfg.minPayableYuan = '1'
+	changshaCfg.maxSingleYuan = '50'
+	changshaCfg.maxBudgetYuan = '20000'
+	const configs = ref<(Cfg | null)[]>([platformCfg, wuhanCfg, changshaCfg, null] as (Cfg | null)[])
+
+	// 初始范围：区域身份锁定管辖区域；平台切到具体区域时看该区域；全部/仅平台看平台配置
+	const eff0: number = effectiveRegionId()
+	const selScope = ref<string>((eff0 > 0 ? eff0 : 0).toString())
+	const selRegion = computed<number>(() => parseInt(selScope.value))
+	const scopeOptions = computed<SelOpt[]>(() => {
+		const out: SelOpt[] = []
+		if (isPlatformIdentity()) out.push({ label: '平台配置', value: '0' })
+		const ids: number[] = isPlatformIdentity() ? [1, 2, 3] as number[] : scopeRegionIds.value
+		for (let i: number = 0; i < ids.length; i++) out.push({ label: regionName(ids[i]), value: ids[i].toString() })
+		return out
+	})
+	const configured = computed<boolean>(() => configs.value[selRegion.value] != null)
+	const scopeLabel = computed<string>(() => selRegion.value == 0 ? '平台配置' : regionName(selRegion.value))
+	const scopeStateText = computed<string>(() => {
+		if (!configured.value) return scopeLabel.value + ' · 未配置（内置默认关）'
+		return scopeLabel.value + (form.value.toggles[0] ? ' · 营销券已启用' : ' · 营销券已关闭')
+	})
+	const scopeHint = computed<string>(() => {
+		if (!configured.value) return scopeLabel.value + '尚未单独配置，当前为内置默认关，不使用平台配置；修改后保存即写入本区配置，也可从平台复制一份再改。'
+		if (selRegion.value == 0) return '平台配置只管平台范围，不会下发或回退到各区域；区域未配置时为内置默认关。'
+		return scopeLabel.value + '配置与平台完全独立，保存只写入本区域，不影响平台与其他区域。'
+	})
+
+	const form = ref<Cfg>(cloneCfg(configs.value[selRegion.value] != null ? configs.value[selRegion.value] as Cfg : defaultCfg()))
+	const snapshot = ref<string>(JSON.stringify(form.value))
+	const dirty = computed<boolean>(() => JSON.stringify(form.value) != snapshot.value)
+
+	function loadForm(): void {
+		const c: Cfg | null = configs.value[selRegion.value]
+		form.value = cloneCfg(c != null ? c : defaultCfg())
+		snapshot.value = JSON.stringify(form.value)
+	}
+	function onScopeChange(v: string): void {
+		selScope.value = v
+		loadForm()
+		uni.showToast({ title: '已切换到' + scopeLabel.value, icon: 'none' })
+	}
+	function reloadForm(): void {
+		loadForm()
+		uni.showToast({ title: '已重新加载' + scopeLabel.value, icon: 'none' })
+	}
+	function onToggle(idx: number, on: boolean): void {
+		const t: boolean[] = form.value.toggles.slice()
+		t[idx] = on
+		form.value = {
+			toggles: t, maxPerOrder: form.value.maxPerOrder, maxDiscountYuan: form.value.maxDiscountYuan,
+			minPayableYuan: form.value.minPayableYuan, maxSingleYuan: form.value.maxSingleYuan, maxBudgetYuan: form.value.maxBudgetYuan
+		}
+	}
+
+	function saveConfig(): void {
+		// 对照源：未配置且未改动不保存，避免把内置默认固化成本区配置行
+		if (!configured.value && !dirty.value) {
+			uni.showToast({ title: '本区域尚未配置且未做修改，未保存', icon: 'none' })
+			return
+		}
+		const perOrder: number = parseInt(form.value.maxPerOrder)
+		if (isNaN(perOrder) || perOrder < 1) {
+			uni.showToast({ title: '单笔最多用券数至少为 1', icon: 'none' })
+			return
+		}
+		const amounts: string[] = [form.value.maxDiscountYuan, form.value.minPayableYuan, form.value.maxSingleYuan, form.value.maxBudgetYuan] as string[]
+		for (let i: number = 0; i < amounts.length; i++) {
+			const n: number = parseFloat(amounts[i])
+			if (isNaN(n) || n < 0) {
+				uni.showToast({ title: '限额金额须为不小于 0 的数字', icon: 'none' })
+				return
+			}
+		}
+		const list: (Cfg | null)[] = configs.value.slice()
+		list[selRegion.value] = cloneCfg(form.value)
+		configs.value = list
+		snapshot.value = JSON.stringify(form.value)
+		uni.showToast({ title: scopeLabel.value + '已保存', icon: 'none' })
+	}
+	function copyFromPlatform(): void {
+		const p: Cfg | null = configs.value[0]
+		if (p == null) {
+			uni.showToast({ title: '平台配置未配置，无法复制', icon: 'none' })
+			return
+		}
+		const name: string = scopeLabel.value
+		uni.showModal({
+			title: '从平台复制',
+			content: '将平台配置整份复制到' + name + '表单，保存后写入本区配置，复制后与平台完全独立。确定继续？',
+			success: (res) => {
+				if (!res.confirm) return
+				form.value = cloneCfg(p)
+				uni.showToast({ title: '已从平台复制到表单，保存后写入' + name, icon: 'none' })
+			}
+		})
+	}
+	function deleteConfig(): void {
+		const name: string = scopeLabel.value
+		uni.showModal({
+			title: '删除区域配置',
+			content: '确定删除' + name + '的优惠券区域配置？删除后本区域回到未配置状态（内置默认关），不会使用平台配置。',
+			success: (res) => {
+				if (!res.confirm) return
+				const list: (Cfg | null)[] = configs.value.slice()
+				list[selRegion.value] = null
+				configs.value = list
+				loadForm()
+				uni.showToast({ title: '已删除' + name + '配置', icon: 'none' })
+			}
+		})
+	}
+
+	const configuredCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < configs.value.length; i++) if (configs.value[i] != null) n++
+		return n
+	})
+	const enabledCount = computed<number>(() => {
+		let n: number = 0
+		for (let i: number = 0; i < configs.value.length; i++) {
+			const c: Cfg | null = configs.value[i]
+			if (c != null && c.toggles[0]) n++
+		}
+		return n
+	})
+	const heroStats = computed<HeroStat[]>(() => [
+		{ label: '已配置范围', value: configuredCount.value.toString() + ' / 4', sub: '平台与三区域独立' },
+		{ label: '营销券启用', value: enabledCount.value.toString() + ' 个范围', sub: '总开关已开启' },
+		{ label: '当前范围', value: scopeLabel.value, sub: configured.value ? '已单独配置' : '未配置 · 默认关' }
+	] as HeroStat[])
+	const statCards = computed<StatCard[]>(() => [
+		{ key: 'cfg', label: '已配置范围', value: configuredCount.value.toString(), sub: '共 4 个范围', icon: 'settings', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+		{ key: 'on', label: '营销券启用范围', value: enabledCount.value.toString(), sub: '总开关已开启', icon: 'gift', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+		{ key: 'cur', label: '当前开启开关', value: onCount(form.value).toString() + ' / 24', sub: configured.value ? scopeLabel.value : scopeLabel.value + ' · 未配置默认关', icon: 'sliders', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+		{ key: 'cap', label: '单笔最高优惠', value: '¥' + form.value.maxDiscountYuan, sub: '单笔最多 ' + form.value.maxPerOrder + ' 张券', icon: 'percent', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' }
+	] as StatCard[])
+	const chartLabels: string[] = ['平台', '武汉区域', '长沙区域', '郑州区域'] as string[]
+	const chartData = computed<number[]>(() => {
+		const out: number[] = []
+		for (let i: number = 0; i < configs.value.length; i++) out.push(onCount(configs.value[i]))
+		return out
+	})
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.cp-mt32 { margin-top: 32rpx; }
+	.cp-scope-row { margin-top: 24rpx; flex-direction: row; flex-wrap: wrap; }
+	.cp-switch-row { flex-direction: row; align-items: center; min-height: 88rpx; padding-top: 12rpx; padding-bottom: 12rpx; border-bottom-width: 2rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.cp-switch-label { font-size: 28rpx; line-height: 40rpx; color: var(--lm-text, #303133); }
+</style>

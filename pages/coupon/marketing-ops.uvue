@@ -1,0 +1,658 @@
+<template>
+	<!-- 营销配置：复刻 lingmeng admin coupon/marketing-ops.uvue 五页签（人群包/触发规则/配额池/
+	     通知规则/风控规则，字段与新建表单照源），UI 用 Pro X 组件重构，模拟数据不对接接口，
+	     新建/编辑/删除本地生效。区域照源：人群/触发/通知/风控带 region_id 按区域生效，
+	     配额池按券模板编号查询；通知/风控为区域独立配置，未配置默认关。 -->
+	<lm-shell title="营销配置" crumb="平台推广" active-module="promotion" active-page="/coupon/marketing-ops">
+		<view class="ct-page">
+			<lm-hero variant="content" title="营销配置" desc="配置人群包、触发发券、配额池、通知与风控规则；按区域生效" :stats="heroStats">
+				<view class="lm-btn-row lm-btn-row--rg20">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml16"><lm-btn perm="lingmeng:coupon-marketing-ops:create" cls="primary" :text="'新建' + activeTabLabel" @click="openCreate"></lm-btn></view>
+				</view>
+			</lm-hero>
+
+			<view class="ct-row lm-mt32">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<lm-seg variant="tabs-scroll" v-model="activeTab" :options="tabOptions" @update:model-value="onTabChange"></lm-seg>
+				<text v-if="activeTab == 'notification' || activeTab == 'risk'" class="lm-scope-state">{{ configStateText }}</text>
+				<text v-if="activeTab == 'quota'" class="lm-hint lm-hint--mt12">配额池按券模板编号查询，在下方筛选填写模板编号；新建时填写模板编号与池编码。</text>
+			</lm-card>
+
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-chart-card :title="activeTabLabel + '区域分布'" sub="按所属区域统计当前页签规则数，筛选与增删后实时重算" type="bar" :data="chartData" :labels="chartLabels" :height="220"></lm-chart-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table :title="activeTabLabel" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					:empty-text="'暂无' + activeTabLabel" :total="filteredCount" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn perm="lingmeng:coupon-marketing-ops:create" cls="primary" :text="'新建' + activeTabLabel" @click="openCreate"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新建/编辑弹窗：字段照源各页签表单 -->
+		<lm-form-dialog v-model="modalOpen" :title="modalTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view v-if="activeTab == 'audience'" class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">编码 *</text><view class="lm-flex-1"><lm-input v-model="form.code" placeholder="如：新用户分群"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">名称 *</text><view class="lm-flex-1"><lm-input v-model="form.name" placeholder="展示名称"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">刷新模式</text><view class="lm-flex-1"><lm-select v-model="form.refreshMode" :options="refreshOptions"></lm-select></view></view>
+					</view>
+				</view>
+				<view v-else-if="activeTab == 'trigger'" class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">规则名称 *</text><view class="lm-flex-1"><lm-input v-model="form.name" placeholder="规则名称"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">触发事件 *</text><view class="lm-flex-1"><lm-select v-model="form.triggerEvent" :options="triggerEventOptions"></lm-select></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">动作</text><view class="lm-flex-1"><lm-select v-model="form.actionType" :options="triggerActionOptions"></lm-select></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">券模板编号 *</text><view class="lm-flex-1"><lm-input v-model="form.templateId" placeholder="请输入券模板编号"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">单用户上限</text><view class="lm-flex-1"><lm-input v-model="form.limitPerUser" type="number"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">冷却（小时）</text><view class="lm-flex-1"><lm-input v-model="form.cooldownHours" type="number"></lm-input></view></view>
+					</view>
+				</view>
+				<view v-else-if="activeTab == 'quota'" class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">券模板编号 *</text><view class="lm-flex-1"><lm-input v-model="form.templateId" placeholder="请输入券模板编号"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">池编码 *</text><view class="lm-flex-1"><lm-input v-model="form.poolCode" placeholder="如：领券中心"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">来源场景</text><view class="lm-flex-1"><lm-input v-model="form.sourceScene" placeholder="来源场景"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">总配额 *</text><view class="lm-flex-1"><lm-input v-model="form.totalQuota" type="number"></lm-input></view></view>
+					</view>
+				</view>
+				<view v-else-if="activeTab == 'notification'" class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">事件类型 *</text><view class="lm-flex-1"><lm-select v-model="form.eventType" :options="notifyEventOptions"></lm-select></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">通知渠道</text><view class="lm-flex-1"><lm-select v-model="form.notifyChannel" :options="notifyChannelOptions"></lm-select></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">券模板编号</text><view class="lm-flex-1"><lm-input v-model="form.templateId" placeholder="留空表示全局规则"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">标题 *</text><view class="lm-flex-1"><lm-input v-model="form.title" placeholder="通知标题"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield"><text class="ct-ffield-label">内容 *</text><view class="lm-flex-1"><lm-input v-model="form.content" placeholder="可使用券名称变量"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">过期前提醒（分钟）</text><view class="lm-flex-1"><lm-input v-model="form.beforeExpire" type="number" placeholder="仅即将过期事件生效"></lm-input></view></view>
+					</view>
+				</view>
+				<view v-else class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">场景 *</text><view class="lm-flex-1"><lm-select v-model="form.scene" :options="riskSceneOptions"></lm-select></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">命中动作</text><view class="lm-flex-1"><lm-select v-model="form.hitAction" :options="riskActionOptions"></lm-select></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">单用户日领上限</text><view class="lm-flex-1"><lm-input v-model="form.maxUserDay" type="number"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">单设备日领上限</text><view class="lm-flex-1"><lm-input v-model="form.maxDeviceDay" type="number"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">单 IP 日领上限</text><view class="lm-flex-1"><lm-input v-model="form.maxIpDay" type="number"></lm-input></view></view>
+					</view>
+				</view>
+				<text class="lm-hint">新建将写入当前筛选所选范围（平台或具体区域）；全部区域下请先选定范围再新建。</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="modalOpen = false"></lm-btn>
+				<view class="lm-ml16"><lm-btn :perm="editingId > 0 ? 'lingmeng:coupon-marketing-ops:edit' : 'lingmeng:coupon-marketing-ops:create'" cls="primary" text="保存" @click="saveModal"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptLabelAct } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { effectiveRegionId, regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 marketing-ops.uvue 与 couponOptions.uts 枚举：
+	// 人群包 code/name/segment_type/refresh_mode/user_count；触发 name/trigger_event/action_type/
+	// template_id/limit_per_user/cooldown_hours；配额 pool_code/source_scene/template_id/
+	// total_quota/issued_count/redeemed_count；通知 event_type/notify_channel/template_id/title/
+	// content/before_expire_minutes；风控 scene/hit_action/max_claim_per_user_day/device/ip
+	type Audience = { id: number, regionId: number, code: string, name: string, segmentType: string, refreshMode: string, userCount: number }
+	type Trigger = { id: number, regionId: number, name: string, event: string, action: string, templateId: string, templateName: string, limitPerUser: number, cooldownHours: number }
+	type Quota = { id: number, regionId: number, poolCode: string, sourceScene: string, templateId: string, templateName: string, totalQuota: number, issued: number, redeemed: number }
+	type Notif = { id: number, regionId: number, eventType: string, channel: string, templateId: string, title: string, content: string, beforeExpire: number }
+	type Risk = { id: number, regionId: number, scene: string, hitAction: string, maxUser: number, maxDevice: number, maxIp: number }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type HeroStat = { label: string, value: string, sub: string }
+	type SelOpt = { label: string, value: string }
+	type FormState = {
+		code: string, name: string, refreshMode: string, triggerEvent: string, actionType: string,
+		templateId: string, limitPerUser: string, cooldownHours: string, poolCode: string,
+		sourceScene: string, totalQuota: string, eventType: string, notifyChannel: string,
+		title: string, content: string, beforeExpire: string, scene: string, hitAction: string,
+		maxUserDay: string, maxDeviceDay: string, maxIpDay: string
+	}
+
+	const tabOptions: SelOpt[] = [
+		{ label: '人群包', value: 'audience' }, { label: '触发规则', value: 'trigger' },
+		{ label: '配额池', value: 'quota' }, { label: '通知规则', value: 'notification' },
+		{ label: '风控规则', value: 'risk' }
+	] as SelOpt[]
+	const refreshOptions: SelOpt[] = [
+		{ label: '实时', value: 'realtime' }, { label: '每日', value: 'daily' }, { label: '手动', value: 'manual' }
+	] as SelOpt[]
+	const triggerEventOptions: SelOpt[] = [
+		{ label: '订单支付成功', value: 'order.paid' }, { label: '订单完成', value: 'order.completed' },
+		{ label: '外卖复购下单', value: 'order.reordered' }, { label: '用户领券', value: 'coupon.claimed' },
+		{ label: '任务奖励领取', value: 'user.task.reward_claimed' }
+	] as SelOpt[]
+	const triggerActionOptions: SelOpt[] = [
+		{ label: '自动发券', value: 'grant_coupon' }, { label: '券到账通知', value: 'notify_coupon' },
+		{ label: '创建领券入口', value: 'create_claim_entry' }
+	] as SelOpt[]
+	const notifyEventOptions: SelOpt[] = [
+		{ label: '领券到账', value: 'coupon.claimed' }, { label: '即将过期', value: 'coupon.expiring' }
+	] as SelOpt[]
+	const notifyChannelOptions: SelOpt[] = [
+		{ label: '站内信', value: 'in_app' }, { label: '推送', value: 'push' }
+	] as SelOpt[]
+	const riskSceneOptions: SelOpt[] = [
+		{ label: '领券', value: 'claim' }, { label: '核销', value: 'redeem' }, { label: '赠券', value: 'gift' },
+		{ label: '购券', value: 'purchase' }, { label: '商家发券', value: 'merchant_issue' }
+	] as SelOpt[]
+	const riskActionOptions: SelOpt[] = [
+		{ label: '拒绝', value: 'reject' }, { label: '冻结券', value: 'freeze' }, { label: '仅审计', value: 'audit' }
+	] as SelOpt[]
+
+	function optLabel(opts: SelOpt[], v: string): string {
+		for (let i: number = 0; i < opts.length; i++) if (opts[i].value == v) return opts[i].label
+		return v
+	}
+	function regionLabel(rid: number): string { return rid == 0 ? '平台' : regionName(rid) }
+	function regionColor(rid: number): string {
+		if (rid == 0) return 'blue'
+		if (rid == 1) return 'green'
+		if (rid == 2) return 'orange'
+		return 'purple'
+	}
+
+	// 模拟数据：五页签各 16 条，归属平台/武汉/长沙/郑州混排
+	const audiences = ref<Audience[]>(buildAudiences())
+	const triggers = ref<Trigger[]>(buildTriggers())
+	const quotas = ref<Quota[]>(buildQuotas())
+	const notifs = ref<Notif[]>(buildNotifs())
+	const risks = ref<Risk[]>(buildRisks())
+	function buildAudiences(): Audience[] {
+		const names: string[] = ['新用户分群', '高频下单客', '沉默召回客', '外卖夜宵党', '商城年货客', '会员临期客', '首单未付客', '圈子活跃客', '团购拼单客', '闲置买卖客', '活动组局客', '商家粉丝群', '学生认证客', '宝妈精选客', '上班族午餐客', '周末出游客'] as string[]
+		const out: Audience[] = []
+		for (let i: number = 0; i < names.length; i++) {
+			out.push({
+				id: i + 1, regionId: i % 4, code: 'seg_' + (1001 + i).toString(), name: names[i],
+				segmentType: i % 3 == 0 ? 'builtin' : 'custom',
+				refreshMode: i % 3 == 0 ? 'realtime' : (i % 3 == 1 ? 'daily' : 'manual'),
+				userCount: 1200 + i * 1370
+			})
+		}
+		return out
+	}
+	function buildTriggers(): Trigger[] {
+		const names: string[] = ['首单完成发券', '支付成功返券', '复购三单奖励', '领券后加赠', '任务完成奖励', '周末下单返券', '夜宵时段发券', '新商家首单券', '会员日自动发券', '沉默用户唤醒', '团购成团返券', '闲置成交奖励', '组局报名发券', '商城满额返券', '评价完成发券', '生日当月发券'] as string[]
+		const events: string[] = ['order.completed', 'order.paid', 'order.reordered', 'coupon.claimed', 'user.task.reward_claimed'] as string[]
+		const out: Trigger[] = []
+		for (let i: number = 0; i < names.length; i++) {
+			out.push({
+				id: i + 1, regionId: i % 4, name: names[i], event: events[i % events.length],
+				action: i % 5 == 4 ? 'notify_coupon' : 'grant_coupon',
+				templateId: (2001 + i).toString(), templateName: '模板' + (2001 + i).toString(),
+				limitPerUser: 1 + (i % 3), cooldownHours: (i % 4) * 12
+			})
+		}
+		return out
+	}
+	function buildQuotas(): Quota[] {
+		const pools: string[] = ['领券中心', '首页弹窗', '活动页专区', '商家联合池', '会员专享池', '新客礼包池', '节日大促池', '圈子福利池', '团购专享池', '夜宵时段池', '商城年货池', '召回短信池', '任务奖励池', '直播间池', '线下扫码池', '客服补偿池'] as string[]
+		const out: Quota[] = []
+		for (let i: number = 0; i < pools.length; i++) {
+			const total: number = 500 + i * 250
+			const issued: number = Math.floor(total * (30 + (i % 6) * 10) / 100)
+			out.push({
+				id: i + 1, regionId: i % 4, poolCode: pools[i], sourceScene: i % 2 == 0 ? '领券中心' : '活动页',
+				templateId: (2001 + (i % 8)).toString(), templateName: '模板' + (2001 + (i % 8)).toString(),
+				totalQuota: total, issued: issued, redeemed: Math.floor(issued * 0.62)
+			})
+		}
+		return out
+	}
+	function buildNotifs(): Notif[] {
+		const titles: string[] = ['优惠券到账', '券即将过期提醒', '新客券包到账', '会员专享券到账', '活动券到账', '商家券到账', '团购券到账', '夜宵券到账', '年货券到账', '召回券到账', '任务奖励券到账', '生日券到账', '组局券到账', '闲置券到账', '商城券到账', '补偿券到账'] as string[]
+		const out: Notif[] = []
+		for (let i: number = 0; i < titles.length; i++) {
+			const expiring: boolean = i % 2 == 1
+			out.push({
+				id: i + 1, regionId: i % 4,
+				eventType: expiring ? 'coupon.expiring' : 'coupon.claimed',
+				channel: i % 3 == 0 ? 'push' : 'in_app',
+				templateId: i % 4 == 0 ? '' : (2001 + i).toString(),
+				title: titles[i],
+				content: expiring ? '您的优惠券即将过期，记得及时使用' : '您已获得一张优惠券，下单时可抵扣',
+				beforeExpire: expiring ? 1440 : 0
+			})
+		}
+		return out
+	}
+	function buildRisks(): Risk[] {
+		const scenes: string[] = ['claim', 'redeem', 'gift', 'purchase', 'merchant_issue'] as string[]
+		const out: Risk[] = []
+		for (let i: number = 0; i < 16; i++) {
+			out.push({
+				id: i + 1, regionId: i % 4, scene: scenes[i % scenes.length],
+				hitAction: i % 3 == 0 ? 'reject' : (i % 3 == 1 ? 'freeze' : 'audit'),
+				maxUser: 3 + (i % 5), maxDevice: 2 + (i % 4), maxIp: 8 + (i % 6) * 2
+			})
+		}
+		return out
+	}
+
+	const activeTab = ref<string>('audience')
+	const activeTabLabel = computed<string>(() => optLabel(tabOptions, activeTab.value))
+	const configStateText = computed<string>(() => {
+		const label: string = activeTab.value == 'risk' ? '优惠券风控规则' : '优惠券通知规则'
+		return label + '按区域独立配置：平台与各区域互不回退，未配置区域为内置默认关；下方列表为当前范围内的规则。'
+	})
+	function onTabChange(v: string): void {
+		activeTab.value = v
+		page.value = 1
+	}
+	function onRefresh(): void {
+		uni.showToast({ title: '已刷新' + activeTabLabel.value + '，共 ' + filteredCount.value.toString() + ' 条', icon: 'none' })
+	}
+
+	// 筛选：关键字 + 所属区域（scope-filter 注入，手机单列）；配额池另加券模板编号（对照源查询框）
+	const searchBarOn = ref<boolean>(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref<string>('')
+	const regionFilter = ref<string>('')
+	const quotaTemplateId = ref<string>('')
+	const page = ref<number>(1)
+	const pageSize = ref<number>(10)
+	watch([keyword, regionFilter, quotaTemplateId, activeTab], () => { page.value = 1 })
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => {
+		const fields: FilterField[] = [
+			{ label: '关键字', key: 'kw', type: '', placeholder: '搜索名称 / 编码 / 标题', value: keyword.value, options: [] as FilterOption[] }
+		] as FilterField[]
+		if (activeTab.value == 'quota') {
+			fields.push({ label: '券模板编号', key: 'tpl', type: '', placeholder: '输入券模板编号查询配额池', value: quotaTemplateId.value, options: [] as FilterOption[] })
+		}
+		return fields
+	})
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'region') regionFilter.value = value
+		else if (key == 'tpl') quotaTemplateId.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		regionFilter.value = ''
+		quotaTemplateId.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filteredCount.value.toString() + ' 条' + activeTabLabel.value, icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	function kwHit(text: string): boolean {
+		const kw: string = keyword.value.trim()
+		return kw.length == 0 || text.indexOf(kw) >= 0
+	}
+	const fAudiences = computed<Audience[]>(() => {
+		const out: Audience[] = []
+		for (let i: number = 0; i < audiences.value.length; i++) {
+			const r: Audience = audiences.value[i]
+			if (rowInScope(r.regionId, regionFilter.value) && kwHit(r.name + r.code)) out.push(r)
+		}
+		return out
+	})
+	const fTriggers = computed<Trigger[]>(() => {
+		const out: Trigger[] = []
+		for (let i: number = 0; i < triggers.value.length; i++) {
+			const r: Trigger = triggers.value[i]
+			if (rowInScope(r.regionId, regionFilter.value) && kwHit(r.name + r.templateId)) out.push(r)
+		}
+		return out
+	})
+	const fQuotas = computed<Quota[]>(() => {
+		const out: Quota[] = []
+		const tpl: string = quotaTemplateId.value.trim()
+		for (let i: number = 0; i < quotas.value.length; i++) {
+			const r: Quota = quotas.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (tpl.length > 0 && r.templateId != tpl) continue
+			if (!kwHit(r.poolCode + r.sourceScene + r.templateId)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const fNotifs = computed<Notif[]>(() => {
+		const out: Notif[] = []
+		for (let i: number = 0; i < notifs.value.length; i++) {
+			const r: Notif = notifs.value[i]
+			if (rowInScope(r.regionId, regionFilter.value) && kwHit(r.title + r.content)) out.push(r)
+		}
+		return out
+	})
+	const fRisks = computed<Risk[]>(() => {
+		const out: Risk[] = []
+		for (let i: number = 0; i < risks.value.length; i++) {
+			const r: Risk = risks.value[i]
+			if (rowInScope(r.regionId, regionFilter.value) && kwHit(optLabel(riskSceneOptions, r.scene))) out.push(r)
+		}
+		return out
+	})
+	const filteredCount = computed<number>(() => {
+		if (activeTab.value == 'audience') return fAudiences.value.length
+		if (activeTab.value == 'trigger') return fTriggers.value.length
+		if (activeTab.value == 'quota') return fQuotas.value.length
+		if (activeTab.value == 'notification') return fNotifs.value.length
+		return fRisks.value.length
+	})
+	function tabTotal(tab: string): number {
+		if (tab == 'audience') return audiences.value.length
+		if (tab == 'trigger') return triggers.value.length
+		if (tab == 'quota') return quotas.value.length
+		if (tab == 'notification') return notifs.value.length
+		return risks.value.length
+	}
+	const heroStats = computed<HeroStat[]>(() => [
+		{ label: '人群包', value: tabTotal('audience').toString() + ' 个', sub: '可配置到券模板' },
+		{ label: '触发规则', value: tabTotal('trigger').toString() + ' 条', sub: '事件自动发券' },
+		{ label: '配额池', value: tabTotal('quota').toString() + ' 个', sub: '按渠道拆分库存' }
+	] as HeroStat[])
+	const statCards = computed<StatCard[]>(() => {
+		let users: number = 0
+		for (let i: number = 0; i < fAudiences.value.length; i++) users += fAudiences.value[i].userCount
+		let issued: number = 0
+		let total: number = 0
+		for (let i: number = 0; i < fQuotas.value.length; i++) { issued += fQuotas.value[i].issued; total += fQuotas.value[i].totalQuota }
+		return [
+			{ key: 'cur', label: '当前页签', value: filteredCount.value.toString(), sub: activeTabLabel.value + '（筛选后）', icon: 'target', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'aud', label: '人群覆盖人数', value: users.toString(), sub: '筛选后人群包合计', icon: 'users', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'quota', label: '配额已发', value: issued.toString() + ' / ' + total.toString(), sub: '筛选后配额池合计', icon: 'gift', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'risk', label: '风控规则', value: fRisks.value.length.toString(), sub: '防刷券、防套利', icon: 'shield', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' }
+		] as StatCard[]
+	})
+	const chartLabels: string[] = ['平台', '武汉区域', '长沙区域', '郑州区域'] as string[]
+	const chartData = computed<number[]>(() => {
+		const out: number[] = [0, 0, 0, 0] as number[]
+		const bump = (rid: number): void => { if (rid >= 0 && rid < 4) out[rid] = out[rid] + 1 }
+		if (activeTab.value == 'audience') for (let i: number = 0; i < fAudiences.value.length; i++) bump(fAudiences.value[i].regionId)
+		else if (activeTab.value == 'trigger') for (let i: number = 0; i < fTriggers.value.length; i++) bump(fTriggers.value[i].regionId)
+		else if (activeTab.value == 'quota') for (let i: number = 0; i < fQuotas.value.length; i++) bump(fQuotas.value[i].regionId)
+		else if (activeTab.value == 'notification') for (let i: number = 0; i < fNotifs.value.length; i++) bump(fNotifs.value[i].regionId)
+		else for (let i: number = 0; i < fRisks.value.length; i++) bump(fRisks.value[i].regionId)
+		return out
+	})
+
+	const cols = computed<PtCol[]>(() => {
+		if (activeTab.value == 'audience') return [ptCol('name', '人群', 240), ptCol('region', '所属区域', 120), ptCol('meta', '类型', 200), ptCol('users', '人数', 120), ptCol('ops', '操作', 170)] as PtCol[]
+		if (activeTab.value == 'trigger') return [ptCol('name', '规则', 220), ptCol('region', '所属区域', 120), ptCol('event', '事件', 180), ptCol('template', '模板', 150), ptCol('limit', '上限/冷却', 160), ptCol('ops', '操作', 170)] as PtCol[]
+		if (activeTab.value == 'quota') return [ptCol('pool', '配额池', 240), ptCol('region', '所属区域', 120), ptCol('template', '券模板', 150), ptCol('quota', '已发/总量', 150), ptCol('redeemed', '核销', 110), ptCol('ops', '操作', 170)] as PtCol[]
+		if (activeTab.value == 'notification') return [ptCol('title', '通知', 300), ptCol('region', '所属区域', 120), ptCol('tpl', '券模板', 150), ptCol('expire', '过期提醒', 140), ptCol('ops', '操作', 170)] as PtCol[]
+		return [ptCol('scene', '场景', 160), ptCol('region', '所属区域', 120), ptCol('limits', '限制', 320), ptCol('ops', '操作', 170)] as PtCol[]
+	})
+	function opsCell(): PtCell {
+		const ops: PtCell = ptCell('ops', 'actions', '')
+		const edit: PtAct = ptLabelAct('edit', '编辑', '#377DFF')
+		edit.perm = 'lingmeng:coupon-marketing-ops:edit'
+		const del: PtAct = ptLabelAct('delete', '删除', '#E5484D')
+		del.perm = 'lingmeng:coupon-marketing-ops:delete'
+		ops.acts = [edit, del] as PtAct[]
+		return ops
+	}
+	function mainCell(key: string, text: string, sub: string): PtCell {
+		const c: PtCell = ptCell(key, 'main', text)
+		c.sub = sub
+		return c
+	}
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		const end: number = start + pageSize.value
+		if (activeTab.value == 'audience') {
+			for (let i: number = start; i < fAudiences.value.length && i < end; i++) {
+				const r: Audience = fAudiences.value[i]
+				out.push(ptRow(r.id, [
+					mainCell('name', r.name, r.code),
+					ptPill('region', regionLabel(r.regionId), regionColor(r.regionId)),
+					ptCell('meta', 'text', (r.segmentType == 'builtin' ? '内置分群' : '自定义规则') + ' · ' + optLabel(refreshOptions, r.refreshMode)),
+					ptCell('users', 'bold', r.userCount.toString()),
+					opsCell()
+				]))
+			}
+		} else if (activeTab.value == 'trigger') {
+			for (let i: number = start; i < fTriggers.value.length && i < end; i++) {
+				const r: Trigger = fTriggers.value[i]
+				out.push(ptRow(r.id, [
+					mainCell('name', r.name, optLabel(triggerActionOptions, r.action)),
+					ptPill('region', regionLabel(r.regionId), regionColor(r.regionId)),
+					ptCell('event', 'text', optLabel(triggerEventOptions, r.event)),
+					ptCell('template', 'text', '模板编号 ' + r.templateId),
+					ptCell('limit', 'text', '单用户 ' + r.limitPerUser.toString() + ' · 冷却 ' + r.cooldownHours.toString() + ' 小时'),
+					opsCell()
+				]))
+			}
+		} else if (activeTab.value == 'quota') {
+			for (let i: number = start; i < fQuotas.value.length && i < end; i++) {
+				const r: Quota = fQuotas.value[i]
+				out.push(ptRow(r.id, [
+					mainCell('pool', r.poolCode, r.sourceScene.length > 0 ? r.sourceScene : '—'),
+					ptPill('region', regionLabel(r.regionId), regionColor(r.regionId)),
+					ptCell('template', 'text', '模板编号 ' + r.templateId),
+					ptCell('quota', 'bold', r.issued.toString() + '/' + r.totalQuota.toString()),
+					ptCell('redeemed', 'text', r.redeemed.toString()),
+					opsCell()
+				]))
+			}
+		} else if (activeTab.value == 'notification') {
+			for (let i: number = start; i < fNotifs.value.length && i < end; i++) {
+				const r: Notif = fNotifs.value[i]
+				out.push(ptRow(r.id, [
+					mainCell('title', r.title, optLabel(notifyEventOptions, r.eventType) + ' · ' + optLabel(notifyChannelOptions, r.channel)),
+					ptPill('region', regionLabel(r.regionId), regionColor(r.regionId)),
+					ptCell('tpl', 'text', r.templateId.length > 0 ? '模板编号 ' + r.templateId : '全局规则'),
+					ptCell('expire', 'text', r.beforeExpire > 0 ? '提前 ' + r.beforeExpire.toString() + ' 分钟' : '—'),
+					opsCell()
+				]))
+			}
+		} else {
+			for (let i: number = start; i < fRisks.value.length && i < end; i++) {
+				const r: Risk = fRisks.value[i]
+				out.push(ptRow(r.id, [
+					mainCell('scene', optLabel(riskSceneOptions, r.scene), '命中动作 ' + optLabel(riskActionOptions, r.hitAction)),
+					ptPill('region', regionLabel(r.regionId), regionColor(r.regionId)),
+					ptCell('limits', 'text', '用户日领 ' + r.maxUser.toString() + ' · 设备 ' + r.maxDevice.toString() + ' · IP ' + r.maxIp.toString()),
+					opsCell()
+				]))
+			}
+		}
+		return out
+	})
+
+	// 新建/编辑（源只有新建，编辑为本地演示补齐；写入范围照源：须选定平台或具体区域）
+	const modalOpen = ref<boolean>(false)
+	const editingId = ref<number>(0)
+	const modalTitle = computed<string>(() => (editingId.value > 0 ? '编辑' : '新建') + activeTabLabel.value)
+	function blankForm(): FormState {
+		return {
+			code: '', name: '', refreshMode: 'realtime', triggerEvent: 'order.completed', actionType: 'grant_coupon',
+			templateId: quotaTemplateId.value, limitPerUser: '1', cooldownHours: '0', poolCode: '',
+			sourceScene: '', totalQuota: '100', eventType: 'coupon.claimed', notifyChannel: 'in_app',
+			title: '优惠券到账', content: '您已获得一张优惠券', beforeExpire: '0', scene: 'claim',
+			hitAction: 'reject', maxUserDay: '5', maxDeviceDay: '3', maxIpDay: '10'
+		}
+	}
+	const form = ref<FormState>(blankForm())
+	function writeRegion(): number {
+		if (regionFilter.value.length > 0) return parseInt(regionFilter.value)
+		return effectiveRegionId()
+	}
+	function openCreate(): void {
+		if (activeTab.value != 'quota' && writeRegion() < 0) {
+			uni.showToast({ title: '请先选择平台或具体区域再新建', icon: 'none' })
+			return
+		}
+		editingId.value = 0
+		form.value = blankForm()
+		modalOpen.value = true
+	}
+	function openEdit(id: number): void {
+		const f: FormState = blankForm()
+		if (activeTab.value == 'audience') {
+			const r: Audience | null = findById(audiences.value, id) as Audience | null
+			if (r == null) return
+			f.code = r.code; f.name = r.name; f.refreshMode = r.refreshMode
+		} else if (activeTab.value == 'trigger') {
+			const r: Trigger | null = findById(triggers.value, id) as Trigger | null
+			if (r == null) return
+			f.name = r.name; f.triggerEvent = r.event; f.actionType = r.action; f.templateId = r.templateId
+			f.limitPerUser = r.limitPerUser.toString(); f.cooldownHours = r.cooldownHours.toString()
+		} else if (activeTab.value == 'quota') {
+			const r: Quota | null = findById(quotas.value, id) as Quota | null
+			if (r == null) return
+			f.templateId = r.templateId; f.poolCode = r.poolCode; f.sourceScene = r.sourceScene; f.totalQuota = r.totalQuota.toString()
+		} else if (activeTab.value == 'notification') {
+			const r: Notif | null = findById(notifs.value, id) as Notif | null
+			if (r == null) return
+			f.eventType = r.eventType; f.notifyChannel = r.channel; f.templateId = r.templateId
+			f.title = r.title; f.content = r.content; f.beforeExpire = r.beforeExpire.toString()
+		} else {
+			const r: Risk | null = findById(risks.value, id) as Risk | null
+			if (r == null) return
+			f.scene = r.scene; f.hitAction = r.hitAction
+			f.maxUserDay = r.maxUser.toString(); f.maxDeviceDay = r.maxDevice.toString(); f.maxIpDay = r.maxIp.toString()
+		}
+		editingId.value = id
+		form.value = f
+		modalOpen.value = true
+	}
+	function findById(list: any[], id: number): any {
+		for (let i: number = 0; i < list.length; i++) if (list[i].id == id) return list[i]
+		return null
+	}
+	function nextId(list: any[]): number {
+		let m: number = 0
+		for (let i: number = 0; i < list.length; i++) if (list[i].id > m) m = list[i].id
+		return m + 1
+	}
+	function saveModal(): void {
+		const f: FormState = form.value
+		const rid: number = writeRegion() >= 0 ? writeRegion() : 0
+		if (activeTab.value == 'audience') {
+			if (f.code.trim().length == 0 || f.name.trim().length == 0) { uni.showToast({ title: '请填写编码和名称', icon: 'none' }); return }
+			if (editingId.value > 0) {
+				const r: Audience = findById(audiences.value, editingId.value) as Audience
+				r.code = f.code.trim(); r.name = f.name.trim(); r.refreshMode = f.refreshMode
+				audiences.value = audiences.value.slice()
+			} else {
+				audiences.value = [{ id: nextId(audiences.value), regionId: rid, code: f.code.trim(), name: f.name.trim(), segmentType: 'custom', refreshMode: f.refreshMode, userCount: 0 } as Audience].concat(audiences.value)
+			}
+		} else if (activeTab.value == 'trigger') {
+			if (f.name.trim().length == 0 || f.templateId.trim().length == 0) { uni.showToast({ title: '请填写名称和券模板编号', icon: 'none' }); return }
+			if (editingId.value > 0) {
+				const r: Trigger = findById(triggers.value, editingId.value) as Trigger
+				r.name = f.name.trim(); r.event = f.triggerEvent; r.action = f.actionType; r.templateId = f.templateId.trim()
+				r.limitPerUser = parseInt(f.limitPerUser) || 1; r.cooldownHours = parseInt(f.cooldownHours) || 0
+				triggers.value = triggers.value.slice()
+			} else {
+				triggers.value = [{ id: nextId(triggers.value), regionId: rid, name: f.name.trim(), event: f.triggerEvent, action: f.actionType, templateId: f.templateId.trim(), templateName: '模板' + f.templateId.trim(), limitPerUser: parseInt(f.limitPerUser) || 1, cooldownHours: parseInt(f.cooldownHours) || 0 } as Trigger].concat(triggers.value)
+			}
+		} else if (activeTab.value == 'quota') {
+			if (f.templateId.trim().length == 0 || f.poolCode.trim().length == 0) { uni.showToast({ title: '请填写券模板编号和池编码', icon: 'none' }); return }
+			if (editingId.value > 0) {
+				const r: Quota = findById(quotas.value, editingId.value) as Quota
+				r.templateId = f.templateId.trim(); r.poolCode = f.poolCode.trim(); r.sourceScene = f.sourceScene.trim()
+				r.totalQuota = parseInt(f.totalQuota) || 1
+				quotas.value = quotas.value.slice()
+			} else {
+				quotas.value = [{ id: nextId(quotas.value), regionId: rid, poolCode: f.poolCode.trim(), sourceScene: f.sourceScene.trim(), templateId: f.templateId.trim(), templateName: '模板' + f.templateId.trim(), totalQuota: parseInt(f.totalQuota) || 1, issued: 0, redeemed: 0 } as Quota].concat(quotas.value)
+			}
+		} else if (activeTab.value == 'notification') {
+			if (f.title.trim().length == 0 || f.content.trim().length == 0) { uni.showToast({ title: '请填写标题和内容', icon: 'none' }); return }
+			if (editingId.value > 0) {
+				const r: Notif = findById(notifs.value, editingId.value) as Notif
+				r.eventType = f.eventType; r.channel = f.notifyChannel; r.templateId = f.templateId.trim()
+				r.title = f.title.trim(); r.content = f.content.trim(); r.beforeExpire = parseInt(f.beforeExpire) || 0
+				notifs.value = notifs.value.slice()
+			} else {
+				notifs.value = [{ id: nextId(notifs.value), regionId: rid, eventType: f.eventType, channel: f.notifyChannel, templateId: f.templateId.trim(), title: f.title.trim(), content: f.content.trim(), beforeExpire: parseInt(f.beforeExpire) || 0 } as Notif].concat(notifs.value)
+			}
+		} else {
+			if (editingId.value > 0) {
+				const r: Risk = findById(risks.value, editingId.value) as Risk
+				r.scene = f.scene; r.hitAction = f.hitAction
+				r.maxUser = parseInt(f.maxUserDay) || 0; r.maxDevice = parseInt(f.maxDeviceDay) || 0; r.maxIp = parseInt(f.maxIpDay) || 0
+				risks.value = risks.value.slice()
+			} else {
+				risks.value = [{ id: nextId(risks.value), regionId: rid, scene: f.scene, hitAction: f.hitAction, maxUser: parseInt(f.maxUserDay) || 0, maxDevice: parseInt(f.maxDeviceDay) || 0, maxIp: parseInt(f.maxIpDay) || 0 } as Risk].concat(risks.value)
+			}
+		}
+		modalOpen.value = false
+		uni.showToast({ title: '已保存', icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		if (key == 'edit') { openEdit(id); return }
+		if (key != 'delete') return
+		uni.showModal({
+			title: '删除' + activeTabLabel.value,
+			content: '确定删除这条' + activeTabLabel.value + '？删除后不可恢复。',
+			success: (res) => {
+				if (!res.confirm) return
+				if (activeTab.value == 'audience') audiences.value = audiences.value.filter((r: Audience): boolean => r.id != id)
+				else if (activeTab.value == 'trigger') triggers.value = triggers.value.filter((r: Trigger): boolean => r.id != id)
+				else if (activeTab.value == 'quota') quotas.value = quotas.value.filter((r: Quota): boolean => r.id != id)
+				else if (activeTab.value == 'notification') notifs.value = notifs.value.filter((r: Notif): boolean => r.id != id)
+				else risks.value = risks.value.filter((r: Risk): boolean => r.id != id)
+				uni.showToast({ title: '已删除', icon: 'none' })
+			}
+		})
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+</style>

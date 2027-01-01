@@ -1,0 +1,384 @@
+<template>
+	<!-- 推广员审核：复刻 lingmeng admin promotion/promoter-list.uvue 业务（状态页签全部/待审核/已通过/已拒绝、
+	     关键词搜用户ID·昵称、区域筛选、用户/区域/状态/备注说明/时间列、详情弹窗、通过、拒绝填原因、
+	     已通过可移除推广员与封禁/解封用户），UI 用 Pro X 组件重构，模拟数据不对接接口，
+	     审核/移除/封禁真实回写本地列表，统计随数据重算。源有 region_id 筛选与区域列，保留区域范围收敛 -->
+	<lm-shell title="推广员审核" crumb="平台推广" active-module="promotion" active-page="/promotion/promoter-list">
+		<view class="ct-page">
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="推广员申请" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无申请记录" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 申请详情（对照源详情弹窗：用户/区域/申请编号/状态/申请时间/审核时间/审核人/申请说明/拒绝原因，
+		     待审核时底部可通过或拒绝） -->
+		<lm-form-dialog v-model="detailOpen" title="申请详情" variant="legacy" :wide="true">
+			<view v-if="detailItem.id > 0" class="ct-form">
+				<view class="lm-person lm-person--mb16">
+					<image class="lm-avatar lm-avatar--round" :src="detailItem.avatar" mode="aspectFill"></image>
+					<view class="lm-person-body lm-person-body--ml24">
+						<text class="lm-person-name">{{ detailItem.nickname }}</text>
+						<text class="lm-meta">UID: {{ detailItem.userId }}</text>
+					</view>
+					<lm-status-pill variant="soft" :text="statusLabel(detailItem.status)" :color="statusColor(detailItem.status)"></lm-status-pill>
+				</view>
+				<view class="ct-prev-kv">
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">申请编号</text><text class="ct-prev-v">#{{ detailItem.id }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">所属区域</text><text class="ct-prev-v">{{ regionLabel(detailItem.regionId) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">申请时间</text><text class="ct-prev-v">{{ detailItem.appliedAt }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">审核时间</text><text class="ct-prev-v">{{ detailItem.reviewedAt.length > 0 ? detailItem.reviewedAt : '—' }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">审核人</text><text class="ct-prev-v">{{ detailItem.reviewer.length > 0 ? 'UID ' + detailItem.reviewer : '—' }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">账号状态</text><text class="ct-prev-v">{{ detailItem.banned ? '已封禁' : '正常' }}</text></view></view>
+				</view>
+				<text class="lm-sec-title lm-sec-title--mb12">申请说明</text>
+				<text class="ct-prev-desc">{{ detailItem.remark.length > 0 ? detailItem.remark : '—' }}</text>
+				<view v-if="detailItem.rejectReason.length > 0">
+					<text class="lm-sec-title lm-sec-title--mb12 pr-mt">拒绝 / 移除原因</text>
+					<text class="pr-danger">{{ detailItem.rejectReason }}</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
+				<view v-if="detailItem.id > 0 && detailItem.status == 0" class="lm-ml16">
+					<lm-btn perm="lingmeng:promotion-promoter:reject" text="拒绝" @click="openReject(detailItem)"></lm-btn>
+				</view>
+				<view v-if="detailItem.id > 0 && detailItem.status == 0" class="lm-ml16">
+					<lm-btn perm="lingmeng:promotion-promoter:approve" cls="primary" text="通过" @click="doApprove(detailItem)"></lm-btn>
+				</view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 拒绝申请（对照源：原因可选填写，提交后状态转已拒绝） -->
+		<lm-form-dialog v-model="rejectOpen" title="拒绝申请" variant="legacy">
+			<view class="ct-form">
+				<text class="lm-desc">{{ targetText }}</text>
+				<view class="ct-ffield pr-mt">
+					<text class="ct-ffield-label">原因（可选）</text>
+					<view class="lm-flex-1"><lm-textarea v-model="rejectRemark" placeholder="填写拒绝原因" :rows="3"></lm-textarea></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="rejectOpen = false"></lm-btn>
+				<view class="lm-ml16"><lm-btn perm="lingmeng:promotion-promoter:reject" cls="primary" text="确认拒绝" @click="confirmReject"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 移除推广员（对照源：移除后不再具备推广员身份，可重新申请） -->
+		<lm-form-dialog v-model="revokeOpen" title="移除推广员" variant="legacy">
+			<view class="ct-form">
+				<text class="lm-desc">{{ targetText }}。移除后该用户不再具备推广员身份，可重新申请。</text>
+				<view class="ct-ffield pr-mt">
+					<text class="ct-ffield-label">原因（可选）</text>
+					<view class="lm-flex-1"><lm-textarea v-model="revokeRemark" placeholder="填写移除原因" :rows="3"></lm-textarea></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="revokeOpen = false"></lm-btn>
+				<view class="lm-ml16"><lm-btn perm="lingmeng:promotion-promoter:delete" cls="primary" text="确认移除" @click="confirmRevoke"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 封禁 / 解封用户（对照源：封禁填原因，解封直接确认） -->
+		<lm-form-dialog v-model="banOpen" :title="banTurnOn ? '封禁用户' : '解封用户'" variant="legacy">
+			<view class="ct-form">
+				<text class="lm-desc">{{ targetText }}。{{ banTurnOn ? '封禁后该用户无法正常使用账号。' : '解封后该用户可恢复正常使用。' }}</text>
+				<view v-if="banTurnOn" class="ct-ffield pr-mt">
+					<text class="ct-ffield-label">原因（可选）</text>
+					<view class="lm-flex-1"><lm-textarea v-model="banRemark" placeholder="填写封禁原因" :rows="3"></lm-textarea></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="banOpen = false"></lm-btn>
+				<view class="lm-ml16"><lm-btn perm="lingmeng:promotion-promoter:status" cls="primary" :text="banTurnOn ? '确认封禁' : '确认解封'" @click="confirmBan"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 promoter-list.uvue：user_id/昵称/头像、region_id 区域、status 0待审核1已通过2已拒绝、
+	// remark 申请说明、reject_reason、applied_at/created_at、reviewed_at、reviewer_id、user.status 封禁
+	type Promoter = {
+		id: number, userId: string, nickname: string, avatar: string, regionId: number,
+		status: number, remark: string, rejectReason: string, appliedAt: string,
+		reviewedAt: string, reviewer: string, banned: boolean
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+
+	function mk(id: number, uid: string, name: string, regionId: number, status: number, remark: string, appliedAt: string, reviewedAt: string, banned: boolean): Promoter {
+		const av: string = '../../static/mock/photo-' + ((id - 1) % 8 + 1).toString() + '.png'
+		return {
+			id: id, userId: uid, nickname: name, avatar: av, regionId: regionId, status: status,
+			remark: remark, rejectReason: status == 2 ? '资料不完整，请补充推广渠道后重新申请' : '',
+			appliedAt: appliedAt, reviewedAt: reviewedAt, reviewer: reviewedAt.length > 0 ? '10001' : '', banned: banned
+		}
+	}
+	const list = ref<Promoter[]>([
+		mk(18, '20841', '江滩夜跑阿凯', 1, 0, '在武汉跑团社群有 800+ 成员，想推广本地活动与商城', '2027-01-01 18:42', '', false),
+		mk(17, '20836', '长沙嗦粉君', 2, 0, '小红书本地探店账号，粉丝 1.2 万，可带新用户注册', '2027-01-01 16:05', '', false),
+		mk(16, '20829', '郑州二七塔下', 3, 0, '线下门店店主，可在收银台放推广码', '2027-01-01 11:27', '', false),
+		mk(15, '20798', '武昌鱼不是鱼', 1, 0, '大学城学生社团负责人，迎新季集中推广', '2026-12-31 22:14', '', false),
+		mk(14, '20771', '平台直营小助手', 0, 0, '平台活动志愿者，申请推广员做跨年活动拉新', '2026-12-31 19:50', '', false),
+		mk(13, '20755', '岳麓山下读书人', 2, 1, '校园大使，已线下推广两场', '2026-12-30 14:31', '2026-12-30 18:02', false),
+		mk(12, '20740', '黄河路夜市摊主', 3, 1, '夜市摊位客流大，扫码注册送小吃券', '2026-12-30 10:08', '2026-12-30 15:44', false),
+		mk(11, '20712', '光谷程序员老周', 1, 1, '技术社群群主，群内 2000 人', '2026-12-29 21:36', '2026-12-30 09:12', false),
+		mk(10, '20688', '橘子洲头看日落', 2, 1, '摄影圈子管理员，活动帖带推广链接', '2026-12-29 15:20', '2026-12-29 20:41', true),
+		mk(9, '20651', '中原万达逛吃团', 3, 2, '想试试推广赚钱', '2026-12-28 23:03', '2026-12-29 10:26', false),
+		mk(8, '20630', '东湖绿道骑行队', 1, 1, '骑行队队长，每周组织活动', '2026-12-28 17:45', '2026-12-28 21:09', false),
+		mk(7, '20602', '五一广场人从众', 2, 0, '五一商圈奶茶店店员，杯套印推广码', '2026-12-28 12:18', '', false),
+		mk(6, '20577', '商都遗址讲解员', 3, 1, '文旅讲解员，游客扫码领攻略', '2026-12-27 19:52', '2026-12-28 09:37', false),
+		mk(5, '20540', '汉口江滩放风筝', 1, 2, '随手申请', '2026-12-27 11:06', '2026-12-27 16:28', false),
+		mk(4, '20518', '梅溪湖遛娃团', 2, 1, '亲子社群团长，团购带拉新', '2026-12-26 20:33', '2026-12-27 10:15', false),
+		mk(3, '20490', '平台运营实习生', 0, 1, '平台运营岗，负责活动推广', '2026-12-26 09:47', '2026-12-26 14:20', false),
+		mk(2, '20463', '二七广场花店', 3, 0, '花店老板，节日订单附推广卡', '2026-12-25 18:29', '', false),
+		mk(1, '20421', '昙华林文创店', 1, 1, '文创店主，店内立牌推广', '2026-12-25 10:12', '2026-12-25 15:58', false)
+	])
+	function refresh(): void {
+		const out: Promoter[] = []
+		for (let i: number = 0; i < list.value.length; i++) out.push(list.value[i])
+		list.value = out
+	}
+	function findItem(id: number): Promoter | null {
+		for (let i: number = 0; i < list.value.length; i++) {
+			if (list.value[i].id == id) return list.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function statusLabel(s: number): string {
+		if (s == 0) return '待审核'
+		if (s == 1) return '已通过'
+		if (s == 2) return '已拒绝'
+		return '未知'
+	}
+	function statusColor(s: number): string {
+		if (s == 0) return 'orange'
+		if (s == 1) return 'green'
+		if (s == 2) return 'red'
+		return 'gray'
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const statusFilter = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(10)
+	watch([keyword, statusFilter, regionFilter], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '待审核', value: '0' },
+			{ label: '已通过', value: '1' }, { label: '已拒绝', value: '2' }
+		] as FilterOption[] },
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索用户ID / 昵称', value: keyword.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		statusFilter.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条申请', icon: 'none' })
+	}
+	function onRefresh(): void {
+		refresh()
+		uni.showToast({ title: '已刷新推广员申请，共 ' + list.value.length.toString() + ' 条', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<Promoter[]>(() => {
+		const out: Promoter[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: Promoter = list.value[i]
+			if (kw.length > 0 && r.nickname.indexOf(kw) < 0 && r.userId.indexOf(kw) < 0) continue
+			if (statusFilter.value.length > 0 && r.status.toString() != statusFilter.value) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let pending: number = 0
+		let approved: number = 0
+		let rejected: number = 0
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: Promoter = list.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			total = total + 1
+			if (r.status == 0) pending = pending + 1
+			if (r.status == 1) approved = approved + 1
+			if (r.status == 2) rejected = rejected + 1
+		}
+		return [
+			{ key: 'total', label: '申请总数', value: total.toString(), sub: '当前范围', icon: 'users', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'pending', label: '待审核', value: pending.toString(), sub: '需尽快处理', icon: 'activity', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' },
+			{ key: 'approved', label: '已通过推广员', value: approved.toString(), sub: '可移除 / 封禁', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'rejected', label: '已拒绝', value: rejected.toString(), sub: '可重新申请', icon: 'alert', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.12)' }
+		]
+	})
+	const cols: PtCol[] = [
+		ptCol('user', '用户', 300), ptCol('region', '区域', 220), ptCol('status', '状态', 130),
+		ptCol('remark', '备注/说明', 380), ptCol('time', '时间', 200), ptCol('ops', '操作', 340)
+	]
+	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
+		const a: PtAct = ptLabelAct(key, label, color)
+		a.perm = perm
+		return a
+	}
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Promoter = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts: PtAct[] = [labelAct('detail', '详情', '#377DFF', 'lingmeng:promotion-promoter:view')]
+			if (r.status == 0) {
+				acts.push(labelAct('approve', '通过', '#0E9F6E', 'lingmeng:promotion-promoter:approve'))
+				acts.push(labelAct('reject', '拒绝', '#E5484D', 'lingmeng:promotion-promoter:reject'))
+			}
+			if (r.status == 1) {
+				acts.push(labelAct('revoke', '移除', '#F59E0B', 'lingmeng:promotion-promoter:delete'))
+				acts.push(labelAct('ban', r.banned ? '解封' : '封禁', '#606266', 'lingmeng:promotion-promoter:status'))
+			}
+			ops.acts = acts
+			const regionImg: string = r.regionId == 0 ? '../../static/logo.png' : '../../static/mock/logo-region-' + r.regionId.toString() + '.png'
+			out.push(ptRow(r.id, [
+				ptPerson('user', r.nickname, 'UID: ' + r.userId + (r.banned ? ' · 已封禁' : ''), r.avatar),
+				ptMedia('region', regionLabel(r.regionId), '归属：' + regionLabel(r.regionId), regionImg),
+				ptPill('status', statusLabel(r.status), statusColor(r.status)),
+				ptCell('remark', 'text', r.remark.length > 0 ? r.remark : '-'),
+				ptCell('time', 'text', r.appliedAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const emptyPromoter: Promoter = { id: 0, userId: '', nickname: '', avatar: '', regionId: 0, status: 0, remark: '', rejectReason: '', appliedAt: '', reviewedAt: '', reviewer: '', banned: false }
+	const detailItem = computed<Promoter>(() => { const f = findItem(detailId.value); return f != null ? f : emptyPromoter })
+	const rejectOpen = ref(false)
+	const revokeOpen = ref(false)
+	const banOpen = ref(false)
+	const targetId = ref(0)
+	const rejectRemark = ref('')
+	const revokeRemark = ref('')
+	const banRemark = ref('')
+	const banTurnOn = ref(true)
+	const targetText = computed<string>(() => {
+		const r: Promoter | null = findItem(targetId.value)
+		return r == null ? '' : r.nickname + '（UID ' + r.userId + ' · ' + regionLabel(r.regionId) + '）'
+	})
+	function stamp(r: Promoter): void {
+		r.reviewedAt = '2027-01-01 20:05'
+		r.reviewer = '10001'
+	}
+	function doApprove(r: Promoter): void {
+		r.status = 1
+		r.rejectReason = ''
+		stamp(r)
+		detailOpen.value = false
+		refresh()
+		uni.showToast({ title: '已通过 ' + r.nickname + ' 的推广员申请', icon: 'none' })
+	}
+	function openReject(r: Promoter): void {
+		targetId.value = r.id
+		rejectRemark.value = ''
+		detailOpen.value = false
+		rejectOpen.value = true
+	}
+	function confirmReject(): void {
+		const r: Promoter | null = findItem(targetId.value)
+		if (r == null) return
+		r.status = 2
+		r.rejectReason = rejectRemark.value.trim()
+		stamp(r)
+		rejectOpen.value = false
+		refresh()
+		uni.showToast({ title: '已拒绝 ' + r.nickname + ' 的推广员申请', icon: 'none' })
+	}
+	function openRevoke(r: Promoter): void {
+		targetId.value = r.id
+		revokeRemark.value = ''
+		revokeOpen.value = true
+	}
+	function confirmRevoke(): void {
+		const r: Promoter | null = findItem(targetId.value)
+		if (r == null) return
+		r.status = 2
+		r.rejectReason = revokeRemark.value.trim().length > 0 ? revokeRemark.value.trim() : '已被移除推广员身份，可重新申请'
+		stamp(r)
+		revokeOpen.value = false
+		refresh()
+		uni.showToast({ title: '已移除推广员 ' + r.nickname, icon: 'none' })
+	}
+	function openBan(r: Promoter): void {
+		targetId.value = r.id
+		banTurnOn.value = !r.banned
+		banRemark.value = ''
+		banOpen.value = true
+	}
+	function confirmBan(): void {
+		const r: Promoter | null = findItem(targetId.value)
+		if (r == null) return
+		r.banned = banTurnOn.value
+		banOpen.value = false
+		refresh()
+		uni.showToast({ title: (r.banned ? '已封禁 ' : '已解封 ') + r.nickname, icon: 'none' })
+	}
+	function onRowAction(id: number, key: string): void {
+		const r: Promoter | null = findItem(id)
+		if (r == null) return
+		if (key == 'detail') {
+			detailId.value = id
+			detailOpen.value = true
+		} else if (key == 'approve') doApprove(r)
+		else if (key == 'reject') openReject(r)
+		else if (key == 'revoke') openRevoke(r)
+		else if (key == 'ban') openBan(r)
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.pr-mt { margin-top: 24rpx; }
+	.pr-danger { margin-top: 8rpx; font-size: 27rpx; line-height: 40rpx; color: #E5484D; }
+</style>

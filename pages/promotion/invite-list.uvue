@@ -1,0 +1,313 @@
+<template>
+	<!-- 邀请记录：复刻 lingmeng admin promotion/invite-list.uvue 业务（被邀请人状态页签全部/正常/封禁/禁言、
+	     关键词搜昵称·用户名·手机号、被邀请人区域与邀请人区域双筛选、邀请人/被邀请人选择、绑定时间范围、
+	     邀请人/被邀请人/区域双列/注册·绑定时间列、详情弹窗），UI 用 Pro X 组件重构，模拟数据不对接接口。
+	     源确有 invitee_region_id/inviter_region_id 双区域维度，保留双区域筛选并套当前查看范围收敛 -->
+	<lm-shell title="邀请记录" crumb="平台推广" active-module="promotion" active-page="/promotion/invite-list">
+		<view class="ct-page">
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<lm-chart-card title="各区域被邀请人数" sub="按被邀请人所属区域统计当前范围内的邀请绑定。" type="bar" :data="chartData" :labels="chartLabels" :height="210"></lm-chart-card>
+
+			<lm-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="邀请记录" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无邀请记录" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 邀请记录详情（对照源详情弹窗：邀请人/被邀请人及状态/被邀区域/邀请区域/注册/绑定） -->
+		<lm-form-dialog v-model="detailOpen" title="邀请记录详情" variant="legacy" :wide="true">
+			<view v-if="detailItem.id > 0" class="ct-form">
+				<text class="lm-sec-title lm-sec-title--mb12">邀请人</text>
+				<view class="lm-person lm-person--mb16">
+					<image class="lm-avatar lm-avatar--round" :src="detailItem.inviterAvatar" mode="aspectFill"></image>
+					<view class="lm-person-body lm-person-body--ml24">
+						<text class="lm-person-name">{{ detailItem.inviterName }}</text>
+						<text class="lm-meta">ID {{ detailItem.inviterId }} · {{ detailItem.inviterUsername }} · {{ regionLabel(detailItem.inviterRegionId) }}</text>
+					</view>
+				</view>
+				<text class="lm-sec-title lm-sec-title--mb12">被邀请人（{{ inviteeStatusLabel(detailItem.inviteeStatus) }}）</text>
+				<view class="lm-person lm-person--mb16">
+					<image class="lm-avatar lm-avatar--round" :src="detailItem.inviteeAvatar" mode="aspectFill"></image>
+					<view class="lm-person-body lm-person-body--ml24">
+						<text class="lm-person-name">{{ detailItem.inviteeName }}</text>
+						<text class="lm-meta">ID {{ detailItem.inviteeId }} · {{ detailItem.inviteeUsername }} · {{ detailItem.inviteePhone }}</text>
+					</view>
+					<lm-status-pill variant="soft" :text="inviteeStatusLabel(detailItem.inviteeStatus)" :color="inviteeStatusColor(detailItem.inviteeStatus)"></lm-status-pill>
+				</view>
+				<text class="lm-sec-title lm-sec-title--mb12">区域</text>
+				<view class="ct-prev-kv">
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">被邀区域</text><text class="ct-prev-v">{{ regionLabel(detailItem.inviteeRegionId) }}（ID {{ detailItem.inviteeRegionId }}）</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">邀请区域</text><text class="ct-prev-v">{{ regionLabel(detailItem.inviterRegionId) }}（ID {{ detailItem.inviterRegionId }}）</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">注册</text><text class="ct-prev-v">{{ detailItem.registerDate }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">绑定</text><text class="ct-prev-v">{{ detailItem.boundAt }}</text></view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { canSeeRegionId, regionName } from '../../utils/scope.uts'
+
+	// 字段对照源 invite-list.uvue：inviter/invitee（昵称/用户名/手机号/头像）、invitee.status
+	// 0正常1封禁2禁言、invitee_region/inviter_region、register_date、parent_bound_at
+	type Invite = {
+		id: number, inviterId: string, inviterName: string, inviterUsername: string, inviterAvatar: string, inviterRegionId: number,
+		inviteeId: string, inviteeName: string, inviteeUsername: string, inviteePhone: string, inviteeAvatar: string,
+		inviteeRegionId: number, inviteeStatus: number, registerDate: string, boundAt: string
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+
+	function mk(id: number, inviterName: string, inviterRegionId: number, inviteeName: string, inviteeRegionId: number, status: number, day: string, time: string): Invite {
+		return {
+			id: id,
+			inviterId: (20000 + id * 37).toString(), inviterName: inviterName, inviterUsername: 'user_' + (20000 + id * 37).toString(),
+			inviterAvatar: '../../static/mock/photo-' + ((id - 1) % 8 + 1).toString() + '.png', inviterRegionId: inviterRegionId,
+			inviteeId: (21000 + id * 53).toString(), inviteeName: inviteeName, inviteeUsername: 'user_' + (21000 + id * 53).toString(),
+			inviteePhone: '138****' + (1000 + id * 17).toString(),
+			inviteeAvatar: '../../static/mock/photo-' + ((id + 3) % 8 + 1).toString() + '.png',
+			inviteeRegionId: inviteeRegionId, inviteeStatus: status,
+			registerDate: day + ' ' + time, boundAt: day + ' ' + time
+		}
+	}
+	const list = ref<Invite[]>([
+		mk(18, '江滩夜跑阿凯', 1, '清晨遛狗的邻居', 1, 0, '2027-01-01', '19:12'),
+		mk(17, '长沙嗦粉君', 2, '坡子街新食客', 2, 0, '2027-01-01', '17:48'),
+		mk(16, '郑州二七塔下', 3, '德化街逛街少女', 3, 0, '2027-01-01', '15:26'),
+		mk(15, '光谷程序员老周', 1, '刚入职的产品经理', 1, 0, '2027-01-01', '11:03'),
+		mk(14, '平台直营小助手', 0, '跨年活动新用户', 1, 0, '2026-12-31', '23:41'),
+		mk(13, '岳麓山下读书人', 2, '湖大新生小林', 2, 0, '2026-12-31', '20:17'),
+		mk(12, '黄河路夜市摊主', 3, '夜市常客老刘', 3, 2, '2026-12-31', '18:55'),
+		mk(11, '东湖绿道骑行队', 1, '新入队骑手阿May', 1, 0, '2026-12-31', '09:34'),
+		mk(10, '橘子洲头看日落', 2, '来长沙旅游的游客', 2, 1, '2026-12-30', '21:20'),
+		mk(9, '中原万达逛吃团', 3, '万达影城会员', 3, 0, '2026-12-30', '16:42'),
+		mk(8, '梅溪湖遛娃团', 2, '二胎妈妈小敏', 2, 0, '2026-12-30', '10:15'),
+		mk(7, '昙华林文创店', 1, '文创市集摊主', 1, 0, '2026-12-29', '19:58'),
+		mk(6, '商都遗址讲解员', 3, '研学团带队老师', 3, 0, '2026-12-29', '14:27'),
+		mk(5, '五一广场人从众', 2, '茶颜排队王', 1, 0, '2026-12-28', '22:09'),
+		mk(4, '汉口江滩放风筝', 1, '江滩摄影爱好者', 1, 2, '2026-12-28', '15:36'),
+		mk(3, '平台运营实习生', 0, '活动页扫码用户', 3, 0, '2026-12-27', '20:51'),
+		mk(2, '二七广场花店', 3, '订花的新郎官', 3, 0, '2026-12-27', '12:44'),
+		mk(1, '武昌鱼不是鱼', 1, '同校学弟小陈', 2, 0, '2026-12-26', '18:18')
+	])
+	function refresh(): void {
+		const out: Invite[] = []
+		for (let i: number = 0; i < list.value.length; i++) out.push(list.value[i])
+		list.value = out
+	}
+	function findItem(id: number): Invite | null {
+		for (let i: number = 0; i < list.value.length; i++) {
+			if (list.value[i].id == id) return list.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+	function inviteeStatusLabel(s: number): string {
+		if (s == 0) return '正常'
+		if (s == 1) return '封禁'
+		if (s == 2) return '禁言'
+		return '未知'
+	}
+	function inviteeStatusColor(s: number): string {
+		if (s == 0) return 'green'
+		if (s == 1) return 'red'
+		if (s == 2) return 'orange'
+		return 'gray'
+	}
+	// 当前查看范围收敛：区域身份只看被邀区域为本区的记录，平台全部档看全部
+	function inView(r: Invite): boolean {
+		return canSeeRegionId(r.inviteeRegionId)
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const statusFilter = ref('')
+	const inviteeRegionFilter = ref('')
+	const inviterRegionFilter = ref('')
+	const inviterFilter = ref('')
+	const inviteeFilter = ref('')
+	const dateFrom = ref('')
+	const dateTo = ref('')
+	const page = ref(1)
+	const pageSize = ref(10)
+	watch([keyword, statusFilter, inviteeRegionFilter, inviterRegionFilter, inviterFilter, inviteeFilter, dateFrom, dateTo], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	function regionOptions(): FilterOption[] {
+		return [
+			{ label: '全部区域', value: '' }, { label: '平台', value: '0' },
+			{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' },
+			{ label: '郑州区域', value: '3' }
+		] as FilterOption[]
+	}
+	function userOptions(inviter: boolean): FilterOption[] {
+		const out: FilterOption[] = [{ label: '全部用户', value: '' }] as FilterOption[]
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: Invite = list.value[i]
+			out.push({ label: inviter ? r.inviterName : r.inviteeName, value: inviter ? r.inviterId : r.inviteeId })
+		}
+		return out
+	}
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '被邀状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+			{ label: '全部', value: '' }, { label: '正常', value: '0' },
+			{ label: '封禁', value: '1' }, { label: '禁言', value: '2' }
+		] as FilterOption[] },
+		{ label: '关键字', key: 'kw', type: '', placeholder: '昵称、用户名、手机号', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '被邀请人区域', key: 'inviteeRegion', type: 'select', placeholder: '全部区域', value: inviteeRegionFilter.value, options: regionOptions() },
+		{ label: '邀请人区域', key: 'inviterRegion', type: 'select', placeholder: '全部区域', value: inviterRegionFilter.value, options: regionOptions() },
+		{ label: '邀请人', key: 'inviter', type: 'select', placeholder: '选择用户', value: inviterFilter.value, options: userOptions(true) },
+		{ label: '被邀请人', key: 'invitee', type: 'select', placeholder: '选择用户', value: inviteeFilter.value, options: userOptions(false) },
+		{ label: '绑定开始', key: 'dateFrom', type: 'date', placeholder: '请选择开始日期', value: dateFrom.value, options: [] as FilterOption[] },
+		{ label: '绑定结束', key: 'dateTo', type: 'date', placeholder: '请选择结束日期', value: dateTo.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'inviteeRegion') inviteeRegionFilter.value = value
+		else if (key == 'inviterRegion') inviterRegionFilter.value = value
+		else if (key == 'inviter') inviterFilter.value = value
+		else if (key == 'invitee') inviteeFilter.value = value
+		else if (key == 'dateFrom') dateFrom.value = value
+		else if (key == 'dateTo') dateTo.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		statusFilter.value = ''
+		inviteeRegionFilter.value = ''
+		inviterRegionFilter.value = ''
+		inviterFilter.value = ''
+		inviteeFilter.value = ''
+		dateFrom.value = ''
+		dateTo.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条邀请记录', icon: 'none' })
+	}
+	function onRefresh(): void {
+		refresh()
+		uni.showToast({ title: '已刷新邀请记录，共 ' + list.value.length.toString() + ' 条', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<Invite[]>(() => {
+		const out: Invite[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: Invite = list.value[i]
+			if (!inView(r)) continue
+			if (kw.length > 0 && r.inviterName.indexOf(kw) < 0 && r.inviteeName.indexOf(kw) < 0 &&
+				r.inviterUsername.indexOf(kw) < 0 && r.inviteeUsername.indexOf(kw) < 0 &&
+				r.inviteePhone.indexOf(kw) < 0) continue
+			if (statusFilter.value.length > 0 && r.inviteeStatus.toString() != statusFilter.value) continue
+			if (inviteeRegionFilter.value.length > 0 && r.inviteeRegionId.toString() != inviteeRegionFilter.value) continue
+			if (inviterRegionFilter.value.length > 0 && r.inviterRegionId.toString() != inviterRegionFilter.value) continue
+			if (inviterFilter.value.length > 0 && r.inviterId != inviterFilter.value) continue
+			if (inviteeFilter.value.length > 0 && r.inviteeId != inviteeFilter.value) continue
+			const day: string = r.boundAt.substring(0, 10)
+			if (dateFrom.value.trim().length > 0 && day < dateFrom.value.trim()) continue
+			if (dateTo.value.trim().length > 0 && day > dateTo.value.trim()) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let normal: number = 0
+		let abnormal: number = 0
+		let cross: number = 0
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: Invite = list.value[i]
+			if (!inView(r)) continue
+			total = total + 1
+			if (r.inviteeStatus == 0) normal = normal + 1
+			else abnormal = abnormal + 1
+			if (r.inviterRegionId != r.inviteeRegionId) cross = cross + 1
+		}
+		return [
+			{ key: 'total', label: '邀请绑定总数', value: total.toString(), sub: '当前范围', icon: 'users', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'normal', label: '被邀正常', value: normal.toString(), sub: '账号状态正常', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'abnormal', label: '封禁 / 禁言', value: abnormal.toString(), sub: '需关注异常账号', icon: 'alert', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.12)' },
+			{ key: 'cross', label: '跨区域邀请', value: cross.toString(), sub: '邀请与被邀区域不同', icon: 'globe', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' }
+		]
+	})
+	const chartLabels: string[] = ['平台', '武汉区域', '长沙区域', '郑州区域'] as string[]
+	const chartData = computed<number[]>(() => {
+		const counts: number[] = [0, 0, 0, 0] as number[]
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: Invite = list.value[i]
+			if (!inView(r)) continue
+			if (r.inviteeRegionId >= 0 && r.inviteeRegionId <= 3) counts[r.inviteeRegionId] = counts[r.inviteeRegionId] + 1
+		}
+		return counts
+	})
+	const cols: PtCol[] = [
+		ptCol('inviter', '邀请人', 300), ptCol('invitee', '被邀请人', 320), ptCol('region', '区域', 340),
+		ptCol('status', '被邀状态', 130), ptCol('time', '注册 / 绑定', 300), ptCol('ops', '操作', 120)
+	]
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Invite = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const act: PtAct = ptLabelAct('detail', '详情', '#377DFF')
+			act.perm = 'lingmeng:promotion-invite:view'
+			ops.acts = [act]
+			const regionImg: string = r.inviteeRegionId == 0 ? '../../static/logo.png' : '../../static/mock/logo-region-' + r.inviteeRegionId.toString() + '.png'
+			const timeCell: PtCell = ptCell('time', 'main', '注册 ' + r.registerDate)
+			timeCell.sub = '绑定 ' + r.boundAt
+			out.push(ptRow(r.id, [
+				ptPerson('inviter', r.inviterName, 'ID ' + r.inviterId, r.inviterAvatar),
+				ptPerson('invitee', r.inviteeName, 'ID ' + r.inviteeId + ' · ' + inviteeStatusLabel(r.inviteeStatus), r.inviteeAvatar),
+				ptMedia('region', regionLabel(r.inviteeRegionId) + '（被邀区域）', regionLabel(r.inviterRegionId) + '（邀请区域）', regionImg),
+				ptPill('status', inviteeStatusLabel(r.inviteeStatus), inviteeStatusColor(r.inviteeStatus)),
+				timeCell,
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const emptyInvite: Invite = { id: 0, inviterId: '', inviterName: '', inviterUsername: '', inviterAvatar: '', inviterRegionId: 0, inviteeId: '', inviteeName: '', inviteeUsername: '', inviteePhone: '', inviteeAvatar: '', inviteeRegionId: 0, inviteeStatus: 0, registerDate: '', boundAt: '' }
+	const detailItem = computed<Invite>(() => { const f = findItem(detailId.value); return f != null ? f : emptyInvite })
+	function onRowAction(id: number, key: string): void {
+		if (key != 'detail') return
+		if (findItem(id) == null) return
+		detailId.value = id
+		detailOpen.value = true
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+</style>

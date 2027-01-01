@@ -1,0 +1,378 @@
+<template>
+	<!-- 核销记录：复刻 lingmeng admin coupon/application-list.uvue（业务订单/用户/模板编号/
+	     优惠/实付/出资方/状态/时间，源带状态页签与区域/业务/用户/模板筛选），
+	     UI 用 Pro X 组件重构，模拟数据不对接接口，筛选分页与核销/回滚真实作用于本地数据 -->
+	<lm-shell title="核销记录" crumb="平台推广" active-module="promotion" active-page="/coupon/application-list">
+		<view class="cp-page">
+			<lm-page-header variant="monitor" title="核销记录" :desc="headDesc" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="cp-act"><lm-btn text="刷新" @click="onRefresh"></lm-btn></view>
+					<view class="cp-act"><lm-btn cls="primary" text="导出核销记录" perm="lingmeng:coupon-application:export" @click="exportData"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<!-- 核销统计卡（随筛选与状态变更重算） -->
+			<view class="cp-row">
+				<view v-for="k in statCards" :key="k.key" class="cp-col cp-w25">
+					<lm-card><lm-stat-card variant="inline-wrap" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card></lm-card>
+				</view>
+			</view>
+
+			<!-- 筛选卡（scope-filter 自动注入所属区域，手机一列） -->
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<!-- 统一表格：功能全开、操作列固定右侧、券面图与用户头像展示 -->
+			<lm-card cls="cp-table-card">
+				<lm-table title="核销记录列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无核销记录，用户下单使用平台营销券后将在此展示" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-status-pill variant="soft" :text="'当前页 ' + rows.length + ' 条'" color="gray"></lm-status-pill>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 核销详情（对照源行字段全量） -->
+		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
+			<view class="cp-form">
+				<view class="lm-person">
+					<view class="lm-avatar-wrap"><lm-avatar :name="detailItem.nickname" :src="detailItem.avatar" :size="40"></lm-avatar></view>
+					<view class="lm-person-body">
+						<text class="lm-person-name">{{ detailItem.nickname }}</text>
+						<text class="lm-meta">用户 {{ detailItem.userId }} · {{ regionLabel(detailItem.regionId) }}</text>
+					</view>
+					<lm-status-pill variant="soft" :color="statusColor(detailItem.status)" :text="statusLabel(detailItem.status)"></lm-status-pill>
+				</view>
+				<view class="cp-form-row">
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">业务</text><text class="lm-kv-v">{{ bizLabel(detailItem.bizType) }}（{{ detailItem.bizType }}）</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">业务订单</text><text class="lm-kv-v">#{{ detailItem.bizOrderId }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">券名称</text><text class="lm-kv-v">{{ detailItem.templateName }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">模板编号</text><text class="lm-kv-v">{{ detailItem.templateId }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">优惠</text><text class="lm-kv-v">{{ fenYuan(detailItem.discountFen) }} 元</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">实付</text><text class="lm-kv-v">{{ fenYuan(detailItem.payableFen) }} 元</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">出资方</text><text class="lm-kv-v">{{ bearerLabel(detailItem.costBearer) }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">所属区域</text><text class="lm-kv-v">{{ regionLabel(detailItem.regionId) }}</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">状态</text><text class="lm-kv-v">{{ statusLabel(detailItem.status) }}（{{ detailItem.status }}）</text></view></view>
+					<view class="cp-form-col cp-w50"><view class="lm-kv"><text class="lm-kv-k">时间</text><text class="lm-kv-v">{{ detailItem.createdAt }}</text></view></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn v-if="detailItem.status == 'locked'" perm="lingmeng:coupon-application:redeem" text="确认核销" @click="redeemFromDetail"></lm-btn>
+				<view v-if="detailItem.status != 'rolled_back'" class="lm-ml24"><lm-btn perm="lingmeng:coupon-application:rollback" text="回滚" @click="rollbackFromDetail"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmTitle.length > 0" :confirm="confirmInfo" @close="closeConfirm" @confirm="doConfirm"></lm-confirm-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 核销记录：源 coupon/application-list。字段对照 CouponApplication（biz_type/
+	// biz_order_id/user_id/template_id/discount_fen/payable_fen/cost_bearer/status/
+	// created_at，区域走 region_id 筛选），枚举对照 couponOptions（locked/redeemed/
+	// rolled_back；七类业务；platform/merchant/region_leader/sponsor_user/split 出资）。
+	// 源页只读，演示层补确认核销/回滚写操作并回写本地列表，统计随之重算；
+	// 用户昵称头像与券名券面图为演示补齐（源仅展示用户/模板编号，编号仍保留展示）。
+	import { ref, computed, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { useConfirm } from '../../utils/use-confirm.uts'
+
+	type ApplicationItem = {
+		id: number, bizType: string, bizOrderId: string,
+		userId: string, nickname: string, avatar: string,
+		templateId: string, templateName: string, cover: string,
+		discountFen: number, payableFen: number, costBearer: string,
+		status: string, regionId: number, createdAt: string
+	}
+	type HeadBlock = { label: string, value: string, badge: string }
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+
+	const items = ref<ApplicationItem[]>([
+		{ id: 660218, bizType: 'takeaway_order', bizOrderId: '882131', userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', templateId: '1002', templateName: '满100减20', cover: '../../static/mock/photo-1.png', discountFen: 2000, payableFen: 8640, costBearer: 'platform', status: 'redeemed', regionId: 1, createdAt: '2026-12-31 21:14' },
+		{ id: 660217, bizType: 'store_order', bizOrderId: '771204', userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', templateId: '1006', templateName: '商城满200减40', cover: '../../static/mock/photo-2.png', discountFen: 4000, payableFen: 18620, costBearer: 'split', status: 'locked', regionId: 2, createdAt: '2026-12-31 20:42' },
+		{ id: 660216, bizType: 'takeaway_order', bizOrderId: '882118', userId: '100512', nickname: '过早达人', avatar: '../../static/mock/photo-2.png', templateId: '1001', templateName: '满30减8', cover: '../../static/mock/photo-3.png', discountFen: 800, payableFen: 2460, costBearer: 'merchant', status: 'redeemed', regionId: 1, createdAt: '2026-12-31 19:05' },
+		{ id: 660215, bizType: 'errand_order', bizOrderId: '902144', userId: '100429', nickname: '橙子汽水', avatar: '../../static/mock/photo-4.png', templateId: '1003', templateName: '免配送费', cover: '../../static/mock/photo-4.png', discountFen: 600, payableFen: 3200, costBearer: 'platform', status: 'redeemed', regionId: 2, createdAt: '2026-12-31 18:31' },
+		{ id: 660214, bizType: 'membership_order', bizOrderId: '331208', userId: '100118', nickname: '武昌鱼', avatar: '../../static/mock/photo-7.png', templateId: '1004', templateName: '九折券', cover: '../../static/mock/photo-5.png', discountFen: 1980, payableFen: 17820, costBearer: 'platform', status: 'redeemed', regionId: 0, createdAt: '2026-12-31 17:12' },
+		{ id: 660213, bizType: 'group_buy_order', bizOrderId: '552310', userId: '100720', nickname: '黄河风', avatar: '../../static/mock/photo-6.png', templateId: '1001', templateName: '满30减8', cover: '../../static/mock/photo-6.png', discountFen: 800, payableFen: 2980, costBearer: 'region_leader', status: 'locked', regionId: 3, createdAt: '2026-12-31 16:00' },
+		{ id: 660212, bizType: 'idle_order', bizOrderId: '441902', userId: '100902', nickname: '铲屎官阿橘', avatar: '../../static/mock/photo-3.png', templateId: '1005', templateName: '新客首单立减15', cover: '../../static/mock/photo-7.png', discountFen: 1500, payableFen: 6500, costBearer: 'sponsor_user', status: 'rolled_back', regionId: 2, createdAt: '2026-12-31 15:26' },
+		{ id: 660211, bizType: 'gathering_order', bizOrderId: '221480', userId: '100855', nickname: '嵩山夜跑', avatar: '../../static/mock/photo-8.png', templateId: '1002', templateName: '满100减20', cover: '../../static/mock/photo-8.png', discountFen: 2000, payableFen: 11800, costBearer: 'split', status: 'redeemed', regionId: 3, createdAt: '2026-12-31 14:48' },
+		{ id: 660210, bizType: 'takeaway_order', bizOrderId: '881964', userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', templateId: '1003', templateName: '免配送费', cover: '../../static/mock/photo-1.png', discountFen: 500, payableFen: 1890, costBearer: 'merchant', status: 'redeemed', regionId: 1, createdAt: '2026-12-30 22:10' },
+		{ id: 660209, bizType: 'store_order', bizOrderId: '770861', userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', templateId: '1004', templateName: '九折券', cover: '../../static/mock/photo-2.png', discountFen: 2640, payableFen: 23760, costBearer: 'platform', status: 'redeemed', regionId: 0, createdAt: '2026-12-30 20:15' },
+		{ id: 660208, bizType: 'takeaway_order', bizOrderId: '881902', userId: '100512', nickname: '过早达人', avatar: '../../static/mock/photo-2.png', templateId: '1005', templateName: '新客首单立减15', cover: '../../static/mock/photo-3.png', discountFen: 1500, payableFen: 2100, costBearer: 'platform', status: 'rolled_back', regionId: 1, createdAt: '2026-12-30 18:03' },
+		{ id: 660207, bizType: 'errand_order', bizOrderId: '901877', userId: '100429', nickname: '橙子汽水', avatar: '../../static/mock/photo-4.png', templateId: '1001', templateName: '满30减8', cover: '../../static/mock/photo-4.png', discountFen: 800, payableFen: 2700, costBearer: 'region_leader', status: 'redeemed', regionId: 2, createdAt: '2026-12-30 09:30' },
+		{ id: 660206, bizType: 'group_buy_order', bizOrderId: '552102', userId: '100720', nickname: '黄河风', avatar: '../../static/mock/photo-6.png', templateId: '1002', templateName: '满100减20', cover: '../../static/mock/photo-5.png', discountFen: 2000, payableFen: 9600, costBearer: 'split', status: 'locked', regionId: 3, createdAt: '2026-12-29 19:22' },
+		{ id: 660205, bizType: 'store_order', bizOrderId: '770512', userId: '100118', nickname: '武昌鱼', avatar: '../../static/mock/photo-7.png', templateId: '1006', templateName: '商城满200减40', cover: '../../static/mock/photo-6.png', discountFen: 4000, payableFen: 21900, costBearer: 'merchant', status: 'redeemed', regionId: 1, createdAt: '2026-12-29 16:18' },
+		{ id: 660204, bizType: 'membership_order', bizOrderId: '331102', userId: '100902', nickname: '铲屎官阿橘', avatar: '../../static/mock/photo-3.png', templateId: '1004', templateName: '九折券', cover: '../../static/mock/photo-7.png', discountFen: 990, payableFen: 8910, costBearer: 'platform', status: 'redeemed', regionId: 0, createdAt: '2026-12-29 11:06' },
+		{ id: 660203, bizType: 'idle_order', bizOrderId: '441688', userId: '100855', nickname: '嵩山夜跑', avatar: '../../static/mock/photo-8.png', templateId: '1001', templateName: '满30减8', cover: '../../static/mock/photo-8.png', discountFen: 800, payableFen: 4200, costBearer: 'sponsor_user', status: 'redeemed', regionId: 3, createdAt: '2026-12-28 20:51' },
+		{ id: 660202, bizType: 'gathering_order', bizOrderId: '221301', userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', templateId: '1003', templateName: '免配送费', cover: '../../static/mock/photo-1.png', discountFen: 600, payableFen: 5400, costBearer: 'region_leader', status: 'redeemed', regionId: 2, createdAt: '2026-12-28 09:37' },
+		{ id: 660201, bizType: 'takeaway_order', bizOrderId: '881640', userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', templateId: '1002', templateName: '满100减20', cover: '../../static/mock/photo-2.png', discountFen: 2000, payableFen: 9200, costBearer: 'platform', status: 'locked', regionId: 1, createdAt: '2026-12-27 21:44' },
+	])
+	function refresh(): void {
+		const list: ApplicationItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
+		items.value = list
+	}
+	function findItem(id: number): ApplicationItem | null {
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (items.value[i].id == id) return items.value[i]
+		}
+		return null
+	}
+	function regionLabel(regionId: number): string { return regionId == 0 ? '全平台' : regionName(regionId) }
+	// 分转元对照源 formatFenYuan（保留 2 位）
+	function fenYuan(fen: number): string { return (fen / 100).toFixed(2) }
+	// 状态中文对照源 couponApplicationStatusLabel
+	function statusLabel(s: string): string {
+		if (s == 'locked') return '已锁定'
+		if (s == 'redeemed') return '已核销'
+		if (s == 'rolled_back') return '已回滚'
+		return s
+	}
+	function statusColor(s: string): string {
+		if (s == 'redeemed') return 'green'
+		if (s == 'locked') return 'orange'
+		return 'gray'
+	}
+	// 业务中文对照源 couponBizTypeLabel
+	function bizLabel(s: string): string {
+		if (s == 'takeaway_order') return '外卖'
+		if (s == 'errand_order') return '服务表单'
+		if (s == 'idle_order') return '闲置'
+		if (s == 'store_order') return '商城'
+		if (s == 'gathering_order') return '活动组局'
+		if (s == 'group_buy_order') return '团购'
+		if (s == 'membership_order') return '会员'
+		return s
+	}
+	// 出资方中文对照源 couponCostBearerOptions
+	function bearerLabel(s: string): string {
+		if (s == 'platform') return '平台出资'
+		if (s == 'merchant') return '商家出资'
+		if (s == 'region_leader') return '区域负责人出资'
+		if (s == 'sponsor_user') return '用户出资（赠券/赞助）'
+		if (s == 'split') return '混合分摊'
+		return s
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const statusFilter = ref('')
+	const bizFilter = ref('')
+	const templateFilter = ref('')
+	const startDate = ref('')
+	const endDate = ref('')
+	const regionFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(10)
+	watch([keyword, statusFilter, bizFilter, templateFilter, startDate, endDate, regionFilter], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	// 筛选对照源 tableFilters：状态/区域(scope-filter 注入)/业务/用户(关键字代)/模板编号，
+	// 另加核销日期范围（lm-date-picker）
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '订单号 / 用户昵称或ID / 券名', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+			{ label: '全部状态', value: '' }, { label: '已锁定', value: 'locked' },
+			{ label: '已核销', value: 'redeemed' }, { label: '已回滚', value: 'rolled_back' }
+		] as FilterOption[] },
+		{ label: '业务', key: 'biz', type: 'select', placeholder: '全部业务', value: bizFilter.value, options: [
+			{ label: '全部业务', value: '' }, { label: '外卖', value: 'takeaway_order' },
+			{ label: '服务表单', value: 'errand_order' }, { label: '闲置', value: 'idle_order' },
+			{ label: '商城', value: 'store_order' }, { label: '活动组局', value: 'gathering_order' },
+			{ label: '团购', value: 'group_buy_order' }, { label: '会员', value: 'membership_order' }
+		] as FilterOption[] },
+		{ label: '模板编号', key: 'template', type: '', placeholder: '输入模板编号', value: templateFilter.value, options: [] as FilterOption[] },
+		{ label: '核销起', key: 'start', type: 'date', placeholder: '核销日期起', value: startDate.value, options: [] as FilterOption[] },
+		{ label: '核销止', key: 'end', type: 'date', placeholder: '核销日期止', value: endDate.value, options: [] as FilterOption[] }
+	])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'biz') bizFilter.value = value
+		else if (key == 'template') templateFilter.value = value
+		else if (key == 'start') startDate.value = value
+		else if (key == 'end') endDate.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		statusFilter.value = ''
+		bizFilter.value = ''
+		templateFilter.value = ''
+		startDate.value = ''
+		endDate.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条核销记录', icon: 'none' })
+	}
+	function onRefresh(): void { uni.showToast({ title: '已刷新核销记录，共 ' + items.value.length.toString() + ' 条', icon: 'none' }) }
+	function exportData(): void { uni.showToast({ title: '核销记录导出已开始（演示），共 ' + filtered.value.length.toString() + ' 条', icon: 'none' }) }
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<ApplicationItem[]>(() => {
+		const out: ApplicationItem[] = []
+		const kw: string = keyword.value.trim()
+		const tid: string = templateFilter.value.trim()
+		for (let i: number = 0; i < items.value.length; i++) {
+			const r: ApplicationItem = items.value[i]
+			if (kw.length > 0 && r.bizOrderId.indexOf(kw) < 0 && r.nickname.indexOf(kw) < 0 &&
+				r.userId.indexOf(kw) < 0 && r.templateName.indexOf(kw) < 0) continue
+			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
+			if (bizFilter.value.length > 0 && r.bizType != bizFilter.value) continue
+			if (tid.length > 0 && r.templateId.indexOf(tid) < 0) continue
+			const day: string = r.createdAt.substring(0, 10)
+			if (startDate.value.length >= 10 && day < startDate.value.substring(0, 10)) continue
+			if (endDate.value.length >= 10 && day > endDate.value.substring(0, 10)) continue
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			out.push(r)
+		}
+		return out
+	})
+	function countStatus(s: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			if (filtered.value[i].status == s) n++
+		}
+		return n
+	}
+	function sumFen(kind: string): number {
+		let n: number = 0
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			const r: ApplicationItem = filtered.value[i]
+			if (r.status != 'redeemed') continue
+			n = n + (kind == 'discount' ? r.discountFen : r.payableFen)
+		}
+		return n
+	}
+	const headDesc = computed<string>(() => '共 ' + filtered.value.length.toString() + ' 条核销记录 · 用户下单使用平台营销券后将在此展示')
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '筛选结果', value: filtered.value.length.toString() + ' 条核销记录', badge: '已核销 ' + countStatus('redeemed').toString() },
+		{ label: '已核销优惠额', value: '¥' + fenYuan(sumFen('discount')), badge: '实付 ¥' + fenYuan(sumFen('payable')) },
+		{ label: '已锁定 / 已回滚', value: countStatus('locked').toString() + ' / ' + countStatus('rolled_back').toString() + ' 条', badge: regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域' },
+	])
+	const statCards = computed<StatCard[]>(() => [
+		{ key: 'total', label: '核销记录', value: filtered.value.length.toString(), sub: '当前筛选结果', icon: 'ticket', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+		{ key: 'discount', label: '已核销优惠额', value: '¥' + fenYuan(sumFen('discount')), sub: '仅统计已核销', icon: 'wallet', color: '#D97706', bg: 'rgba(245, 158, 11, 0.12)' },
+		{ key: 'payable', label: '已核销实付', value: '¥' + fenYuan(sumFen('payable')), sub: '券后实付合计', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+		{ key: 'rollback', label: '已回滚', value: countStatus('rolled_back').toString(), sub: '已锁定 ' + countStatus('locked').toString() + ' 条待核销', icon: 'clock', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.1)' },
+	])
+
+	// 列对照源 tableColumns：业务订单/用户/模板编号/优惠/实付/出资方/状态/时间
+	// （模板列补券名与券面图、用户列补头像昵称，编号保留）+ 区域 + 操作
+	const cols: PtCol[] = [
+		ptCol('biz', '业务订单', 200), ptCol('user', '用户', 210), ptCol('template', '模板', 230),
+		ptCol('discount', '优惠', 120), ptCol('payable', '实付', 120), ptCol('bearer', '出资方', 170),
+		ptCol('region', '区域', 110), ptCol('status', '状态', 110), ptCol('created', '时间', 170),
+		ptCol('ops', '操作', 210)
+	]
+	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
+		const a: PtAct = ptLabelAct(key, label, color)
+		a.perm = perm
+		return a
+	}
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: ApplicationItem = filtered.value[i]
+			const bizCell: PtCell = ptCell('biz', 'main', bizLabel(r.bizType))
+			bizCell.sub = '订单 #' + r.bizOrderId
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts: PtAct[] = [labelAct('detail', '详情', '#377DFF', '')]
+			if (r.status == 'locked') acts.push(labelAct('redeem', '核销', '#0E9F6E', 'lingmeng:coupon-application:redeem'))
+			if (r.status != 'rolled_back') acts.push(labelAct('rollback', '回滚', '#E5484D', 'lingmeng:coupon-application:rollback'))
+			ops.acts = acts
+			out.push(ptRow(r.id, [
+				bizCell,
+				ptPerson('user', r.nickname, r.userId, r.avatar),
+				ptMedia('template', r.templateName, '模板 ' + r.templateId, r.cover),
+				ptCell('discount', 'bold', fenYuan(r.discountFen) + ' 元'),
+				ptCell('payable', 'text', fenYuan(r.payableFen) + ' 元'),
+				ptCell('bearer', 'text', bearerLabel(r.costBearer)),
+				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('status', statusLabel(r.status), statusColor(r.status)),
+				ptCell('created', 'text', r.createdAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	const detailOpen = ref(false)
+	const detailId = ref(0)
+	const detailItem = computed<ApplicationItem>(() => {
+		const r: ApplicationItem | null = findItem(detailId.value)
+		return r != null ? r : items.value[0]
+	})
+	const detailTitle = computed<string>(() => '核销详情 #' + detailItem.value.id.toString())
+
+	const confirmState = useConfirm()
+	const confirmTitle = confirmState.title
+	const confirmInfo = confirmState.info
+	const closeConfirm = confirmState.close
+	const confirmId = ref(0)
+	const confirmKind = ref('')
+
+	function askRedeem(r: ApplicationItem): void {
+		confirmId.value = r.id
+		confirmKind.value = 'redeem'
+		confirmState.open('确认核销', '确定核销「' + r.templateName + '」（' + bizLabel(r.bizType) + '订单 #' + r.bizOrderId + '，优惠 ' + fenYuan(r.discountFen) + ' 元）？', '确认核销', true)
+	}
+	function askRollback(r: ApplicationItem): void {
+		confirmId.value = r.id
+		confirmKind.value = 'rollback'
+		confirmState.open('回滚核销', '确定回滚「' + r.templateName + '」（' + bizLabel(r.bizType) + '订单 #' + r.bizOrderId + '）？回滚后券实例按退款策略恢复或作废。', '回滚', false)
+	}
+	function doConfirm(): void {
+		const r: ApplicationItem | null = findItem(confirmId.value)
+		const kind: string = confirmKind.value
+		closeConfirm()
+		if (r == null) return
+		if (kind == 'redeem') {
+			r.status = 'redeemed'
+			refresh()
+			uni.showToast({ title: '已核销，优惠 ' + fenYuan(r.discountFen) + ' 元', icon: 'none' })
+		} else if (kind == 'rollback') {
+			r.status = 'rolled_back'
+			refresh()
+			detailOpen.value = false
+			uni.showToast({ title: '已回滚核销记录 #' + r.id.toString(), icon: 'none' })
+		}
+	}
+	function redeemFromDetail(): void { askRedeem(detailItem.value) }
+	function rollbackFromDetail(): void { askRollback(detailItem.value) }
+	function onRowAction(id: number, key: string): void {
+		const r: ApplicationItem | null = findItem(id)
+		if (r == null) return
+		if (key == 'detail') {
+			detailId.value = id
+			detailOpen.value = true
+		} else if (key == 'redeem') {
+			askRedeem(r)
+		} else if (key == 'rollback') {
+			askRollback(r)
+		}
+	}
+</script>
+
+<style>
+	@import '../../styles/lm-common.css';
+	.cp-page { flex-direction: column; padding-bottom: 8rpx; }
+	.cp-row { flex-direction: row; flex-wrap: wrap; margin-left: -16rpx; margin-right: -16rpx; }
+	.cp-col { padding-left: 16rpx; padding-right: 16rpx; padding-bottom: 32rpx; flex-grow: 1; min-width: 0rpx; }
+	.cp-w25 { width: var(--lm-w4, 25%); }
+	.cp-w50 { width: var(--lm-w2, 50%); }
+	.cp-act { margin-right: 20rpx; margin-top: 20rpx; flex-direction: row; align-items: center; }
+	.cp-table-card { margin-top: 24rpx; overflow: hidden; }
+	.cp-form { flex-direction: column; padding-top: 8rpx; }
+	.cp-form-row { flex-direction: row; flex-wrap: wrap; margin-left: -16rpx; margin-right: -16rpx; }
+	.cp-form-col { padding-left: 16rpx; padding-right: 16rpx; padding-bottom: 24rpx; flex-grow: 1; min-width: 0rpx; }
+</style>

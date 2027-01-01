@@ -1,0 +1,391 @@
+<template>
+	<!-- 券包商品：复刻 lingmeng admin coupon/product-list.uvue（状态/区域筛选、商品/售价/已售库存/
+	     状态列、上架操作、新建券包表单含单券与组合项），UI 用 Pro X 组件重构，模拟数据不对接接口，
+	     新建/编辑/上架/下架本地生效。区域照源：商品带 region_id，创建在当前筛选区域。 -->
+	<lm-shell title="券包商品" crumb="平台推广" active-module="promotion" active-page="/coupon/product-list">
+		<view class="ct-page">
+			<lm-hero variant="content" title="券包商品" desc="可售卖单券或组合券包，可按状态与区域筛选" :stats="heroStats">
+				<view class="lm-btn-row lm-btn-row--rg20">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml16"><lm-btn perm="lingmeng:coupon-product:create" cls="primary" text="新建券包" @click="openCreate"></lm-btn></view>
+				</view>
+			</lm-hero>
+
+			<view class="ct-row lm-mt32">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25">
+					<lm-card>
+						<lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-chart-card title="券包已售量" sub="筛选后已售量前 8 的券包商品" type="bar" :data="chartData" :labels="chartLabels" :height="220"></lm-chart-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="券包商品" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无券包商品" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn perm="lingmeng:coupon-product:create" cls="primary" text="新建券包" @click="openCreate"></lm-btn>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新建/编辑弹窗：字段照源 modalForm（源只有新建，编辑为本地演示补齐） -->
+		<lm-form-dialog v-model="modalOpen" :title="editingId > 0 ? '编辑券包' : '新建券包'" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">商品名称 *</text><view class="lm-flex-1"><lm-input v-model="form.name" placeholder="如：新人三券包"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">单券模板编号</text><view class="lm-flex-1"><lm-input v-model="form.templateId" placeholder="单券包填写；组合包可留空"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">券数量</text><view class="lm-flex-1"><lm-input v-model="form.couponCount" type="number" placeholder="单券包数量，默认 1"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">组合项</text><view class="lm-flex-1"><lm-input v-model="form.itemsText" placeholder="模板编号:数量，逗号分隔，如 2001:2,2002:1"></lm-input></view></view>
+						<text class="lm-hint">填写后将创建组合券包，忽略上方单券字段</text>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">售价（分）*</text><view class="lm-flex-1"><lm-input v-model="form.priceFen" type="number"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">原价（分）</text><view class="lm-flex-1"><lm-input v-model="form.originalPriceFen" type="number"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">库存</text><view class="lm-flex-1"><lm-input v-model="form.stock" type="number" placeholder="0 不限"></lm-input></view></view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield"><text class="ct-ffield-label">单用户限购</text><view class="lm-flex-1"><lm-input v-model="form.limitPerUser" type="number"></lm-input></view></view>
+					</view>
+				</view>
+				<text class="lm-hint">将创建在当前筛选区域；新建券包为草稿，上架后可售卖。</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="modalOpen = false"></lm-btn>
+				<view class="lm-ml16"><lm-btn :perm="editingId > 0 ? 'lingmeng:coupon-product:edit' : 'lingmeng:coupon-product:create'" cls="primary" text="保存" @click="saveModal"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptPill, ptCol, ptRow, ptLabelAct, ptMedia } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+
+	// 字段对照源 product-list.uvue：name/template_id/template_name/coupon_count/items/
+	// price_fen/original_price_fen/stock/sold_count/limit_per_user/status/region_id
+	type Product = {
+		id: number, name: string, regionId: number, cover: string,
+		templateId: string, templateName: string, couponCount: number, itemsText: string,
+		priceFen: number, originalPriceFen: number, stock: number, sold: number,
+		limitPerUser: number, status: string
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type HeroStat = { label: string, value: string, sub: string }
+	type SelOpt = { label: string, value: string }
+	type FormState = {
+		name: string, templateId: string, couponCount: string, itemsText: string,
+		priceFen: string, originalPriceFen: string, stock: string, limitPerUser: string
+	}
+
+	const statusOptions: SelOpt[] = [
+		{ label: '全部', value: '' }, { label: '草稿', value: 'draft' },
+		{ label: '上架', value: 'active' }, { label: '暂停', value: 'paused' }, { label: '下架', value: 'ended' }
+	] as SelOpt[]
+
+	function regionLabel(rid: number): string { return rid == 0 ? '平台' : regionName(rid) }
+	function regionColor(rid: number): string {
+		if (rid == 0) return 'blue'
+		if (rid == 1) return 'green'
+		if (rid == 2) return 'orange'
+		return 'purple'
+	}
+	function statusLabel(s: string): string {
+		if (s == 'draft') return '草稿'
+		if (s == 'active') return '上架'
+		if (s == 'paused') return '暂停'
+		if (s == 'ended') return '下架'
+		return s
+	}
+	function statusColor(s: string): string {
+		if (s == 'active') return 'green'
+		if (s == 'paused') return 'orange'
+		if (s == 'ended') return 'red'
+		return 'gray'
+	}
+	function fenYuan(fen: number): string { return (fen / 100).toFixed(2) }
+
+	const products = ref<Product[]>(buildProducts())
+	function buildProducts(): Product[] {
+		const names: string[] = ['新人三券包', '外卖畅吃包', '免配送费月包', '商城年货券包', '夜宵双人包', '会员专享券包', '团购省钱包', '武汉美食包', '长沙小吃包', '郑州出行包', '周末出游包', '上班族午餐包', '宝妈精选包', '学生省钱包', '跨年大促包', '商家联合包'] as string[]
+		const statuses: string[] = ['active', 'active', 'active', 'paused', 'active', 'active', 'ended', 'active', 'active', 'draft', 'active', 'paused', 'active', 'draft', 'active', 'ended'] as string[]
+		const out: Product[] = []
+		for (let i: number = 0; i < names.length; i++) {
+			const combo: boolean = i % 3 == 0
+			const stock: number = i % 5 == 4 ? 0 : 500 + i * 200
+			out.push({
+				id: 3001 + i, name: names[i], regionId: i % 4,
+				cover: '../../static/mock/evidence-' + ((i % 8) + 1).toString() + '.png',
+				templateId: combo ? '' : (2001 + i).toString(),
+				templateName: combo ? '组合包' : '模板' + (2001 + i).toString(),
+				couponCount: combo ? 3 : 1 + (i % 2),
+				itemsText: combo ? '2001:2,2002:1' : '',
+				priceFen: 990 + i * 200, originalPriceFen: 1990 + i * 300,
+				stock: stock, sold: statuses[i] == 'draft' ? 0 : 80 + i * 45,
+				limitPerUser: 1 + (i % 3), status: statuses[i]
+			})
+		}
+		return out
+	}
+	function findProduct(id: number): Product | null {
+		for (let i: number = 0; i < products.value.length; i++) if (products.value[i].id == id) return products.value[i]
+		return null
+	}
+	function refreshList(): void { products.value = products.value.slice() }
+
+	// 筛选：状态 + 关键字 + 所属区域（scope-filter 注入，手机单列），对照源 tableFilters
+	const searchBarOn = ref<boolean>(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref<string>('')
+	const statusFilter = ref<string>('')
+	const regionFilter = ref<string>('')
+	const page = ref<number>(1)
+	const pageSize = ref<number>(10)
+	watch([keyword, statusFilter, regionFilter], () => { page.value = 1 })
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	const filterState = ref<UTSJSONObject>({})
+	const filterFields = computed<FilterField[]>(() => [
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索券包名称', value: keyword.value, options: [] as FilterOption[] },
+		{ label: '状态', key: 'status', type: 'select', placeholder: '全部', value: statusFilter.value, options: statusOptions as FilterOption[] }
+	] as FilterField[])
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'status') statusFilter.value = value
+		else if (key == 'region') regionFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		statusFilter.value = ''
+		regionFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个券包商品', icon: 'none' })
+	}
+	function onRefresh(): void { uni.showToast({ title: '已刷新券包商品，共 ' + products.value.length.toString() + ' 个', icon: 'none' }) }
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	const filtered = computed<Product[]>(() => {
+		const out: Product[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < products.value.length; i++) {
+			const r: Product = products.value[i]
+			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
+			if (kw.length > 0 && r.name.indexOf(kw) < 0 && r.templateName.indexOf(kw) < 0) continue
+			out.push(r)
+		}
+		return out
+	})
+	const heroStats = computed<HeroStat[]>(() => {
+		let active: number = 0
+		let sold: number = 0
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			if (filtered.value[i].status == 'active') active++
+			sold += filtered.value[i].sold
+		}
+		return [
+			{ label: '券包商品', value: filtered.value.length.toString() + ' 个', sub: '筛选后' },
+			{ label: '上架中', value: active.toString() + ' 个', sub: '可售卖' },
+			{ label: '累计已售', value: sold.toString() + ' 份', sub: '筛选后合计' }
+		] as HeroStat[]
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let active: number = 0
+		let sold: number = 0
+		let revenueFen: number = 0
+		let stockLeft: number = 0
+		for (let i: number = 0; i < filtered.value.length; i++) {
+			const r: Product = filtered.value[i]
+			if (r.status == 'active') active++
+			sold += r.sold
+			revenueFen += r.sold * r.priceFen
+			if (r.stock > 0) stockLeft += r.stock - r.sold
+		}
+		return [
+			{ key: 'total', label: '券包商品', value: filtered.value.length.toString(), sub: '筛选后', icon: 'package', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'active', label: '上架中', value: active.toString(), sub: '可售卖', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'sold', label: '累计已售', value: sold.toString(), sub: '剩余库存 ' + stockLeft.toString() + ' 份', icon: 'cart', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'rev', label: '销售额', value: '¥' + fenYuan(revenueFen), sub: '按售价累计', icon: 'wallet', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' }
+		] as StatCard[]
+	})
+	const chartTop = computed<Product[]>(() => {
+		const sorted: Product[] = filtered.value.slice()
+		for (let a: number = 0; a < sorted.length; a++) {
+			for (let b: number = a + 1; b < sorted.length; b++) {
+				if (sorted[b].sold > sorted[a].sold) { const tmp: Product = sorted[a]; sorted[a] = sorted[b]; sorted[b] = tmp }
+			}
+		}
+		return sorted.slice(0, 8)
+	})
+	const chartData = computed<number[]>(() => {
+		const out: number[] = []
+		for (let i: number = 0; i < chartTop.value.length; i++) out.push(chartTop.value[i].sold)
+		return out
+	})
+	const chartLabels = computed<string[]>(() => {
+		const out: string[] = []
+		for (let i: number = 0; i < chartTop.value.length; i++) out.push(chartTop.value[i].name)
+		return out
+	})
+
+	const cols: PtCol[] = [
+		ptCol('name', '商品', 300), ptCol('region', '所属区域', 120), ptCol('price', '售价', 180),
+		ptCol('count', '券数量', 170), ptCol('stock', '已售/库存', 150), ptCol('limit', '单用户限购', 130),
+		ptCol('status', '状态', 110), ptCol('ops', '操作', 240)
+	] as PtCol[]
+	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
+		const a: PtAct = ptLabelAct(key, label, color)
+		a.perm = perm
+		return a
+	}
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Product = filtered.value[i]
+			const price: PtCell = ptCell('price', 'main', fenYuan(r.priceFen) + ' 元')
+			price.sub = r.originalPriceFen > 0 ? '原价 ' + fenYuan(r.originalPriceFen) + ' 元' : ''
+			const count: PtCell = ptCell('count', 'main', r.couponCount.toString() + ' 张券')
+			count.sub = r.itemsText.length > 0 ? '组合 ' + r.itemsText : '单券包'
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts: PtAct[] = [labelAct('edit', '编辑', '#377DFF', 'lingmeng:coupon-product:edit')] as PtAct[]
+			if (r.status != 'active') acts.push(labelAct('activate', '上架', '#0E9F6E', 'lingmeng:coupon-product:activate'))
+			if (r.status == 'active') acts.push(labelAct('deactivate', '下架', '#E5484D', 'lingmeng:coupon-product:deactivate'))
+			ops.acts = acts
+			out.push(ptRow(r.id, [
+				ptMedia('name', r.name, r.templateName.length > 0 ? r.templateName : (r.templateId.length > 0 ? r.templateId : '组合包'), r.cover),
+				ptPill('region', regionLabel(r.regionId), regionColor(r.regionId)),
+				price, count,
+				ptCell('stock', 'bold', r.sold.toString() + '/' + (r.stock > 0 ? r.stock.toString() : '∞')),
+				ptCell('limit', 'text', r.limitPerUser.toString() + ' 份'),
+				ptPill('status', statusLabel(r.status), statusColor(r.status)),
+				ops
+			]))
+		}
+		return out
+	})
+	function onRowAction(id: number, key: string): void {
+		const r: Product | null = findProduct(id)
+		if (r == null) return
+		if (key == 'edit') openEdit(r)
+		else if (key == 'activate') {
+			r.status = 'active'
+			refreshList()
+			uni.showToast({ title: '已上架', icon: 'none' })
+		} else if (key == 'deactivate') {
+			uni.showModal({
+				title: '确认下架',
+				content: '下架后「' + r.name + '」将不可售卖，已售出的券不受影响。确定继续？',
+				success: (res) => {
+					if (!res.confirm) return
+					r.status = 'ended'
+					refreshList()
+					uni.showToast({ title: '已下架', icon: 'none' })
+				}
+			})
+		}
+	}
+
+	// 新建/编辑
+	const modalOpen = ref<boolean>(false)
+	const editingId = ref<number>(0)
+	function blankForm(): FormState {
+		return { name: '', templateId: '', couponCount: '1', itemsText: '', priceFen: '990', originalPriceFen: '0', stock: '0', limitPerUser: '1' }
+	}
+	const form = ref<FormState>(blankForm())
+	function openCreate(): void {
+		editingId.value = 0
+		form.value = blankForm()
+		modalOpen.value = true
+	}
+	function openEdit(r: Product): void {
+		editingId.value = r.id
+		form.value = {
+			name: r.name, templateId: r.templateId, couponCount: r.couponCount.toString(), itemsText: r.itemsText,
+			priceFen: r.priceFen.toString(), originalPriceFen: r.originalPriceFen.toString(),
+			stock: r.stock.toString(), limitPerUser: r.limitPerUser.toString()
+		}
+		modalOpen.value = true
+	}
+	// 组合项解析口径对照源 parseItems：模板编号:数量，逗号分隔，非法段跳过
+	function parseItemsCount(text: string): number {
+		const raw: string = text.trim()
+		if (raw.length == 0) return 0
+		const parts: string[] = raw.split(',')
+		let total: number = 0
+		for (let i: number = 0; i < parts.length; i++) {
+			const seg: string = parts[i].trim()
+			if (seg.length == 0) continue
+			const kv: string[] = seg.split(':')
+			const cnt: number = kv.length > 1 ? parseInt(kv[1]) : 1
+			if (kv[0].trim().length == 0 || isNaN(cnt) || cnt <= 0) continue
+			total += cnt
+		}
+		return total
+	}
+	function saveModal(): void {
+		const f: FormState = form.value
+		if (f.name.trim().length == 0) { uni.showToast({ title: '请填写名称', icon: 'none' }); return }
+		const price: number = parseInt(f.priceFen) || 0
+		if (price <= 0) { uni.showToast({ title: '售价须大于 0', icon: 'none' }); return }
+		const itemsCount: number = parseItemsCount(f.itemsText)
+		const isCombo: boolean = itemsCount > 0
+		if (editingId.value > 0) {
+			const r: Product | null = findProduct(editingId.value)
+			if (r == null) return
+			r.name = f.name.trim()
+			r.itemsText = isCombo ? f.itemsText.trim() : ''
+			r.templateId = isCombo ? '' : f.templateId.trim()
+			r.templateName = isCombo ? '组合包' : (f.templateId.trim().length > 0 ? '模板' + f.templateId.trim() : '组合包')
+			r.couponCount = isCombo ? itemsCount : (parseInt(f.couponCount) || 1)
+			r.priceFen = price
+			r.originalPriceFen = parseInt(f.originalPriceFen) || 0
+			r.stock = parseInt(f.stock) || 0
+			r.limitPerUser = parseInt(f.limitPerUser) || 1
+			refreshList()
+		} else {
+			let maxId: number = 3000
+			for (let i: number = 0; i < products.value.length; i++) if (products.value[i].id > maxId) maxId = products.value[i].id
+			const rid: number = regionFilter.value.length > 0 ? parseInt(regionFilter.value) : defaultRegionIdForNew()
+			const p: Product = {
+				id: maxId + 1, name: f.name.trim(), regionId: rid, cover: '../../static/mock/evidence-2.png',
+				templateId: isCombo ? '' : f.templateId.trim(),
+				templateName: isCombo ? '组合包' : (f.templateId.trim().length > 0 ? '模板' + f.templateId.trim() : '组合包'),
+				couponCount: isCombo ? itemsCount : (parseInt(f.couponCount) || 1),
+				itemsText: isCombo ? f.itemsText.trim() : '',
+				priceFen: price, originalPriceFen: parseInt(f.originalPriceFen) || 0,
+				stock: parseInt(f.stock) || 0, sold: 0,
+				limitPerUser: parseInt(f.limitPerUser) || 1, status: 'draft'
+			}
+			products.value = [p].concat(products.value)
+		}
+		modalOpen.value = false
+		uni.showToast({ title: '券包已保存', icon: 'none' })
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+</style>

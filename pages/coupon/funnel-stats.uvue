@@ -1,0 +1,321 @@
+<template>
+	<!-- 归因漏斗：复刻 lingmeng admin coupon/funnel-stats.uvue（曝光→点击→领取→锁定→核销
+	     五阶 + 回滚/领券率/核销率/优惠额/投入产出比，源带区域/活动编号/模板编号筛选），
+	     UI 用 Pro X 组件重构，模拟数据不对接接口，四档筛选切换本地重算漏斗与拆分 -->
+	<lm-shell title="归因漏斗" crumb="平台推广" active-module="promotion" active-page="/coupon/funnel-stats">
+		<view class="cp-page">
+			<lm-page-header variant="monitor" title="归因漏斗" desc="曝光 → 点击 → 领取 → 锁定 → 核销；可按区域、活动与模板筛选归因数据。" :blocks="heroBlocks">
+				<template v-slot:actions>
+					<view class="cp-act"><lm-seg variant="chips" :options="dateTabs" :current="dateTab" @select="onDateTab"></lm-seg></view>
+					<view class="cp-act"><lm-btn cls="primary" text="导出漏斗" perm="lingmeng:coupon-funnel:export" @click="exportData"></lm-btn></view>
+				</template>
+			</lm-page-header>
+
+			<!-- 筛选卡：区域/活动/模板（对照源 region_id/campaign_id/template_id，手机一列） -->
+			<lm-card cls="cp-pad cp-filter-card">
+				<view class="cp-row cp-row-flat">
+					<view class="cp-col cp-w33">
+						<view class="cp-ffield"><text class="cp-ffield-label">区域</text><view class="lm-flex-1"><lm-select v-model="regionFilter" :options="regionOpts" placeholder="全部区域"></lm-select></view></view>
+					</view>
+					<view class="cp-col cp-w33">
+						<view class="cp-ffield"><text class="cp-ffield-label">活动</text><view class="lm-flex-1"><lm-select v-model="campaignFilter" :options="campaignOpts" placeholder="全部活动"></lm-select></view></view>
+					</view>
+					<view class="cp-col cp-w33">
+						<view class="cp-ffield"><text class="cp-ffield-label">模板</text><view class="lm-flex-1"><lm-select v-model="templateFilter" :options="templateOpts" placeholder="全部模板"></lm-select></view></view>
+					</view>
+				</view>
+				<view class="cp-btn-row">
+					<view class="cp-btn-gap"><lm-btn text="重置筛选" @click="resetFilters"></lm-btn></view>
+					<text class="cp-filter-tip">{{ scopeText }}</text>
+				</view>
+			</lm-card>
+
+			<!-- 核心指标（对照源 funnelStatCards：曝光/领取/核销/投入产出比大卡） -->
+			<view class="cp-row">
+				<view v-for="m in metrics" :key="m.label" class="cp-col cp-w25">
+					<lm-stat-card variant="monitor" :label="m.label" :value="m.value" :unit="m.unit" :icon="m.icon" :color="m.color" :foot-l="foot(m.footL, m.footLv)" :foot-r="foot(m.footR, m.footRv)"></lm-stat-card>
+				</view>
+			</view>
+			<!-- 其余指标瓦片（点击/锁券/回滚/优惠额） -->
+			<view class="cp-row">
+				<view v-for="t in tiles" :key="t.l" class="cp-col cp-w25">
+					<view class="cp-block"><text class="cp-block-l">{{ t.l }}</text><text class="cp-block-v">{{ t.v }}</text></view>
+				</view>
+			</view>
+
+			<!-- 五阶漏斗条形阶梯 + 阶段量图表 -->
+			<view class="cp-row">
+				<view class="cp-col cp-w62">
+					<lm-section-card cls="lm-pad-card">
+						<lm-card-head title="转化漏斗" :sub="scopeText" head-style="padding:0rpx"></lm-card-head>
+						<view class="cp-list">
+							<view v-for="s in stages" :key="s.key" class="cp-stage">
+								<view class="cp-dual-hd">
+									<text class="cp-dual-l">{{ s.label }}</text>
+									<text class="cp-dual-v">{{ s.valueText }} · {{ s.convText }}</text>
+								</view>
+								<view class="cp-stage-track">
+									<view class="cp-stage-bar" :style="s.barStyle"></view>
+								</view>
+							</view>
+						</view>
+						<text class="cp-hint">阶梯宽度为相对曝光的占比，右侧为该阶量与上一阶转化率；锁券未核销部分含下单未支付与超时释放。</text>
+					</lm-section-card>
+				</view>
+				<view class="cp-col cp-w38">
+					<lm-chart-card variant="monitor" title="各阶量级" sub="五阶归因量对比（对数感由阶梯呈现）。" type="bar" :data="stageData" :labels="stageLabels" :height="230"></lm-chart-card>
+					<lm-section-card cls="lm-pad-card cp-sec-gap">
+						<lm-card-head title="关键转化率" sub="领券率与核销率" head-style="padding:0rpx"></lm-card-head>
+						<view class="cp-list">
+							<view v-for="r in rateRows" :key="r.label" class="cp-muted cp-rate-row">
+								<view class="cp-dual-hd"><text class="cp-dual-l">{{ r.label }}</text><text class="cp-dual-v">{{ r.value }}</text></view>
+								<lm-progress :value="r.pct" :color="r.color"></lm-progress>
+								<text class="cp-rate-sub">{{ r.sub }}</text>
+							</view>
+						</view>
+					</lm-section-card>
+				</view>
+			</view>
+
+			<!-- 活动拆分：点选活动行即套用活动筛选，漏斗随之重算 -->
+			<lm-section-card cls="lm-pad-card">
+				<lm-card-head title="活动归因拆分" sub="点选活动可下钻漏斗，再点一次取消" head-style="padding:0rpx"></lm-card-head>
+				<view class="cp-list">
+					<view v-for="c in campaignRows" :key="c.id" :class="campaignFilter == c.id ? 'cp-muted cp-camp-row cp-camp-on' : 'cp-muted cp-camp-row'" @click="toggleCampaign(c.id)">
+						<view class="cp-dual-hd">
+							<text class="cp-dual-l">{{ c.name }}</text>
+							<lm-status-pill variant="soft" :color="campaignFilter == c.id ? 'blue' : 'gray'" :text="campaignFilter == c.id ? '已下钻' : '点击下钻'"></lm-status-pill>
+						</view>
+						<text class="cp-camp-sub">曝光 {{ c.impressions }} · 领取 {{ c.claims }} · 核销 {{ c.redeems }} · 投入产出比 {{ c.roi }}</text>
+						<view class="cp-camp-bar"><lm-progress :value="c.pct" color="#377DFF"></lm-progress></view>
+					</view>
+				</view>
+			</lm-section-card>
+		</view>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	// 归因漏斗：源 coupon/funnel-stats。指标口径同源 getFunnelStats 返回（impressions/
+	// clicks/claims/locks/redeems/rollbacks/claim_rate/redeem_rate/discount_fen/roi），
+	// 筛选同源 region_id/campaign_id/template_id（编号筛选在演示层换成活动/模板下拉，
+	// 选中即按该活动/模板占比重算），另加日期档与运营看板口径一致。
+	import { ref, computed } from 'vue'
+	import { fmtInt } from '../../utils/format.uts'
+	import { regionFilterOptions, regionName } from '../../utils/scope.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+
+	type Foot = { label: string, value: string }
+	function foot(label: string, value: string): Foot { return { label: label, value: value } }
+	type HeadBlock = { label: string, value: string, badge: string }
+	type SegOpt = { label: string, value: string }
+	type Metric = { label: string, value: string, unit: string, icon: string, color: string, footL: string, footLv: string, footR: string, footRv: string }
+	type Tile = { l: string, v: string }
+	type Stage = { key: string, label: string, value: number, valueText: string, convText: string, barStyle: string }
+	type RateRow = { label: string, value: string, pct: number, color: string, sub: string }
+	type CampaignRow = { id: string, name: string, impressions: string, claims: string, redeems: string, roi: string, pct: number }
+
+	const C_PRIMARY: string = '#377DFF'
+	const C_SUCCESS: string = '#0E9F6E'
+	const C_WARNING: string = '#D97706'
+	const C_DANGER: string = '#E5484D'
+	const C_INFO: string = '#7C5CD6'
+
+	const regionFilter = ref('')
+	const campaignFilter = ref('')
+	const templateFilter = ref('')
+	const dateTab = ref('d90')
+	const regionOpts: FilterOption[] = regionFilterOptions() as FilterOption[]
+	const campaignOpts: FilterOption[] = [
+		{ label: '全部活动', value: '' },
+		{ label: '新客首单立减（活动 301）', value: '301' },
+		{ label: '周末外卖节（活动 302）', value: '302' },
+		{ label: '商城满减日（活动 303）', value: '303' },
+		{ label: '会员专享券包（活动 304）', value: '304' },
+	] as FilterOption[]
+	const templateOpts: FilterOption[] = [
+		{ label: '全部模板', value: '' },
+		{ label: '满30减8（模板 1001）', value: '1001' },
+		{ label: '满100减20（模板 1002）', value: '1002' },
+		{ label: '免配送费（模板 1003）', value: '1003' },
+		{ label: '九折券（模板 1004）', value: '1004' },
+	] as FilterOption[]
+	const dateTabs: SegOpt[] = [{ label: '近7天', value: 'd7' }, { label: '近30天', value: 'd30' }, { label: '近90天', value: 'd90' }]
+
+	function regionFactorOf(v: string): number {
+		if (v == '0') return 0.44
+		if (v == '1') return 0.27
+		if (v == '2') return 0.17
+		if (v == '3') return 0.12
+		return 1
+	}
+	function campaignFactorOf(v: string): number {
+		if (v == '301') return 0.38
+		if (v == '302') return 0.27
+		if (v == '303') return 0.21
+		if (v == '304') return 0.14
+		return 1
+	}
+	function templateFactorOf(v: string): number {
+		if (v == '1001') return 0.34
+		if (v == '1002') return 0.26
+		if (v == '1003') return 0.22
+		if (v == '1004') return 0.18
+		return 1
+	}
+	const factor = computed<number>(() => {
+		const d: number = dateTab.value == 'd7' ? 0.16 : dateTab.value == 'd30' ? 0.52 : 1
+		return regionFactorOf(regionFilter.value) * campaignFactorOf(campaignFilter.value) * templateFactorOf(templateFilter.value) * d
+	})
+	const dateRangeText = computed<string>(() => dateTab.value == 'd7' ? '近7天' : dateTab.value == 'd30' ? '近30天' : '近90天')
+	const scopeText = computed<string>(() => {
+		let s: string = regionFilter.value.length > 0 ? regionName(parseInt(regionFilter.value)) : '全部区域'
+		if (campaignFilter.value.length > 0) s = s + ' · 活动 ' + campaignFilter.value
+		if (templateFilter.value.length > 0) s = s + ' · 模板 ' + templateFilter.value
+		return s + ' · ' + dateRangeText.value
+	})
+
+	// 基准值 = 全部区域/活动/模板近 90 天口径，与运营看板漏斗一致
+	function scaled(base: number): number { return Math.round(base * factor.value) }
+	function pctText(rate: number): string { return (rate * 100).toFixed(1) + '%' }
+	const impressions = computed<number>(() => scaled(2864000))
+	const clicks = computed<number>(() => scaled(912480))
+	const claims = computed<number>(() => scaled(486320))
+	const locks = computed<number>(() => scaled(348920))
+	const redeems = computed<number>(() => scaled(312480))
+	const rollbacks = computed<number>(() => scaled(1246))
+	const discountFen = computed<number>(() => scaled(684250000))
+	const claimRate = computed<number>(() => impressions.value > 0 ? claims.value / impressions.value : 0)
+	const redeemRate = computed<number>(() => claims.value > 0 ? redeems.value / claims.value : 0)
+	const roi = computed<number>(() => {
+		let v: number = 4.86
+		if (campaignFilter.value == '301') v = 5.42
+		if (campaignFilter.value == '302') v = 4.68
+		if (campaignFilter.value == '303') v = 4.21
+		if (campaignFilter.value == '304') v = 5.96
+		if (regionFilter.value == '1') v = v * 1.06
+		if (regionFilter.value == '3') v = v * 0.92
+		return v
+	})
+
+	const heroBlocks = computed((): HeadBlock[] => [
+		{ label: '归因范围', value: scopeText.value, badge: dateRangeText.value },
+		{ label: '曝光 → 核销', value: fmtInt(impressions.value) + ' → ' + fmtInt(redeems.value), badge: '整体转化 ' + pctText(impressions.value > 0 ? redeems.value / impressions.value : 0) },
+		{ label: '投入产出比', value: roi.value.toFixed(2), badge: '优惠额 ¥' + fmtInt(Math.round(discountFen.value / 100)) },
+	])
+	const metrics = computed((): Metric[] => [
+		{ label: '曝光', value: fmtInt(impressions.value), unit: '次', icon: 'eye', color: C_PRIMARY, footL: '点击率', footLv: pctText(impressions.value > 0 ? clicks.value / impressions.value : 0), footR: '范围', footRv: dateRangeText.value },
+		{ label: '领取', value: fmtInt(claims.value), unit: '张', icon: 'ticket', color: C_INFO, footL: '领券率', footLv: pctText(claimRate.value), footR: '点击转化', footRv: pctText(clicks.value > 0 ? claims.value / clicks.value : 0) },
+		{ label: '核销', value: fmtInt(redeems.value), unit: '张', icon: 'check', color: C_SUCCESS, footL: '核销率', footLv: pctText(redeemRate.value), footR: '回滚', footRv: fmtInt(rollbacks.value) + ' 次' },
+		{ label: '投入产出比', value: roi.value.toFixed(2), unit: '', icon: 'wallet', color: C_DANGER, footL: '优惠额', footLv: '¥' + fmtInt(Math.round(discountFen.value / 100)), footR: '单均优惠', footRv: redeems.value > 0 ? '¥' + (discountFen.value / redeems.value / 100).toFixed(2) : '¥0.00' },
+	])
+	const tiles = computed((): Tile[] => [
+		{ l: '点击', v: fmtInt(clicks.value) + ' 次' },
+		{ l: '锁券', v: fmtInt(locks.value) + ' 张' },
+		{ l: '回滚', v: fmtInt(rollbacks.value) + ' 次' },
+		{ l: '优惠额', v: '¥' + fmtInt(Math.round(discountFen.value / 100)) },
+	])
+
+	const stageColors: string[] = [C_PRIMARY, '#5B8FF9', C_INFO, C_WARNING, C_SUCCESS]
+	const stages = computed((): Stage[] => {
+		const vals: number[] = [impressions.value, clicks.value, claims.value, locks.value, redeems.value]
+		const names: string[] = ['曝光', '点击', '领取', '锁券', '核销']
+		const keys: string[] = ['impressions', 'clicks', 'claims', 'locks', 'redeems']
+		const out: Stage[] = []
+		for (let i: number = 0; i < vals.length; i++) {
+			const share: number = vals[0] > 0 ? vals[i] / vals[0] * 100 : 0
+			const conv: string = i == 0 ? '占比 100%' : '上阶转化 ' + pctText(vals[i - 1] > 0 ? vals[i] / vals[i - 1] : 0)
+			out.push({
+				key: keys[i], label: names[i], value: vals[i],
+				valueText: fmtInt(vals[i]), convText: conv,
+				barStyle: 'width: ' + Math.max(4, share).toFixed(1) + '%; background-color: ' + stageColors[i]
+			})
+		}
+		return out
+	})
+	const stageData = computed<number[]>(() => {
+		const out: number[] = []
+		for (let i: number = 0; i < stages.value.length; i++) out.push(stages.value[i].value)
+		return out
+	})
+	const stageLabels: string[] = ['曝光', '点击', '领取', '锁券', '核销']
+	const rateRows = computed((): RateRow[] => [
+		{ label: '领券率', value: pctText(claimRate.value), pct: Math.round(claimRate.value * 100), color: C_WARNING, sub: '领取 / 曝光，反映券面吸引力与曝光位质量' },
+		{ label: '核销率', value: pctText(redeemRate.value), pct: Math.round(redeemRate.value * 100), color: C_SUCCESS, sub: '核销 / 领取，反映门槛与有效期设置是否合理' },
+		{ label: '锁券核销率', value: pctText(locks.value > 0 ? redeems.value / locks.value : 0), pct: Math.round((locks.value > 0 ? redeems.value / locks.value : 0) * 100), color: C_PRIMARY, sub: '核销 / 锁券，未核销部分多为下单未支付释放' },
+	] as RateRow[])
+
+	// 活动拆分随区域/模板/日期重算，活动自身占比固定（下钻时上方漏斗按该活动收敛）
+	const campaignRows = computed((): CampaignRow[] => {
+		const ids: string[] = ['301', '302', '303', '304']
+		const names: string[] = ['新客首单立减', '周末外卖节', '商城满减日', '会员专享券包']
+		const rois: string[] = ['5.42', '4.68', '4.21', '5.96']
+		const d: number = dateTab.value == 'd7' ? 0.16 : dateTab.value == 'd30' ? 0.52 : 1
+		const baseF: number = regionFactorOf(regionFilter.value) * templateFactorOf(templateFilter.value) * d
+		const out: CampaignRow[] = []
+		for (let i: number = 0; i < ids.length; i++) {
+			const f: number = baseF * campaignFactorOf(ids[i])
+			out.push({
+				id: ids[i], name: names[i] + '（活动 ' + ids[i] + '）',
+				impressions: fmtInt(Math.round(2864000 * f)),
+				claims: fmtInt(Math.round(486320 * f)),
+				redeems: fmtInt(Math.round(312480 * f)),
+				roi: rois[i],
+				pct: Math.round(campaignFactorOf(ids[i]) / 0.38 * 100)
+			})
+		}
+		return out
+	})
+
+	function onDateTab(v: string): void { dateTab.value = v }
+	function toggleCampaign(id: string): void {
+		campaignFilter.value = campaignFilter.value == id ? '' : id
+		uni.showToast({ title: campaignFilter.value.length > 0 ? '已下钻活动 ' + id + '，漏斗已重算' : '已取消活动下钻', icon: 'none' })
+	}
+	function resetFilters(): void {
+		regionFilter.value = ''
+		campaignFilter.value = ''
+		templateFilter.value = ''
+		uni.showToast({ title: '筛选已重置', icon: 'none' })
+	}
+	function exportData(): void { uni.showToast({ title: '漏斗导出已开始（演示）· ' + scopeText.value, icon: 'none' }) }
+</script>
+
+<style>
+	@import '../../styles/lm-common.css';
+	.cp-page { flex-direction: column; padding-bottom: 8rpx; }
+	.cp-row { flex-direction: row; flex-wrap: wrap; margin-left: -16rpx; margin-right: -16rpx; }
+	.cp-row-flat { margin-bottom: -32rpx; }
+	.cp-col { padding-left: 16rpx; padding-right: 16rpx; padding-bottom: 32rpx; flex-grow: 1; min-width: 0rpx; }
+	.cp-w25 { width: var(--lm-w4, 25%); }
+	.cp-w33 { width: var(--lm-w3, 33.33%); }
+	.cp-w62 { width: var(--lm-w-main, 62%); }
+	.cp-w38 { width: var(--lm-w-side, 38%); }
+	.cp-act { margin-right: 20rpx; margin-top: 20rpx; flex-direction: row; align-items: center; }
+	.cp-pad { padding: var(--lm-pad, 40rpx); }
+	.cp-filter-card { margin-bottom: 32rpx; }
+	.cp-ffield { flex-direction: row; align-items: center; }
+	.cp-ffield-label { width: 120rpx; flex-shrink: 0; font-size: 27rpx; line-height: 40rpx; color: var(--lm-text2, #606266); text-align: right; margin-right: 20rpx; }
+	.cp-filter-tip { font-size: 25rpx; line-height: 38rpx; color: var(--lm-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.cp-block { background-color: var(--lm-muted, #F7F9FC); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r4, 12rpx); padding: 26rpx 28rpx; }
+	.cp-block-l { font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); lines: 1; text-overflow: ellipsis; }
+	.cp-block-v { margin-top: 12rpx; font-size: 28rpx; font-weight: 600; line-height: 38rpx; color: var(--lm-text, #303133); lines: 1; text-overflow: ellipsis; }
+	.cp-list { margin-top: 32rpx; }
+	.cp-muted { background-color: var(--lm-muted, #F7F9FC); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); }
+	.cp-dual-hd { flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 16rpx; }
+	.cp-dual-l { font-size: 27rpx; font-weight: 600; color: var(--lm-text, #303133); margin-right: 20rpx; }
+	.cp-dual-v { font-size: 25rpx; color: var(--lm-text2, #606266); lines: 1; text-overflow: ellipsis; }
+	.cp-stage { margin-bottom: 28rpx; }
+	.cp-stage-track { height: 44rpx; border-radius: var(--lm-r4, 12rpx); background-color: var(--lm-hover, #F5F7FA); overflow: hidden; }
+	.cp-stage-bar { height: 44rpx; border-radius: var(--lm-r4, 12rpx); }
+	.cp-hint { margin-top: 8rpx; font-size: 24rpx; line-height: 36rpx; color: var(--lm-text3, #909399); }
+	.cp-rate-row { padding: 24rpx 28rpx; margin-bottom: 24rpx; }
+	.cp-rate-sub { margin-top: 14rpx; font-size: 24rpx; line-height: 34rpx; color: var(--lm-text3, #909399); }
+	.cp-sec-gap { margin-top: 32rpx; }
+	.cp-camp-row { padding: 24rpx 28rpx; margin-bottom: 24rpx; }
+	.cp-camp-on { border-color: var(--lm-brand, #377DFF); background-color: var(--lm-soft, #EEF4FF); }
+	.cp-camp-sub { font-size: 25rpx; line-height: 38rpx; color: var(--lm-text2, #606266); lines: 1; text-overflow: ellipsis; }
+	.cp-camp-bar { margin-top: 16rpx; }
+	.cp-btn-row { flex-direction: row; flex-wrap: wrap; align-items: center; row-gap: 20rpx; margin-top: 28rpx; }
+	.cp-btn-gap { margin-right: 20rpx; flex-direction: row; align-items: center; }
+</style>

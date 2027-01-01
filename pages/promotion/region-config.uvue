@@ -1,0 +1,555 @@
+<template>
+	<!-- 推广配置：复刻 lingmeng admin promotion/region-config.uvue 业务（按区域配置邀请绑定与奖励规则，
+	     平台配置与区域配置完全独立、未配置区域为内置默认关且未改动不保存固化；
+	     总开关与绑定规则/区域负责人资金/微信零钱自动转账五开关/推广员邀请奖励/全员推广奖励/
+	     分享展示标题封面/扩展键值对、保存配置、封面选图清除），UI 用 Pro X 组件重构，模拟数据不对接接口。
+	     源确有区域维度：平台/武汉/长沙/郑州四套独立配置，区域负责人只看本区，可从平台复制、删除回未配置 -->
+	<lm-shell title="推广配置" crumb="平台推广" active-module="promotion" active-page="/promotion/region-config">
+		<view class="ct-page">
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<view class="lm-card-head">
+					<text class="lm-card-title lm-card-title--w700 lm-card-title--mr24">{{ scopeTitle }}</text>
+					<view class="lm-btn-row lm-btn-row--rg20">
+						<lm-btn perm="lingmeng:promotion-config:execute" v-if="selectedRegionId != 0" text="从平台复制" @click="copyFromPlatform"></lm-btn>
+						<lm-btn perm="lingmeng:promotion-config:delete" v-if="selectedRegionId != 0 && form.configured" text="删除配置" @click="deleteConfig"></lm-btn>
+						<lm-btn perm="lingmeng:promotion-config:edit" cls="primary" text="保存配置" @click="handleSave"></lm-btn>
+					</view>
+				</view>
+				<text class="lm-desc">按区域配置邀请绑定与奖励规则。平台配置与区域配置完全独立，未配置区域为内置默认关。</text>
+				<view class="ct-form lm-mt24">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">配置范围</text>
+								<view class="lm-flex-1"><lm-select v-model="selectedRegionText" :options="regionOptions" placeholder="平台配置" @update:model-value="onRegionChange"></lm-select></view>
+							</view>
+							<text class="lm-hint">{{ configuredText }}</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="pr-chip-row">
+								<lm-status-pill variant="soft" :text="form.enabled ? '推广已启用' : '推广已关闭'" :color="form.enabled ? 'green' : 'gray'"></lm-status-pill>
+								<view class="lm-ml16"><lm-status-pill variant="soft" :text="form.inviteMode == 'all_users' ? '全员推广' : '仅推广员'" :color="form.inviteMode == 'all_users' ? 'blue' : 'gray'"></lm-status-pill></view>
+								<view v-if="form.updatedAt.length > 0" class="lm-ml16"><lm-status-pill variant="soft" :text="'更新 ' + form.updatedAt" color="gray"></lm-status-pill></view>
+							</view>
+							<text v-if="form.configured" class="lm-hint">配置编号 {{ form.configId }} · 创建 {{ form.createdAt }} · 更新 {{ form.updatedAt }}</text>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<text class="lm-card-title lm-card-title--w700">字段说明</text>
+				<text class="lm-desc">启用状态为总开关；邀请模式可选「仅推广员」或「全员」；注册后绑定天数指用户注册后指定天数内可被绑定，0 表示不限制；使用负责人账户发奖指从区域负责人账户扣款；负责人不足时跳过发奖指余额不足时是否只绑定不发奖；分享展示可配置推广默认标题与封面；其余扩展项可在下方键值对中填写。</text>
+			</lm-card>
+
+			<!-- 总开关与绑定规则 -->
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<text class="lm-card-title lm-card-title--w700">总开关与绑定规则</text>
+				<view class="ct-form lm-mt24">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">启用推广</text>
+								<view class="lm-flex-1"><lm-switch v-model="form.enabled" :label="form.enabled ? '开启' : '关闭'"></lm-switch></view>
+							</view>
+							<text class="lm-hint">关闭后注册/登录不会完成绑定发奖</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">全员推广模式</text>
+								<view class="lm-flex-1"><lm-switch :model-value="form.inviteMode == 'all_users'" :label="form.inviteMode == 'all_users' ? '开启' : '关闭'" @update:model-value="setInviteMode"></lm-switch></view>
+							</view>
+							<text class="lm-hint">开启后所有用户均可邀请，奖励使用下方「全员推广奖励」</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">注册后绑定天数</text>
+								<view class="lm-flex-1"><lm-input v-model="form.bindDays" placeholder="0"></lm-input></view>
+							</view>
+							<text class="lm-hint">0 表示不限制</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">允许用户自助绑定推荐人</text>
+								<view class="lm-flex-1"><lm-switch v-model="form.allowSelfBind" :label="form.allowSelfBind ? '开启' : '关闭'"></lm-switch></view>
+							</view>
+							<text class="lm-hint">开启后，未绑定推荐人的用户可在个人资料页填写推荐人 UID 完成绑定；关闭则隐藏入口</text>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 区域负责人资金 -->
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<text class="lm-card-title lm-card-title--w700">区域负责人资金</text>
+				<view class="ct-form lm-mt24">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">使用负责人账户发奖</text>
+								<view class="lm-flex-1"><lm-switch v-model="form.useManagerFund" :label="form.useManagerFund ? '开启' : '关闭'"></lm-switch></view>
+							</view>
+							<text class="lm-hint">用户有所属区域时从负责人账户扣积分/余额</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">负责人不足时跳过发奖</text>
+								<view class="lm-flex-1"><lm-switch v-model="form.skipIfInsufficient" :label="form.skipIfInsufficient ? '开启' : '关闭'"></lm-switch></view>
+							</view>
+							<text class="lm-hint">开启后负责人余额不足时仅完成绑定、不发放奖励</text>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 微信零钱自动转账 -->
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<text class="lm-card-title lm-card-title--w700">微信零钱自动转账</text>
+				<text class="lm-desc">开启后对应余额奖励或佣金不进入钱包余额，改为创建待确认的微信零钱转账单</text>
+				<view class="ct-form lm-mt24">
+					<view class="ct-form-row">
+						<view v-for="w in wechatFields" :key="w.key" class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">{{ w.label }}</text>
+								<view class="lm-flex-1"><lm-switch :model-value="wechatOn(w.key)" :label="wechatOn(w.key) ? '开启' : '关闭'" @update:model-value="setWechat(w.key, $event)"></lm-switch></view>
+							</view>
+							<text class="lm-hint">{{ w.hint }}</text>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 推广员邀请奖励 -->
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<text class="lm-card-title lm-card-title--w700">推广员邀请奖励</text>
+				<text class="lm-desc">已审核推广员邀请时使用的奖励</text>
+				<view class="ct-form lm-mt24">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">邀请人 · 余额</text><view class="lm-flex-1"><lm-input v-model="form.inviterBalance" placeholder="0"></lm-input></view></view>
+							<text class="lm-hint">推广员邀请时，邀请人获得的余额奖励</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">邀请人 · 积分</text><view class="lm-flex-1"><lm-input v-model="form.inviterPoints" placeholder="0"></lm-input></view></view>
+							<text class="lm-hint">推广员邀请时，邀请人获得的积分奖励</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">被邀请人 · 余额</text><view class="lm-flex-1"><lm-input v-model="form.inviteeBalance" placeholder="0"></lm-input></view></view>
+							<text class="lm-hint">推广员邀请时，被邀请人获得的余额奖励</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">被邀请人 · 积分</text><view class="lm-flex-1"><lm-input v-model="form.inviteePoints" placeholder="0"></lm-input></view></view>
+							<text class="lm-hint">推广员邀请时，被邀请人获得的积分奖励</text>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 全员推广奖励（仅全员模式显示，对照源 v-if invite_mode all_users） -->
+			<lm-card v-if="form.inviteMode == 'all_users'" cls="lm-pad-card lm-pad-card--mb32">
+				<text class="lm-card-title lm-card-title--w700">全员推广奖励</text>
+				<text class="lm-desc">非推广员用户邀请时使用的奖励，与上方推广员奖励分开配置</text>
+				<view class="ct-form lm-mt24">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">邀请人 · 余额</text><view class="lm-flex-1"><lm-input v-model="form.allInviterBalance" placeholder="0"></lm-input></view></view>
+							<text class="lm-hint">全员推广时，邀请人获得的余额奖励</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">邀请人 · 积分</text><view class="lm-flex-1"><lm-input v-model="form.allInviterPoints" placeholder="0"></lm-input></view></view>
+							<text class="lm-hint">全员推广时，邀请人获得的积分奖励</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">被邀请人 · 余额</text><view class="lm-flex-1"><lm-input v-model="form.allInviteeBalance" placeholder="0"></lm-input></view></view>
+							<text class="lm-hint">全员推广时，被邀请人获得的余额奖励</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield"><text class="ct-ffield-label">被邀请人 · 积分</text><view class="lm-flex-1"><lm-input v-model="form.allInviteePoints" placeholder="0"></lm-input></view></view>
+							<text class="lm-hint">全员推广时，被邀请人获得的积分奖励</text>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 分享展示 -->
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<text class="lm-card-title lm-card-title--w700">分享展示</text>
+				<text class="lm-desc">用于分享有礼页标题、推广卡片左侧封面与微信分享卡片</text>
+				<view class="ct-form lm-mt24">
+					<view class="ct-form-row">
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">推广默认标题</text>
+								<view class="lm-flex-1"><lm-input v-model="form.activityTitle" placeholder="邀请好友得奖励"></lm-input></view>
+							</view>
+							<text class="lm-hint">对应扩展字段 activity_title；留空则使用「邀请好友得奖励」</text>
+						</view>
+						<view class="ct-form-col ct-w50">
+							<view class="ct-ffield">
+								<text class="ct-ffield-label">推广默认封面</text>
+								<view class="lm-flex-1">
+									<view class="lm-row-center">
+										<view class="lm-flex-1"><lm-input v-model="form.activityImage" placeholder="或直接粘贴图片 URL"></lm-input></view>
+										<view class="lm-ml16"><lm-btn :text="form.activityImage.length > 0 ? '更换封面' : '从文件库选择'" @click="coverPickerOpen = true"></lm-btn></view>
+										<view v-if="form.activityImage.length > 0" class="lm-ml16"><lm-btn perm="lingmeng:promotion-config:clear" text="清除" @click="form.activityImage = ''"></lm-btn></view>
+									</view>
+								</view>
+							</view>
+							<text class="lm-hint">对应扩展字段 activity_image；用于分享有礼推广卡片与微信分享图</text>
+							<image v-if="form.activityImage.length > 0" class="pr-cover" :src="form.activityImage" mode="aspectFill"></image>
+							<text v-else class="lm-hint">未选择封面</text>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+
+			<!-- 扩展配置键值对 -->
+			<lm-card cls="lm-pad-card lm-pad-card--mb32">
+				<text class="lm-card-title lm-card-title--w700">扩展配置</text>
+				<text class="lm-desc">键值对将自动拼成对象格式提交。数值可填数字，开关类可填「是」或「否」；留空键名的行不会提交。</text>
+				<view class="ct-form lm-mt24">
+					<view v-for="(row, idx) in form.kvRows" :key="'kv-' + idx" class="pr-kv-row">
+						<view class="lm-flex-1"><lm-input v-model="row.key" placeholder="键名"></lm-input></view>
+						<view class="lm-flex-1 pr-kv-val"><lm-input v-model="row.value" placeholder="值"></lm-input></view>
+						<lm-btn perm="lingmeng:promotion-config:delete" text="删除" @click="removeKvRow(idx)"></lm-btn>
+					</view>
+					<view class="lm-btn-row">
+						<lm-btn perm="lingmeng:promotion-config:add" text="+ 添加扩展项" @click="addKvRow"></lm-btn>
+					</view>
+				</view>
+			</lm-card>
+		</view>
+
+		<!-- 选封面图（对照源 admin-file-picker images） -->
+		<lm-form-dialog v-model="coverPickerOpen" title="选择推广封面" variant="legacy" :wide="true">
+			<view class="lm-wrap-row">
+				<view v-for="img in coverImages" :key="img" class="pr-cover-cell" @click="onCoverSelected(img)">
+					<image class="pr-cover-img" :src="img" mode="aspectFill"></image>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="coverPickerOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref } from 'vue'
+	import { isPlatformIdentity, regionName, scopeIdentityRegionId, scopeRegionIds } from '../../utils/scope.uts'
+
+	// 字段对照源 region-config.uvue FormState + promoDisplay + rewardKvRows + meta：
+	// enabled/invite_mode/bind_within_days_after_register/allow_self_bind_referrer/
+	// use_region_manager_fund/skip_rewards_if_insufficient/五项 wechat_transfer_*_enabled/
+	// 推广员与全员各四项奖励/activity_title/activity_image/扩展键值对
+	type KvRow = { key: string, value: string }
+	type PromoConfig = {
+		regionId: number, configured: boolean, configId: string, createdAt: string, updatedAt: string,
+		enabled: boolean, inviteMode: string, bindDays: string, allowSelfBind: boolean,
+		useManagerFund: boolean, skipIfInsufficient: boolean,
+		wxPromoterInviter: boolean, wxPromoterInvitee: boolean, wxAllInviter: boolean,
+		wxAllInvitee: boolean, wxCommission: boolean,
+		inviterBalance: string, inviterPoints: string, inviteeBalance: string, inviteePoints: string,
+		allInviterBalance: string, allInviterPoints: string, allInviteeBalance: string, allInviteePoints: string,
+		activityTitle: string, activityImage: string, kvRows: KvRow[]
+	}
+	type SelOpt = { label: string, value: string }
+	type WxField = { key: string, label: string, hint: string }
+
+	function blankConfig(regionId: number): PromoConfig {
+		return {
+			regionId: regionId, configured: false, configId: '', createdAt: '', updatedAt: '',
+			enabled: false, inviteMode: 'promoter_only', bindDays: '0', allowSelfBind: false,
+			useManagerFund: false, skipIfInsufficient: false,
+			wxPromoterInviter: false, wxPromoterInvitee: false, wxAllInviter: false,
+			wxAllInvitee: false, wxCommission: false,
+			inviterBalance: '0', inviterPoints: '0', inviteeBalance: '0', inviteePoints: '0',
+			allInviterBalance: '0', allInviterPoints: '0', allInviteeBalance: '0', allInviteePoints: '0',
+			activityTitle: '', activityImage: '', kvRows: [] as KvRow[]
+		}
+	}
+	function cloneConfig(c: PromoConfig): PromoConfig {
+		const kv: KvRow[] = []
+		for (let i: number = 0; i < c.kvRows.length; i++) kv.push({ key: c.kvRows[i].key, value: c.kvRows[i].value })
+		const out: PromoConfig = blankConfig(c.regionId)
+		out.configured = c.configured
+		out.configId = c.configId
+		out.createdAt = c.createdAt
+		out.updatedAt = c.updatedAt
+		out.enabled = c.enabled
+		out.inviteMode = c.inviteMode
+		out.bindDays = c.bindDays
+		out.allowSelfBind = c.allowSelfBind
+		out.useManagerFund = c.useManagerFund
+		out.skipIfInsufficient = c.skipIfInsufficient
+		out.wxPromoterInviter = c.wxPromoterInviter
+		out.wxPromoterInvitee = c.wxPromoterInvitee
+		out.wxAllInviter = c.wxAllInviter
+		out.wxAllInvitee = c.wxAllInvitee
+		out.wxCommission = c.wxCommission
+		out.inviterBalance = c.inviterBalance
+		out.inviterPoints = c.inviterPoints
+		out.inviteeBalance = c.inviteeBalance
+		out.inviteePoints = c.inviteePoints
+		out.allInviterBalance = c.allInviterBalance
+		out.allInviterPoints = c.allInviterPoints
+		out.allInviteeBalance = c.allInviteeBalance
+		out.allInviteePoints = c.allInviteePoints
+		out.activityTitle = c.activityTitle
+		out.activityImage = c.activityImage
+		out.kvRows = kv
+		return out
+	}
+	function seedPlatform(): PromoConfig {
+		const c: PromoConfig = blankConfig(0)
+		c.configured = true
+		c.configId = 'PCFG-0'
+		c.createdAt = '2026-11-02 10:00'
+		c.updatedAt = '2026-12-28 16:40'
+		c.enabled = true
+		c.inviteMode = 'all_users'
+		c.bindDays = '30'
+		c.allowSelfBind = true
+		c.inviterBalance = '5'
+		c.inviterPoints = '100'
+		c.inviteeBalance = '3'
+		c.inviteePoints = '50'
+		c.allInviterBalance = '2'
+		c.allInviterPoints = '30'
+		c.allInviteeBalance = '1'
+		c.allInviteePoints = '20'
+		c.activityTitle = '邀请好友得奖励'
+		c.activityImage = '../../static/mock/evidence-1.png'
+		c.kvRows = [{ key: 'daily_invite_limit', value: '20' }] as KvRow[]
+		return c
+	}
+	function seedWuhan(): PromoConfig {
+		const c: PromoConfig = blankConfig(1)
+		c.configured = true
+		c.configId = 'PCFG-1'
+		c.createdAt = '2026-11-05 09:30'
+		c.updatedAt = '2026-12-30 11:15'
+		c.enabled = true
+		c.inviteMode = 'promoter_only'
+		c.bindDays = '15'
+		c.allowSelfBind = true
+		c.useManagerFund = true
+		c.skipIfInsufficient = true
+		c.wxPromoterInviter = true
+		c.wxCommission = true
+		c.inviterBalance = '8'
+		c.inviterPoints = '150'
+		c.inviteeBalance = '5'
+		c.inviteePoints = '80'
+		c.activityTitle = '邀好友来武汉一起玩'
+		c.activityImage = '../../static/mock/evidence-2.png'
+		c.kvRows = [{ key: 'poster_theme', value: 'jiangtan' }] as KvRow[]
+		return c
+	}
+	function seedChangsha(): PromoConfig {
+		const c: PromoConfig = blankConfig(2)
+		c.configured = true
+		c.configId = 'PCFG-2'
+		c.createdAt = '2026-11-08 14:20'
+		c.updatedAt = '2026-12-26 19:05'
+		c.enabled = true
+		c.inviteMode = 'all_users'
+		c.bindDays = '0'
+		c.useManagerFund = true
+		c.wxAllInviter = true
+		c.inviterBalance = '6'
+		c.inviterPoints = '120'
+		c.inviteeBalance = '4'
+		c.inviteePoints = '60'
+		c.allInviterBalance = '3'
+		c.allInviterPoints = '40'
+		c.allInviteeBalance = '2'
+		c.allInviteePoints = '30'
+		c.activityTitle = '长沙邀好友嗦粉'
+		c.activityImage = '../../static/mock/evidence-3.png'
+		return c
+	}
+	// 四套独立配置：郑州未配置（内置默认关），与平台/其它区域互不兜底
+	const configs = ref<PromoConfig[]>([seedPlatform(), seedWuhan(), seedChangsha(), blankConfig(3)])
+	function storedConfig(regionId: number): PromoConfig {
+		for (let i: number = 0; i < configs.value.length; i++) {
+			if (configs.value[i].regionId == regionId) return configs.value[i]
+		}
+		return blankConfig(regionId)
+	}
+	function regionLabel(regionId: number): string {
+		return regionId == 0 ? '平台' : regionName(regionId)
+	}
+
+	const selectedRegionId = ref<number>(isPlatformIdentity() ? 0 : scopeIdentityRegionId.value)
+	const selectedRegionText = ref<string>(selectedRegionId.value.toString())
+	const form = ref<PromoConfig>(cloneConfig(storedConfig(selectedRegionId.value)))
+	const snapshot = ref<string>(JSON.stringify(form.value))
+	const regionOptions = computed<SelOpt[]>(() => {
+		const out: SelOpt[] = []
+		if (isPlatformIdentity()) {
+			out.push({ label: '平台配置', value: '0' })
+			out.push({ label: '武汉区域', value: '1' })
+			out.push({ label: '长沙区域', value: '2' })
+			out.push({ label: '郑州区域', value: '3' })
+		} else {
+			for (let i: number = 0; i < scopeRegionIds.value.length; i++) {
+				const id: number = scopeRegionIds.value[i]
+				out.push({ label: regionLabel(id), value: id.toString() })
+			}
+		}
+		return out
+	})
+	const scopeTitle = computed<string>(() => selectedRegionId.value == 0 ? '平台推广配置' : regionLabel(selectedRegionId.value) + '推广配置')
+	const configuredText = computed<string>(() => {
+		if (form.value.configured) return '本范围已配置，与其它范围完全独立，修改只作用于本范围'
+		return '本区域尚未配置，当前为内置默认关；改动后保存即创建本区配置，或从平台复制'
+	})
+	function setInviteMode(v: boolean): void {
+		form.value.inviteMode = v ? 'all_users' : 'promoter_only'
+	}
+	function loadRegion(regionId: number): void {
+		selectedRegionId.value = regionId
+		selectedRegionText.value = regionId.toString()
+		form.value = cloneConfig(storedConfig(regionId))
+		snapshot.value = JSON.stringify(form.value)
+	}
+	function onRegionChange(value: string): void {
+		const id: number = parseInt(value)
+		if (isNaN(id)) return
+		loadRegion(id)
+		uni.showToast({ title: '已切换到' + regionLabel(id) + '推广配置', icon: 'none' })
+	}
+
+	const wechatFields: WxField[] = [
+		{ key: 'wxPromoterInviter', label: '推广员邀请人奖励', hint: '推广员获得的邀请余额奖励直达微信零钱' },
+		{ key: 'wxPromoterInvitee', label: '推广员链路被邀请人奖励', hint: '被邀请人的余额奖励直达微信零钱' },
+		{ key: 'wxAllInviter', label: '普通邀请人奖励', hint: '全员推广模式下邀请人的余额奖励直达微信零钱' },
+		{ key: 'wxAllInvitee', label: '普通邀请链路被邀请人奖励', hint: '全员推广模式下被邀请人的余额奖励直达微信零钱' },
+		{ key: 'wxCommission', label: '订单推广佣金', hint: '已结算的订单推广佣金直达微信零钱' }
+	] as WxField[]
+	function wechatOn(key: string): boolean {
+		if (key == 'wxPromoterInviter') return form.value.wxPromoterInviter
+		if (key == 'wxPromoterInvitee') return form.value.wxPromoterInvitee
+		if (key == 'wxAllInviter') return form.value.wxAllInviter
+		if (key == 'wxAllInvitee') return form.value.wxAllInvitee
+		return form.value.wxCommission
+	}
+	function setWechat(key: string, v: boolean): void {
+		if (key == 'wxPromoterInviter') form.value.wxPromoterInviter = v
+		else if (key == 'wxPromoterInvitee') form.value.wxPromoterInvitee = v
+		else if (key == 'wxAllInviter') form.value.wxAllInviter = v
+		else if (key == 'wxAllInvitee') form.value.wxAllInvitee = v
+		else form.value.wxCommission = v
+	}
+
+	const coverPickerOpen = ref(false)
+	const coverImages: string[] = [
+		'../../static/mock/evidence-1.png', '../../static/mock/evidence-2.png',
+		'../../static/mock/evidence-3.png', '../../static/mock/evidence-4.png',
+		'../../static/mock/evidence-5.png', '../../static/mock/evidence-6.png',
+		'../../static/mock/evidence-7.png', '../../static/mock/evidence-8.png'
+	] as string[]
+	function onCoverSelected(img: string): void {
+		form.value.activityImage = img
+		coverPickerOpen.value = false
+	}
+	function addKvRow(): void {
+		form.value.kvRows.push({ key: '', value: '' })
+	}
+	function removeKvRow(idx: number): void {
+		const next: KvRow[] = []
+		for (let i: number = 0; i < form.value.kvRows.length; i++) {
+			if (i != idx) next.push(form.value.kvRows[i])
+		}
+		form.value.kvRows = next
+	}
+	function numOk(s: string): boolean {
+		const t: string = s.trim()
+		if (t.length == 0) return false
+		const n: number = parseFloat(t)
+		return !isNaN(n) && n >= 0
+	}
+	function handleSave(): void {
+		// 平台/区域配置独立：未配置且未改动不保存，避免把内置默认固化成本区配置行（对照源）
+		if (!form.value.configured && JSON.stringify(form.value) == snapshot.value) {
+			uni.showToast({ title: '本区域尚未配置且未做修改，未保存', icon: 'none' })
+			return
+		}
+		const nums: string[] = [
+			form.value.bindDays, form.value.inviterBalance, form.value.inviterPoints,
+			form.value.inviteeBalance, form.value.inviteePoints, form.value.allInviterBalance,
+			form.value.allInviterPoints, form.value.allInviteeBalance, form.value.allInviteePoints
+		] as string[]
+		for (let i: number = 0; i < nums.length; i++) {
+			if (!numOk(nums[i])) {
+				uni.showToast({ title: '天数与奖励数值须为不小于 0 的数字', icon: 'none' })
+				return
+			}
+		}
+		const saved: PromoConfig = cloneConfig(form.value)
+		// 留空键名的扩展行不提交（对照源）
+		const kv: KvRow[] = []
+		for (let i: number = 0; i < saved.kvRows.length; i++) {
+			if (saved.kvRows[i].key.trim().length > 0) kv.push(saved.kvRows[i])
+		}
+		saved.kvRows = kv
+		if (!saved.configured) {
+			saved.configured = true
+			saved.configId = 'PCFG-' + saved.regionId.toString()
+			saved.createdAt = '2027-01-01 20:05'
+		}
+		saved.updatedAt = '2027-01-01 20:05'
+		const next: PromoConfig[] = []
+		for (let i: number = 0; i < configs.value.length; i++) {
+			next.push(configs.value[i].regionId == saved.regionId ? saved : configs.value[i])
+		}
+		configs.value = next
+		form.value = cloneConfig(saved)
+		snapshot.value = JSON.stringify(form.value)
+		uni.showToast({ title: regionLabel(saved.regionId) + '推广配置已保存', icon: 'none' })
+	}
+	function copyFromPlatform(): void {
+		const platform: PromoConfig = storedConfig(0)
+		if (!platform.configured) {
+			uni.showToast({ title: '平台尚未配置，无可复制内容', icon: 'none' })
+			return
+		}
+		const copied: PromoConfig = cloneConfig(platform)
+		copied.regionId = selectedRegionId.value
+		copied.configured = form.value.configured
+		copied.configId = form.value.configId
+		copied.createdAt = form.value.createdAt
+		copied.updatedAt = form.value.updatedAt
+		form.value = copied
+		uni.showToast({ title: '已从平台复制到表单，确认后点保存配置生效', icon: 'none' })
+	}
+	function deleteConfig(): void {
+		uni.showModal({
+			title: '删除配置',
+			content: '删除后' + regionLabel(selectedRegionId.value) + '回到未配置状态（内置默认关），不影响平台与其它区域。确定删除？',
+			confirmText: '删除',
+			success: (res) => {
+				if (!res.confirm) return
+				const next: PromoConfig[] = []
+				for (let i: number = 0; i < configs.value.length; i++) {
+					next.push(configs.value[i].regionId == selectedRegionId.value ? blankConfig(selectedRegionId.value) : configs.value[i])
+				}
+				configs.value = next
+				loadRegion(selectedRegionId.value)
+				uni.showToast({ title: '已删除配置，本区域回到未配置默认关', icon: 'none' })
+			}
+		})
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.pr-chip-row { flex-direction: row; flex-wrap: wrap; align-items: center; min-height: 72rpx; }
+	.pr-cover { margin-top: 16rpx; width: 480rpx; height: 270rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.pr-cover-cell { width: 25%; padding-right: 16rpx; padding-bottom: 16rpx; box-sizing: border-box; }
+	.pr-cover-img { width: 100%; height: 160rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.pr-kv-row { flex-direction: row; align-items: center; margin-bottom: 20rpx; }
+	.pr-kv-val { margin-left: 20rpx; margin-right: 20rpx; }
+</style>

@@ -1,0 +1,1118 @@
+<template>
+	<!-- 抽奖管理：复刻 lingmeng admin lottery/list.uvue 业务（统计五卡活动数/参与记录/中奖记录/草稿/已发布、
+	     状态与范围页签、汇总区域与范围实体筛选、关键词、新建抽奖、活动/费用/参与数/状态/开奖时间/说明/更新时间列、
+	     草稿编辑·发布·删除、已发布开奖·取消、详情只读、参与者列表、中奖履约核销·发货、奖品新增编辑删除），
+	     UI 用 Pro X 组件重构，模拟数据不对接接口，发布/开奖/取消/删除/核销/发货真实回写本地数据。
+	     源有 scope_type 平台/区域/话题/圈子 与 stats_region_id 汇总区域，保留范围与汇总区域筛选；
+	     区域身份只看平台活动与本区域活动 -->
+	<lm-shell title="抽奖管理" crumb="平台推广" active-module="promotion" active-page="/promotion/lottery">
+		<view class="ct-page">
+			<view class="ct-row lm-mb8">
+				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w25 lt-stat">
+					<lm-card>
+						<lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+					</lm-card>
+				</view>
+			</view>
+
+			<lm-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+
+			<lm-card cls="ct-table-card">
+				<lm-table title="抽奖活动" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
+					empty-text="暂无抽奖活动" :total="filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view class="lm-ml16"><lm-btn perm="lingmeng:lottery:add" cls="primary" text="+ 新建抽奖" @click="openCreate"></lm-btn></view>
+				</lm-table>
+			</lm-card>
+		</view>
+
+		<!-- 新建 / 编辑 / 详情（对照源 edit modal：活动范围/费用承担/基本信息/奖品设置，详情只读） -->
+		<lm-form-dialog v-model="editOpen" :title="editTitle" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<text class="lm-sec-title lm-sec-title--mb12">活动范围</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">范围类型</text>
+							<view class="lm-flex-1"><lm-select v-model="form.scopeType" :options="scopeTypeOptions" :disabled="formReadonly || modalMode != 'create'" placeholder="平台" @update:model-value="onFormScopeTypeChange"></lm-select></view>
+						</view>
+						<text v-if="modalMode != 'create'" class="lm-hint">范围类型创建后不可修改</text>
+					</view>
+					<view v-if="form.scopeType != 'platform'" class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">{{ formScopeLabel }} *</text>
+							<view class="lm-flex-1"><lm-select v-model="form.scopeId" :options="formScopeOptions" :disabled="formReadonly || modalMode != 'create'" placeholder="请选择"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">费用承担</text>
+							<view class="lm-flex-1"><lm-select v-model="form.sponsorType" :options="sponsorOptions" :disabled="formReadonly || modalMode != 'create'" placeholder="按系统默认"></lm-select></view>
+						</view>
+						<text class="lm-hint">{{ sponsorHint }}</text>
+					</view>
+				</view>
+
+				<text class="lm-sec-title lm-sec-title--mb12">基本信息</text>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">封面</text>
+							<view class="lm-flex-1">
+								<view class="lm-row-center">
+									<view class="lm-flex-1"><lm-input v-model="form.cover" :disabled="formReadonly" placeholder="图片 URL，未选择封面"></lm-input></view>
+									<view v-if="!formReadonly" class="lm-ml16"><lm-btn :text="form.cover.length > 0 ? '更换封面' : '选择图片'" @click="openCoverPicker('cover')"></lm-btn></view>
+									<view v-if="!formReadonly && form.cover.length > 0" class="lm-ml16"><lm-btn perm="lingmeng:lottery:clear" text="清除" @click="form.cover = ''"></lm-btn></view>
+								</view>
+							</view>
+						</view>
+						<image v-if="form.cover.length > 0" class="lt-cover" :src="form.cover" mode="aspectFill"></image>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>抽奖标题</text>
+							<view class="lm-flex-1"><lm-input v-model="form.title" :disabled="formReadonly" placeholder="输入抽奖标题"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">开奖方式</text>
+							<view class="lm-flex-1"><lm-select v-model="form.drawMethod" :options="drawMethodOptions" :disabled="formReadonly" placeholder="手动开奖"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">开奖时间</text>
+							<view class="lm-flex-1"><lm-input v-model="form.drawTime" :disabled="formReadonly" placeholder="如 2027-01-02 20:00:00"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">费用类型</text>
+							<view class="lm-flex-1"><lm-select v-model="form.feeType" :options="feeTypeOptions" :disabled="formReadonly" placeholder="积分"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">入场费</text>
+							<view class="lm-flex-1"><lm-input v-model="form.entryFee" :disabled="formReadonly" placeholder="0"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">最少参与人数</text>
+							<view class="lm-flex-1"><lm-input v-model="form.minParticipants" :disabled="formReadonly" placeholder="0"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">最多参与人数</text>
+							<view class="lm-flex-1"><lm-input v-model="form.maxParticipants" :disabled="formReadonly" placeholder="0"></lm-input></view>
+						</view>
+						<text class="lm-hint">0 表示不限制</text>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">单人最多中奖次数</text>
+							<view class="lm-flex-1"><lm-input v-model="form.maxWins" :disabled="formReadonly" placeholder="1"></lm-input></view>
+						</view>
+					</view>
+					<view v-if="modalMode != 'create'" class="ct-form-col ct-w50">
+						<view class="ct-prev-kv-row"><text class="ct-prev-k">当前状态</text><text class="ct-prev-v">{{ statusLabel(form.status) }}</text></view>
+						<view class="ct-prev-kv-row"><text class="ct-prev-k">当前参与数</text><text class="ct-prev-v">{{ form.participantCount }}</text></view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">活动说明</text>
+							<view class="lm-flex-1"><lm-textarea v-model="form.description" :disabled="formReadonly" placeholder="输入活动说明" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">规则说明</text>
+							<view class="lm-flex-1"><lm-textarea v-model="form.rules" :disabled="formReadonly" placeholder="输入抽奖规则" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="lm-row-between lm-row-between--mb16">
+					<text class="lm-sec-title">奖品设置</text>
+					<lm-btn perm="lingmeng:lottery:add" v-if="!formReadonly" text="+ 新增奖品" @click="openPrizeCreate"></lm-btn>
+				</view>
+				<text v-if="form.prizes.length == 0" class="lm-desc">暂无奖品，创建时可一起提交，编辑时也可单独维护</text>
+				<view v-for="prize in form.prizes" :key="prize.id" class="lt-prize">
+					<image v-if="prize.image.length > 0" class="lt-prize-img" :src="prize.image" mode="aspectFill"></image>
+					<view class="lm-flex-1">
+						<text class="lm-person-name">{{ prize.name.length > 0 ? prize.name : '未命名奖品' }}</text>
+						<text class="lm-meta">{{ prizeTypeLabel(prize.prizeType) }} · 数量 {{ prize.quantity }} · 排序 {{ prize.sortOrder }}</text>
+						<text class="lm-meta">{{ prize.description.length > 0 ? prize.description : '价值 ' + prize.prizeValue }}</text>
+					</view>
+					<view v-if="!formReadonly" class="lm-btn-row lm-btn-row--rg20">
+						<lm-btn perm="lingmeng:lottery:edit" text="编辑" @click="openPrizeEdit(prize)"></lm-btn>
+						<lm-btn perm="lingmeng:lottery:delete" text="删除" @click="deletePrize(prize)"></lm-btn>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="editOpen = false"></lm-btn>
+				<view v-if="!formReadonly" class="lm-ml16">
+					<lm-btn :perm="modalMode == 'create' ? 'lingmeng:lottery:add' : 'lingmeng:lottery:edit'" cls="primary" :text="modalMode == 'create' ? '创建' : '保存'" @click="saveForm"></lm-btn>
+				</view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 新增 / 编辑奖品 -->
+		<lm-form-dialog v-model="prizeOpen" :title="prizeEditingId > 0 ? '编辑奖品' : '新增奖品'" variant="legacy">
+			<view class="ct-form">
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">奖品图片</text>
+							<view class="lm-flex-1">
+								<view class="lm-row-center">
+									<view class="lm-flex-1"><lm-input v-model="prizeForm.image" placeholder="图片 URL，未选择图片"></lm-input></view>
+									<view class="lm-ml16"><lm-btn :text="prizeForm.image.length > 0 ? '更换图片' : '选择图片'" @click="openCoverPicker('prize')"></lm-btn></view>
+									<view v-if="prizeForm.image.length > 0" class="lm-ml16"><lm-btn perm="lingmeng:lottery:clear" text="清除" @click="prizeForm.image = ''"></lm-btn></view>
+								</view>
+							</view>
+						</view>
+						<image v-if="prizeForm.image.length > 0" class="lt-cover" :src="prizeForm.image" mode="aspectFill"></image>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>奖品名称</text>
+							<view class="lm-flex-1"><lm-input v-model="prizeForm.name" placeholder="输入奖品名称"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">奖品类型</text>
+							<view class="lm-flex-1"><lm-select v-model="prizeForm.prizeType" :options="prizeTypeOptions" placeholder="积分"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">奖品数值</text>
+							<view class="lm-flex-1"><lm-input v-model="prizeForm.prizeValue" placeholder="0"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">数量</text>
+							<view class="lm-flex-1"><lm-input v-model="prizeForm.quantity" placeholder="1"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">排序</text>
+							<view class="lm-flex-1"><lm-input v-model="prizeForm.sortOrder" placeholder="0"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">奖品描述</text>
+							<view class="lm-flex-1"><lm-textarea v-model="prizeForm.description" placeholder="输入奖品描述" :rows="3"></lm-textarea></view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="prizeOpen = false"></lm-btn>
+				<view class="lm-ml16"><lm-btn :perm="prizeEditingId > 0 ? 'lingmeng:lottery:edit' : 'lingmeng:lottery:add'" cls="primary" text="保存奖品" @click="savePrize"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 选封面 / 奖品图 -->
+		<lm-form-dialog v-model="coverPickerOpen" title="选择图片" variant="legacy" :wide="true">
+			<view class="lm-wrap-row">
+				<view v-for="img in coverImages" :key="img" class="lt-cover-cell" @click="onCoverSelected(img)">
+					<image class="lt-cover-img" :src="img" mode="aspectFill"></image>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="coverPickerOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 参与者列表 -->
+		<lm-form-dialog v-model="participantsOpen" title="参与者列表" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<text class="lm-sec-title lm-sec-title--mb12">{{ currentMemberTitle }}</text>
+				<text v-if="participants.length == 0" class="lm-desc">暂无参与记录</text>
+				<view v-for="p in participants" :key="p.id" class="lm-person lm-person--mb16">
+					<image class="lm-avatar lm-avatar--round" :src="p.avatar" mode="aspectFill"></image>
+					<view class="lm-person-body lm-person-body--ml24">
+						<text class="lm-person-name">{{ p.nickname }}</text>
+						<text class="lm-meta">UID: {{ p.userId }}</text>
+					</view>
+					<text class="lm-time">{{ p.createdAt }}</text>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="participantsOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 中奖履约 -->
+		<lm-form-dialog v-model="winnersOpen" title="中奖履约" variant="legacy" :wide="true">
+			<view class="ct-form">
+				<text class="lm-sec-title lm-sec-title--mb12">{{ currentMemberTitle }}</text>
+				<text v-if="visibleWinners.length == 0" class="lm-desc">暂无中奖记录</text>
+				<view v-for="w in visibleWinners" :key="w.id" class="lt-winner">
+					<view class="lm-person">
+						<image class="lm-avatar lm-avatar--round" :src="w.avatar" mode="aspectFill"></image>
+						<view class="lm-person-body lm-person-body--ml24">
+							<text class="lm-person-name">{{ w.nickname }}</text>
+							<text class="lm-meta">{{ w.prizeName }} · {{ w.statusText }}</text>
+						</view>
+						<text class="lm-time">{{ w.claimedAt }}</text>
+					</view>
+					<text class="lm-sec-title lm-sec-title--mb12 lt-mt">收货信息（已脱敏）</text>
+					<text class="lm-meta">{{ w.contact }}</text>
+					<text class="lm-meta">{{ w.address }}</text>
+					<text class="lm-meta">{{ w.delivery }}</text>
+					<view class="lm-btn-row lm-btn-row--rg20 lt-mt">
+						<lm-btn perm="lingmeng:lottery:execute" v-if="w.canVerify" text="核销" @click="openVerify(w)"></lm-btn>
+						<lm-btn perm="lingmeng:lottery:execute" v-if="w.canShip" text="发货" @click="openShip(w)"></lm-btn>
+					</view>
+				</view>
+				<view class="lm-row-between lt-mt">
+					<text class="lm-meta">已显示 {{ visibleWinners.length }} / {{ currentWinners.length }} 条</text>
+					<lm-btn v-if="visibleWinners.length < currentWinners.length" text="加载更多" @click="winnerShown = winnerShown + 5"></lm-btn>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn cls="primary" text="关闭" @click="winnersOpen = false"></lm-btn>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 核销中奖 -->
+		<lm-form-dialog v-model="verifyOpen" title="核销中奖" variant="legacy">
+			<view class="ct-form">
+				<text class="lm-desc">{{ verifyTargetText }}</text>
+				<view class="ct-ffield lt-mt">
+					<text class="ct-ffield-label"><text class="lm-status-danger">*</text>核销码</text>
+					<view class="lm-flex-1"><lm-input v-model="verifyClaimCode" placeholder="请输入用户出示的核销码"></lm-input></view>
+				</view>
+				<text class="lm-hint">演示核销码见中奖记录生成规则，填任意非空码也可核销</text>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="verifyOpen = false"></lm-btn>
+				<view class="lm-ml16"><lm-btn perm="lingmeng:lottery:execute" cls="primary" text="确认核销" @click="confirmVerify"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+
+		<!-- 实物发货 -->
+		<lm-form-dialog v-model="shipOpen" title="实物发货" variant="legacy">
+			<view class="ct-form">
+				<text class="lm-desc">{{ shipTargetText }}</text>
+				<view class="ct-ffield lt-mt">
+					<text class="ct-ffield-label"><text class="lm-status-danger">*</text>快递公司</text>
+					<view class="lm-flex-1"><lm-select v-model="shipExpress" :options="expressOptions" placeholder="请选择快递公司"></lm-select></view>
+				</view>
+				<view class="ct-ffield lt-mt">
+					<text class="ct-ffield-label"><text class="lm-status-danger">*</text>运单号</text>
+					<view class="lm-flex-1"><lm-input v-model="shipTrackingNo" placeholder="请填写运单号"></lm-input></view>
+				</view>
+			</view>
+			<template v-slot:footer>
+				<lm-btn text="取消" @click="shipOpen = false"></lm-btn>
+				<view class="lm-ml16"><lm-btn perm="lingmeng:lottery:execute" cls="primary" text="确认发货" @click="confirmShip"></lm-btn></view>
+			</template>
+		</lm-form-dialog>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, watch } from 'vue'
+	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import type { FilterOption } from '../../utils/types.uts'
+	import { canSeeRegionId, regionName } from '../../utils/scope.uts'
+
+	// 字段对照源 lottery/list.uvue：scope_type/scope_id/sponsor_type/cover/title/draw_method/draw_time/
+	// entry_fee_type/entry_fee/min_participants/max_participants/max_wins_per_user/description/rules/
+	// status draft·published·drawing·completed·cancelled/participant_count、奖品 name/prize_type
+	// points·balance·goods/prize_value/quantity/sort_order/description/image、参与者与中奖履约字段
+	type Prize = { id: number, name: string, prizeType: string, prizeValue: string, quantity: string, sortOrder: string, description: string, image: string }
+	type Lottery = {
+		id: number, title: string, cover: string, scopeType: string, scopeId: string, sponsorType: string,
+		drawMethod: string, drawTime: string, feeType: string, entryFee: string, minParticipants: string,
+		maxParticipants: string, maxWins: string, description: string, rules: string, status: string,
+		participantCount: number, updatedAt: string, prizes: Prize[]
+	}
+	type Participant = { id: number, nickname: string, userId: string, avatar: string, createdAt: string }
+	type Winner = {
+		id: number, lotteryId: number, nickname: string, avatar: string, prizeName: string, prizeType: string,
+		statusText: string, claimedAt: string, contact: string, address: string, delivery: string,
+		canVerify: boolean, canShip: boolean, claimCode: string
+	}
+	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
+	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
+	type SelOpt = { label: string, value: string }
+
+	function prize(id: number, name: string, type: string, value: string, qty: string, sort: string, desc: string): Prize {
+		return { id: id, name: name, prizeType: type, prizeValue: value, quantity: qty, sortOrder: sort, description: desc, image: '../../static/mock/evidence-' + ((id - 1) % 8 + 1).toString() + '.png' }
+	}
+	function mk(id: number, title: string, scopeType: string, scopeId: string, status: string, participants: number, drawTime: string, feeType: string, fee: string, desc: string): Lottery {
+		return {
+			id: id, title: title, cover: '../../static/mock/evidence-' + ((id - 1) % 8 + 1).toString() + '.png',
+			scopeType: scopeType, scopeId: scopeId, sponsorType: '', drawMethod: id % 2 == 0 ? 'auto' : 'manual',
+			drawTime: drawTime, feeType: feeType, entryFee: fee, minParticipants: '10', maxParticipants: '0',
+			maxWins: '1', description: desc, rules: '每人每天可参与一次，开奖后 7 天内领取，逾期视为放弃。',
+			status: status, participantCount: participants, updatedAt: '2027-01-01 18:30',
+			prizes: [
+				prize(id * 10 + 1, '一等奖 · 500 积分', 'points', '500', '3', '1', '积分直接发放到账户'),
+				prize(id * 10 + 2, '二等奖 · 10 元余额', 'balance', '10', '20', '2', '余额发放到钱包'),
+				prize(id * 10 + 3, '三等奖 · 限定周边礼包', 'goods', '99', '5', '3', '实物邮寄或到店核销')
+			] as Prize[]
+		}
+	}
+	const list = ref<Lottery[]>([
+		mk(16, '元旦全站幸运大抽奖', 'platform', '', 'published', 3286, '2027-01-02 20:00:00', 'points', '10', '全站用户参与，积分抽大奖'),
+		mk(15, '武汉江滩跨年抽奖', 'region', '1', 'drawing', 1542, '2027-01-01 21:00:00', 'points', '5', '武汉区域专属，江滩活动联动'),
+		mk(14, '长沙美食探店抽奖', 'region', '2', 'published', 987, '2027-01-03 19:30:00', 'balance', '1', '探店笔记互动抽霸王餐'),
+		mk(13, '郑州商都文创抽奖', 'region', '3', 'draft', 0, '2027-01-05 20:00:00', 'points', '20', '文创周边礼包抽奖，待发布'),
+		mk(12, '夜跑圈子新年抽奖', 'circle', 'c1', 'published', 456, '2027-01-02 22:00:00', 'points', '0', '圈子成员专属运动装备抽奖'),
+		mk(11, '冬日暖心话题抽奖', 'topic', 't1', 'completed', 2103, '2026-12-28 20:00:00', 'points', '10', '话题互动抽奖，已开奖'),
+		mk(10, '平台新人见面礼抽奖', 'platform', '', 'completed', 5620, '2026-12-25 20:00:00', 'points', '0', '新用户注册后可参与一次'),
+		mk(9, '武汉大学城迎新抽奖', 'region', '1', 'completed', 876, '2026-12-24 19:00:00', 'balance', '2', '大学城商家联合赞助'),
+		mk(8, '长沙五一商圈抽奖', 'region', '2', 'cancelled', 234, '2026-12-23 20:00:00', 'points', '15', '商家档期冲突已取消'),
+		mk(7, '摄影圈子年度抽奖', 'circle', 'c2', 'draft', 0, '2027-01-10 20:00:00', 'points', '50', '年度作品评选联动抽奖'),
+		mk(6, '郑州夜市吃货抽奖', 'region', '3', 'published', 654, '2027-01-04 21:30:00', 'points', '5', '夜市摊主联合赞助小吃券'),
+		mk(5, '全站周年庆抽奖', 'platform', '', 'draft', 0, '2027-01-15 20:00:00', 'balance', '5', '周年庆大奖筹备中'),
+		mk(4, '武汉樱花季预热抽奖', 'region', '1', 'published', 1120, '2027-01-06 20:00:00', 'points', '10', '樱花季门票与周边抽奖'),
+		mk(3, '长沙橘子洲摄影抽奖', 'topic', 't2', 'drawing', 789, '2027-01-01 22:30:00', 'points', '10', '摄影话题投稿抽奖'),
+		mk(2, '郑州地铁沿线抽奖', 'region', '3', 'completed', 1432, '2026-12-20 20:00:00', 'points', '5', '地铁沿线商家优惠抽奖'),
+		mk(1, '平台双十二返场抽奖', 'platform', '', 'completed', 8934, '2026-12-12 20:00:00', 'balance', '3', '双十二返场福利抽奖')
+	])
+	function winner(id: number, lotteryId: number, name: string, prizeName: string, prizeType: string, statusText: string, canVerify: boolean, canShip: boolean): Winner {
+		return {
+			id: id, lotteryId: lotteryId, nickname: name,
+			avatar: '../../static/mock/photo-' + ((id - 1) % 8 + 1).toString() + '.png',
+			prizeName: prizeName, prizeType: prizeType, statusText: statusText,
+			claimedAt: '2026-12-28 21:05', contact: '收件人 ' + name + ' · 138****' + (2000 + id * 13).toString(),
+			address: '湖北省武汉市武昌区****路**号', delivery: canShip ? '待发货' : (canVerify ? '待到店核销' : '已发放到账户'),
+			canVerify: canVerify, canShip: canShip, claimCode: 'HX' + (100000 + id).toString()
+		}
+	}
+	const winners = ref<Winner[]>([
+		winner(1, 11, '冬日暖阳', '一等奖 · 500 积分', 'points', '已发放', false, false),
+		winner(2, 11, '江边散步的人', '三等奖 · 限定周边礼包', 'goods', '待核销', true, false),
+		winner(3, 11, '热干面加蛋', '三等奖 · 限定周边礼包', 'goods', '待发货', false, true),
+		winner(4, 11, '茶颜爱好者', '二等奖 · 10 元余额', 'balance', '已发放', false, false),
+		winner(5, 11, '夜市小王子', '三等奖 · 限定周边礼包', 'goods', '待发货', false, true),
+		winner(6, 11, '东湖骑行者', '一等奖 · 500 积分', 'points', '已发放', false, false),
+		winner(7, 10, '刚注册的新人', '二等奖 · 10 元余额', 'balance', '已发放', false, false),
+		winner(8, 10, '幸运锦鲤本鲤', '三等奖 · 限定周边礼包', 'goods', '待核销', true, false),
+		winner(9, 9, '湖大研一新生', '三等奖 · 限定周边礼包', 'goods', '待发货', false, true),
+		winner(10, 2, '地铁通勤族', '一等奖 · 500 积分', 'points', '已发放', false, false),
+		winner(11, 1, '双十二剁手党', '三等奖 · 限定周边礼包', 'goods', '已发货 · 顺丰 SF123456789', false, false),
+		winner(12, 1, '尾款人小李', '二等奖 · 10 元余额', 'balance', '已发放', false, false)
+	])
+	function refresh(): void {
+		const out: Lottery[] = []
+		for (let i: number = 0; i < list.value.length; i++) out.push(list.value[i])
+		list.value = out
+		const ws: Winner[] = []
+		for (let i: number = 0; i < winners.value.length; i++) ws.push(winners.value[i])
+		winners.value = ws
+	}
+	function findItem(id: number): Lottery | null {
+		for (let i: number = 0; i < list.value.length; i++) {
+			if (list.value[i].id == id) return list.value[i]
+		}
+		return null
+	}
+	function statusLabel(s: string): string {
+		if (s == 'draft') return '草稿'
+		if (s == 'published') return '已发布'
+		if (s == 'drawing') return '开奖中'
+		if (s == 'completed') return '已完成'
+		if (s == 'cancelled') return '已取消'
+		return s.length > 0 ? s : '-'
+	}
+	function statusColor(s: string): string {
+		if (s == 'draft') return 'gray'
+		if (s == 'published') return 'blue'
+		if (s == 'drawing') return 'orange'
+		if (s == 'completed') return 'green'
+		if (s == 'cancelled') return 'red'
+		return 'gray'
+	}
+	function scopeTypeLabel(t: string): string {
+		if (t == 'platform') return '平台'
+		if (t == 'region') return '区域'
+		if (t == 'topic') return '话题'
+		if (t == 'circle') return '圈子'
+		return t
+	}
+	function scopeEntityLabel(scopeType: string, scopeId: string): string {
+		if (scopeType == 'region') return regionName(parseInt(scopeId))
+		if (scopeType == 'topic') return scopeId == 't2' ? '橘子洲摄影' : '冬日暖心'
+		if (scopeType == 'circle') return scopeId == 'c2' ? '江滩摄影社' : '武汉夜跑团'
+		return '平台'
+	}
+	function scopeSummary(r: Lottery): string {
+		if (r.scopeType == 'platform') return '平台活动'
+		return scopeTypeLabel(r.scopeType) + ' · ' + scopeEntityLabel(r.scopeType, r.scopeId)
+	}
+	function feeLabel(r: Lottery): string {
+		const n: number = parseFloat(r.entryFee)
+		if (isNaN(n) || n == 0) return '免费'
+		return r.entryFee + (r.feeType == 'balance' ? ' 元余额' : ' 积分')
+	}
+	function prizeTypeLabel(t: string): string {
+		if (t == 'points') return '积分'
+		if (t == 'balance') return '余额'
+		if (t == 'goods') return '实物'
+		return t
+	}
+	// 区域身份收敛：平台/话题/圈子活动可见，区域活动只看本区（对照源 scope 语义的演示收敛）
+	function inView(r: Lottery): boolean {
+		if (r.scopeType != 'region') return true
+		return canSeeRegionId(parseInt(r.scopeId))
+	}
+
+	const searchBarOn = ref(true)
+	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
+	const keyword = ref('')
+	const statusFilter = ref('')
+	const scopeTypeFilter = ref('')
+	const statsRegionFilter = ref('')
+	const scopeIdFilter = ref('')
+	const page = ref(1)
+	const pageSize = ref(10)
+	watch([keyword, statusFilter, scopeTypeFilter, statsRegionFilter, scopeIdFilter], () => { page.value = 1 })
+	const filterState = ref<UTSJSONObject>({})
+	function scopeEntityOptions(scopeType: string): FilterOption[] {
+		if (scopeType == 'region') {
+			return [
+				{ label: '全部区域', value: '' }, { label: '武汉区域', value: '1' },
+				{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+			] as FilterOption[]
+		}
+		if (scopeType == 'topic') {
+			return [
+				{ label: '全部话题', value: '' }, { label: '冬日暖心', value: 't1' },
+				{ label: '橘子洲摄影', value: 't2' }
+			] as FilterOption[]
+		}
+		if (scopeType == 'circle') {
+			return [
+				{ label: '全部圈子', value: '' }, { label: '武汉夜跑团', value: 'c1' },
+				{ label: '江滩摄影社', value: 'c2' }
+			] as FilterOption[]
+		}
+		return [] as FilterOption[]
+	}
+	const filterFields = computed<FilterField[]>(() => {
+		const fields: FilterField[] = [
+			{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: statusFilter.value, options: [
+				{ label: '全部', value: '' }, { label: '草稿', value: 'draft' }, { label: '已发布', value: 'published' },
+				{ label: '开奖中', value: 'drawing' }, { label: '已完成', value: 'completed' }, { label: '已取消', value: 'cancelled' }
+			] as FilterOption[] },
+			{ label: '活动范围', key: 'scopeType', type: 'select', placeholder: '全部范围', value: scopeTypeFilter.value, options: [
+				{ label: '全部', value: '' }, { label: '平台', value: 'platform' }, { label: '区域', value: 'region' },
+				{ label: '话题', value: 'topic' }, { label: '圈子', value: 'circle' }
+			] as FilterOption[] },
+			{ label: '汇总区域', key: 'statsRegion', type: 'select', placeholder: '全部区域', value: statsRegionFilter.value, options: [
+				{ label: '全部区域', value: '' }, { label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
+				{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+			] as FilterOption[] },
+			{ label: '关键字', key: 'kw', type: '', placeholder: '搜索抽奖标题...', value: keyword.value, options: [] as FilterOption[] }
+		]
+		if (scopeTypeFilter.value == 'region' || scopeTypeFilter.value == 'topic' || scopeTypeFilter.value == 'circle') {
+			fields.push({
+				label: scopeTypeLabel(scopeTypeFilter.value), key: 'scopeId', type: 'select',
+				placeholder: '请选择' + scopeTypeLabel(scopeTypeFilter.value), value: scopeIdFilter.value,
+				options: scopeEntityOptions(scopeTypeFilter.value)
+			})
+		}
+		return fields
+	})
+	function onFilterChange(key: string, value: string): void {
+		if (key == 'kw') keyword.value = value
+		else if (key == 'status') {
+			statusFilter.value = value
+		} else if (key == 'scopeType') {
+			scopeTypeFilter.value = value
+			scopeIdFilter.value = ''
+		} else if (key == 'statsRegion') statsRegionFilter.value = value
+		else if (key == 'scopeId') scopeIdFilter.value = value
+	}
+	function onReset(): void {
+		filterState.value = {}
+		keyword.value = ''
+		statusFilter.value = ''
+		scopeTypeFilter.value = ''
+		statsRegionFilter.value = ''
+		scopeIdFilter.value = ''
+		page.value = 1
+	}
+	function onQuery(): void {
+		page.value = 1
+		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个抽奖活动', icon: 'none' })
+	}
+	function onRefresh(): void {
+		refresh()
+		uni.showToast({ title: '已刷新抽奖活动，共 ' + list.value.length.toString() + ' 个', icon: 'none' })
+	}
+	function onPage(p: number): void { page.value = p }
+	function onSize(s: number): void { pageSize.value = s }
+
+	function hitStatsRegion(r: Lottery): boolean {
+		if (statsRegionFilter.value.length == 0) return true
+		if (statsRegionFilter.value == '0') return r.scopeType == 'platform'
+		return r.scopeType == 'region' && r.scopeId == statsRegionFilter.value
+	}
+	const filtered = computed<Lottery[]>(() => {
+		const out: Lottery[] = []
+		const kw: string = keyword.value.trim()
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: Lottery = list.value[i]
+			if (!inView(r)) continue
+			if (!hitStatsRegion(r)) continue
+			if (kw.length > 0 && r.title.indexOf(kw) < 0) continue
+			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
+			if (scopeTypeFilter.value.length > 0 && r.scopeType != scopeTypeFilter.value) continue
+			if (scopeIdFilter.value.length > 0 && r.scopeId != scopeIdFilter.value) continue
+			out.push(r)
+		}
+		return out
+	})
+	const statCards = computed<StatCard[]>(() => {
+		let total: number = 0
+		let participants: number = 0
+		let draft: number = 0
+		let published: number = 0
+		const ids: number[] = []
+		for (let i: number = 0; i < list.value.length; i++) {
+			const r: Lottery = list.value[i]
+			if (!inView(r) || !hitStatsRegion(r)) continue
+			total = total + 1
+			participants = participants + r.participantCount
+			if (r.status == 'draft') draft = draft + 1
+			if (r.status == 'published') published = published + 1
+			ids.push(r.id)
+		}
+		let winCount: number = 0
+		for (let i: number = 0; i < winners.value.length; i++) {
+			if (ids.indexOf(winners.value[i].lotteryId) >= 0) winCount = winCount + 1
+		}
+		return [
+			{ key: 'total', label: '活动数', value: total.toString(), sub: '当前汇总范围', icon: 'layers', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'part', label: '参与记录', value: participants.toString(), sub: '累计参与人次', icon: 'users', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'win', label: '中奖记录', value: winCount.toString(), sub: '含待履约', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'draft', label: '草稿', value: draft.toString(), sub: '待发布', icon: 'file', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' },
+			{ key: 'pub', label: '已发布', value: published.toString(), sub: '进行中可开奖', icon: 'send', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.12)' }
+		]
+	})
+	const cols: PtCol[] = [
+		ptCol('title', '活动', 380), ptCol('fee', '费用', 140), ptCol('participants', '参与数', 110),
+		ptCol('status', '状态', 120), ptCol('drawTime', '开奖时间', 210), ptCol('desc', '说明', 300),
+		ptCol('updated', '更新时间', 200), ptCol('ops', '操作', 380)
+	]
+	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
+		const a: PtAct = ptLabelAct(key, label, color)
+		a.perm = perm
+		return a
+	}
+	const rows = computed<PtRow[]>(() => {
+		const out: PtRow[] = []
+		const start: number = (page.value - 1) * pageSize.value
+		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+			const r: Lottery = filtered.value[i]
+			const ops: PtCell = ptCell('ops', 'actions', '')
+			const acts: PtAct[] = []
+			if (r.status == 'draft') {
+				acts.push(labelAct('edit', '编辑', '#377DFF', 'lingmeng:lottery:edit'))
+				acts.push(labelAct('publish', '发布', '#0E9F6E', 'lingmeng:lottery:status'))
+				acts.push(labelAct('delete', '删除', '#E5484D', 'lingmeng:lottery:delete'))
+			} else {
+				acts.push(labelAct('view', '详情', '#377DFF', 'lingmeng:lottery:view'))
+				acts.push(labelAct('participants', '参与者', '#606266', 'lingmeng:lottery:view'))
+				acts.push(labelAct('winners', '中奖者', '#606266', 'lingmeng:lottery:view'))
+				if (r.status == 'published' || r.status == 'drawing') {
+					acts.push(labelAct('draw', '开奖', '#F59E0B', 'lingmeng:lottery:execute'))
+					acts.push(labelAct('cancel', '取消', '#E5484D', 'lingmeng:lottery:status'))
+				}
+			}
+			ops.acts = acts
+			out.push(ptRow(r.id, [
+				ptMedia('title', r.title, scopeSummary(r), r.cover),
+				ptCell('fee', 'text', feeLabel(r)),
+				ptCell('participants', 'bold', r.participantCount.toString()),
+				ptPill('status', statusLabel(r.status), statusColor(r.status)),
+				ptCell('drawTime', 'text', r.drawTime),
+				ptCell('desc', 'text', r.description),
+				ptCell('updated', 'text', r.updatedAt),
+				ops
+			]))
+		}
+		return out
+	})
+
+	// 新建 / 编辑 / 详情表单
+	const editOpen = ref(false)
+	const modalMode = ref('create')
+	const editingId = ref(0)
+	const formReadonly = computed<boolean>(() => modalMode.value == 'view')
+	const editTitle = computed<string>(() => modalMode.value == 'create' ? '新建抽奖' : (modalMode.value == 'view' ? '抽奖详情' : '编辑抽奖'))
+	function blankForm(): Lottery {
+		return {
+			id: 0, title: '', cover: '', scopeType: 'platform', scopeId: '', sponsorType: '',
+			drawMethod: 'manual', drawTime: '', feeType: 'points', entryFee: '0', minParticipants: '0',
+			maxParticipants: '0', maxWins: '1', description: '', rules: '', status: 'draft',
+			participantCount: 0, updatedAt: '', prizes: [] as Prize[]
+		}
+	}
+	function cloneLottery(r: Lottery): Lottery {
+		const ps: Prize[] = []
+		for (let i: number = 0; i < r.prizes.length; i++) {
+			const p: Prize = r.prizes[i]
+			ps.push({ id: p.id, name: p.name, prizeType: p.prizeType, prizeValue: p.prizeValue, quantity: p.quantity, sortOrder: p.sortOrder, description: p.description, image: p.image })
+		}
+		const out: Lottery = blankForm()
+		out.id = r.id
+		out.title = r.title
+		out.cover = r.cover
+		out.scopeType = r.scopeType
+		out.scopeId = r.scopeId
+		out.sponsorType = r.sponsorType
+		out.drawMethod = r.drawMethod
+		out.drawTime = r.drawTime
+		out.feeType = r.feeType
+		out.entryFee = r.entryFee
+		out.minParticipants = r.minParticipants
+		out.maxParticipants = r.maxParticipants
+		out.maxWins = r.maxWins
+		out.description = r.description
+		out.rules = r.rules
+		out.status = r.status
+		out.participantCount = r.participantCount
+		out.updatedAt = r.updatedAt
+		out.prizes = ps
+		return out
+	}
+	const form = ref<Lottery>(blankForm())
+	const scopeTypeOptions: SelOpt[] = [
+		{ label: '平台', value: 'platform' }, { label: '区域', value: 'region' },
+		{ label: '话题', value: 'topic' }, { label: '圈子', value: 'circle' }
+	] as SelOpt[]
+	const sponsorOptions: SelOpt[] = [
+		{ label: '按系统默认', value: '' }, { label: '平台承担', value: 'system' },
+		{ label: '范围方承担', value: 'user' }
+	] as SelOpt[]
+	const drawMethodOptions: SelOpt[] = [
+		{ label: '手动开奖', value: 'manual' }, { label: '自动开奖', value: 'auto' }
+	] as SelOpt[]
+	const feeTypeOptions: SelOpt[] = [
+		{ label: '积分', value: 'points' }, { label: '余额', value: 'balance' }
+	] as SelOpt[]
+	const prizeTypeOptions: SelOpt[] = [
+		{ label: '积分', value: 'points' }, { label: '余额', value: 'balance' },
+		{ label: '实物', value: 'goods' }
+	] as SelOpt[]
+	const formScopeLabel = computed<string>(() => scopeTypeLabel(form.value.scopeType))
+	const formScopeOptions = computed<SelOpt[]>(() => {
+		const src: FilterOption[] = scopeEntityOptions(form.value.scopeType)
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < src.length; i++) {
+			if (src[i].value.length > 0) out.push({ label: src[i].label, value: src[i].value })
+		}
+		return out
+	})
+	const sponsorHint = computed<string>(() => {
+		if (form.value.sponsorType == 'system') return '奖品费用由平台账户承担'
+		if (form.value.sponsorType == 'user') return '奖品费用由范围方（区域负责人/圈主等）承担'
+		return '按系统默认规则决定费用承担方'
+	})
+	function onFormScopeTypeChange(value: string): void {
+		form.value.scopeType = value
+		form.value.scopeId = ''
+	}
+	function openCreate(): void {
+		modalMode.value = 'create'
+		editingId.value = 0
+		form.value = blankForm()
+		editOpen.value = true
+	}
+	function openEdit(r: Lottery): void {
+		modalMode.value = 'edit'
+		editingId.value = r.id
+		form.value = cloneLottery(r)
+		editOpen.value = true
+	}
+	function openView(r: Lottery): void {
+		modalMode.value = 'view'
+		editingId.value = r.id
+		form.value = cloneLottery(r)
+		editOpen.value = true
+	}
+	function numOk(s: string): boolean {
+		const t: string = s.trim()
+		if (t.length == 0) return false
+		const n: number = parseFloat(t)
+		return !isNaN(n) && n >= 0
+	}
+	function saveForm(): void {
+		if (form.value.title.trim().length == 0) {
+			uni.showToast({ title: '请填写抽奖标题', icon: 'none' })
+			return
+		}
+		if (form.value.scopeType != 'platform' && form.value.scopeId.length == 0) {
+			uni.showToast({ title: '请选择' + formScopeLabel.value, icon: 'none' })
+			return
+		}
+		const nums: string[] = [form.value.entryFee, form.value.minParticipants, form.value.maxParticipants, form.value.maxWins] as string[]
+		for (let i: number = 0; i < nums.length; i++) {
+			if (!numOk(nums[i])) {
+				uni.showToast({ title: '入场费与人数须为不小于 0 的数字', icon: 'none' })
+				return
+			}
+		}
+		const saved: Lottery = cloneLottery(form.value)
+		saved.updatedAt = '2027-01-01 20:05'
+		if (modalMode.value == 'create') {
+			let maxId: number = 0
+			for (let i: number = 0; i < list.value.length; i++) {
+				if (list.value[i].id > maxId) maxId = list.value[i].id
+			}
+			saved.id = maxId + 1
+			saved.status = 'draft'
+			const next: Lottery[] = [saved]
+			for (let i: number = 0; i < list.value.length; i++) next.push(list.value[i])
+			list.value = next
+			uni.showToast({ title: '抽奖已创建为草稿，可发布后开始参与', icon: 'none' })
+		} else {
+			const next: Lottery[] = []
+			for (let i: number = 0; i < list.value.length; i++) {
+				next.push(list.value[i].id == saved.id ? saved : list.value[i])
+			}
+			list.value = next
+			uni.showToast({ title: '保存成功', icon: 'none' })
+		}
+		editOpen.value = false
+	}
+
+	// 奖品维护（表单内本地维护，保存活动时一起提交，对照源）
+	const prizeOpen = ref(false)
+	const prizeEditingId = ref(0)
+	const prizeForm = ref<Prize>({ id: 0, name: '', prizeType: 'points', prizeValue: '0', quantity: '1', sortOrder: '0', description: '', image: '' })
+	function openPrizeCreate(): void {
+		prizeEditingId.value = 0
+		prizeForm.value = { id: 0, name: '', prizeType: 'points', prizeValue: '0', quantity: '1', sortOrder: '0', description: '', image: '' }
+		prizeOpen.value = true
+	}
+	function openPrizeEdit(p: Prize): void {
+		prizeEditingId.value = p.id
+		prizeForm.value = { id: p.id, name: p.name, prizeType: p.prizeType, prizeValue: p.prizeValue, quantity: p.quantity, sortOrder: p.sortOrder, description: p.description, image: p.image }
+		prizeOpen.value = true
+	}
+	function savePrize(): void {
+		if (prizeForm.value.name.trim().length == 0) {
+			uni.showToast({ title: '请填写奖品名称', icon: 'none' })
+			return
+		}
+		if (!numOk(prizeForm.value.prizeValue) || !numOk(prizeForm.value.quantity) || !numOk(prizeForm.value.sortOrder)) {
+			uni.showToast({ title: '奖品数值、数量与排序须为不小于 0 的数字', icon: 'none' })
+			return
+		}
+		const p: Prize = prizeForm.value
+		if (prizeEditingId.value > 0) {
+			const next: Prize[] = []
+			for (let i: number = 0; i < form.value.prizes.length; i++) {
+				next.push(form.value.prizes[i].id == p.id ? p : form.value.prizes[i])
+			}
+			form.value.prizes = next
+		} else {
+			let maxId: number = 0
+			for (let i: number = 0; i < form.value.prizes.length; i++) {
+				if (form.value.prizes[i].id > maxId) maxId = form.value.prizes[i].id
+			}
+			p.id = maxId + 1
+			form.value.prizes.push(p)
+		}
+		prizeOpen.value = false
+		uni.showToast({ title: '奖品已保存', icon: 'none' })
+	}
+	function deletePrize(p: Prize): void {
+		uni.showModal({
+			title: '确认删除',
+			content: '确定删除奖品「' + p.name + '」？',
+			confirmText: '删除',
+			success: (res) => {
+				if (!res.confirm) return
+				const next: Prize[] = []
+				for (let i: number = 0; i < form.value.prizes.length; i++) {
+					if (form.value.prizes[i].id != p.id) next.push(form.value.prizes[i])
+				}
+				form.value.prizes = next
+				uni.showToast({ title: '奖品已删除', icon: 'none' })
+			}
+		})
+	}
+
+	const coverPickerOpen = ref(false)
+	const coverTarget = ref('cover')
+	const coverImages: string[] = [
+		'../../static/mock/evidence-1.png', '../../static/mock/evidence-2.png',
+		'../../static/mock/evidence-3.png', '../../static/mock/evidence-4.png',
+		'../../static/mock/evidence-5.png', '../../static/mock/evidence-6.png',
+		'../../static/mock/evidence-7.png', '../../static/mock/evidence-8.png'
+	] as string[]
+	function openCoverPicker(target: string): void {
+		coverTarget.value = target
+		coverPickerOpen.value = true
+	}
+	function onCoverSelected(img: string): void {
+		if (coverTarget.value == 'prize') prizeForm.value.image = img
+		else form.value.cover = img
+		coverPickerOpen.value = false
+	}
+
+	// 发布 / 取消 / 删除 / 开奖
+	function handlePublish(r: Lottery): void {
+		if (r.prizes.length == 0) {
+			uni.showToast({ title: '请先添加奖品再发布', icon: 'none' })
+			return
+		}
+		uni.showModal({
+			title: '发布抽奖',
+			content: '确定发布「' + r.title + '」？发布后用户即可参与。',
+			confirmText: '发布',
+			success: (res) => {
+				if (!res.confirm) return
+				r.status = 'published'
+				r.updatedAt = '2027-01-01 20:05'
+				refresh()
+				uni.showToast({ title: '已发布', icon: 'none' })
+			}
+		})
+	}
+	function handleCancel(r: Lottery): void {
+		uni.showModal({
+			title: '取消抽奖',
+			content: '确定取消「' + r.title + '」？已参与用户的入场费将退回。',
+			confirmText: '取消活动',
+			success: (res) => {
+				if (!res.confirm) return
+				r.status = 'cancelled'
+				r.updatedAt = '2027-01-01 20:05'
+				refresh()
+				uni.showToast({ title: '已取消活动', icon: 'none' })
+			}
+		})
+	}
+	function handleDelete(r: Lottery): void {
+		uni.showModal({
+			title: '确认删除',
+			content: '确定删除草稿「' + r.title + '」？删除后不可恢复。',
+			confirmText: '删除',
+			success: (res) => {
+				if (!res.confirm) return
+				const next: Lottery[] = []
+				for (let i: number = 0; i < list.value.length; i++) {
+					if (list.value[i].id != r.id) next.push(list.value[i])
+				}
+				list.value = next
+				uni.showToast({ title: '已删除', icon: 'none' })
+			}
+		})
+	}
+	const participantNames: string[] = [
+		'江滩夜跑阿凯', '长沙嗦粉君', '郑州二七塔下', '光谷程序员老周', '岳麓山下读书人',
+		'黄河路夜市摊主', '东湖绿道骑行队', '橘子洲头看日落', '中原万达逛吃团', '梅溪湖遛娃团',
+		'昙华林文创店', '商都遗址讲解员', '五一广场人从众', '汉口江滩放风筝', '二七广场花店'
+	] as string[]
+	function handleDraw(r: Lottery): void {
+		const minP: number = parseInt(r.minParticipants)
+		if (!isNaN(minP) && r.participantCount < minP) {
+			uni.showToast({ title: '参与人数未达到最少 ' + minP.toString() + ' 人，暂不能开奖', icon: 'none' })
+			return
+		}
+		if (r.prizes.length == 0) {
+			uni.showToast({ title: '暂无奖品，不能开奖', icon: 'none' })
+			return
+		}
+		uni.showModal({
+			title: '立即开奖',
+			content: '确定对「' + r.title + '」开奖？将按奖品数量抽取中奖者。',
+			confirmText: '开奖',
+			success: (res) => {
+				if (!res.confirm) return
+				r.status = 'drawing'
+				refresh()
+				let maxWid: number = 0
+				for (let i: number = 0; i < winners.value.length; i++) {
+					if (winners.value[i].id > maxWid) maxWid = winners.value[i].id
+				}
+				const next: Winner[] = []
+				for (let i: number = 0; i < winners.value.length; i++) next.push(winners.value[i])
+				let made: number = 0
+				for (let pi: number = 0; pi < r.prizes.length; pi++) {
+					const p: Prize = r.prizes[pi]
+					let qty: number = parseInt(p.quantity)
+					if (isNaN(qty) || qty < 0) qty = 0
+					if (qty > 3) qty = 3
+					for (let q: number = 0; q < qty; q++) {
+						maxWid = maxWid + 1
+						const name: string = participantNames[(r.id + made * 3) % participantNames.length]
+						const goods: boolean = p.prizeType == 'goods'
+						next.push(winner(maxWid, r.id, name, p.name, p.prizeType, goods ? '待发货' : '已发放', false, goods))
+						made = made + 1
+					}
+				}
+				winners.value = next
+				r.status = 'completed'
+				r.updatedAt = '2027-01-01 20:05'
+				refresh()
+				uni.showToast({ title: '开奖完成，共产生 ' + made.toString() + ' 条中奖记录', icon: 'none' })
+			}
+		})
+	}
+
+	// 参与者 / 中奖履约
+	const memberLotteryId = ref(0)
+	const participantsOpen = ref(false)
+	const winnersOpen = ref(false)
+	const winnerShown = ref(5)
+	const currentMemberTitle = computed<string>(() => {
+		const r: Lottery | null = findItem(memberLotteryId.value)
+		return r == null ? '' : r.title + '（参与 ' + r.participantCount.toString() + ' 人）'
+	})
+	const participants = computed<Participant[]>(() => {
+		const r: Lottery | null = findItem(memberLotteryId.value)
+		if (r == null || r.participantCount == 0) return [] as Participant[]
+		const out: Participant[] = []
+		const show: number = r.participantCount < 12 ? r.participantCount : 12
+		for (let i: number = 0; i < show; i++) {
+			out.push({
+				id: i + 1,
+				nickname: participantNames[(r.id + i) % participantNames.length],
+				userId: (22000 + r.id * 100 + i * 7).toString(),
+				avatar: '../../static/mock/photo-' + (i % 8 + 1).toString() + '.png',
+				createdAt: '2027-01-01 ' + (10 + i).toString() + ':0' + (i % 10).toString()
+			})
+		}
+		return out
+	})
+	const currentWinners = computed<Winner[]>(() => {
+		const out: Winner[] = []
+		for (let i: number = 0; i < winners.value.length; i++) {
+			if (winners.value[i].lotteryId == memberLotteryId.value) out.push(winners.value[i])
+		}
+		return out
+	})
+	const visibleWinners = computed<Winner[]>(() => {
+		const out: Winner[] = []
+		for (let i: number = 0; i < currentWinners.value.length && i < winnerShown.value; i++) {
+			out.push(currentWinners.value[i])
+		}
+		return out
+	})
+	function findWinner(id: number): Winner | null {
+		for (let i: number = 0; i < winners.value.length; i++) {
+			if (winners.value[i].id == id) return winners.value[i]
+		}
+		return null
+	}
+
+	const verifyOpen = ref(false)
+	const verifyTargetId = ref(0)
+	const verifyClaimCode = ref('')
+	const verifyTargetText = computed<string>(() => {
+		const w: Winner | null = findWinner(verifyTargetId.value)
+		return w == null ? '' : '中奖者：' + w.nickname + ' · ' + w.prizeName
+	})
+	function openVerify(w: Winner): void {
+		verifyTargetId.value = w.id
+		verifyClaimCode.value = ''
+		verifyOpen.value = true
+	}
+	function confirmVerify(): void {
+		const w: Winner | null = findWinner(verifyTargetId.value)
+		if (w == null) return
+		if (verifyClaimCode.value.trim().length == 0) {
+			uni.showToast({ title: '请填写核销码', icon: 'none' })
+			return
+		}
+		w.statusText = '已核销'
+		w.delivery = '已到店核销领取'
+		w.canVerify = false
+		verifyOpen.value = false
+		refresh()
+		uni.showToast({ title: '核销成功', icon: 'none' })
+	}
+	const shipOpen = ref(false)
+	const shipTargetId = ref(0)
+	const shipExpress = ref('')
+	const shipTrackingNo = ref('')
+	const expressOptions: SelOpt[] = [
+		{ label: '顺丰速运', value: '顺丰' }, { label: '中通快递', value: '中通' },
+		{ label: '圆通速递', value: '圆通' }, { label: '韵达快递', value: '韵达' },
+		{ label: '京东物流', value: '京东' }, { label: '中国邮政', value: '邮政' }
+	] as SelOpt[]
+	const shipTargetText = computed<string>(() => {
+		const w: Winner | null = findWinner(shipTargetId.value)
+		return w == null ? '' : '中奖者：' + w.nickname + ' · ' + w.prizeName + ' · ' + w.address
+	})
+	function openShip(w: Winner): void {
+		shipTargetId.value = w.id
+		shipExpress.value = ''
+		shipTrackingNo.value = ''
+		shipOpen.value = true
+	}
+	function confirmShip(): void {
+		const w: Winner | null = findWinner(shipTargetId.value)
+		if (w == null) return
+		if (shipExpress.value.length == 0) {
+			uni.showToast({ title: '请选择快递公司', icon: 'none' })
+			return
+		}
+		if (shipTrackingNo.value.trim().length == 0) {
+			uni.showToast({ title: '请填写运单号', icon: 'none' })
+			return
+		}
+		w.statusText = '已发货'
+		w.delivery = '已发货 · ' + shipExpress.value + ' ' + shipTrackingNo.value.trim()
+		w.canShip = false
+		shipOpen.value = false
+		refresh()
+		uni.showToast({ title: '发货成功', icon: 'none' })
+	}
+
+	function onRowAction(id: number, key: string): void {
+		const r: Lottery | null = findItem(id)
+		if (r == null) return
+		if (key == 'edit') openEdit(r)
+		else if (key == 'view') openView(r)
+		else if (key == 'publish') handlePublish(r)
+		else if (key == 'cancel') handleCancel(r)
+		else if (key == 'delete') handleDelete(r)
+		else if (key == 'draw') handleDraw(r)
+		else if (key == 'participants') {
+			memberLotteryId.value = id
+			participantsOpen.value = true
+		} else if (key == 'winners') {
+			memberLotteryId.value = id
+			winnerShown.value = 5
+			winnersOpen.value = true
+		}
+	}
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.lt-stat { flex-grow: 0; }
+	.lt-mt { margin-top: 24rpx; }
+	.lt-cover { margin-top: 16rpx; width: 480rpx; height: 270rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.lt-cover-cell { width: 25%; padding-right: 16rpx; padding-bottom: 16rpx; box-sizing: border-box; }
+	.lt-cover-img { width: 100%; height: 160rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.lt-prize { flex-direction: row; align-items: center; padding-top: 20rpx; padding-bottom: 20rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 16rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+	.lt-prize-img { width: 96rpx; height: 96rpx; border-radius: var(--lm-r8, 24rpx); margin-right: 24rpx; background-color: var(--lm-box, #FFFFFF); }
+	.lt-winner { flex-direction: column; padding-top: 24rpx; padding-bottom: 24rpx; padding-left: 24rpx; padding-right: 24rpx; margin-bottom: 16rpx; border-radius: var(--lm-r8, 24rpx); background-color: var(--lm-hover, #F5F7FA); }
+</style>

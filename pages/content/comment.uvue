@@ -1,6 +1,6 @@
 <template>
 	<!-- 评论管理：复刻 lingmeng 后台统一评论管理（pages_admin/comment/list.uvue）的字段与操作语义，
-	     UI 用 Pro X 组件重构，本地模拟数据不对接接口。
+	     UI 用 Pro X 组件重构，接口模式对接正式接口，演示模式模拟数据。
 	     状态口径同源站：0 正常 / 1 已删除 / 2 违规隐藏 / 3 审核中；
 	     置顶仅正常顶级评论、隐藏仅正常、恢复仅违规隐藏、通过/拒绝仅审核中、删除为非已删除。 -->
 	<lm-shell title="统一评论管理" crumb="内容治理" active-module="content-gov" active-page="/content/comment">
@@ -31,55 +31,55 @@
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
 				<lm-table title="评论列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无符合条件的评论" :total="filtered.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无符合条件的评论'" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-status-pill variant="soft-tb" color="primary" :text="'评论合计 ' + (store.length)"></lm-status-pill>
-					<lm-status-pill variant="soft-tb" color="warning" :text="'审核中 ' + (countStatus(3))"></lm-status-pill>
-					<lm-status-pill variant="soft-tb" color="danger" :text="'违规隐藏 ' + (countStatus(2))"></lm-status-pill>
-					<lm-status-pill variant="soft-tb" color="primary" :text="'已删除 ' + (countStatus(1))"></lm-status-pill>
+					<lm-status-pill variant="soft-tb" color="primary" :text="'评论合计 ' + (statTotal)"></lm-status-pill>
+					<lm-status-pill variant="soft-tb" color="warning" :text="'审核中 ' + (statByStatus(3))"></lm-status-pill>
+					<lm-status-pill variant="soft-tb" color="danger" :text="'违规隐藏 ' + (statByStatus(2))"></lm-status-pill>
+					<lm-status-pill variant="soft-tb" color="primary" :text="'已删除 ' + (statByStatus(1))"></lm-status-pill>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 查看详情：主评论信息 + 子回复列表（同源站详情弹窗），底部按状态给处置操作 -->
-		<lm-form-dialog v-model="detailOpen" :title="detail != null ? '评论详情 #' + detail.id.toString() : '评论详情'" :wide="true" variant="legacy">
+		<lm-form-dialog v-model="detailOpen" :title="detail != null ? '评论详情' : '评论详情'" :wide="true" variant="legacy">
 			<view v-if="detail != null" class="ct-form">
 				<view class="lm-row-wrap">
-					<view class="cm-avatar-wrap"><lm-avatar :name="detail.author" :size="40"></lm-avatar></view>
-					<text class="ct-prev-title">{{ detail.author }}</text>
-					<view v-if="detail.anonymous" class="ct-prev-flag ct-prev-flag-warning"><text class="ct-prev-flag-t lm-status-warn">匿名</text></view>
-					<view v-if="detail.pinned" class="ct-prev-flag ct-prev-flag-warning"><text class="ct-prev-flag-t lm-status-warn">置顶</text></view>
-					<view v-if="detail.first" class="ct-prev-flag ct-prev-flag-success"><text class="ct-prev-flag-t lm-status-ok">首评</text></view>
-					<view v-if="detail.authorReply" class="ct-prev-flag ct-prev-flag-success"><text class="ct-prev-flag-t lm-status-ok">作者</text></view>
+					<view class="cm-avatar-wrap"><lm-avatar :name="authorName(detail)" :size="40"></lm-avatar></view>
+					<text class="ct-prev-title">{{ authorName(detail) }}</text>
+					<view v-if="isAnonymous(detail)" class="ct-prev-flag ct-prev-flag-warning"><text class="ct-prev-flag-t lm-status-warn">匿名</text></view>
+					<view v-if="detail.is_pinned" class="ct-prev-flag ct-prev-flag-warning"><text class="ct-prev-flag-t lm-status-warn">置顶</text></view>
+					<view v-if="detail.is_first_comment" class="ct-prev-flag ct-prev-flag-success"><text class="ct-prev-flag-t lm-status-ok">首评</text></view>
+					<view v-if="authorName(detail)Reply" class="ct-prev-flag ct-prev-flag-success"><text class="ct-prev-flag-t lm-status-ok">作者</text></view>
 					<view :class="'ct-prev-status ct-prev-status-' + prevKind(detail.status)"><text :class="'ct-prev-status-t ct-prev-status-t-' + prevKind(detail.status)">{{ statusLabel(detail.status) }}</text></view>
 				</view>
 				<text class="ct-prev-body">{{ detail.content }}</text>
-				<view v-if="detail.images.length > 0" class="cm-imgs">
-					<image v-for="(im, ii) in detail.images" :key="ii" class="cm-img" :src="im" mode="aspectFill"></image>
+				<view v-if="imageUrls(detail).length > 0" class="cm-imgs">
+					<image v-for="(im, ii) in imageUrls(detail)" :key="ii" class="cm-img" :src="im" mode="aspectFill"></image>
 				</view>
-				<text v-if="detail.replyTo.length > 0" class="ct-prev-desc">{{ detail.replyTo }}</text>
-				<text v-if="detail.hideReason.length > 0" class="ct-prev-desc">隐藏理由：{{ detail.hideReason }}</text>
+				<text v-if="replyToText(detail).length > 0" class="ct-prev-desc">{{ replyToText(detail) }}</text>
+				<text v-if="strOf(detail.audit_reason).length > 0" class="ct-prev-desc">隐藏理由：{{ strOf(detail.audit_reason) }}</text>
 				<view class="ct-prev-kv">
-					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">评论者</text><text class="ct-prev-v">{{ detail.author }}（UID {{ detail.uid }}）</text></view></view>
-					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">关联</text><text class="ct-prev-v">{{ detail.entityType }} #{{ detail.entityId }}</text></view></view>
-					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">层级</text><text class="ct-prev-v">{{ detail.top ? '顶级' : '子回复' }}{{ detail.floor > 0 ? ' · ' + detail.floor.toString() + '楼' : '' }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">评论者</text><text class="ct-prev-v">{{ authorName(detail) }}（UID {{ detail.user_id }}）</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">关联</text><text class="ct-prev-v">{{ entityTypeLabel(detail.entity_type) }} #{{ detail.entity_id }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">层级</text><text class="ct-prev-v">{{ isTop(detail) ? '顶级' : '子回复' }}{{ detail.floor_no > 0 ? ' · ' + detail.floor_no.toString() + '楼' : '' }}</text></view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">来源</text><text class="ct-prev-v">{{ detail.source }}</text></view></view>
-					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">审核状态</text><text class="ct-prev-v">{{ reviewLabel(detail.review) }}</text></view></view>
-					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">回复数</text><text class="ct-prev-v">{{ detail.top ? detail.replies.toString() + ' 条' : '—' }}</text></view></view>
-					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">发布时间</text><text class="ct-prev-v">{{ detail.time }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">审核状态</text><text class="ct-prev-v">{{ reviewLabel(detail.status) }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">回复数</text><text class="ct-prev-v">{{ isTop(detail) ? detail.reply_count.toString() + ' 条' : '—' }}</text></view></view>
+					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row"><text class="ct-prev-k">发布时间</text><text class="ct-prev-v">{{ fmtTime(detail.created_at) }}</text></view></view>
 				</view>
-				<view v-if="detail.top">
+				<view v-if="isTop(detail)">
 					<text class="lm-card-title">子回复（{{ detailReplies.length }}）</text>
 					<view v-if="detailReplies.length == 0" class="ct-prev-kv"><text class="ct-prev-desc">该评论下暂无子回复</text></view>
 					<view v-for="r in detailReplies" :key="r.id" class="ct-prev-kv">
 						<view class="ct-prev-kv-col">
 							<view class="lm-row-center">
-								<view class="cm-avatar-wrap"><lm-avatar :name="r.author" variant="initial" :size="32"></lm-avatar></view>
-								<text class="ct-prev-v">{{ r.author }}{{ r.anonymous ? '（匿名）' : '' }} · {{ statusLabel(r.status) }} · {{ r.time }}</text>
+								<view class="cm-avatar-wrap"><lm-avatar :name="authorName(r)" variant="initial" :size="32"></lm-avatar></view>
+								<text class="ct-prev-v">{{ authorName(r) }}{{ isAnonymous(r) ? '（匿名）' : '' }} · {{ statusLabel(r.status) }} · {{ fmtTime(r.created_at) }}</text>
 							</view>
-							<text class="ct-prev-desc">{{ r.replyTo.length > 0 ? r.replyTo + '：' : '' }}{{ r.content }}</text>
-							<view v-if="r.images.length > 0" class="cm-imgs">
-								<image v-for="(im, ii) in r.images" :key="ii" class="cm-img cm-img-sm" :src="im" mode="aspectFill"></image>
+							<text class="ct-prev-desc">{{ replyToText(r).length > 0 ? replyToText(r) + '：' : '' }}{{ r.content }}</text>
+							<view v-if="imageUrls(r).length > 0" class="cm-imgs">
+								<image v-for="(im, ii) in imageUrls(r)" :key="ii" class="cm-img cm-img-sm" :src="im" mode="aspectFill"></image>
 							</view>
 						</view>
 					</view>
@@ -89,7 +89,7 @@
 				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
 				<view v-if="detail != null && detail.status == 3" class="lm-ml24"><lm-btn perm="lingmeng:comment:approve" cls="primary" text="通过" @click="askConfirm(detail.id, 'approve')"></lm-btn></view>
 				<view v-if="detail != null && detail.status == 3" class="lm-ml24"><lm-btn perm="lingmeng:comment:reject" text="拒绝" @click="askConfirm(detail.id, 'reject')"></lm-btn></view>
-				<view v-if="detail != null && detail.top && detail.status == 0" class="lm-ml24"><lm-btn perm="lingmeng:comment:status" text="置顶/取消" @click="onPin(detail.id)"></lm-btn></view>
+				<view v-if="detail != null && isTop(detail) && detail.status == 0" class="lm-ml24"><lm-btn perm="lingmeng:comment:status" text="置顶/取消" @click="onPin(detail.id)"></lm-btn></view>
 				<view v-if="detail != null && detail.status == 0" class="lm-ml24"><lm-btn text="隐藏" @click="openHide(detail.id)"></lm-btn></view>
 				<view v-if="detail != null && detail.status == 2" class="lm-ml24"><lm-btn cls="primary" text="恢复" @click="onRestore(detail.id)"></lm-btn></view>
 				<view v-if="detail != null && detail.status != 1" class="lm-ml24"><lm-btn perm="lingmeng:comment:delete" text="删除" @click="askConfirm(detail.id, 'delete')"></lm-btn></view>
@@ -119,21 +119,86 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo } from '../../utils/types.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import contentApi, { rowsOf, totalOf, toastErr, fmtTime, strOf, arrOf } from '../../api/modules/content.uts'
 	import { mockContentCommentItems } from '../../api/mock/content.uts'
 
-	// 模拟评论：字段对照源站 CommentItem（作者/匿名/内容/关联实体/层级/来源/楼层/
-	// 回复数/状态/置顶/首评/作者回复/时间）；review 为审核结论，与可见状态 status 分开筛选
+	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
+	const total = ref(0)
+	// 统计同源：接口模式取 /admin/content-stats 的 comments 计数，演示模式本地计数
+	const statTotalApi = ref(0)
+	const statByApi = ref<any>(null)
+
+	// 后端真实字段（CommentResponse）；审核结论由 status 表达（3审核中/0已通过/2已拒绝隐藏），
+	// 无独立 review 字段；images 为 [{url,width,height}]；演示数据同结构
+	type CommentUser = { id: string, nickname: string, avatar: string }
+	type CommentImage = { url: string, width: number, height: number }
+	type EntityPreview = { id: string, title: string, content_preview: string, cover_url: string }
 	type CommentItem = {
-		id: number, parentId: number, author: string, uid: string, anonymous: boolean,
-		content: string, images: string[], entityType: string, entityId: string, top: boolean, replyTo: string,
-		source: string, floor: number, replies: number, status: number, review: string,
-		pinned: boolean, first: boolean, authorReply: boolean, hideReason: string, time: string
+		id: string, entity_type: string, entity_id: string, user_id: string,
+		user: CommentUser | null, parent_id: string | null, root_id: string | null,
+		reply_to_uid: string | null, reply_to_user: CommentUser | null,
+		reply_to_comment_preview: string, content: string, images: CommentImage[] | null,
+		reply_count: number, is_pinned: boolean, status: number, audit_reason: string,
+		floor_no: number, is_first_comment: boolean, is_author_reply: boolean,
+		source: string, ai_origin: boolean, anonymous_id: string | null,
+		entity_preview: EntityPreview | null, created_at: number
 	}
-	const store = ref<CommentItem[]>(mockContentCommentItems() as CommentItem[])
+	const store = ref<CommentItem[]>(isApi ? [] as CommentItem[] : mockContentCommentItems() as CommentItem[])
+
+	function authorName(c: CommentItem): string {
+		return c.user != null && strOf(c.user.nickname).length > 0 ? c.user.nickname : '用户'
+	}
+	function isAnonymous(c: CommentItem): boolean {
+		return c.anonymous_id != null && strOf(c.anonymous_id).length > 0 && strOf(c.anonymous_id) != '0'
+	}
+	function isTop(c: CommentItem): boolean {
+		return c.parent_id == null || strOf(c.parent_id).length == 0 || strOf(c.parent_id) == '0'
+	}
+	function imageUrls(c: CommentItem): string[] {
+		const out: string[] = []
+		const list = arrOf(c.images)
+		for (let i: number = 0; i < list.length; i++) {
+			const u: string = typeof list[i] == 'string' ? strOf(list[i]) : strOf(list[i].url)
+			if (u.length > 0) out.push(u)
+		}
+		return out
+	}
+	function replyToText(c: CommentItem): string {
+		if (c.reply_to_user != null && strOf(c.reply_to_user.nickname).length > 0) {
+			return '回复 ' + c.reply_to_user.nickname
+		}
+		return strOf(c.reply_to_comment_preview)
+	}
+	function entityTypeLabel(t: string): string {
+		if (t == 'note') return '笔记'
+		if (t == 'idle_item' || t == 'idle') return '闲置'
+		if (t == 'store_product' || t == 'product') return '商品'
+		if (t == 'takeaway_order' || t == 'takeaway') return '外卖评价'
+		if (t == 'rating_item' || t == 'rating') return '评分'
+		if (t == 'circle') return '圈子'
+		if (t == 'topic') return '话题'
+		if (t == 'gathering_activity') return '组局活动'
+		return t.length > 0 ? t : '—'
+	}
+	function entityLabel(c: CommentItem): string {
+		// 名称回填：有关联标题显示标题，不堆雪花 ID
+		if (c.entity_preview != null && strOf(c.entity_preview.title).length > 0) {
+			return entityTypeLabel(c.entity_type) + ' · ' + c.entity_preview.title
+		}
+		return entityTypeLabel(c.entity_type)
+	}
+	function sourceLabel(v: string): string {
+		if (v == 'user' || v.length == 0) return '用户'
+		if (v == 'smartheat' || v == 'ai') return 'AI自动'
+		if (v == 'ai_assist') return 'AI辅助'
+		return v
+	}
 
 	type Opt = { label: string, value: string }
 	const reviewOpts: Opt[] = [
@@ -151,16 +216,63 @@
 	const visibleStatus = ref('')
 	const page = ref(1)
 	const pageSize = ref(20)
-	watch([keyword, reviewStatus, visibleStatus], () => { page.value = 1 })
+	// 审核筛选与可见筛选都落到后端 status：可见优先，其次审核映射
+	function statusParam(): string {
+		if (visibleStatus.value.length > 0) return visibleStatus.value
+		if (reviewStatus.value == 'pending') return '3'
+		if (reviewStatus.value == 'approved') return '0'
+		if (reviewStatus.value == 'rejected') return '2'
+		return ''
+	}
+	watch([keyword, reviewStatus, visibleStatus], () => {
+		page.value = 1
+		if (isApi) load()
+	})
 	function onReset(): void {
 		keyword.value = ''
 		reviewStatus.value = ''
 		visibleStatus.value = ''
 		page.value = 1
 	}
-	function onQuery(): void { page.value = 1 }
-	function onPage(p: number): void { page.value = p }
-	function onSize(s: number): void { pageSize.value = s }
+	function onQuery(): void {
+		page.value = 1
+		if (isApi) load()
+	}
+	function onPage(p: number): void {
+		page.value = p
+		if (isApi) load()
+	}
+	function onSize(s: number): void {
+		pageSize.value = s
+		page.value = 1
+		if (isApi) load()
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		loading.value = true
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value }
+			const kw: string = keyword.value.trim()
+			if (kw.length > 0) params.keyword = kw
+			const st: string = statusParam()
+			if (st.length > 0) params.status = st
+			const data: any = await contentApi.get('/comments/admin', params)
+			store.value = rowsOf(data) as CommentItem[]
+			total.value = totalOf(data)
+			loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
+	}
+	async function loadStats(): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await contentApi.get('/admin/content-stats', null)
+			if (data != null && data.comments != null) {
+				statTotalApi.value = Number(data.comments.total)
+				statByApi.value = data.comments.by_status
+			}
+		} catch (_e: any) {}
+	}
+	onMounted(() => { load(); loadStats() })
 
 	function statusLabel(s: number): string {
 		if (s == 0) return '正常'
@@ -181,30 +293,37 @@
 		if (s == 3) return 'danger'
 		return 'info'
 	}
-	function reviewLabel(r: string): string {
-		if (r == 'pending') return '审核中'
-		if (r == 'approved') return '已通过'
-		if (r == 'rejected') return '已拒绝'
+	function reviewLabel(s: number): string {
+		if (s == 3) return '审核中'
+		if (s == 0) return '已通过'
+		if (s == 2) return '已拒绝'
 		return '—'
 	}
-	function countStatus(s: number): number {
+	const statTotal = computed<number>(() => isApi ? statTotalApi.value : store.value.length)
+	function statByStatus(s: number): number {
+		if (isApi) {
+			if (statByApi.value == null) return 0
+			const v: any = statByApi.value[s.toString()]
+			return v == null ? 0 : Number(v)
+		}
 		let n: number = 0
 		for (let i: number = 0; i < store.value.length; i++) if (store.value[i].status == s) n++
 		return n
 	}
-	function findItem(id: number): CommentItem | null {
+	function findItem(id: string): CommentItem | null {
 		for (let i: number = 0; i < store.value.length; i++) if (store.value[i].id == id) return store.value[i]
 		return null
 	}
 
 	const filtered = computed<CommentItem[]>(() => {
+		if (isApi) return store.value
 		const out: CommentItem[] = []
 		const kw: string = keyword.value.trim()
+		const st: string = statusParam()
 		for (let i: number = 0; i < store.value.length; i++) {
 			const c: CommentItem = store.value[i]
-			if (kw.length > 0 && c.content.indexOf(kw) < 0 && c.author.indexOf(kw) < 0 && c.uid.indexOf(kw) < 0) continue
-			if (reviewStatus.value.length > 0 && c.review != reviewStatus.value) continue
-			if (visibleStatus.value.length > 0 && c.status.toString() != visibleStatus.value) continue
+			if (kw.length > 0 && c.content.indexOf(kw) < 0 && authorName(c).indexOf(kw) < 0 && c.user_id.indexOf(kw) < 0) continue
+			if (st.length > 0 && c.status.toString() != st) continue
 			out.push(c)
 		}
 		return out
@@ -217,88 +336,112 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const c: CommentItem = filtered.value[i]
 			let flags: string = statusLabel(c.status)
-			if (c.pinned) flags += ' · 置顶'
-			if (c.first) flags += ' · 首评'
-			if (c.authorReply) flags += ' · 作者'
-			// 操作可见性同源站 can* 规则
+			if (c.is_pinned) flags += ' · 置顶'
+			if (c.is_first_comment) flags += ' · 首评'
+			if (c.is_author_reply) flags += ' · 作者'
 			const acts: PtAct[] = [ptLabelAct('view', '查看', '#377DFF')]
 			if (c.status == 3) {
 				acts.push(ptLabelAct('approve', '通过', '#0E9F6E'))
 				acts.push(ptLabelAct('reject', '拒绝', '#E5484D'))
 			}
-			if (c.top && c.status == 0) acts.push(ptLabelAct('pin', c.pinned ? '取消置顶' : '置顶', '#606266'))
+			if (isTop(c) && c.status == 0) acts.push(ptLabelAct('pin', c.is_pinned ? '取消置顶' : '置顶', '#606266'))
 			if (c.status == 0) acts.push(ptLabelAct('hide', '隐藏', '#D97706'))
 			if (c.status == 2) acts.push(ptLabelAct('restore', '恢复', '#0E9F6E'))
 			if (c.status != 1) acts.push(ptLabelAct('delete', '删除', '#E5484D'))
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			const contentCell: PtCell = ptCell('content', 'main', c.content)
-			contentCell.sub = c.replyTo
+			contentCell.sub = replyToText(c)
 			out.push(ptRow(c.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
-				// 评论者头像（系统 Logo 占位）+ 昵称 + UID
-				ptPerson('author', c.author + (c.anonymous ? '（匿名）' : ''), 'UID ' + c.uid, ''),
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
+				ptPerson('author', authorName(c) + (isAnonymous(c) ? '（匿名）' : ''), 'UID ' + c.user_id, c.user != null ? strOf(c.user.avatar) : ''),
 				contentCell,
-				// 评论配图缩略图组
-				ptThumbs('images', c.images),
-				ptCell('entity', 'text', c.entityType + ' #' + c.entityId),
-				ptPill('level', c.top ? '顶级' : '子回复', c.top ? 'blue' : 'gray'),
-				ptCell('source', 'text', c.source),
-				ptCell('floor', 'text', c.floor > 0 ? c.floor.toString() + '楼' : '—'),
-				ptCell('replies', 'text', c.top ? c.replies.toString() : '—'),
+				ptThumbs('images', imageUrls(c)),
+				ptCell('entity', 'text', entityLabel(c)),
+				ptPill('level', isTop(c) ? '顶级' : '子回复', isTop(c) ? 'blue' : 'gray'),
+				ptCell('source', 'text', sourceLabel(strOf(c.source))),
+				ptCell('floor', 'text', c.floor_no > 0 ? c.floor_no.toString() + '楼' : '—'),
+				ptCell('replies', 'text', isTop(c) ? c.reply_count.toString() : '—'),
 				ptPill('status', flags, statusKind(c.status)),
-				ptCell('time', 'text', c.time),
+				ptCell('time', 'text', fmtTime(c.created_at)),
 				ops
 			]))
 		}
 		return out
 	})
-	// 本地处置：重建列表触发响应式，详情弹窗按 id 实时取最新一条
-	function patch(id: number, status: number, review: string, pinned: boolean, reason: string): void {
+	// 本地处置（演示模式）：重建列表触发响应式
+	function patch(id: string, status: number, pinned: boolean, reason: string): void {
 		const list: CommentItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			const c: CommentItem = store.value[i]
 			if (c.id == id) {
-				list.push({
-					id: c.id, parentId: c.parentId, author: c.author, uid: c.uid, anonymous: c.anonymous,
-					content: c.content, images: c.images, entityType: c.entityType, entityId: c.entityId, top: c.top,
-					replyTo: c.replyTo, source: c.source, floor: c.floor, replies: c.replies,
-					status: status, review: review, pinned: pinned, first: c.first,
-					authorReply: c.authorReply, hideReason: reason, time: c.time
-				})
+				const next: CommentItem = {
+					id: c.id, entity_type: c.entity_type, entity_id: c.entity_id, user_id: c.user_id,
+					user: c.user, parent_id: c.parent_id, root_id: c.root_id,
+					reply_to_uid: c.reply_to_uid, reply_to_user: c.reply_to_user,
+					reply_to_comment_preview: c.reply_to_comment_preview, content: c.content, images: c.images,
+					reply_count: c.reply_count, is_pinned: pinned, status: status, audit_reason: reason,
+					floor_no: c.floor_no, is_first_comment: c.is_first_comment, is_author_reply: c.is_author_reply,
+					source: c.source, ai_origin: c.ai_origin, anonymous_id: c.anonymous_id,
+					entity_preview: c.entity_preview, created_at: c.created_at
+				}
+				list.push(next)
 			} else list.push(c)
 		}
 		store.value = list
 	}
 	function toast(t: string): void { uni.showToast({ title: t, icon: 'none' }) }
+	// 接口模式处置后刷新列表与统计（同源）
+	async function afterAction(msg: string): Promise<void> {
+		toast(msg)
+		await load()
+		loadStats()
+		if (detailOpen.value && detailId.value.length > 0) loadReplies(detailId.value)
+	}
 
 	const detailOpen = ref(false)
-	const detailId = ref(0)
+	const detailId = ref('')
+	const emptyComment: CommentItem = {
+		id: '', entity_type: '', entity_id: '', user_id: '', user: null, parent_id: null, root_id: null,
+		reply_to_uid: null, reply_to_user: null, reply_to_comment_preview: '', content: '', images: null,
+		reply_count: 0, is_pinned: false, status: 0, audit_reason: '', floor_no: 0,
+		is_first_comment: false, is_author_reply: false, source: '', ai_origin: false,
+		anonymous_id: null, entity_preview: null, created_at: 0
+	}
 	const detail = computed<CommentItem>(() => {
 		const c: CommentItem | null = findItem(detailId.value)
-		return c != null ? c : store.value[0]
+		return c != null ? c : emptyComment
 	})
+	const apiReplies = ref<CommentItem[]>([])
+	async function loadReplies(id: string): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await contentApi.get('/comments/' + id + '/replies', { page: 1, page_size: 100 })
+			apiReplies.value = rowsOf(data) as CommentItem[]
+		} catch (_e: any) { apiReplies.value = [] }
+	}
 	const detailReplies = computed<CommentItem[]>(() => {
+		if (isApi) return apiReplies.value
 		const out: CommentItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
-			if (store.value[i].parentId == detailId.value) out.push(store.value[i])
+			if (strOf(store.value[i].parent_id) == detailId.value) out.push(store.value[i])
 		}
 		return out
 	})
 
 	const hideOpen = ref(false)
-	const hideId = ref(0)
+	const hideId = ref('')
 	const hideReason = ref('')
-	function openHide(id: number): void {
+	function openHide(id: string): void {
 		hideId.value = id
 		hideReason.value = ''
 		hideOpen.value = true
 	}
-	function onHide(): void {
+	async function onHide(): Promise<void> {
 		const c: CommentItem | null = findItem(hideId.value)
 		if (c == null) return
 		const reason: string = hideReason.value.trim()
@@ -306,29 +449,51 @@
 			toast('请填写隐藏理由')
 			return
 		}
-		patch(c.id, 2, c.review, false, reason)
+		if (isApi) {
+			try {
+				await contentApi.patch('/comments/' + c.id + '/status', { status: 2, reason: reason })
+				hideOpen.value = false
+				afterAction('已隐藏')
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		patch(c.id, 2, false, reason)
 		hideOpen.value = false
 		toast('已隐藏')
 	}
-	function onPin(id: number): void {
+	async function onPin(id: string): Promise<void> {
 		const c: CommentItem | null = findItem(id)
 		if (c == null) return
-		if (!c.top || c.status != 0) {
+		if (!isTop(c) || c.status != 0) {
 			toast('仅正常状态的顶级评论可置顶')
 			return
 		}
-		patch(c.id, c.status, c.review, !c.pinned, c.hideReason)
-		toast(c.pinned ? '已取消置顶' : '已置顶')
+		if (isApi) {
+			try {
+				await contentApi.post('/comments/' + c.id + '/pin', { is_pinned: !c.is_pinned })
+				afterAction(c.is_pinned ? '已取消置顶' : '已置顶')
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		patch(c.id, c.status, !c.is_pinned, strOf(c.audit_reason))
+		toast(c.is_pinned ? '已取消置顶' : '已置顶')
 	}
-	function onRestore(id: number): void {
+	async function onRestore(id: string): Promise<void> {
 		const c: CommentItem | null = findItem(id)
 		if (c == null) return
-		patch(c.id, 0, c.review == 'rejected' ? 'approved' : c.review, c.pinned, '')
+		if (isApi) {
+			try {
+				await contentApi.patch('/comments/' + c.id + '/status', { status: 0, reason: '' })
+				afterAction('已恢复')
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		patch(c.id, 0, c.is_pinned, '')
 		toast('已恢复')
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKey = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const c: CommentItem | null = findItem(confirmId.value)
@@ -337,32 +502,49 @@
 		if (confirmKey.value == 'reject') return { title: '拒绝评论', desc: '确定拒绝该评论？拒绝后将标记为违规隐藏。' + preview, okText: '确定', primary: false }
 		return { title: '确认删除', desc: '确定要删除此评论吗？删除后不可恢复。' + preview, okText: '确定', primary: false }
 	})
-	function askConfirm(id: number, key: string): void {
+	function askConfirm(id: string, key: string): void {
 		confirmId.value = id
 		confirmKey.value = key
 		confirmOpen.value = true
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		const c: CommentItem | null = findItem(confirmId.value)
 		if (c == null) return
+		if (isApi) {
+			try {
+				if (confirmKey.value == 'approve') {
+					await contentApi.patch('/comments/' + c.id + '/status', { status: 0, reason: '' })
+					afterAction('已通过')
+				} else if (confirmKey.value == 'reject') {
+					await contentApi.patch('/comments/' + c.id + '/status', { status: 2, reason: '审核不通过' })
+					afterAction('已拒绝')
+				} else {
+					await contentApi.del('/comments/' + c.id)
+					detailOpen.value = false
+					afterAction('已删除')
+				}
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		if (confirmKey.value == 'approve') {
-			patch(c.id, 0, 'approved', c.pinned, '')
+			patch(c.id, 0, c.is_pinned, '')
 			toast('已通过')
 		} else if (confirmKey.value == 'reject') {
-			patch(c.id, 2, 'rejected', false, '审核不通过')
+			patch(c.id, 2, false, '审核不通过')
 			toast('已拒绝')
 		} else {
-			// 源站删除为软删（status=1），行保留在「已删除」筛选下
-			patch(c.id, 1, c.review, false, c.hideReason)
+			patch(c.id, 1, false, strOf(c.audit_reason))
 			toast('已删除')
 		}
 	}
 
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		if (key == 'view') {
 			detailId.value = id
+			apiReplies.value = []
 			detailOpen.value = true
+			loadReplies(id)
 		} else if (key == 'pin') onPin(id)
 		else if (key == 'hide') openHide(id)
 		else if (key == 'restore') onRestore(id)

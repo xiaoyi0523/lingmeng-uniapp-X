@@ -8,7 +8,7 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="区域热帖精帖规则" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无符合条件的规则" :total="filtered.length" :page="page" :size="pageSize"
+					empty-text="暂无符合条件的规则" :total="filtered.length" :page="page" :size="pageSize" :loading="loading"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-status-pill variant="soft-tb" color="primary" :text="(rulesSummary)"></lm-status-pill>
 					<lm-status-pill v-if="draftCount > 0" variant="soft-tb" color="warning" :text="'未发布草稿 ' + (draftCount)"></lm-status-pill>
@@ -192,7 +192,7 @@
 					<image class="nb-note-img" :src="n.cover" mode="aspectFill"></image>
 					<view class="lm-person-body lm-person-body--mlr24">
 						<text class="lm-person-name lm-person-name--w500">{{ n.title }}</text>
-						<text class="lm-hint lm-hint--mt6">{{ n.typeLabel }} · 热度 {{ n.popularity }} · 赞 {{ n.likes }} · 评 {{ n.comments }} · 浏览 {{ n.views }} · {{ n.ageDays }} 天前</text>
+						<text class="lm-hint lm-hint--mt6">{{ n.meta }}</text>
 					</view>
 					<view class="nb-note-tags">
 						<lm-status-pill v-if="n.hot" variant="badge" color="hot" text="热帖"></lm-status-pill>
@@ -209,13 +209,13 @@
 			<view class="ct-form">
 				<view class="nb-sec"><text class="nb-sec-t">配置审计</text><text class="lm-meta">审计 {{ auditRows.length }} 条 · 运行 {{ runRows.length }} 条</text></view>
 				<view v-for="(a, ai) in auditRows" :key="ai" class="nb-list-row">
-					<view class="lm-person-body"><text class="nb-list-t">v{{ a.version }} · {{ a.action }} · {{ a.reason.length > 0 ? a.reason : '—' }}</text><text class="lm-hint lm-hint--mt4">{{ a.time }} · 操作人 {{ a.operator }}</text></view>
+					<view class="lm-person-body"><text class="nb-list-t">v{{ a.version }} · {{ a.action }} · {{ a.change_reason.length > 0 ? a.change_reason : '—' }}</text><text class="lm-hint lm-hint--mt4">{{ fmtTime(a.created_at) }} · 操作人 {{ a.operator_id }}</text></view>
 					<view v-if="a.action == 'publish'" class="nb-act" @click="askRollback(ai)"><text class="nb-act-t nb-act-danger">回滚</text></view>
 				</view>
 				<text v-if="auditRows.length == 0" class="lm-hint">暂无审计记录</text>
 				<view class="nb-sec"><text class="nb-sec-t">评估运行</text></view>
 				<view v-for="(r, ri) in runRows" :key="'r' + ri" class="nb-list-row">
-					<view class="lm-person-body"><text class="nb-list-t">{{ r.status }} · 更新 {{ r.updated }} · 失败 {{ r.failed }}/{{ r.total }}</text><text class="lm-hint lm-hint--mt4">{{ r.trigger }} · v{{ r.version }} · {{ r.time }}</text></view>
+					<view class="lm-person-body"><text class="nb-list-t">{{ r.status }} · 更新 {{ r.notes_updated }} · 失败区域 {{ r.regions_failed }}/{{ r.regions_total }}</text><text class="lm-hint lm-hint--mt4">{{ r.trigger }} · v{{ r.rule_version }} · {{ fmtTime(r.started_at) }}</text></view>
 				</view>
 				<text v-if="runRows.length == 0" class="lm-hint">暂无评估运行记录</text>
 			</view>
@@ -231,23 +231,44 @@
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo } from '../../utils/types.uts'
-	import { rowInScope } from '../../utils/scope.uts'
+	import { rowInScopeStr } from '../../utils/scope.uts'
+	import { isApiMode, apiGet, apiPost, apiPut, apiDelete, toastErr, fmtTime, loadConfigRowsByRegion, arrOf, strOf, numOf } from '../../api/modules/content.uts'
+	import { loadAllRegions } from '../../api/modules/region.uts'
 	import { mockContentRegionNoteBadgeRulesConfigs, mockContentRegionNoteBadgeRulesSamples, mockContentRegionNoteBadgeRulesRuns } from '../../api/mock/content.uts'
 
-	// 字段对照源 index.uvue + rule-num-fields.uvue：enabled/candidate_max_age_days/max_hot/
-	// max_featured/sort_by、stability_rule(hot/featured_exit_buffer、min_hold_hours、
-	// max_per_author/circle、manual_counts_toward_quota、allow_hot_featured_overlap)、
-	// hot_enabled/featured_enabled、hot_rule/featured_rule(allowed_note_types、10 个数字门槛、
-	// require_audio/video)、version/has_draft/inherited/has_override/change_reason
-	type RuleNode = { types: number[], nums: string[], reqAudio: boolean, reqVideo: boolean }
+	// 后端 RegionNoteBadgeRuleResponse 真实字段；name/logo/desc 为区域名称回填，
+	// draft 为未发布草稿（编辑优先回填草稿）
+	type RuleNode = {
+		min_like_count: number | null, min_view_count: number | null,
+		min_comment_count: number | null, min_popularity: number | null,
+		min_squat_count: number | null, min_topic_count: number | null,
+		max_topic_count: number | null, min_image_count: number | null,
+		require_video: boolean | null, require_audio: boolean | null,
+		min_audio_duration_sec: number | null, allowed_note_types: number[] | null,
+		max_note_age_days: number | null
+	}
+	type Stability = {
+		hot_exit_buffer: number, featured_exit_buffer: number, min_hold_hours: number,
+		max_per_author: number, max_per_circle: number,
+		manual_counts_toward_quota: boolean, allow_hot_featured_overlap: boolean
+	}
+	type DraftView = {
+		enabled: boolean, hot_enabled: boolean, featured_enabled: boolean,
+		hot_rule: RuleNode, featured_rule: RuleNode, stability_rule: Stability,
+		max_hot: number, max_featured: number, sort_by: string,
+		candidate_max_age_days: number, change_reason: string
+	}
 	type BadgeCfg = {
-		id: number, regionId: number, name: string, logo: string, desc: string,
-		enabled: boolean, candAge: number, maxHot: number, maxFeat: number, sortBy: string,
-		hotOn: boolean, featOn: boolean, hot: RuleNode, feat: RuleNode,
-		hotBuf: number, featBuf: number, minHold: number, maxAuthor: number, maxCircle: number,
-		manualQuota: boolean, overlap: boolean,
-		version: number, hasDraft: boolean, inherited: boolean, hasOverride: boolean,
-		reason: string, publishedAt: string, updatedAt: string
+		configured: boolean, id: string, region_id: string,
+		requested_region_id: string, source_region_id: string,
+		region_name: string, region_logo: string, name: string, logo: string, desc: string,
+		inherited: boolean, has_override: boolean,
+		enabled: boolean, hot_enabled: boolean, featured_enabled: boolean,
+		hot_rule: RuleNode, featured_rule: RuleNode, stability_rule: Stability,
+		max_hot: number, max_featured: number, sort_by: string, candidate_max_age_days: number,
+		version: number, has_draft: boolean, draft: DraftView | null,
+		published_by: number, published_at: number, change_reason: string,
+		created_at: number, updated_at: number
 	}
 	type Opt = { label: string, value: string }
 	const sortOpts: Opt[] = [
@@ -278,29 +299,86 @@
 		{ value: 0, label: '图文 0' }, { value: 1, label: '视频 1' }, { value: 2, label: '语音 2' }
 	]
 	function emptyNums(): string[] { return ['', '', '', '', '', '', '', '', '', ''] }
-	function rule(types: number[], nums: string[], ra: boolean, rv: boolean): RuleNode {
-		return { types: types, nums: nums, reqAudio: ra, reqVideo: rv }
+	function ruleFromNums(types: number[], nums: string[], ra: boolean, rv: boolean): RuleNode {
+		const v = (i: number): number | null => parseNonNegInt(nums[i]) > 0 ? parseNonNegInt(nums[i]) : null
+		return {
+			min_like_count: v(0), min_comment_count: v(1), min_view_count: v(2),
+			min_squat_count: v(3), min_popularity: v(4), min_topic_count: v(5),
+			max_topic_count: v(6), min_image_count: v(7), min_audio_duration_sec: v(8),
+			max_note_age_days: v(9),
+			require_audio: ra ? true : null, require_video: rv ? true : null,
+			allowed_note_types: types.length > 0 ? types : null
+		}
 	}
-	function baseCfg(id: number, regionId: number, name: string, logo: string, desc: string): BadgeCfg {
+	function numsOf(r: RuleNode | null): string[] {
+		if (r == null) return emptyNums()
+		const vals: (number | null)[] = [r.min_like_count, r.min_comment_count, r.min_view_count,
+			r.min_squat_count, r.min_popularity, r.min_topic_count, r.max_topic_count,
+			r.min_image_count, r.min_audio_duration_sec, r.max_note_age_days]
+		const out: string[] = []
+		for (let i: number = 0; i < vals.length; i++) out.push(vals[i] != null ? (vals[i] as number).toString() : '')
+		return out
+	}
+	function typesOf(r: RuleNode | null): number[] {
+		if (r == null || r.allowed_note_types == null) return [] as number[]
+		return copyTypes(r.allowed_note_types as number[])
+	}
+	function baseCfg(region_id: string, name: string, logo: string): BadgeCfg {
 		const hotNums: string[] = emptyNums(); hotNums[0] = '100'; hotNums[1] = '20'; hotNums[2] = '2000'; hotNums[4] = '500'; hotNums[9] = '7'
 		const featNums: string[] = emptyNums(); featNums[0] = '300'; featNums[1] = '50'; featNums[2] = '5000'; featNums[4] = '1000'; featNums[7] = '3'; featNums[9] = '30'
 		return {
-			id: id, regionId: regionId, name: name, logo: logo, desc: desc,
-			enabled: true, candAge: 30, maxHot: 50, maxFeat: 20, sortBy: 'popularity',
-			hotOn: true, featOn: true, hot: rule([] as number[], hotNums, false, false), feat: rule([0, 1] as number[], featNums, false, false),
-			hotBuf: 10, featBuf: 5, minHold: 6, maxAuthor: 2, maxCircle: 5, manualQuota: false, overlap: true,
-			version: 6, hasDraft: false, inherited: false, hasOverride: false,
-			reason: '', publishedAt: '2026-12-28 10:00', updatedAt: '2026-12-30 14:26'
+			configured: false, id: '0', region_id: region_id,
+			requested_region_id: region_id, source_region_id: region_id,
+			region_name: name, region_logo: logo, name: name, logo: logo,
+			desc: region_id == '0' ? '平台范围热精规则' : '未单独配置 · 内置默认',
+			inherited: false, has_override: false,
+			enabled: true, hot_enabled: true, featured_enabled: true,
+			hot_rule: ruleFromNums([] as number[], hotNums, false, false),
+			featured_rule: ruleFromNums([0, 1] as number[], featNums, false, false),
+			stability_rule: {
+				hot_exit_buffer: 10, featured_exit_buffer: 5, min_hold_hours: 6,
+				max_per_author: 2, max_per_circle: 5,
+				manual_counts_toward_quota: false, allow_hot_featured_overlap: true
+			},
+			max_hot: 50, max_featured: 20, sort_by: 'popularity', candidate_max_age_days: 30,
+			version: 0, has_draft: false, draft: null,
+			published_by: 0, published_at: 0, change_reason: '',
+			created_at: 0, updated_at: 0
 		}
 	}
-	const cfgs = ref<BadgeCfg[]>(mockContentRegionNoteBadgeRulesConfigs() as BadgeCfg[])
+	const isApi: boolean = isApiMode()
+	const cfgs = ref<BadgeCfg[]>(isApi ? [] as BadgeCfg[] : mockContentRegionNoteBadgeRulesConfigs() as BadgeCfg[])
+	const loading = ref(isApi)
+	async function load(): Promise<void> {
+		if (!isApi) return
+		loading.value = true
+		try {
+			const regions: any[] = await loadAllRegions()
+			const rows: any[] = await loadConfigRowsByRegion('/region-note-badge-rules', regions,
+				(rid: string, name: string, logo: string): any => baseCfg(rid, name, logo) as any)
+			for (let i: number = 0; i < rows.length; i++) {
+				const rid: string = strOf(rows[i].requested_region_id).length > 0
+					? strOf(rows[i].requested_region_id) : strOf(rows[i].region_id)
+				rows[i].region_id = rid
+				if (rows[i].hot_rule == null) rows[i].hot_rule = baseCfg('0', '', '').hot_rule
+				if (rows[i].featured_rule == null) rows[i].featured_rule = baseCfg('0', '', '').featured_rule
+				if (rows[i].stability_rule == null) rows[i].stability_rule = baseCfg('0', '', '').stability_rule
+				rows[i].desc = rid == '0' ? '平台范围热精规则'
+					: rows[i].has_override == true ? '本区域独立覆盖'
+					: rows[i].inherited == true ? '继承平台规则' : '未单独配置 · 内置默认'
+			}
+			cfgs.value = rows as BadgeCfg[]
+		} catch (e) { toastErr(e) }
+		loading.value = false
+	}
+	load()
 	function refresh(): void {
 		const list: BadgeCfg[] = []
 		for (let i: number = 0; i < cfgs.value.length; i++) list.push(cfgs.value[i])
 		cfgs.value = list
 	}
-	function findCfg(id: number): BadgeCfg | null {
-		for (let i: number = 0; i < cfgs.value.length; i++) if (cfgs.value[i].id == id) return cfgs.value[i]
+	function findCfg(region_id: string): BadgeCfg | null {
+		for (let i: number = 0; i < cfgs.value.length; i++) if (cfgs.value[i].region_id == region_id) return cfgs.value[i]
 		return null
 	}
 	const rulesSummary = computed<string>(() => {
@@ -310,7 +388,7 @@
 	})
 	const draftCount = computed<number>(() => {
 		let n: number = 0
-		for (let i: number = 0; i < cfgs.value.length; i++) if (cfgs.value[i].hasDraft) n++
+		for (let i: number = 0; i < cfgs.value.length; i++) if (cfgs.value[i].has_draft) n++
 		return n
 	})
 	function sortLabel(v: string): string {
@@ -336,7 +414,7 @@
 			{ label: '全部状态', value: '' }, { label: '已启用', value: 'on' }, { label: '已关闭', value: 'off' }
 		] as FilterOption[] },
 		{ label: '规则来源', key: 'source', type: 'select', placeholder: '全部来源', value: fSource.value, options: [
-			{ label: '全部来源', value: '' }, { label: '平台默认', value: 'platform' }, { label: '独立覆盖', value: 'override' }, { label: '继承平台', value: 'inherited' }
+			{ label: '全部来源', value: '' }, { label: '平台配置', value: 'platform' }, { label: '独立覆盖', value: 'override' }, { label: '继承平台', value: 'inherited' }
 		] as FilterOption[] }
 	])
 	function onFilterChange(key: string, value: string): void {
@@ -358,11 +436,11 @@
 		for (let i: number = 0; i < cfgs.value.length; i++) {
 			const c: BadgeCfg = cfgs.value[i]
 			if (k.length > 0 && c.name.indexOf(k) < 0) continue
-			if (!rowInScope(c.regionId, fRegion.value)) continue
+			if (!rowInScopeStr(c.region_id, fRegion.value)) continue
 			if (fStatus.value == 'on' && !c.enabled) continue
 			if (fStatus.value == 'off' && c.enabled) continue
-			if (fSource.value == 'platform' && c.regionId != 0) continue
-			if (fSource.value == 'override' && !c.hasOverride) continue
+			if (fSource.value == 'platform' && c.region_id != '0') continue
+			if (fSource.value == 'override' && !c.has_override) continue
 			if (fSource.value == 'inherited' && !c.inherited) continue
 			out.push(c)
 		}
@@ -387,18 +465,18 @@
 				ptAct('ops', 'clock', '#D97706', 'rgba(245, 158, 11, 0.14)'),
 				ptAct('toggle', c.enabled ? 'eyeOff' : 'eye', '#E5484D', 'rgba(229, 72, 77, 0.1)')
 			]
-			if (c.hasOverride && c.regionId != 0) ops.acts.push(ptAct('restore', 'copy', '#606266', 'rgba(144, 147, 153, 0.14)'))
-			out.push(ptRow(c.id, [
+			if (c.has_override && c.region_id != '0') ops.acts.push(ptAct('restore', 'copy', '#606266', 'rgba(144, 147, 153, 0.14)'))
+			out.push(ptRow(parseInt(c.region_id), [
 				ptCell('idx', 'text', (i + 1).toString()),
-				ptMedia('name', c.name, c.desc + (c.hasDraft ? ' · 有未发布草稿' : ''), c.logo),
+				ptMedia('name', c.name, c.desc + (c.has_draft ? ' · 有未发布草稿' : ''), c.logo),
 				ptPill('status', c.enabled ? '已启用' : '已关闭', c.enabled ? 'green' : 'gray'),
-				ptPill('hot', c.hotOn ? '开' : '关', c.hotOn ? 'orange' : 'gray'),
-				ptPill('feat', c.featOn ? '开' : '关', c.featOn ? 'blue' : 'gray'),
-				ptCell('quota', 'text', c.maxHot.toString() + ' / ' + c.maxFeat.toString()),
-				ptCell('sort', 'text', sortLabel(c.sortBy)),
-				ptPill('source', c.regionId == 0 ? '平台默认' : c.inherited ? '继承平台' : '独立覆盖', c.regionId == 0 ? 'blue' : c.inherited ? 'gray' : 'orange'),
+				ptPill('hot', c.hot_rule_enabled ? '开' : '关', c.hot_rule_enabled ? 'orange' : 'gray'),
+				ptPill('feat', c.featured_ruleured_enabled ? '开' : '关', c.featured_ruleured_enabled ? 'blue' : 'gray'),
+				ptCell('quota', 'text', c.max_hot.toString() + ' / ' + c.max_featured.toString()),
+				ptCell('sort', 'text', sortLabel(c.sort_by)),
+				ptPill('source', c.region_id == '0' ? '平台配置' : c.has_override ? '独立覆盖' : c.inherited ? '继承平台' : '未配置', c.region_id == '0' ? 'blue' : c.inherited ? 'gray' : 'orange'),
 				ptCell('version', 'text', 'v' + c.version.toString()),
-				ptCell('updated', 'text', c.updatedAt),
+				ptCell('updated', 'text', c.updated_at > 0 ? fmtTime(c.updated_at) : '—'),
 				ops
 			]))
 		}
@@ -408,7 +486,7 @@
 	// 编辑表单
 	const dialogOpen = ref(false)
 	const advOpen = ref(false)
-	const editId = ref(1)
+	const editId = ref('0')
 	const editName = ref('')
 	const editVersion = ref(0)
 	const editInherited = ref(false)
@@ -429,9 +507,9 @@
 	const featReqAudio = ref(false); const featReqVideo = ref(false)
 	const statusLine = computed<string>(() => {
 		const parts: string[] = []
-		if (editInherited.value) parts.push('当前继承平台兜底')
-		else if (editId.value != 1) parts.push('区域独立覆盖')
-		else parts.push('平台笔记与区域兜底规则')
+		if (editInherited.value) parts.push('当前继承平台规则')
+		else if (editId.value != '0') parts.push('区域独立覆盖')
+		else parts.push('平台范围规则')
 		parts.push('已发布 v' + editVersion.value.toString())
 		if (editDraft.value) parts.push('存在未发布草稿')
 		return parts.join(' · ')
@@ -447,21 +525,34 @@
 		return out
 	}
 	function fillForm(c: BadgeCfg): void {
-		editId.value = c.id; editName.value = c.name; editVersion.value = c.version
-		editInherited.value = c.inherited; editDraft.value = c.hasDraft; fReason.value = c.reason
-		editMeta.value = '区域：' + c.name + '（id=' + c.regionId.toString() + '） · 规则记录 ID：' + c.id.toString() + ' · 发布 ' + c.publishedAt + ' · 更新 ' + c.updatedAt
-		fEnabled.value = c.enabled; fCandAge.value = c.candAge.toString()
-		fMaxHot.value = c.maxHot.toString(); fMaxFeat.value = c.maxFeat.toString(); fSortBy.value = c.sortBy
-		fHotOn.value = c.hotOn; fFeatOn.value = c.featOn
-		sHotBuf.value = c.hotBuf.toString(); sFeatBuf.value = c.featBuf.toString(); sMinHold.value = c.minHold.toString()
-		sMaxAuthor.value = c.maxAuthor.toString(); sMaxCircle.value = c.maxCircle.toString()
-		sManualQuota.value = c.manualQuota; sOverlap.value = c.overlap
-		hotTypes.value = copyTypes(c.hot.types); featTypes.value = copyTypes(c.feat.types)
-		hotNums.value = copyNums(c.hot.nums); featNums.value = copyNums(c.feat.nums)
-		hotReqAudio.value = c.hot.reqAudio; hotReqVideo.value = c.hot.reqVideo
-		featReqAudio.value = c.feat.reqAudio; featReqVideo.value = c.feat.reqVideo
+		editId.value = c.region_id; editName.value = c.name; editVersion.value = c.version
+		editInherited.value = c.inherited; editDraft.value = c.has_draft
+		editMeta.value = '区域：' + c.name + ' · 发布 ' + (c.published_at > 0 ? fmtTime(c.published_at) : '—') +
+			' · 更新 ' + (c.updated_at > 0 ? fmtTime(c.updated_at) : '—') +
+			(c.has_draft ? ' · 编辑回填未发布草稿' : '')
+		// 有草稿时编辑回填草稿值，发布后才生效
+		const d: DraftView | null = c.draft
+		fEnabled.value = d != null ? d.enabled : c.enabled
+		fCandAge.value = (d != null ? d.candidate_max_age_days : c.candidate_max_age_days).toString()
+		fMaxHot.value = (d != null ? d.max_hot : c.max_hot).toString()
+		fMaxFeat.value = (d != null ? d.max_featured : c.max_featured).toString()
+		fSortBy.value = d != null ? d.sort_by : c.sort_by
+		fHotOn.value = d != null ? d.hot_enabled : c.hot_enabled
+		fFeatOn.value = d != null ? d.featured_enabled : c.featured_enabled
+		fReason.value = d != null ? d.change_reason : c.change_reason
+		const st: Stability = d != null ? d.stability_rule : c.stability_rule
+		sHotBuf.value = st.hot_exit_buffer.toString(); sFeatBuf.value = st.featured_exit_buffer.toString()
+		sMinHold.value = st.min_hold_hours.toString()
+		sMaxAuthor.value = st.max_per_author.toString(); sMaxCircle.value = st.max_per_circle.toString()
+		sManualQuota.value = st.manual_counts_toward_quota; sOverlap.value = st.allow_hot_featured_overlap
+		const hr: RuleNode = d != null ? d.hot_rule : c.hot_rule
+		const fr: RuleNode = d != null ? d.featured_rule : c.featured_rule
+		hotTypes.value = typesOf(hr); featTypes.value = typesOf(fr)
+		hotNums.value = numsOf(hr); featNums.value = numsOf(fr)
+		hotReqAudio.value = hr.require_audio == true; hotReqVideo.value = hr.require_video == true
+		featReqAudio.value = fr.require_audio == true; featReqVideo.value = fr.require_video == true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const c: BadgeCfg | null = findCfg(id)
 		if (c == null) return
 		fillForm(c)
@@ -496,20 +587,34 @@
 	}
 	function applyForm(c: BadgeCfg): void {
 		c.enabled = fEnabled.value
-		c.candAge = parseNonNegInt(fCandAge.value)
-		c.maxHot = parseNonNegInt(fMaxHot.value)
-		c.maxFeat = parseNonNegInt(fMaxFeat.value)
-		c.sortBy = fSortBy.value.length > 0 ? fSortBy.value : 'popularity'
-		c.hotOn = fHotOn.value; c.featOn = fFeatOn.value
-		c.hotBuf = parseNonNegInt(sHotBuf.value); c.featBuf = parseNonNegInt(sFeatBuf.value)
-		c.minHold = parseNonNegInt(sMinHold.value)
-		c.maxAuthor = parseNonNegInt(sMaxAuthor.value); c.maxCircle = parseNonNegInt(sMaxCircle.value)
-		c.manualQuota = sManualQuota.value; c.overlap = sOverlap.value
-		c.hot = rule(copyTypes(hotTypes.value), copyNums(hotNums.value), hotReqAudio.value, hotReqVideo.value)
-		c.feat = rule(copyTypes(featTypes.value), copyNums(featNums.value), featReqAudio.value, featReqVideo.value)
-		c.reason = fReason.value.trim()
-		if (c.regionId != 0) { c.hasOverride = true; c.inherited = false }
-		c.updatedAt = '刚刚'
+		c.candidate_max_age_days = parseNonNegInt(fCandAge.value)
+		c.max_hot = parseNonNegInt(fMaxHot.value)
+		c.max_featured = parseNonNegInt(fMaxFeat.value)
+		c.sort_by = fSortBy.value.length > 0 ? fSortBy.value : 'popularity'
+		c.hot_enabled = fHotOn.value; c.featured_enabled = fFeatOn.value
+		c.stability_rule = {
+			hot_exit_buffer: parseNonNegInt(sHotBuf.value),
+			featured_exit_buffer: parseNonNegInt(sFeatBuf.value),
+			min_hold_hours: parseNonNegInt(sMinHold.value),
+			max_per_author: parseNonNegInt(sMaxAuthor.value),
+			max_per_circle: parseNonNegInt(sMaxCircle.value),
+			manual_counts_toward_quota: sManualQuota.value,
+			allow_hot_featured_overlap: sOverlap.value
+		}
+		c.hot_rule = ruleFromNums(copyTypes(hotTypes.value), copyNums(hotNums.value), hotReqAudio.value, hotReqVideo.value)
+		c.featured_rule = ruleFromNums(copyTypes(featTypes.value), copyNums(featNums.value), featReqAudio.value, featReqVideo.value)
+		c.change_reason = fReason.value.trim()
+		if (c.region_id != '0') { c.has_override = true; c.inherited = false }
+		c.updated_at = Math.floor(Date.now() / 1000)
+	}
+	function draftBody(c: BadgeCfg): any {
+		return {
+			enabled: c.enabled, hot_enabled: c.hot_enabled, featured_enabled: c.featured_enabled,
+			hot_rule: c.hot_rule, featured_rule: c.featured_rule, stability_rule: c.stability_rule,
+			max_hot: c.max_hot, max_featured: c.max_featured, sort_by: c.sort_by,
+			candidate_max_age_days: c.candidate_max_age_days, change_reason: c.change_reason,
+			expected_version: c.version
+		}
 	}
 	function formCfg(): BadgeCfg | null {
 		const src: BadgeCfg | null = findCfg(editId.value)
@@ -518,32 +623,63 @@
 		applyForm(c)
 		return c
 	}
-	function onSaveDraft(): void {
+	async function onSaveDraft(): Promise<void> {
 		const c: BadgeCfg | null = findCfg(editId.value)
 		if (c == null) return
+		if (isApi) {
+			const next: BadgeCfg = cloneCfg(c)
+			applyForm(next)
+			try {
+				await apiPut('/region-note-badge-rules/' + next.region_id, draftBody(next), false)
+				dialogOpen.value = false
+				uni.showToast({ title: '草稿已保存 · ' + c.name + '（不影响线上评估）', icon: 'none' })
+				load()
+			} catch (e) { toastErr(e) }
+			return
+		}
 		applyForm(c)
-		c.hasDraft = true
+		c.has_draft = true
+		c.draft = {
+			enabled: c.enabled, hot_enabled: c.hot_enabled, featured_enabled: c.featured_enabled,
+			hot_rule: c.hot_rule, featured_rule: c.featured_rule, stability_rule: c.stability_rule,
+			max_hot: c.max_hot, max_featured: c.max_featured, sort_by: c.sort_by,
+			candidate_max_age_days: c.candidate_max_age_days, change_reason: c.change_reason
+		}
 		refresh()
 		dialogOpen.value = false
 		uni.showToast({ title: '草稿已保存 · ' + c.name + '（不影响线上评估）', icon: 'none' })
 	}
-	function onPublish(): void {
+	async function onPublish(): Promise<void> {
 		const c: BadgeCfg | null = findCfg(editId.value)
 		if (c == null) return
+		if (isApi) {
+			const next: BadgeCfg = cloneCfg(c)
+			applyForm(next)
+			try {
+				await apiPut('/region-note-badge-rules/' + next.region_id, draftBody(next), false)
+				await apiPost('/region-note-badge-rules/' + next.region_id + '/publish',
+					{ expected_version: c.version, change_reason: next.change_reason }, false)
+				dialogOpen.value = false
+				uni.showToast({ title: '已发布 · ' + c.name, icon: 'none' })
+				load()
+			} catch (e) { toastErr(e) }
+			return
+		}
 		applyForm(c)
 		c.version++
-		c.hasDraft = false
-		c.publishedAt = '刚刚'
-		pushAudit(c, 'publish', c.reason)
+		c.has_draft = false
+		c.draft = null
+		c.published_at = Math.floor(Date.now() / 1000)
+		pushAudit(c, 'publish', c.change_reason)
 		refresh()
 		dialogOpen.value = false
 		uni.showToast({ title: '已发布 · ' + c.name + ' v' + c.version.toString(), icon: 'none' })
 	}
 
 	// 试算预览：样本候选池按门槛/名额/排序实算
-	type Sample = { title: string, cover: string, type: number, likes: number, comments: number, views: number, squats: number, popularity: number, topics: number, images: number, audioSec: number, ageDays: number, hasAudio: boolean, hasVideo: boolean, manualHot: boolean, manualFeat: boolean }
+	type Sample = { title: string, cover: string, type: number, likes: number, comments: number, views: number, squats: number, popularity: number, topics: number, images: number, audio_duration_sec: number, age_days: number, has_audio: boolean, has_video: boolean, manual_hot: boolean, manual_featured: boolean }
 	const samples: Sample[] = mockContentRegionNoteBadgeRulesSamples() as Sample[]
-	type PreviewRow = { title: string, cover: string, typeLabel: string, popularity: number, likes: number, comments: number, views: number, ageDays: number, hot: boolean, feat: boolean }
+	type PreviewRow = { title: string, cover: string, meta: string, hot: boolean, feat: boolean }
 	const previewOpen = ref(false)
 	const previewName = ref('')
 	const previewStats = ref('')
@@ -551,13 +687,15 @@
 	const previewRows = ref<PreviewRow[]>([])
 	function typeLabel(t: number): string { return t == 1 ? '视频' : t == 2 ? '语音' : '图文' }
 	function eligible(c: BadgeCfg, r: RuleNode, n: Sample): boolean {
-		if (c.candAge > 0 && n.ageDays > c.candAge) return false
-		if (r.types.length > 0 && r.types.indexOf(n.type) < 0) return false
-		if (r.reqAudio && !n.hasAudio) return false
-		if (r.reqVideo && !n.hasVideo) return false
-		const vals: number[] = [n.likes, n.comments, n.views, n.squats, n.popularity, n.topics, n.topics, n.images, n.audioSec, n.ageDays]
+		if (c.candidate_max_age_days > 0 && n.age_days > c.candidate_max_age_days) return false
+		const types: number[] = typesOf(r)
+		if (types.length > 0 && types.indexOf(n.type) < 0) return false
+		if (r.require_audio == true && !n.has_audio) return false
+		if (r.require_video == true && !n.has_video) return false
+		const nums: string[] = numsOf(r)
+		const vals: number[] = [n.likes, n.comments, n.views, n.squats, n.popularity, n.topics, n.topics, n.images, n.audio_duration_sec, n.age_days]
 		for (let i: number = 0; i < numFields.length; i++) {
-			const th: number = parseNonNegInt(r.nums[i])
+			const th: number = parseNonNegInt(nums[i])
 			if (th == 0) continue
 			if (numFields[i].key.indexOf('max_') == 0) { if (vals[i] > th) return false }
 			else if (vals[i] < th) return false
@@ -565,48 +703,88 @@
 		return true
 	}
 	function sortVal(c: BadgeCfg, n: Sample): number {
-		if (c.sortBy == 'like_count') return n.likes
-		if (c.sortBy == 'view_count') return n.views
-		if (c.sortBy == 'created_at') return -n.ageDays
+		if (c.sort_by == 'like_count') return n.likes
+		if (c.sort_by == 'view_count') return n.views
+		if (c.sort_by == 'created_at') return -n.age_days
 		return n.popularity
 	}
-	function openPreview(id: number, fromForm: boolean): void {
+	async function openPreview(id: string, fromForm: boolean): Promise<void> {
 		let c: BadgeCfg | null = null
 		if (fromForm) c = formCfg()
 		else { const src: BadgeCfg | null = findCfg(id); if (src != null) { fillForm(src); c = src } }
 		if (c == null) return
 		previewName.value = c.name
+		if (isApi) {
+			previewRows.value = []
+			previewStats.value = '试算中…'
+			previewWarnings.value = []
+			previewOpen.value = true
+			try {
+				const body: any = draftBody(c)
+				body.region_id = c.region_id
+				delete body.expected_version
+				const data: any = await apiPost('/admin/region-note-badge-rules/preview', body, false)
+				const st: any = data != null ? data.stats : null
+				previewStats.value = st == null ? '暂无试算结果'
+					: '候选 ' + numOf(st.candidates_total).toString() +
+					' · 热帖合格 ' + numOf(st.hot_eligible).toString() +
+					' · 精帖合格 ' + numOf(st.featured_eligible).toString() +
+					'；预计晋级 热' + numOf(st.hot_promote_count).toString() +
+					' / 精' + numOf(st.featured_promote_count).toString() +
+					' · 预计降级 热' + numOf(st.hot_demote_count).toString() +
+					' / 精' + numOf(st.featured_demote_count).toString() +
+					' · 手动保护 热' + numOf(st.manual_protected_hot).toString() +
+					' / 精' + numOf(st.manual_protected_featured).toString() +
+					' · 重叠 ' + numOf(st.hot_featured_overlap).toString() +
+					' · 预计更新 ' + numOf(st.estimated_updates).toString() + ' 条'
+				const warns: string[] = []
+				const wlist: any[] = arrOf(data != null ? data.warnings : null)
+				for (let i: number = 0; i < wlist.length; i++) warns.push(strOf(wlist[i]))
+				previewWarnings.value = warns
+				const out: PreviewRow[] = []
+				const hotIds: any[] = arrOf(data != null ? data.hot_promote_ids : null)
+				const featIds: any[] = arrOf(data != null ? data.featured_promote_ids : null)
+				for (let i: number = 0; i < hotIds.length; i++) {
+					out.push({ title: '预计晋级热帖 · 笔记 ' + strOf(hotIds[i]).slice(-6), cover: '', meta: '试算命中（不写入线上）', hot: true, feat: false })
+				}
+				for (let i: number = 0; i < featIds.length; i++) {
+					out.push({ title: '预计晋级精帖 · 笔记 ' + strOf(featIds[i]).slice(-6), cover: '', meta: '试算命中（不写入线上）', hot: false, feat: true })
+				}
+				previewRows.value = out
+			} catch (e) { toastErr(e); previewStats.value = '试算失败' }
+			return
+		}
 		const sorted: Sample[] = []
 		for (let i: number = 0; i < samples.length; i++) sorted.push(samples[i])
 		const cc: BadgeCfg = c
 		sorted.sort((a: Sample, b: Sample): number => sortVal(cc, b) - sortVal(cc, a))
 		let hotEligible: number = 0; let featEligible: number = 0
 		let hotPromote: number = 0; let featPromote: number = 0
-		let manualHot: number = 0; let manualFeat: number = 0; let overlap: number = 0
+		let manual_hot: number = 0; let manual_featured: number = 0; let overlap: number = 0
 		const out: PreviewRow[] = []
 		for (let i: number = 0; i < sorted.length; i++) {
 			const n: Sample = sorted[i]
-			const hotOk: boolean = cc.enabled && cc.hotOn && eligible(cc, cc.hot, n)
-			const featOk: boolean = cc.enabled && cc.featOn && eligible(cc, cc.feat, n)
+			const hotOk: boolean = cc.enabled && cc.hot_rule_rule_enabled && eligible(cc, cc.hot_rule_rule, n)
+			const featOk: boolean = cc.enabled && cc.featured_ruleured_ruleured_enabled && eligible(cc, cc.featured_ruleured_rule, n)
 			if (hotOk) hotEligible++
 			if (featOk) featEligible++
-			const hot: boolean = hotOk && (cc.maxHot == 0 || hotPromote < cc.maxHot)
-			const feat: boolean = featOk && (cc.maxFeat == 0 || featPromote < cc.maxFeat) && (cc.overlap || !hot)
+			const hot: boolean = hotOk && (cc.max_hot == 0 || hotPromote < cc.max_hot)
+			const feat: boolean = featOk && (cc.max_featured == 0 || featPromote < cc.max_featured) && (cc.stability_rule.allow_hot_featured_overlap || !hot)
 			if (hot) hotPromote++
 			if (feat) featPromote++
 			if (hot && feat) overlap++
-			if (n.manualHot) manualHot++
-			if (n.manualFeat) manualFeat++
-			out.push({ title: n.title, cover: n.cover, typeLabel: typeLabel(n.type), popularity: n.popularity, likes: n.likes, comments: n.comments, views: n.views, ageDays: n.ageDays, hot: hot, feat: feat })
+			if (n.manual_hot) manual_hot++
+			if (n.manual_featured) manual_featured++
+			out.push({ title: n.title, cover: n.cover, meta: typeLabel(n.type) + ' · 热度 ' + n.popularity.toString() + ' · 赞 ' + n.likes.toString() + ' · 评 ' + n.comments.toString() + ' · 浏览 ' + n.views.toString() + ' · ' + n.age_days.toString() + ' 天前', hot: hot, feat: feat })
 		}
 		previewStats.value = '候选 ' + sorted.length.toString() + ' · 热帖合格 ' + hotEligible.toString() + ' · 精帖合格 ' + featEligible.toString()
 			+ '；预计晋级 热' + hotPromote.toString() + ' / 精' + featPromote.toString()
-			+ ' · 手动保护 热' + manualHot.toString() + ' / 精' + manualFeat.toString()
+			+ ' · 手动保护 热' + manual_hot.toString() + ' / 精' + manual_featured.toString()
 			+ ' · 重叠 ' + overlap.toString() + ' · 预计更新 ' + (hotPromote + featPromote).toString() + ' 条（样本演示）'
 		const warns: string[] = []
 		if (!cc.enabled) warns.push('总规则已关闭，试算结果全部未入选')
-		if (cc.maxHot > 0 && hotEligible > cc.maxHot) warns.push('热帖合格数超过名额上限 max_hot=' + cc.maxHot.toString() + '，超出部分按排序字段截断')
-		if (!cc.overlap && overlap == 0 && hotPromote > 0 && featEligible > 0) warns.push('已禁止热精重叠，热帖入选笔记不再参与精帖')
+		if (cc.max_hot > 0 && hotEligible > cc.max_hot) warns.push('热帖合格数超过名额上限 max_hot=' + cc.max_hot.toString() + '，超出部分按排序字段截断')
+		if (!cc.stability_rule.allow_hot_featured_overlap && overlap == 0 && hotPromote > 0 && featEligible > 0) warns.push('已禁止热精重叠，热帖入选笔记不再参与精帖')
 		previewWarnings.value = warns
 		previewRows.value = out
 		previewOpen.value = true
@@ -614,21 +792,22 @@
 
 	// 设置弹窗实时预览：按表单当前填写（未保存也算）对样本逐篇算达标/差距，口径与试算预览一致
 	function sampleVals(n: Sample): number[] {
-		return [n.likes, n.comments, n.views, n.squats, n.popularity, n.topics, n.topics, n.images, n.audioSec, n.ageDays]
+		return [n.likes, n.comments, n.views, n.squats, n.popularity, n.topics, n.topics, n.images, n.audio_duration_sec, n.age_days]
 	}
 	function gapList(c: BadgeCfg, r: RuleNode, n: Sample): string[] {
 		const gaps: string[] = []
-		if (c.candAge > 0 && n.ageDays > c.candAge) gaps.push('不在候选范围：已发 ' + n.ageDays.toString() + ' 天，只看 ' + c.candAge.toString() + ' 天内的')
-		if (r.types.length > 0 && r.types.indexOf(n.type) < 0) {
+		if (c.candidate_max_age_days > 0 && n.age_days > c.candidate_max_age_days) gaps.push('不在候选范围：已发 ' + n.age_days.toString() + ' 天，只看 ' + c.candidate_max_age_days.toString() + ' 天内的')
+		const rTypes: number[] = typesOf(r)
+		if (rTypes.length > 0 && rTypes.indexOf(n.type) < 0) {
 			const allow: string[] = []
-			for (let i: number = 0; i < r.types.length; i++) allow.push(typeLabel(r.types[i]))
+			for (let i: number = 0; i < rTypes.length; i++) allow.push(typeLabel(rTypes[i]))
 			gaps.push('类型不对：这是' + typeLabel(n.type) + '笔记，当前只选' + allow.join('、'))
 		}
-		if (r.reqAudio && !n.hasAudio) gaps.push('没有音频，当前要求必须带音频')
-		if (r.reqVideo && !n.hasVideo) gaps.push('没有视频，当前要求必须带视频')
+		if (r.require_audio == true && !n.has_audio) gaps.push('没有音频，当前要求必须带音频')
+		if (r.require_video == true && !n.has_video) gaps.push('没有视频，当前要求必须带视频')
 		const vals: number[] = sampleVals(n)
 		for (let i: number = 0; i < numFields.length; i++) {
-			const th: number = parseNonNegInt(r.nums[i])
+			const th: number = parseNonNegInt(numsOf(r)[i])
 			if (th == 0) continue
 			const f: NumField = numFields[i]
 			if (f.key == 'max_note_age_days') {
@@ -654,31 +833,31 @@
 		const out: LiveRow[] = []
 		for (let i: number = 0; i < sorted.length; i++) {
 			const n: Sample = sorted[i]
-			const hotGaps: string[] = gapList(cc, cc.hot, n)
-			const featGaps: string[] = gapList(cc, cc.feat, n)
-			const hotOk: boolean = cc.enabled && cc.hotOn && hotGaps.length == 0
-			const featOk: boolean = cc.enabled && cc.featOn && featGaps.length == 0
-			const hotIn: boolean = hotOk && (cc.maxHot == 0 || hotPromote < cc.maxHot)
-			const featQuotaFull: boolean = cc.maxFeat > 0 && featPromote >= cc.maxFeat
-			const featIn: boolean = featOk && !featQuotaFull && (cc.overlap || !hotIn)
+			const hotGaps: string[] = gapList(cc, cc.hot_rule_rule, n)
+			const featGaps: string[] = gapList(cc, cc.featured_ruleured_rule, n)
+			const hotOk: boolean = cc.enabled && cc.hot_rule_rule_enabled && hotGaps.length == 0
+			const featOk: boolean = cc.enabled && cc.featured_ruleured_ruleured_enabled && featGaps.length == 0
+			const hotIn: boolean = hotOk && (cc.max_hot == 0 || hotPromote < cc.max_hot)
+			const featQuotaFull: boolean = cc.max_featured > 0 && featPromote >= cc.max_featured
+			const featIn: boolean = featOk && !featQuotaFull && (cc.stability_rule.allow_hot_featured_overlap || !hotIn)
 			if (hotIn) hotPromote++
 			if (featIn) featPromote++
 			let hotText: string = ''
 			if (!cc.enabled) hotText = '总开关关着，不评选'
-			else if (!cc.hotOn) hotText = '「自动评热帖」关着'
+			else if (!cc.hot_rule_rule_enabled) hotText = '「自动评热帖」关着'
 			else if (hotGaps.length > 0) hotText = '还差：' + hotGaps.join('；')
 			else if (hotIn) hotText = '已达标，预计入选'
 			else hotText = '已达标，但热帖名额已满排不进去（调大名额或调高门槛）'
 			let featText: string = ''
 			if (!cc.enabled) featText = '总开关关着，不评选'
-			else if (!cc.featOn) featText = '「自动评精帖」关着'
+			else if (!cc.featured_ruleured_ruleured_enabled) featText = '「自动评精帖」关着'
 			else if (featGaps.length > 0) featText = '还差：' + featGaps.join('；')
 			else if (featIn) featText = '已达标，预计入选'
 			else if (featQuotaFull) featText = '已达标，但精帖名额已满排不进去（调大名额或调高门槛）'
 			else featText = '已达标，但已入选热帖且不允许热精重叠'
 			out.push({
 				title: n.title, cover: n.cover,
-				meta: typeLabel(n.type) + ' · 热度 ' + n.popularity.toString() + ' · 赞 ' + n.likes.toString() + ' · 评 ' + n.comments.toString() + ' · 浏览 ' + n.views.toString() + ' · ' + n.ageDays.toString() + ' 天前',
+				meta: typeLabel(n.type) + ' · 热度 ' + n.popularity.toString() + ' · 赞 ' + n.likes.toString() + ' · 评 ' + n.comments.toString() + ' · 浏览 ' + n.views.toString() + ' · ' + n.age_days.toString() + ' 天前',
 				hotText: hotText, featText: featText, hotIn: hotIn, featIn: featIn, hotOk: hotOk, featOk: featOk
 			})
 		}
@@ -715,71 +894,98 @@
 			if (liveRows.value[i].hotIn) hotIn++
 			if (liveRows.value[i].featIn) featIn++
 		}
-		const maxHot: number = parseNonNegInt(fMaxHot.value)
-		const maxFeat: number = parseNonNegInt(fMaxFeat.value)
+		const max_hot: number = parseNonNegInt(fMaxHot.value)
+		const max_featured: number = parseNonNegInt(fMaxFeat.value)
 		const hotPart: string = fHotOn.value
-			? '热帖要' + threshText(hotNums.value) + '，' + (maxHot == 0 ? '不限篇数' : '最多上 ' + maxHot.toString() + ' 篇')
+			? '热帖要' + threshText(hotNums.value) + '，' + (max_hot == 0 ? '不限篇数' : '最多上 ' + max_hot.toString() + ' 篇')
 			: '热帖自动评选关着'
 		const featPart: string = fFeatOn.value
-			? '精帖要' + threshText(featNums.value) + '，' + (maxFeat == 0 ? '不限篇数' : '最多上 ' + maxFeat.toString() + ' 篇')
+			? '精帖要' + threshText(featNums.value) + '，' + (max_featured == 0 ? '不限篇数' : '最多上 ' + max_featured.toString() + ' 篇')
 			: '精帖自动评选关着'
 		return '按你现在填的：' + hotPart + '；' + featPart + '。样本 ' + liveRows.value.length.toString()
 			+ ' 篇预计入选热帖 ' + hotIn.toString() + ' 篇、精帖 ' + featIn.toString() + ' 篇，逐篇差多少看底部「效果预览」。'
 	})
 
 	// 评估运行 + 配置审计
-	type AuditRow = { cfgId: number, version: number, action: string, reason: string, operator: string, time: string, snap: BadgeCfg | null }
-	type RunRow = { cfgId: number, status: string, updated: number, failed: number, total: number, trigger: string, version: number, time: string }
+	type AuditRow = { id: string, region_id: string, operator_id: string, version: number, action: string, change_reason: string, created_at: number, snap: BadgeCfg | null }
+	type RunRow = { id: string, target_region_id: string, scope_all: boolean, trigger: string, status: string, rule_version: number, regions_total: number, regions_ok: number, regions_failed: number, notes_updated: number, error_summary: string, operator_id: string, started_at: number, finished_at: number, candidates_scanned: number }
 	const audits = ref<AuditRow[]>([])
-	const runs = ref<RunRow[]>(mockContentRegionNoteBadgeRulesRuns() as RunRow[])
+	const runs = ref<RunRow[]>(isApi ? [] as RunRow[] : mockContentRegionNoteBadgeRulesRuns() as RunRow[])
 	function cloneCfg(c: BadgeCfg): BadgeCfg {
-		const n: BadgeCfg = baseCfg(c.id, c.regionId, c.name, c.logo, c.desc)
-		n.enabled = c.enabled; n.candAge = c.candAge; n.maxHot = c.maxHot; n.maxFeat = c.maxFeat; n.sortBy = c.sortBy
-		n.hotOn = c.hotOn; n.featOn = c.featOn
-		n.hot = rule(copyTypes(c.hot.types), copyNums(c.hot.nums), c.hot.reqAudio, c.hot.reqVideo)
-		n.feat = rule(copyTypes(c.feat.types), copyNums(c.feat.nums), c.feat.reqAudio, c.feat.reqVideo)
-		n.hotBuf = c.hotBuf; n.featBuf = c.featBuf; n.minHold = c.minHold; n.maxAuthor = c.maxAuthor; n.maxCircle = c.maxCircle
-		n.manualQuota = c.manualQuota; n.overlap = c.overlap
-		n.version = c.version; n.hasDraft = c.hasDraft; n.inherited = c.inherited; n.hasOverride = c.hasOverride
-		n.reason = c.reason; n.publishedAt = c.publishedAt; n.updatedAt = c.updatedAt
-		return n
+		return JSON.parse(JSON.stringify(c)) as BadgeCfg
 	}
-	function pushAudit(c: BadgeCfg, action: string, reason: string): void {
-		const list: AuditRow[] = [{ cfgId: c.id, version: c.version, action: action, reason: reason, operator: 'admin', time: '刚刚', snap: cloneCfg(c) }]
+	function pushAudit(c: BadgeCfg, action: string, change_reason: string): void {
+		const list: AuditRow[] = [{ id: '0', region_id: c.region_id, operator_id: 'admin', version: c.version, action: action, change_reason: reason, created_at: Math.floor(Date.now() / 1000), snap: cloneCfg(c) }]
 		for (let i: number = 0; i < audits.value.length; i++) list.push(audits.value[i])
 		audits.value = list
 	}
-	{
+	if (!isApi && cfgs.value.length > 1) {
 		audits.value = [
-			{ cfgId: 1, version: 6, action: 'publish', reason: '精帖最低图片数调整为 3', operator: 'admin', time: '2026-12-28 10:00', snap: cloneCfg(cfgs.value[0]) },
-			{ cfgId: 1, version: 5, action: 'publish', reason: '热帖名额 30 → 50', operator: 'admin', time: '2026-12-20 11:05', snap: null },
-			{ cfgId: 2, version: 4, action: 'publish', reason: '武汉独立覆盖首版', operator: '武汉管理员', time: '2026-12-25 09:30', snap: cloneCfg(cfgs.value[1]) }
+			{ id: '1', region_id: cfgs.value[0].region_id, operator_id: 'admin', version: 6, action: 'publish', change_reason: '精帖最低图片数调整为 3', created_at: 1766887200, snap: cloneCfg(cfgs.value[0]) },
+			{ id: '2', region_id: cfgs.value[0].region_id, operator_id: 'admin', version: 5, action: 'publish', change_reason: '热帖名额 30 → 50', created_at: 1766193900, snap: null },
+			{ id: '3', region_id: cfgs.value[1].region_id, operator_id: '武汉管理员', version: 4, action: 'publish', change_reason: '武汉独立覆盖首版', created_at: 1766629800, snap: cloneCfg(cfgs.value[1]) }
 		]
 	}
 	const opsOpen = ref(false)
-	const opsCfgId = ref(1)
+	const opsCfgId = ref('0')
 	const opsName = computed<string>(() => {
 		const c: BadgeCfg | null = findCfg(opsCfgId.value)
 		return c != null ? c.name : ''
 	})
 	const auditRows = computed<AuditRow[]>(() => {
 		const out: AuditRow[] = []
-		for (let i: number = 0; i < audits.value.length; i++) if (audits.value[i].cfgId == opsCfgId.value) out.push(audits.value[i])
+		for (let i: number = 0; i < audits.value.length; i++) if (audits.value[i].region_id == opsCfgId.value) out.push(audits.value[i])
 		return out
 	})
 	const runRows = computed<RunRow[]>(() => {
 		const out: RunRow[] = []
-		for (let i: number = 0; i < runs.value.length; i++) if (runs.value[i].cfgId == opsCfgId.value || runs.value[i].cfgId == 0) out.push(runs.value[i])
+		for (let i: number = 0; i < runs.value.length; i++) if (runs.value[i].target_region_id == opsCfgId.value || runs.value[i].scope_all) out.push(runs.value[i])
 		return out
 	})
-	function runEval(c: BadgeCfg): void {
-		const list: RunRow[] = [{ cfgId: c.id, status: '已完成', updated: 40 + c.maxHot, failed: 0, total: 1, trigger: '手动', version: c.version, time: '刚刚' }]
+	async function loadOps(): Promise<void> {
+		if (!isApi) return
+		try {
+			const logs: any = await apiGet('/admin/region-note-badge-rules/' + opsCfgId.value + '/logs', null, false)
+			const list: any[] = arrOf(logs)
+			const out: AuditRow[] = []
+			for (let i: number = 0; i < list.length; i++) {
+				out.push({
+					id: strOf(list[i].id), region_id: strOf(list[i].region_id),
+					operator_id: strOf(list[i].operator_id), version: numOf(list[i].version),
+					action: strOf(list[i].action), change_reason: strOf(list[i].change_reason),
+					created_at: numOf(list[i].created_at), snap: null
+				})
+			}
+			audits.value = out
+			const runData: any = await apiGet('/admin/region-note-badge-rules/runs', null, false)
+			runs.value = arrOf(runData) as RunRow[]
+		} catch (e) { toastErr(e) }
+	}
+	async function runEval(c: BadgeCfg): Promise<void> {
+		if (isApi) {
+			try {
+				const data: any = await apiPost('/admin/region-note-badge-rules/eval',
+					{ region_id: c.region_id, async: false }, false)
+				uni.showToast({ title: '评估完成 · ' + c.name + ' 更新 ' + numOf(data != null ? data.updated : 0).toString() + ' 条', icon: 'none' })
+				load()
+			} catch (e) { toastErr(e) }
+			return
+		}
+		const list: RunRow[] = [{ id: '0', target_region_id: c.region_id, scope_all: false, trigger: '手动', status: '已完成', rule_version: c.version, regions_total: 1, regions_ok: 1, regions_failed: 0, notes_updated: 40 + c.max_hot, error_summary: '', operator_id: 'admin', started_at: Math.floor(Date.now() / 1000), finished_at: Math.floor(Date.now() / 1000), candidates_scanned: 0 }]
 		for (let i: number = 0; i < runs.value.length; i++) list.push(runs.value[i])
 		runs.value = list
-		uni.showToast({ title: '评估完成 · ' + c.name + ' 更新 ' + (40 + c.maxHot).toString() + ' 条', icon: 'none' })
+		uni.showToast({ title: '评估完成 · ' + c.name + ' 更新 ' + (40 + c.max_hot).toString() + ' 条', icon: 'none' })
 	}
-	function runEvalAll(): void {
-		const list: RunRow[] = [{ cfgId: 0, status: '已完成', updated: 286, failed: 0, total: cfgs.value.length, trigger: '手动全量', version: cfgs.value[0].version, time: '刚刚' }]
+	async function runEvalAll(): Promise<void> {
+		if (isApi) {
+			try {
+				const data: any = await apiPost('/admin/region-note-badge-rules/eval', { async: false }, false)
+				uni.showToast({ title: '全量评估完成 · 更新 ' + numOf(data != null ? data.updated : 0).toString() + ' 条', icon: 'none' })
+				load()
+			} catch (e) { toastErr(e) }
+			return
+		}
+		const list: RunRow[] = [{ id: '0', target_region_id: '0', scope_all: true, trigger: '手动全量', status: '已完成', rule_version: cfgs.value.length > 0 ? cfgs.value[0].version : 0, regions_total: cfgs.value.length, regions_ok: cfgs.value.length, regions_failed: 0, notes_updated: 286, error_summary: '', operator_id: 'admin', started_at: Math.floor(Date.now() / 1000), finished_at: Math.floor(Date.now() / 1000), candidates_scanned: 0 }]
 		for (let i: number = 0; i < runs.value.length; i++) list.push(runs.value[i])
 		runs.value = list
 		uni.showToast({ title: '全量评估完成 · 处理所有区域，更新 286 条', icon: 'none' })
@@ -788,62 +994,92 @@
 	// 确认弹窗（恢复继承 / 审计回滚）
 	const confirmOpen = ref(false)
 	const confirmKind = ref('')
-	const confirmTarget = ref(0)
+	const confirmTarget = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
-		if (confirmKind.value == 'restore') return { title: '恢复继承', desc: '确认删除该区域独立覆盖、恢复继承平台默认吗？', okText: '确定恢复', primary: false }
+		if (confirmKind.value == 'restore') return { title: '恢复继承', desc: '确认删除该区域独立覆盖、回到未配置吗？', okText: '确定恢复', primary: false }
 		return { title: '回滚配置', desc: '确认回滚到该发布版本吗？回滚会生成新的发布版本并写入审计。', okText: '确定回滚', primary: false }
 	})
 	function askRollback(idx: number): void {
 		confirmKind.value = 'rollback'
-		confirmTarget.value = idx
+		confirmTarget.value = idx.toString()
 		confirmOpen.value = true
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		if (confirmKind.value == 'restore') {
 			const c: BadgeCfg | null = findCfg(confirmTarget.value)
-			const p: BadgeCfg | null = findCfg(1)
-			if (c == null || p == null) return
-			const snap: BadgeCfg = cloneCfg(p)
-			snap.id = c.id; snap.regionId = c.regionId; snap.name = c.name; snap.logo = c.logo
-			snap.desc = '继承自平台默认'; snap.inherited = true; snap.hasOverride = false; snap.hasDraft = false
-			snap.updatedAt = '刚刚'
+			if (c == null) return
+			if (isApi) {
+				try {
+					await apiDelete('/region-note-badge-rules/' + c.region_id + '/override', false)
+					uni.showToast({ title: c.name + ' 已删除独立覆盖，回到未配置', icon: 'none' })
+					load()
+				} catch (e) { toastErr(e) }
+				return
+			}
+			const snap: BadgeCfg = baseCfg(c.region_id, c.name, c.logo)
 			const list: BadgeCfg[] = []
-			for (let i: number = 0; i < cfgs.value.length; i++) list.push(cfgs.value[i].id == c.id ? snap : cfgs.value[i])
+			for (let i: number = 0; i < cfgs.value.length; i++) list.push(cfgs.value[i].region_id == c.region_id ? snap : cfgs.value[i])
 			cfgs.value = list
-			pushAudit(snap, 'restore_inheritance', '恢复继承平台默认')
-			uni.showToast({ title: c.name + ' 已恢复继承平台默认', icon: 'none' })
+			pushAudit(snap, 'restore_inheritance', '删除独立覆盖')
+			uni.showToast({ title: c.name + ' 已删除独立覆盖，回到未配置', icon: 'none' })
 			return
 		}
-		const a: AuditRow = auditRows.value[confirmTarget.value]
-		const c2: BadgeCfg | null = findCfg(a.cfgId)
-		if (c2 == null || a.snap == null) {
+		const a: AuditRow = auditRows.value[parseInt(confirmTarget.value)]
+		const c2: BadgeCfg | null = findCfg(a.region_id)
+		if (c2 == null) return
+		if (isApi) {
+			try {
+				await apiPost('/region-note-badge-rules/' + c2.region_id + '/rollback',
+					{ log_id: a.id, expected_version: c2.version }, false)
+				opsOpen.value = false
+				uni.showToast({ title: '已回滚 ' + c2.name + ' 到 v' + a.version.toString(), icon: 'none' })
+				load()
+			} catch (e) { toastErr(e) }
+			return
+		}
+		if (a.snap == null) {
 			uni.showToast({ title: '该版本无快照（演示数据），无法回滚', icon: 'none' })
 			return
 		}
 		const snap2: BadgeCfg = cloneCfg(a.snap)
 		snap2.version = c2.version + 1
-		snap2.hasDraft = false
-		snap2.publishedAt = '刚刚'; snap2.updatedAt = '刚刚'
+		snap2.has_draft = false
+		snap2.draft = null
+		snap2.published_at = Math.floor(Date.now() / 1000)
+		snap2.updated_at = Math.floor(Date.now() / 1000)
 		const list2: BadgeCfg[] = []
-		for (let i: number = 0; i < cfgs.value.length; i++) list2.push(cfgs.value[i].id == c2.id ? snap2 : cfgs.value[i])
+		for (let i: number = 0; i < cfgs.value.length; i++) list2.push(cfgs.value[i].region_id == c2.region_id ? snap2 : cfgs.value[i])
 		cfgs.value = list2
 		pushAudit(snap2, 'publish', '回滚自 v' + a.version.toString())
 		opsOpen.value = false
 		uni.showToast({ title: '已回滚 ' + c2.name + ' 到 v' + a.version.toString() + '，新版本 v' + snap2.version.toString(), icon: 'none' })
 	}
 
-	function onRowAction(id: number, key: string): void {
-		const c: BadgeCfg | null = findCfg(id)
+	async function onRowAction(id: number, key: string): Promise<void> {
+		const region_id: string = id.toString()
+		const c: BadgeCfg | null = findCfg(region_id)
 		if (c == null) return
-		if (key == 'edit') { openEdit(id); return }
-		if (key == 'preview') { openPreview(id, false); return }
+		if (key == 'edit') { openEdit(region_id); return }
+		if (key == 'preview') { openPreview(region_id, false); return }
 		if (key == 'eval') { runEval(c); return }
-		if (key == 'ops') { opsCfgId.value = id; opsOpen.value = true; return }
-		if (key == 'restore') { confirmKind.value = 'restore'; confirmTarget.value = id; confirmOpen.value = true; return }
+		if (key == 'ops') { opsCfgId.value = region_id; opsOpen.value = true; loadOps(); return }
+		if (key == 'restore') { confirmKind.value = 'restore'; confirmTarget.value = region_id; confirmOpen.value = true; return }
 		if (key == 'toggle') {
+			if (isApi) {
+				const next: BadgeCfg = cloneCfg(c)
+				next.enabled = !c.enabled
+				try {
+					await apiPut('/region-note-badge-rules/' + next.region_id, draftBody(next), false)
+					await apiPost('/region-note-badge-rules/' + next.region_id + '/publish',
+						{ expected_version: c.version, change_reason: next.enabled ? '启用总规则' : '关闭总规则' }, false)
+					uni.showToast({ title: (next.enabled ? '总规则已启用 · ' : '总规则已关闭 · ') + c.name, icon: 'none' })
+					load()
+				} catch (e) { toastErr(e) }
+				return
+			}
 			c.enabled = !c.enabled
-			c.updatedAt = '刚刚'
+			c.updated_at = Math.floor(Date.now() / 1000)
 			refresh()
 			uni.showToast({ title: (c.enabled ? '总规则已启用 · ' : '总规则已关闭 · ') + c.name, icon: 'none' })
 		}

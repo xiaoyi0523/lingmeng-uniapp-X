@@ -1,4 +1,4 @@
-// 社交圈子接口（批次B）：笔记/热度日志/圈子分类/入圈申请/话题/话题PK/话题活动/
+// 社交圈子 + 内容治理接口（批次B）：笔记/热度日志/圈子分类/入圈申请/话题/话题PK/话题活动/
 // 评选活动/匿名身份/表情包/虚拟权益/评分分类/评分管理。
 // 口径：页面字段直接用后端真实字段名，无字段映射层；本文件只做真实请求转发与
 // 通用小工具（分页解包、epoch 时间格式化、下拉选项加载）。业务路径不带 /api/v1
@@ -33,6 +33,23 @@
 //   POST /rating/categories/batch-update|batch-delete、GET /rating/items、
 //   POST /rating/categories/:id/items、PUT/DELETE /rating/items/:id、
 //   POST /rating/items/batch-delete、GET/PUT /rating/platform-settings
+// 内容治理：圈子 GET/POST /circles、PUT/DELETE /circles/:id、ban|pin、
+//   governance、region-migrations、owner-transfers、note-setting 草稿/发布、
+//   审核走 /admin/reviews/by-target + approve|reject
+// 评论 GET /comments/admin、PATCH /comments/:id/status、POST pin、DELETE、
+//   GET /comments/:id/replies、统计 GET /admin/content-stats
+// 举报 GET /admin/reports（status/result/appeal_status 筛选）、详情、
+//   POST handle、POST appeal/handle、计数 GET /admin/pending-counts
+// 配置类 GET/PUT /region-note-settings/:region_id（+ note-detail-ad 子接口
+//   GET/PUT/DELETE）、GET/PUT /region-topic-settings/:region_id、
+//   GET/PUT /region-note-hot-settings/:region_id、
+//   GET/PUT /region-note-badge-rules/:region_id + publish|rollback|
+//   DELETE override、智能评论 GET/PUT /admin/ai-comment-configs[/:region_id]
+// 热度引擎 GET /note-popularity-engine/health|runs|dead-tasks|reports、
+//   POST preview|recompute|dead-tasks/retry|replay|rollback|reports/generate、
+//   GET /region-note-hot-setting-logs
+// 热精评估 POST /admin/region-note-badge-rules/preview|eval、
+//   GET runs、GET :region_id/logs
 
 import api from '../client.uts'
 import { isApiMode } from '../config.uts'
@@ -158,4 +175,55 @@ export async function loadTopicOpts(demoOpts: Opt[]): Promise<Opt[]> {
 		}
 		return out
 	} catch (_e: any) { return demoOpts }
+}
+
+// 内容治理菜单补充（圈子/评论/举报/笔记热度/热精/笔记配置/详情广告/话题配置）：
+// 配置类页面后端只有 GET /<prefix>/:region_id 单行接口（平台 0 + 各区域），
+// 列表按区域全集逐行拉取拼装；已配置行原样保留后端字段，只补 region_name/logo
+// 名称回填（不堆雪花 ID）。单行失败不拖垮整表，该行按未配置默认展示。
+export async function loadConfigRowsByRegion(pathPrefix: string, regions: any[], makeDefault: (regionId: string, regionName: string, regionLogo: string) => any): Promise<any[]> {
+	const scopes: any[] = [{ region_id: '0', name: '平台配置', logo: '' } as any]
+	for (let i = 0; i < regions.length; i++) scopes.push(regions[i])
+	const out: any[] = []
+	for (let i = 0; i < scopes.length; i++) {
+		const rid = String(scopes[i].region_id)
+		const rname = String(scopes[i].name != null ? scopes[i].name : '')
+		const rlogo = String(scopes[i].logo != null ? scopes[i].logo : '')
+		try {
+			const data: any = await contentApi.get(pathPrefix + '/' + rid, null)
+			if (data == null || typeof data != 'object') {
+				out.push(makeDefault(rid, rname, rlogo))
+			} else {
+				if (data.region_id == null) data.region_id = rid
+				if (data.region_name == null || String(data.region_name).length == 0) data.region_name = rname
+				if (data.region_logo == null || String(data.region_logo).length == 0) data.region_logo = rlogo
+				if (data.name == null) data.name = rname
+				if (data.logo == null) data.logo = rlogo
+				out.push(data)
+			}
+		} catch (_e: any) {
+			out.push(makeDefault(rid, rname, rlogo))
+		}
+	}
+	return out
+}
+
+// 空值防御：后端可空字段（null 数组/对象/字符串）统一兜底，防模板 .length 空白崩页
+export function strOf(v: any): string { return v == null ? '' : String(v) }
+export function arrOf(v: any): any[] { return Array.isArray(v) ? v as any[] : [] as any[] }
+export function numOf(v: any): number { const n = Number(v); return isNaN(n) ? 0 : n }
+
+// 内容治理页通用请求别名（与 contentApi 同口径，showError 由页面统一弹一处）
+export { isApiMode } from '../config.uts'
+export function apiGet(path: string, params: any, _showError: boolean): Promise<any> {
+	return contentApi.get(path, params) as Promise<any>
+}
+export function apiPost(path: string, body: any, _showError: boolean): Promise<any> {
+	return contentApi.post(path, body) as Promise<any>
+}
+export function apiPut(path: string, body: any, _showError: boolean): Promise<any> {
+	return contentApi.put(path, body) as Promise<any>
+}
+export function apiDelete(path: string, _showError: boolean): Promise<any> {
+	return contentApi.del(path) as Promise<any>
 }

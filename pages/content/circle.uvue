@@ -1,6 +1,6 @@
 <template>
-	<!-- 圈子管理：复刻 lingmeng pages_admin/circle/list.uvue 业务（模拟数据，不对接接口）。
-	     筛选 关键字/分类/区域/状态 + 表格 + 新增编辑弹窗 + 审核/封禁/顶置/删除，操作改本地数据。 -->
+	<!-- 圈子管理：复刻 lingmeng pages_admin/circle/list.uvue 业务（接口模式对接正式接口，演示模式模拟数据）。
+	     筛选 关键字/分类/区域/状态 + 表格 + 新增编辑弹窗 + 审核/封禁/顶置/删除，接口模式走真实接口。 -->
 	<lm-shell title="圈子管理" crumb="内容治理" active-module="content-gov" active-page="/content/circle">
 		<view class="ct-page">
 			<lm-content-search v-if="searchBarOn" :plain="true" @reset="onReset" @query="onQuery">
@@ -35,14 +35,14 @@
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
 				<lm-table title="圈子列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无数据" :total="filtered.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无数据'" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn perm="lingmeng:circle:add" cls="primary" text="新增圈子" @click="openNew"></lm-btn>
 				</lm-table>
 			</lm-card>
 		</view>
 
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑圈子' : '新增圈子'" variant="legacy">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑圈子' : '新增圈子'" variant="legacy">
 			<view class="ct-form">
 				<view class="lm-head-row">
 					<image v-if="mLogo.length > 0" class="lm-avatar" :src="mLogo" mode="aspectFill"></image>
@@ -135,7 +135,7 @@
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn cls="primary" :text="editId > 0 ? '保存' : '提交申请'" @click="onSave"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn cls="primary" :text="editId.length > 0 ? '保存' : '提交申请'" @click="onSave"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -145,37 +145,65 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import { assetUrl } from '../../utils/asset.uts'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo } from '../../utils/types.uts'
 	import { regionFilterOptions, regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import contentApi, { rowsOf, totalOf, toastErr, loadRegionOpts, strOf, arrOf } from '../../api/modules/content.uts'
 	import { mockContentCircleRegionFormOptions, mockContentCircleItems } from '../../api/mock/content.uts'
+
+	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
+	const total = ref(0)
 
 	type Opt = { label: string, value: string }
 	// 字段对照源 CircleListItem：name/description/owner.nickname/region_id/category.name/
 	// join_permission/join_fee_fen/audit_status/is_banned/is_pinned/is_official/
 	// only_official_post/preview_restricted/required_identities_post/post_school_name/
 	// member_count/note_count/popularity（热度）/announcement
+	// 后端真实字段（CircleListItem/CircleDetailResponse）；show_view_count 为圈子笔记
+	// 配置字段（null=跟随区域），列表接口不返回，编辑时单独拉取；演示数据同结构
+	type CircleOwner = { user_id: string, nickname: string, avatar: string }
+	type CircleRegion = { id: string, name: string, logo: string }
+	type CircleCategory = { id: string, name: string }
 	type CircleItem = {
-		id: number, name: string, logo: string, desc: string, announcement: string, owner: string,
-		regionId: number, category: string, perm: string, feeFen: number,
-		audit: string, banned: boolean, pinned: boolean, official: boolean,
-		onlyOfficialPost: boolean, previewRestricted: boolean,
-		postIdentity: string, postSchool: string, showView: string,
-		members: number, notes: number, heat: number
+		id: string, name: string, logo: string, description: string, announcement: string,
+		owner_id: string, owner: CircleOwner | null,
+		region_id: string | null, region: CircleRegion | null,
+		category_id: string | null, category: CircleCategory | null,
+		join_permission: string, join_fee_fen: number,
+		audit_status: string, is_banned: boolean, is_pinned: boolean, is_official: boolean,
+		only_official_post: boolean, preview_restricted: boolean,
+		required_identities_post: string[] | null, post_school_code: string, post_school_name: string,
+		show_view_count: boolean | null,
+		member_count: number, note_count: number, popularity: number, created_at: number
+	}
+	function ownerName(c: CircleItem): string {
+		return c.owner != null && strOf(c.owner.nickname).length > 0 ? c.owner.nickname : '—'
+	}
+	function categoryName(c: CircleItem): string {
+		return c.category != null && strOf(c.category.name).length > 0 ? c.category.name : '未分类'
+	}
+	function regionLabel(c: CircleItem): string {
+		if (c.region != null && strOf(c.region.name).length > 0) return c.region.name
+		if (c.region_id == null || c.region_id == '0') return '平台'
+		return isApi ? '区域' : regionName(parseInt(c.region_id))
 	}
 
 	const CATEGORIES: string[] = ['校园生活', '二手闲置', '美食探店', '学习互助', '运动健身', '宠物萌宠', '兼职招聘', '同城交友']
-	const categoryOpts: Opt[] = []
-	const categoryFilterOpts: Opt[] = [{ label: '全部分类', value: '' }]
+	const demoCategoryOpts: Opt[] = [{ label: '不选分类', value: '' }]
+	const demoCategoryFilterOpts: Opt[] = [{ label: '全部分类', value: '' }]
 	for (let i: number = 0; i < CATEGORIES.length; i++) {
-		categoryOpts.push({ label: CATEGORIES[i], value: CATEGORIES[i] })
-		categoryFilterOpts.push({ label: CATEGORIES[i], value: CATEGORIES[i] })
+		demoCategoryOpts.push({ label: CATEGORIES[i], value: (i + 1).toString() })
+		demoCategoryFilterOpts.push({ label: CATEGORIES[i], value: (i + 1).toString() })
 	}
-	const regionOpts: Opt[] = regionFilterOptions()
-	const regionFormOpts: Opt[] = mockContentCircleRegionFormOptions() as Opt[]
+	const categoryOpts = ref<Opt[]>(isApi ? [] as Opt[] : demoCategoryOpts)
+	const categoryFilterOpts = ref<Opt[]>(isApi ? [{ label: '全部分类', value: '' }] as Opt[] : demoCategoryFilterOpts)
+	const regionOpts = ref<Opt[]>(regionFilterOptions())
+	const regionFormOpts = ref<Opt[]>(isApi ? [] as Opt[] : mockContentCircleRegionFormOptions() as Opt[])
 	const statusOpts: Opt[] = [
 		{ label: '全部状态', value: '' }, { label: '待审核', value: 'pending' },
 		{ label: '已通过', value: 'approved' }, { label: '已拒绝', value: 'rejected' },
@@ -197,7 +225,7 @@
 		{ label: '不显示', value: 'hide' }
 	]
 
-	const store = ref<CircleItem[]>(mockContentCircleItems() as CircleItem[])
+	const store = ref<CircleItem[]>(isApi ? [] as CircleItem[] : mockContentCircleItems() as CircleItem[])
 
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
@@ -209,6 +237,7 @@
 	const pageSize = ref(20)
 	watch([keyword, category, region, status], () => {
 		page.value = 1
+		if (isApi) load()
 	})
 	function onReset(): void {
 		keyword.value = ''
@@ -219,13 +248,53 @@
 	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) load()
 	}
 	function onPage(p: number): void {
 		page.value = p
+		if (isApi) load()
 	}
 	function onSize(s: number): void {
 		pageSize.value = s
+		page.value = 1
+		if (isApi) load()
 	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		loading.value = true
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value }
+			const kw: string = keyword.value.trim()
+			if (kw.length > 0) params.keyword = kw
+			if (category.value.length > 0) params.category_id = category.value
+			if (region.value.length > 0) params.region_id = region.value
+			if (status.value == 'banned') params.is_banned = true
+			else if (status.value == 'normal') params.is_banned = false
+			else if (status.value.length > 0) params.audit_status = status.value
+			const data: any = await contentApi.get('/circles', params)
+			store.value = rowsOf(data) as CircleItem[]
+			total.value = totalOf(data)
+			loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
+	}
+	onMounted(async () => {
+		if (!isApi) return
+		regionOpts.value = [{ label: '全部区域', value: '' } as Opt].concat(await loadRegionOpts(regionFilterOptions(), '平台'))
+		regionFormOpts.value = await loadRegionOpts(mockContentCircleRegionFormOptions() as Opt[], '平台')
+		try {
+			const data: any = await contentApi.get('/circle-categories', { page: 1, page_size: 100, include_all: true })
+			const list = rowsOf(data)
+			const opts: Opt[] = [{ label: '不选分类', value: '' }]
+			const fopts: Opt[] = [{ label: '全部分类', value: '' }]
+			for (let i: number = 0; i < list.length; i++) {
+				opts.push({ label: strOf(list[i].name), value: strOf(list[i].id) })
+				fopts.push({ label: strOf(list[i].name), value: strOf(list[i].id) })
+			}
+			categoryOpts.value = opts
+			categoryFilterOpts.value = fopts
+		} catch (_e: any) {}
+		load()
+	})
 
 	function auditLabel(a: string): string {
 		if (a == 'pending') return '待审核'
@@ -249,37 +318,42 @@
 		if (fen <= 0) return '免费'
 		return '¥' + (fen / 100).toFixed(2)
 	}
+	function postIdentityOf(c: CircleItem): string {
+		const list = arrOf(c.required_identities_post)
+		return list.length > 0 ? strOf(list[0]) : ''
+	}
 	function postLimitLabel(c: CircleItem): string {
-		if (c.onlyOfficialPost) return '仅官方可发'
-		let s: string = identityLabel(c.postIdentity)
-		if (c.postSchool.length > 0) s = s + ' · ' + c.postSchool
+		if (c.only_official_post) return '仅官方可发'
+		let s: string = identityLabel(postIdentityOf(c))
+		if (c.post_school_name.length > 0) s = s + ' · ' + c.post_school_name
 		return s
 	}
 	function statusText(c: CircleItem): string {
-		let s: string = auditLabel(c.audit)
-		if (c.banned) s = s + ' · 已封禁'
-		if (c.pinned) s = s + ' · 顶置'
+		let s: string = auditLabel(c.audit_status)
+		if (c.is_banned) s = s + ' · 已封禁'
+		if (c.is_pinned) s = s + ' · 顶置'
 		return s
 	}
 	function statusKind(c: CircleItem): string {
-		if (c.banned) return 'red'
-		if (c.audit == 'pending') return 'orange'
-		if (c.audit == 'approved') return 'green'
+		if (c.is_banned) return 'red'
+		if (c.audit_status == 'pending') return 'orange'
+		if (c.audit_status == 'approved') return 'green'
 		return 'gray'
 	}
 
 	const filtered = computed<CircleItem[]>(() => {
+		if (isApi) return store.value
 		const out: CircleItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < store.value.length; i++) {
 			const c: CircleItem = store.value[i]
-			if (kw.length > 0 && c.name.indexOf(kw) < 0 && c.desc.indexOf(kw) < 0 && c.owner.indexOf(kw) < 0) continue
-			if (category.value.length > 0 && c.category != category.value) continue
+			if (kw.length > 0 && c.name.indexOf(kw) < 0 && c.description.indexOf(kw) < 0 && ownerName(c).indexOf(kw) < 0) continue
+			if (category.value.length > 0 && strOf(c.category_id) != category.value) continue
 			// 双模式：当前查看范围收敛 + 列表内区域筛选
-			if (!rowInScope(c.regionId, region.value)) continue
-			if (status.value == 'banned' && !c.banned) continue
-			if (status.value == 'normal' && c.banned) continue
-			if ((status.value == 'pending' || status.value == 'approved' || status.value == 'rejected') && c.audit != status.value) continue
+			if (!rowInScope(parseInt(strOf(c.region_id == null ? '0' : c.region_id)), region.value)) continue
+			if (status.value == 'banned' && !c.is_banned) continue
+			if (status.value == 'normal' && c.is_banned) continue
+			if ((status.value == 'pending' || status.value == 'approved' || status.value == 'rejected') && c.audit_status != status.value) continue
 			out.push(c)
 		}
 		// 顶置优先，其余按热度降序（源列表默认 id 降序，演示按运营习惯排）
@@ -287,7 +361,7 @@
 			for (let j: number = 0; j + 1 < out.length - i; j++) {
 				const a: CircleItem = out[j]
 				const b: CircleItem = out[j + 1]
-				const swap: boolean = (a.pinned != b.pinned) ? !a.pinned : a.heat < b.heat
+				const swap: boolean = (a.is_pinned != b.is_pinned) ? !a.is_pinned : a.popularity < b.popularity
 				if (swap) {
 					out[j] = b
 					out[j + 1] = a
@@ -305,40 +379,40 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const c: CircleItem = filtered.value[i]
 			const acts: PtAct[] = [ptLabelAct('edit', '编辑', '#377DFF')]
-			if (c.audit == 'pending') {
+			if (c.audit_status == 'pending') {
 				acts.push(ptLabelAct('approve', '通过', '#0E9F6E'))
 				acts.push(ptLabelAct('reject', '拒绝', '#E5484D'))
 			}
-			acts.push(ptLabelAct(c.banned ? 'unban' : 'ban', c.banned ? '解封' : '封禁', '#D97706'))
-			if (c.audit != 'pending') {
-				acts.push(ptLabelAct('pin', c.pinned ? '取消顶置' : '顶置', '#606266'))
+			acts.push(ptLabelAct(c.is_banned ? 'unban' : 'ban', c.is_banned ? '解封' : '封禁', '#D97706'))
+			if (c.audit_status != 'pending') {
+				acts.push(ptLabelAct('pin', c.is_pinned ? '取消顶置' : '顶置', '#606266'))
 			}
 			acts.push(ptLabelAct('delete', '删除', '#E5484D'))
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			out.push(ptRow(c.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
 				// 圈子 Logo + 名称 + 描述；未设置 Logo 时系统 Logo 占位
-				ptMedia('name', c.name, c.desc, c.logo),
-				ptPill('category', c.category, 'blue'),
-				ptPerson('owner', c.owner, '圈主', ''),
-				ptCell('members', 'text', c.members.toString() + ' / ' + c.notes.toString()),
-				ptCell('region', 'text', regionName(c.regionId)),
-				ptPill('official', c.official ? '官方' : '普通', c.official ? 'orange' : 'gray'),
-				ptCell('perm', 'text', permLabel(c.perm) + ' · ' + feeLabel(c.feeFen)),
+				ptMedia('name', c.name, c.description, c.logo),
+				ptPill('category', categoryName(c), 'blue'),
+				ptPerson('owner', ownerName(c), '圈主', c.owner != null ? strOf(c.owner.avatar) : ''),
+				ptCell('members', 'text', c.member_count.toString() + ' / ' + c.note_count.toString()),
+				ptCell('region', 'text', regionLabel(c)),
+				ptPill('official', c.is_official ? '官方' : '普通', c.is_official ? 'orange' : 'gray'),
+				ptCell('perm', 'text', permLabel(c.join_permission) + ' · ' + feeLabel(c.join_fee_fen)),
 				ptCell('postLimit', 'text', postLimitLabel(c)),
 				ptPill('status', statusText(c), statusKind(c)),
-				ptCell('heat', 'text', c.heat.toString()),
+				ptCell('heat', 'text', c.popularity.toString()),
 				ops
 			]))
 		}
 		return out
 	})
-	function findItem(id: number): CircleItem | null {
+	function findItem(id: string): CircleItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -353,23 +427,39 @@
 	}
 	function cloneItem(c: CircleItem): CircleItem {
 		return {
-			id: c.id, name: c.name, logo: c.logo, desc: c.desc, announcement: c.announcement, owner: c.owner,
-			regionId: c.regionId, category: c.category, perm: c.perm, feeFen: c.feeFen,
-			audit: c.audit, banned: c.banned, pinned: c.pinned, official: c.official,
-			onlyOfficialPost: c.onlyOfficialPost, previewRestricted: c.previewRestricted,
-			postIdentity: c.postIdentity, postSchool: c.postSchool, showView: c.showView,
-			members: c.members, notes: c.notes, heat: c.heat
+			id: c.id, name: c.name, logo: c.logo, description: c.description, announcement: c.announcement,
+			owner_id: c.owner_id, owner: c.owner, region_id: c.region_id, region: c.region,
+			category_id: c.category_id, category: c.category,
+			join_permission: c.join_permission, join_fee_fen: c.join_fee_fen,
+			audit_status: c.audit_status, is_banned: c.is_banned, is_pinned: c.is_pinned, is_official: c.is_official,
+			only_official_post: c.only_official_post, preview_restricted: c.preview_restricted,
+			required_identities_post: c.required_identities_post,
+			post_school_code: c.post_school_code, post_school_name: c.post_school_name,
+			show_view_count: c.show_view_count,
+			member_count: c.member_count, note_count: c.note_count, popularity: c.popularity, created_at: c.created_at
 		}
+	}
+	function categoryLabelOf(id: string): string {
+		for (let i: number = 0; i < categoryOpts.value.length; i++) {
+			if (categoryOpts.value[i].value == id) return categoryOpts.value[i].label
+		}
+		return ''
+	}
+	function regionLabelOf(id: string): string {
+		for (let i: number = 0; i < regionFormOpts.value.length; i++) {
+			if (regionFormOpts.value[i].value == id) return regionFormOpts.value[i].label
+		}
+		return id == '0' ? '平台' : regionName(parseInt(id))
 	}
 
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
 	const mName = ref('')
 	const mLogo = ref('')
 	const mOwner = ref('')
 	const mDesc = ref('')
 	const mAnnouncement = ref('')
-	const mCategory = ref('校园生活')
+	const mCategory = ref('')
 	const mRegion = ref('0')
 	const mPerm = ref('open')
 	const mFeeYuan = ref('')
@@ -381,13 +471,13 @@
 	const mPreviewRestricted = ref(false)
 	const mPinned = ref(false)
 	function openNew(): void {
-		editId.value = 0
+		editId.value = ''
 		mName.value = ''
 		mLogo.value = ''
 		mOwner.value = ''
 		mDesc.value = ''
 		mAnnouncement.value = ''
-		mCategory.value = '校园生活'
+		mCategory.value = ''
 		mRegion.value = '0'
 		mPerm.value = 'open'
 		mFeeYuan.value = ''
@@ -400,26 +490,37 @@
 		mPinned.value = false
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
-		const c: CircleItem | null = findItem(id)
+	async function openEdit(id: string): Promise<void> {
+		let c: CircleItem | null = findItem(id)
 		if (c == null) return
+		if (isApi) {
+			// 列表不带公告/浏览量配置，编辑前拉详情与圈子笔记配置回填
+			try {
+				const detail: any = await contentApi.get('/circles/' + id, null)
+				if (detail != null) { c = detail as CircleItem; replaceItem(c) }
+			} catch (e: any) { toastErr(e); return }
+			try {
+				const setting: any = await contentApi.get('/circles/' + id + '/note-setting', null)
+				if (setting != null) c.show_view_count = setting.show_view_count != null ? setting.show_view_count : null
+			} catch (_e: any) { c.show_view_count = null }
+		}
 		editId.value = id
 		mName.value = c.name
-		mLogo.value = c.logo
-		mOwner.value = c.owner
-		mDesc.value = c.desc
-		mAnnouncement.value = c.announcement
-		mCategory.value = c.category
-		mRegion.value = c.regionId.toString()
-		mPerm.value = c.perm
-		mFeeYuan.value = c.feeFen > 0 ? (c.feeFen / 100).toFixed(2) : ''
-		mPostIdentity.value = c.postIdentity
-		mPostSchool.value = c.postSchool
-		mShowView.value = c.showView
-		mOfficial.value = c.official
-		mOnlyOfficialPost.value = c.onlyOfficialPost
-		mPreviewRestricted.value = c.previewRestricted
-		mPinned.value = c.pinned
+		mLogo.value = strOf(c.logo)
+		mOwner.value = ownerName(c) == '—' ? '' : ownerName(c)
+		mDesc.value = c.description
+		mAnnouncement.value = strOf(c.announcement)
+		mCategory.value = strOf(c.category_id)
+		mRegion.value = c.region_id == null ? '0' : c.region_id
+		mPerm.value = c.join_permission
+		mFeeYuan.value = c.join_fee_fen > 0 ? (c.join_fee_fen / 100).toFixed(2) : ''
+		mPostIdentity.value = postIdentityOf(c)
+		mPostSchool.value = strOf(c.post_school_name).length > 0 ? c.post_school_name : strOf(c.post_school_code)
+		mShowView.value = c.show_view_count == null ? 'inherit' : c.show_view_count ? 'show' : 'hide'
+		mOfficial.value = c.is_official
+		mOnlyOfficialPost.value = c.only_official_post
+		mPreviewRestricted.value = c.preview_restricted
+		mPinned.value = c.is_pinned
 		dialogOpen.value = true
 	}
 	const assetPickerOn = ref(false)
@@ -428,7 +529,7 @@
 		const url: string = assetUrl(items)
 		if (url.length > 0) { mLogo.value = url; uni.showToast({ title: '已选择图片', icon: 'none' }) }
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		const name: string = mName.value.trim()
 		if (name.length == 0) {
 			uni.showToast({ title: '请输入圈子名称', icon: 'none' })
@@ -441,41 +542,121 @@
 		let feeYuan: number = parseFloat(mFeeYuan.value)
 		if (isNaN(feeYuan) || feeYuan < 0) feeYuan = 0
 		const feeFen: number = Math.round(feeYuan * 100)
-		let regionId: number = parseInt(mRegion.value)
-		if (isNaN(regionId)) regionId = 0
-		if (editId.value > 0) {
+		const showView: boolean | null = mShowView.value == 'inherit' ? null : mShowView.value == 'show'
+		if (isApi) {
+			try {
+				if (editId.value.length > 0) {
+					const c: CircleItem | null = findItem(editId.value)
+					if (c == null) return
+					// 基本信息（治理/区域字段后端拒绝混入，分别走治理/迁移接口）
+					await contentApi.put('/circles/' + editId.value, {
+						name: name, description: mDesc.value.trim(), logo: mLogo.value,
+						announcement: mAnnouncement.value.trim(),
+						category_id: mCategory.value.length > 0 ? mCategory.value : '0',
+						join_permission: mPerm.value, join_fee_fen: feeFen,
+						required_identities_post: mPostIdentity.value.length > 0 ? [mPostIdentity.value] : [] as string[],
+						post_school_code: mPostSchool.value.trim()
+					})
+					// 区域变更走迁移接口（需当前区域快照做 CAS）
+					const curRegion: string = c.region_id == null ? '0' : c.region_id
+					if (mRegion.value != curRegion && mRegion.value != '0') {
+						await contentApi.post('/circles/' + editId.value + '/region-migrations', {
+							source_region_id: curRegion, target_region_id: mRegion.value, reason: '后台编辑圈子调整所属区域'
+						})
+					}
+					// 官方治理（带审计理由）
+					if (mOfficial.value != c.is_official || mOnlyOfficialPost.value != c.only_official_post || mPreviewRestricted.value != c.preview_restricted) {
+						await contentApi.put('/circles/' + editId.value + '/governance', {
+							is_official: mOfficial.value, only_official_post: mOnlyOfficialPost.value,
+							preview_restricted: mPreviewRestricted.value, reason: '后台编辑圈子官方治理'
+						})
+					}
+					if (mPinned.value != c.is_pinned) {
+						await contentApi.post('/circles/' + editId.value + '/pin', { is_pinned: mPinned.value })
+					}
+					// 显示浏览量：圈子笔记配置草稿+发布（inherit=清除覆盖跟随区域）
+					const curShow: string = c.show_view_count == null ? 'inherit' : c.show_view_count ? 'show' : 'hide'
+					if (mShowView.value != curShow) {
+						const draft: any = mShowView.value == 'inherit'
+							? { unset_show_view_count: true }
+							: { show_view_count: showView }
+						await contentApi.put('/circles/' + editId.value + '/note-setting/draft', draft)
+						await contentApi.post('/circles/' + editId.value + '/note-setting/publish', {})
+					}
+					// 圈主变更：按昵称精确匹配用户后走后台转让接口
+					const ownerText: string = mOwner.value.trim()
+					if (ownerText.length > 0 && ownerText != ownerName(c)) {
+						const data: any = await contentApi.get('/users', { page: 1, page_size: 20, keyword: ownerText })
+						const list = rowsOf(data)
+						let uid: string = ''
+						for (let i: number = 0; i < list.length; i++) {
+							if (strOf(list[i].nickname) == ownerText) { uid = strOf(list[i].id); break }
+						}
+						if (uid.length == 0) {
+							uni.showToast({ title: '未找到昵称为「' + ownerText + '」的用户，圈主未变更', icon: 'none' })
+						} else {
+							await contentApi.post('/circles/' + editId.value + '/owner-transfers/' + uid, { reason: '后台编辑圈子变更圈主' })
+						}
+					}
+					uni.showToast({ title: '保存成功 · ' + name, icon: 'none' })
+				} else {
+					// 新增走创建申请（待审核）；治理/顶置/浏览量在审核通过后编辑设置
+					await contentApi.post('/circles', {
+						name: name, description: mDesc.value.trim(), logo: mLogo.value,
+						announcement: mAnnouncement.value.trim(),
+						region_id: mRegion.value != '0' ? mRegion.value : null,
+						category_id: mCategory.value.length > 0 ? mCategory.value : null,
+						join_permission: mPerm.value, join_fee_fen: feeFen
+					})
+					uni.showToast({ title: '提交成功 · ' + name + ' 待审核', icon: 'none' })
+				}
+				dialogOpen.value = false
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const c: CircleItem | null = findItem(editId.value)
 			if (c == null) return
 			const next: CircleItem = cloneItem(c)
 			next.name = name
 			next.logo = mLogo.value
-			next.owner = mOwner.value.trim().length > 0 ? mOwner.value.trim() : c.owner
-			next.desc = mDesc.value.trim()
+			if (mOwner.value.trim().length > 0) {
+				next.owner = { user_id: c.owner_id, nickname: mOwner.value.trim(), avatar: c.owner != null ? c.owner.avatar : '' }
+			}
+			next.description = mDesc.value.trim()
 			next.announcement = mAnnouncement.value.trim()
-			next.category = mCategory.value
-			next.regionId = regionId
-			next.perm = mPerm.value
-			next.feeFen = feeFen
-			next.postIdentity = mPostIdentity.value
-			next.postSchool = mPostSchool.value.trim()
-			next.showView = mShowView.value
-			next.official = mOfficial.value
-			next.onlyOfficialPost = mOnlyOfficialPost.value
-			next.previewRestricted = mPreviewRestricted.value
-			next.pinned = mPinned.value
+			next.category_id = mCategory.value.length > 0 ? mCategory.value : null
+			next.category = mCategory.value.length > 0 ? { id: mCategory.value, name: categoryLabelOf(mCategory.value) } : null
+			next.region_id = mRegion.value
+			next.region = { id: mRegion.value, name: regionLabelOf(mRegion.value), logo: '' }
+			next.join_permission = mPerm.value
+			next.join_fee_fen = feeFen
+			next.required_identities_post = mPostIdentity.value.length > 0 ? [mPostIdentity.value] : [] as string[]
+			next.post_school_name = mPostSchool.value.trim()
+			next.post_school_code = mPostSchool.value.trim()
+			next.show_view_count = showView
+			next.is_official = mOfficial.value
+			next.only_official_post = mOnlyOfficialPost.value
+			next.preview_restricted = mPreviewRestricted.value
+			next.is_pinned = mPinned.value
 			replaceItem(next)
 			uni.showToast({ title: '保存成功 · ' + name, icon: 'none' })
 		} else {
-			// 源新增走创建申请，初始状态待审核（pending）
+			const ownerText: string = mOwner.value.trim().length > 0 ? mOwner.value.trim() : '平台管理员'
 			const item: CircleItem = {
-				id: Date.now(), name: name, logo: mLogo.value, desc: mDesc.value.trim(),
+				id: Date.now().toString(), name: name, logo: mLogo.value, description: mDesc.value.trim(),
 				announcement: mAnnouncement.value.trim(),
-				owner: mOwner.value.trim().length > 0 ? mOwner.value.trim() : '平台管理员',
-				regionId: regionId, category: mCategory.value, perm: mPerm.value, feeFen: feeFen,
-				audit: 'pending', banned: false, pinned: mPinned.value, official: mOfficial.value,
-				onlyOfficialPost: mOnlyOfficialPost.value, previewRestricted: mPreviewRestricted.value,
-				postIdentity: mPostIdentity.value, postSchool: mPostSchool.value.trim(),
-				showView: mShowView.value, members: 1, notes: 0, heat: 0
+				owner_id: '0', owner: { user_id: '0', nickname: ownerText, avatar: '' },
+				region_id: mRegion.value, region: { id: mRegion.value, name: regionLabelOf(mRegion.value), logo: '' },
+				category_id: mCategory.value.length > 0 ? mCategory.value : null,
+				category: mCategory.value.length > 0 ? { id: mCategory.value, name: categoryLabelOf(mCategory.value) } : null,
+				join_permission: mPerm.value, join_fee_fen: feeFen,
+				audit_status: 'pending', is_banned: false, is_pinned: mPinned.value, is_official: mOfficial.value,
+				only_official_post: mOnlyOfficialPost.value, preview_restricted: mPreviewRestricted.value,
+				required_identities_post: mPostIdentity.value.length > 0 ? [mPostIdentity.value] : [] as string[],
+				post_school_code: mPostSchool.value.trim(), post_school_name: mPostSchool.value.trim(),
+				show_view_count: showView, member_count: 1, note_count: 0, popularity: 0, created_at: 0
 			}
 			const list: CircleItem[] = [item]
 			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
@@ -486,7 +667,7 @@
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const c: CircleItem | null = findItem(confirmId.value)
@@ -499,7 +680,7 @@
 		}
 		return { title: '删除确认', desc: '确认删除圈子“' + name + '”吗？删除后不可恢复。', okText: '确定删除', primary: false }
 	})
-	function onRowAction(id: number, key: string): void {
+	async function onRowAction(id: string, key: string): Promise<void> {
 		const c: CircleItem | null = findItem(id)
 		if (c == null) return
 		if (key == 'edit') {
@@ -507,27 +688,62 @@
 			return
 		}
 		if (key == 'approve' || key == 'reject') {
+			if (isApi) {
+				// 圈子创建审核在统一审核中心：按目标定位任务后裁决
+				try {
+					const task: any = await contentApi.get('/admin/reviews/by-target', { biz_type: 'circle', target_id: id })
+					if (task == null || strOf(task.id).length == 0) {
+						uni.showToast({ title: '未找到该圈子的审核任务', icon: 'none' })
+						return
+					}
+					await contentApi.post('/admin/reviews/' + strOf(task.id) + (key == 'approve' ? '/approve' : '/reject'), { reason: '' })
+					uni.showToast({ title: (key == 'approve' ? '审核通过 · ' : '已拒绝 · ') + c.name, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
 			const next: CircleItem = cloneItem(c)
-			next.audit = key == 'approve' ? 'approved' : 'rejected'
+			next.audit_status = key == 'approve' ? 'approved' : 'rejected'
 			replaceItem(next)
 			uni.showToast({ title: (key == 'approve' ? '审核通过 · ' : '已拒绝 · ') + c.name, icon: 'none' })
 			return
 		}
 		if (key == 'pin') {
+			if (isApi) {
+				try {
+					await contentApi.post('/circles/' + id + '/pin', { is_pinned: !c.is_pinned })
+					uni.showToast({ title: (!c.is_pinned ? '已顶置 · ' : '已取消顶置 · ') + c.name, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
 			const next: CircleItem = cloneItem(c)
-			next.pinned = !c.pinned
+			next.is_pinned = !c.is_pinned
 			replaceItem(next)
-			uni.showToast({ title: (next.pinned ? '已顶置 · ' : '已取消顶置 · ') + c.name, icon: 'none' })
+			uni.showToast({ title: (next.is_pinned ? '已顶置 · ' : '已取消顶置 · ') + c.name, icon: 'none' })
 			return
 		}
 		confirmId.value = id
 		confirmKind.value = key
 		confirmOpen.value = true
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		const c: CircleItem | null = findItem(confirmId.value)
 		if (c == null) return
+		if (isApi) {
+			try {
+				if (confirmKind.value == 'delete') {
+					await contentApi.del('/circles/' + confirmId.value)
+					uni.showToast({ title: '删除成功 · ' + c.name, icon: 'none' })
+				} else {
+					await contentApi.post('/circles/' + confirmId.value + '/ban', { is_banned: confirmKind.value == 'ban' })
+					uni.showToast({ title: (confirmKind.value == 'ban' ? '已封禁 · ' : '已解封 · ') + c.name, icon: 'none' })
+				}
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		if (confirmKind.value == 'delete') {
 			const list: CircleItem[] = []
 			for (let i: number = 0; i < store.value.length; i++) {
@@ -538,9 +754,9 @@
 			return
 		}
 		const next: CircleItem = cloneItem(c)
-		next.banned = confirmKind.value == 'ban'
+		next.is_banned = confirmKind.value == 'ban'
 		replaceItem(next)
-		uni.showToast({ title: (next.banned ? '已封禁 · ' : '已解封 · ') + c.name, icon: 'none' })
+		uni.showToast({ title: (next.is_banned ? '已封禁 · ' : '已解封 · ') + c.name, icon: 'none' })
 	}
 </script>
 

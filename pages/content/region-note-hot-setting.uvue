@@ -8,12 +8,12 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="区域热度配置" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无符合条件的配置" :total="filtered.length" :page="page" :size="pageSize"
+					empty-text="暂无符合条件的配置" :total="filtered.length" :page="page" :size="pageSize" :loading="loading"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<view class="nh-tb-item"><lm-status-pill variant="soft-tb" flush color="primary" :text="'算法启用 ' + (enabledCount) + '/' + (cfgs.length)"></lm-status-pill></view>
 					<view class="nh-tb-item"><lm-status-pill variant="soft-tb" flush color="warning" :text="'V2 灰度中 ' + (rolloutCount)"></lm-status-pill></view>
 					<view class="nh-tb-item"><lm-btn text="热度公式" @click="formulaOpen = true"></lm-btn></view>
-					<view class="nh-tb-item"><lm-btn text="引擎运维" @click="openEngine(0)"></lm-btn></view>
+					<view class="nh-tb-item"><lm-btn text="引擎运维" @click="openEngine('0')"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 			<text class="nh-foot">按区域配置互动权重、衰减与笔记类型参与规则；平台默认行即源页默认编辑的平台默认模板，区域行独立保存。关闭「启用热度算法」后该范围笔记 popularity 恒为 0。</text>
@@ -170,16 +170,16 @@
 		<!-- 样本试算：用当前输入真实套 V1 公式算样本笔记，不写线上热度 -->
 		<lm-form-dialog v-model="previewOpen" :title="'样本试算 · ' + previewName" variant="legacy" :wide="true">
 			<view class="ct-form">
-				<text class="nh-p">仅计算当前候选，不会写入线上热度。V1 按本页公式实算；V2 为演示近似（Q + w_recent·ln(1+近期互动) 后乘 freshness 与 scale_v2）。</text>
+				<text class="nh-p">仅计算当前候选，不会写入线上热度。接口模式走引擎 preview 真实试算；演示模式本地公式测算。</text>
 				<view v-for="(n, ni) in previewRows" :key="ni" class="nh-note">
 					<image class="nh-note-img" :src="n.cover" mode="aspectFill"></image>
 					<view class="lm-person-body lm-person-body--mlr24">
 						<text class="lm-person-name lm-person-name--w500">{{ ni + 1 }}. {{ n.title }}</text>
-						<text class="lm-hint lm-hint--mt6">{{ n.typeLabel }} · 赞 {{ n.likes }} · 评 {{ n.comments }} · 浏览 {{ n.views }} · 蹲 {{ n.squats }} · {{ n.hours }} 小时前{{ n.isHot ? ' · 热帖' : '' }}</text>
+						<text class="lm-hint lm-hint--mt6">{{ n.meta }}</text>
 					</view>
 					<view class="nh-note-score">
-						<text class="nh-score-t">当前 {{ n.current }}</text>
-						<text class="lm-meta">V1 {{ n.v1 }} · V2 {{ n.v2 }}</text>
+						<text class="nh-score-t">当前 {{ n.current_score }}</text>
+						<text class="lm-meta">V1 {{ n.v1_score }} · V2 {{ n.v2_score }}</text>
 					</view>
 				</view>
 			</view>
@@ -195,19 +195,19 @@
 				</view>
 				<view class="nh-sec"><text class="nh-sec-t">运行与死信</text></view>
 				<view v-for="(r, ri) in engineRuns" :key="ri" class="nh-list-row">
-					<view class="lm-person-body"><text class="nh-list-t">运行 {{ r.status }} · 扫描 {{ r.scanned }} · 更新 {{ r.changed }} · 失败 {{ r.failed }}</text><text class="lm-hint lm-hint--mt4">{{ r.runType }} · v{{ r.version }} · {{ r.time }}</text></view>
+					<view class="lm-person-body"><text class="nh-list-t">运行 {{ r.status }} · 扫描 {{ r.scanned }} · 更新 {{ r.changed }} · 失败 {{ r.failed }}</text><text class="lm-hint lm-hint--mt4">{{ r.run_type }} · v{{ r.config_version }} · {{ fmtTime(r.started_at) }}</text></view>
 				</view>
 				<view v-for="(t, ti) in deadTasks" :key="'d' + ti" class="nh-list-row nh-list-warn">
-					<view class="lm-person-body"><text class="nh-list-t">死信笔记 {{ t.noteId }} · 已重试 {{ t.retry }}/{{ t.maxRetry }}</text><text class="lm-hint lm-hint--mt4">{{ t.reason }}</text></view>
+					<view class="lm-person-body"><text class="nh-list-t">死信笔记 {{ t.note_id }} · 已重试 {{ t.retry_count }}/{{ t.max_retries }}</text><text class="lm-hint lm-hint--mt4">{{ t.reason }}</text></view>
 					<view class="nh-act" @click="retryDead(ti)"><text class="nh-act-t">重试</text></view>
 				</view>
 				<text v-if="engineRuns.length == 0 && deadTasks.length == 0" class="lm-hint">暂无运行或死信记录</text>
 
-				<view class="nh-sec"><text class="nh-sec-t">V1/V2 灰度报告 · v{{ report.version }}</text><text class="lm-meta">{{ report.canExpand ? '可扩大灰度' : '暂不允许扩容' }}</text></view>
-				<text class="nh-p">样本 {{ report.sample }} · 相关性 {{ report.spearman }} · Top50 {{ report.top50 }} · 长尾 {{ report.longTail }} · 集中度 {{ report.hhi }} · 公平 {{ report.fairness }}</text>
-				<text class="nh-p">放量建议：下一步 {{ report.nextPercent }}% · 门禁档位 {{ report.gateTier }} · {{ report.canExpand ? '可扩灰' : '暂不可扩灰' }}</text>
-				<text v-if="report.blockReason.length > 0" class="nh-warn">{{ report.blockReason }}</text>
-				<text v-if="!report.gatePassed" class="nh-warn">{{ report.gateReason }}</text>
+				<view class="nh-sec"><text class="nh-sec-t">V1/V2 灰度报告 · v{{ report.config_version }}</text><text class="lm-meta">{{ report.can_increase_rollout ? '可扩大灰度' : '暂不允许扩容' }}</text></view>
+				<text class="nh-p">样本 {{ report.sample_size }} · 相关性 {{ report.spearman_correlation }} · Top50 {{ report.top50_overlap }} · 长尾 {{ report.long_tail_share_v2 }} · 集中度 {{ report.author_hhi_v2 }} · 公平 {{ report.region_fairness_score }}</text>
+				<text class="nh-p">放量建议：下一步 {{ report.suggested_next_percent }}% · 门禁档位 {{ report.required_gate_tier }} · {{ report.can_increase_rollout ? '可扩灰' : '暂不可扩灰' }}</text>
+				<text v-if="report.block_reason.length > 0" class="nh-warn">{{ report.block_reason }}</text>
+				<text v-if="!report.gate_passed" class="nh-warn">{{ report.gate_reason }}</text>
 				<view class="nh-btn-row"><lm-btn perm="lingmeng:region-note-hot-setting:execute" cls="primary" text="生成最新报告" @click="genReport"></lm-btn></view>
 			</view>
 			<template v-slot:footer><lm-btn text="关闭" @click="engineOpen = false"></lm-btn></template>
@@ -218,7 +218,7 @@
 			<view class="ct-form">
 				<text class="nh-p">回放不会修改线上热度；恢复会创建新版本。</text>
 				<view v-for="(h, hi) in historyRows" :key="hi" class="nh-list-row">
-					<view class="lm-person-body"><text class="nh-list-t">版本快照 v{{ h.version }} · 操作人 {{ h.operator }}</text><text class="lm-hint lm-hint--mt4">{{ h.time }} · {{ h.summary }}</text></view>
+					<view class="lm-person-body"><text class="nh-list-t">版本快照 v{{ h.version }} · 操作人 {{ h.operator_id }}</text><text class="lm-hint lm-hint--mt4">{{ fmtTime(h.created_at) }} · {{ h.summary }}</text></view>
 					<view class="nh-act" @click="replayHistory(hi)"><text class="nh-act-t">回放</text></view>
 					<view class="nh-act" @click="askRollback(hi)"><text class="nh-act-t nh-act-danger">恢复</text></view>
 				</view>
@@ -236,47 +236,69 @@
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo } from '../../utils/types.uts'
-	import { rowInScope } from '../../utils/scope.uts'
+	import { rowInScopeStr } from '../../utils/scope.uts'
+	import { isApiMode, apiGet, apiPost, apiPut, toastErr, fmtTime, rowsOf, loadConfigRowsByRegion, arrOf, strOf, numOf } from '../../api/modules/content.uts'
+	import { loadAllRegions, copyConfigFromPlatform, deleteRegionConfig } from '../../api/modules/region.uts'
 	import { mockContentRegionNoteHotSettingConfigs, mockContentRegionNoteHotSettingTypeRows, mockContentRegionNoteHotSettingSamples, mockContentRegionNoteHotSettingAllRuns, mockContentRegionNoteHotSettingAllDead, mockContentRegionNoteHotSettingReport } from '../../api/mock/content.uts'
 
-	// 字段对照源 index.uvue：enabled/note_type_rules(normal/video/audio enabled+multiplier)/
-	// weight_like/comment/view/squat/share/recent、gravity/hot_multiplier/scale/scale_v2/
-	// max_popularity/min_hours/refresh_max_age_days、view_dampen/view_debounce_sec、
-	// active/shadow_algorithm_version、shadow_enabled、rollout_percent、half_life_hours、
-	// manual_boost/auto_boost、version、updated_at
+	// 后端 RegionNoteHotSettingResponse 真实字段；name/logo/desc 为区域名称回填
+	type TypeRule = { enabled: boolean, multiplier: number }
 	type HotCfg = {
-		id: number, regionId: number, name: string, logo: string, desc: string,
-		enabled: boolean, version: number, active: string, shadow: string, shadowOn: boolean,
-		rollout: number, halfLife: number,
-		normalOn: boolean, normalMul: number, videoOn: boolean, videoMul: number, audioOn: boolean, audioMul: number,
-		wLike: number, wComment: number, wView: number, wSquat: number, wShare: number, wRecent: number,
-		manualBoost: number, autoBoost: number,
-		gravity: number, hotMul: number, scale: number, scaleV2: number, maxPop: number,
-		minHours: number, refreshDays: number, vDampen: number, vDebounce: number, updated: string
+		configured: boolean, id: string, region_id: string, region_name: string, region_logo: string,
+		name: string, logo: string, desc: string,
+		enabled: boolean, version: number, active_algorithm_version: string, shadow_algorithm_version: string, shadow_enabled: boolean,
+		rollout_percent: number, half_life_hours: number,
+		note_type_rules: { normal: TypeRule, video: TypeRule, audio: TypeRule },
+		weight_like: number, weight_comment: number, weight_view: number, weight_squat: number, weight_share: number, weight_recent: number,
+		manual_boost: number, auto_boost: number,
+		gravity: number, hot_multiplier: number, scale: number, scale_v2: number, max_popularity: number,
+		min_hours: number, refresh_max_age_days: number, view_dampen: number, view_debounce_sec: number,
+		extra: any, created_at: number, updated_at: number
 	}
 	type Opt = { label: string, value: string }
 	const versionOpts: Opt[] = [
 		{ label: 'V1（经典热度公式）', value: 'v1' },
 		{ label: 'V2（信号增强 + 运营加成）', value: 'v2' }
 	]
-	function baseCfg(id: number, regionId: number, name: string, logo: string, desc: string): HotCfg {
+	function baseCfg(region_id: string, name: string, logo: string): HotCfg {
 		return {
-			id: id, regionId: regionId, name: name, logo: logo, desc: desc,
-			enabled: true, version: 12, active: 'v1', shadow: 'v2', shadowOn: true, rollout: 20, halfLife: 36,
-			normalOn: true, normalMul: 1, videoOn: true, videoMul: 1, audioOn: true, audioMul: 1,
-			wLike: 2, wComment: 3, wView: 1, wSquat: 1.5, wShare: 2, wRecent: 1, manualBoost: 0, autoBoost: 0,
-			gravity: 1.8, hotMul: 1.25, scale: 1000, scaleV2: 100, maxPop: 50000000,
-			minHours: 0.001, refreshDays: 180, vDampen: 20, vDebounce: 0, updated: '2026-12-30 14:26'
+			configured: false, id: '0', region_id: region_id, region_name: name, region_logo: logo,
+			name: name, logo: logo, desc: region_id == '0' ? '平台范围热度算法' : '未单独配置 · 内置默认，不回退平台',
+			enabled: true, version: 0, active_algorithm_version: 'v1', shadow_algorithm_version: 'v2', shadow_enabled: true, rollout_percent: 20, half_life_hours: 36,
+			note_type_rules: { normal: { enabled: true, multiplier: 1 }, video: { enabled: true, multiplier: 1 }, audio: { enabled: true, multiplier: 1 } },
+			weight_like: 2, weight_comment: 3, weight_view: 1, weight_squat: 1.5, weight_share: 2, weight_recent: 1, manual_boost: 0, auto_boost: 0,
+			gravity: 1.8, hot_multiplier: 1.25, scale: 1000, scale_v2: 100, max_popularity: 50000000,
+			min_hours: 0.001, refresh_max_age_days: 180, view_dampen: 20, view_debounce_sec: 0, extra: null, created_at: 0, updated_at: 0
 		}
 	}
-	const cfgs = ref<HotCfg[]>(mockContentRegionNoteHotSettingConfigs() as HotCfg[])
+	const isApi: boolean = isApiMode()
+	const cfgs = ref<HotCfg[]>(isApi ? [] as HotCfg[] : mockContentRegionNoteHotSettingConfigs() as HotCfg[])
+	const loading = ref(isApi)
+	async function load(): Promise<void> {
+		if (!isApi) return
+		loading.value = true
+		try {
+			const regions: any[] = await loadAllRegions()
+			const rows: any[] = await loadConfigRowsByRegion('/region-note-hot-settings', regions,
+				(rid: string, name: string, logo: string): any => baseCfg(rid, name, logo) as any)
+			for (let i: number = 0; i < rows.length; i++) {
+				if (rows[i].note_type_rules == null) rows[i].note_type_rules = baseCfg('0', '', '').note_type_rules
+				rows[i].desc = rows[i].configured == true
+					? (strOf(rows[i].region_id) == '0' ? '平台范围热度算法' : '本区域独立配置，与平台互不影响')
+					: (strOf(rows[i].region_id) == '0' ? '平台未配置 · 内置默认' : '未单独配置 · 内置默认，不回退平台')
+			}
+			cfgs.value = rows as HotCfg[]
+		} catch (e) { toastErr(e) }
+		loading.value = false
+	}
+	load()
 	function refresh(): void {
 		const list: HotCfg[] = []
 		for (let i: number = 0; i < cfgs.value.length; i++) list.push(cfgs.value[i])
 		cfgs.value = list
 	}
-	function findCfg(id: number): HotCfg | null {
-		for (let i: number = 0; i < cfgs.value.length; i++) if (cfgs.value[i].id == id) return cfgs.value[i]
+	function findCfg(region_id: string): HotCfg | null {
+		for (let i: number = 0; i < cfgs.value.length; i++) if (cfgs.value[i].region_id == region_id) return cfgs.value[i]
 		return null
 	}
 	const enabledCount = computed<number>(() => {
@@ -286,7 +308,7 @@
 	})
 	const rolloutCount = computed<number>(() => {
 		let n: number = 0
-		for (let i: number = 0; i < cfgs.value.length; i++) if (cfgs.value[i].rollout > 0 && cfgs.value[i].rollout < 100) n++
+		for (let i: number = 0; i < cfgs.value.length; i++) if (cfgs.value[i].rollout_percent > 0 && cfgs.value[i].rollout_percent < 100) n++
 		return n
 	})
 
@@ -330,17 +352,17 @@
 		for (let i: number = 0; i < cfgs.value.length; i++) {
 			const c: HotCfg = cfgs.value[i]
 			if (k.length > 0 && c.name.indexOf(k) < 0) continue
-			if (!rowInScope(c.regionId, fRegion.value)) continue
+			if (!rowInScopeStr(c.region_id, fRegion.value)) continue
 			if (fStatus.value == 'on' && !c.enabled) continue
 			if (fStatus.value == 'off' && c.enabled) continue
-			if (fVersion.value.length > 0 && c.active != fVersion.value) continue
+			if (fVersion.value.length > 0 && c.active_algorithm_version != fVersion.value) continue
 			out.push(c)
 		}
 		return out
 	})
 	const cols: PtCol[] = [
 		ptCol('idx', '序号', 60), ptCol('name', '配置范围', 280), ptCol('status', '算法', 95),
-		ptCol('active', '活跃版本', 105), ptCol('shadow', 'Shadow', 105), ptCol('rollout', 'V2 灰度', 95),
+		ptCol('active', '活跃版本', 105), ptCol('shadow', 'Shadow', 105), ptCol('rollout_percent', 'V2 灰度', 95),
 		ptCol('weights', '互动权重 赞/评/览/蹲', 190), ptCol('version', '配置版本', 95),
 		ptCol('updated', '最近更新', 160), ptCol('ops', '操作', 260)
 	]
@@ -357,16 +379,18 @@
 				ptAct('history', 'clock', '#D97706', 'rgba(245, 158, 11, 0.14)'),
 				ptAct('toggle', c.enabled ? 'eyeOff' : 'eye', '#E5484D', 'rgba(229, 72, 77, 0.1)')
 			]
-			out.push(ptRow(c.id, [
+			if (c.region_id != '0') ops.acts.push(ptAct('copy', 'copy', '#0E9F6E', 'rgba(14, 159, 110, 0.12)'))
+			if (c.region_id != '0' && c.configured) ops.acts.push(ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.12)'))
+			out.push(ptRow(parseInt(c.region_id), [
 				ptCell('idx', 'text', (i + 1).toString()),
 				ptMedia('name', c.name, c.desc, c.logo),
 				ptPill('status', c.enabled ? '已启用' : '已关闭', c.enabled ? 'green' : 'gray'),
-				ptPill('active', c.active.toUpperCase(), c.active == 'v2' ? 'blue' : 'gray'),
-				ptPill('shadow', c.shadowOn ? c.shadow.toUpperCase() : '关', c.shadowOn ? 'orange' : 'gray'),
-				ptCell('rollout', 'text', c.rollout.toString() + '%'),
-				ptCell('weights', 'text', c.wLike + ' / ' + c.wComment + ' / ' + c.wView + ' / ' + c.wSquat),
+				ptPill('active', c.active_algorithm_version.toUpperCase(), c.active_algorithm_version == 'v2' ? 'blue' : 'gray'),
+				ptPill('shadow', c.shadow_algorithm_version_enabled ? c.shadow_algorithm_version.toUpperCase() : '关', c.shadow_algorithm_version_enabled ? 'orange' : 'gray'),
+				ptCell('rollout_percent', 'text', c.rollout_percent.toString() + '%'),
+				ptCell('weights', 'text', c.weight_like + ' / ' + c.weight_comment + ' / ' + c.weight_view + ' / ' + c.weight_squat),
 				ptCell('version', 'text', 'v' + c.version.toString()),
-				ptCell('updated', 'text', c.updated),
+				ptCell('updated', 'text', c.updated_at),
 				ops
 			]))
 		}
@@ -376,7 +400,7 @@
 	// 编辑表单（字符串输入，保存时 parseNum 兜底，同源页口径）
 	const dialogOpen = ref(false)
 	const advOpen = ref(false) // 高级参数折叠，默认收起
-	const editId = ref(1)
+	const editId = ref('0')
 	const editName = ref('')
 	const editVersion = ref(0)
 	const editUpdated = ref('')
@@ -415,21 +439,21 @@
 		return isNaN(n) ? def : n
 	}
 	function fillForm(c: HotCfg): void {
-		editId.value = c.id; editName.value = c.name; editVersion.value = c.version; editUpdated.value = c.updated
-		fEnabled.value = c.enabled; fActive.value = c.active; fShadow.value = c.shadow; fShadowOn.value = c.shadowOn
-		fRollout.value = c.rollout.toString(); fHalfLife.value = c.halfLife.toString()
-		fWLike.value = c.wLike.toString(); fWComment.value = c.wComment.toString(); fWView.value = c.wView.toString(); fWSquat.value = c.wSquat.toString()
-		fWShare.value = c.wShare.toString(); fWRecent.value = c.wRecent.toString(); fManualBoost.value = c.manualBoost.toString(); fAutoBoost.value = c.autoBoost.toString()
-		fGravity.value = c.gravity.toString(); fHotMul.value = c.hotMul.toString(); fScale.value = c.scale.toString(); fScaleV2.value = c.scaleV2.toString()
-		fMaxPop.value = c.maxPop.toString(); fMinHours.value = c.minHours.toString(); fRefreshDays.value = c.refreshDays.toString()
-		fVDampen.value = c.vDampen.toString(); fVDebounce.value = c.vDebounce.toString()
+		editId.value = c.region_id; editName.value = c.name; editVersion.value = c.version; editUpdated.value = c.updated_at > 0 ? fmtTime(c.updated_at) : '—'_at
+		fEnabled.value = c.enabled; fActive.value = c.active_algorithm_version; fShadow.value = c.shadow_algorithm_version; fShadowOn.value = c.shadow_algorithm_version_enabled
+		fRollout.value = c.rollout_percent.toString(); fHalfLife.value = c.half_life_hours.toString()
+		fWLike.value = c.weight_like.toString(); fWComment.value = c.weight_comment.toString(); fWView.value = c.weight_view.toString(); fWSquat.value = c.weight_squat.toString()
+		fWShare.value = c.weight_share.toString(); fWRecent.value = c.weight_recent.toString(); fManualBoost.value = c.manual_boost.toString(); fAutoBoost.value = c.auto_boost.toString()
+		fGravity.value = c.gravity.toString(); fHotMul.value = c.hot_multiplier.toString(); fScale.value = c.scale.toString(); fScaleV2.value = c.scale_v2.toString()
+		fMaxPop.value = c.max_popularity.toString(); fMinHours.value = c.min_hours.toString(); fRefreshDays.value = c.refresh_max_age_days.toString()
+		fVDampen.value = c.view_dampen.toString(); fVDebounce.value = c.view_debounce_sec.toString()
 		typeRows.value = [
-			{ key: 'normal', label: '图文笔记', hint: '图片和纯文字笔记（type=0）', enabled: c.normalOn, multiplier: c.normalMul.toString() },
-			{ key: 'video', label: '视频笔记', hint: '视频笔记（type=1）', enabled: c.videoOn, multiplier: c.videoMul.toString() },
-			{ key: 'audio', label: '语音笔记', hint: '语音笔记（type=2）', enabled: c.audioOn, multiplier: c.audioMul.toString() }
+			{ key: 'normal', label: '图文笔记', hint: '图片和纯文字笔记（type=0）', enabled: c.note_type_rules.normal.enabled, multiplier: c.note_type_rules.normal.multiplier.toString() },
+			{ key: 'video', label: '视频笔记', hint: '视频笔记（type=1）', enabled: c.note_type_rules.video.enabled, multiplier: c.note_type_rules.video.multiplier.toString() },
+			{ key: 'audio', label: '语音笔记', hint: '语音笔记（type=2）', enabled: c.note_type_rules.audio.enabled, multiplier: c.note_type_rules.audio.multiplier.toString() }
 		]
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const c: HotCfg | null = findCfg(id)
 		if (c == null) return
 		fillForm(c)
@@ -440,34 +464,66 @@
 	function formCfg(): HotCfg | null {
 		const src: HotCfg | null = findCfg(editId.value)
 		if (src == null) return null
-		const c: HotCfg = baseCfg(src.id, src.regionId, src.name, src.logo, src.desc)
+		const c: HotCfg = cloneCfg(src)
 		applyForm(c)
 		return c
 	}
 	function applyForm(c: HotCfg): void {
-		c.enabled = fEnabled.value; c.active = fActive.value; c.shadow = fShadow.value; c.shadowOn = fShadowOn.value
-		c.rollout = Math.max(0, Math.min(100, Math.round(parseNum(fRollout.value, 0))))
-		c.halfLife = parseNum(fHalfLife.value, 36)
-		c.wLike = parseNum(fWLike.value, 2); c.wComment = parseNum(fWComment.value, 3)
-		c.wView = parseNum(fWView.value, 1); c.wSquat = parseNum(fWSquat.value, 1.5)
-		c.wShare = parseNum(fWShare.value, 2); c.wRecent = parseNum(fWRecent.value, 1)
-		c.manualBoost = parseNum(fManualBoost.value, 0); c.autoBoost = parseNum(fAutoBoost.value, 0)
-		c.gravity = parseNum(fGravity.value, 1.8); c.hotMul = parseNum(fHotMul.value, 1.25)
-		c.scale = parseNum(fScale.value, 1000); c.scaleV2 = parseNum(fScaleV2.value, 100)
-		c.maxPop = parseNum(fMaxPop.value, 50000000); c.minHours = parseNum(fMinHours.value, 0.001)
-		c.refreshDays = parseNum(fRefreshDays.value, 180)
-		c.vDampen = parseNum(fVDampen.value, 20); c.vDebounce = parseNum(fVDebounce.value, 0)
-		c.normalOn = typeRows.value[0].enabled; c.normalMul = parseNum(typeRows.value[0].multiplier, 1)
-		c.videoOn = typeRows.value[1].enabled; c.videoMul = parseNum(typeRows.value[1].multiplier, 1)
-		c.audioOn = typeRows.value[2].enabled; c.audioMul = parseNum(typeRows.value[2].multiplier, 1)
+		c.enabled = fEnabled.value; c.active_algorithm_version = fActive.value; c.shadow_algorithm_version = fShadow.value; c.shadow_algorithm_version_enabled = fShadowOn.value
+		c.rollout_percent = Math.max(0, Math.min(100, Math.round(parseNum(fRollout.value, 0))))
+		c.half_life_hours = parseNum(fHalfLife.value, 36)
+		c.weight_like = parseNum(fWLike.value, 2); c.weight_comment = parseNum(fWComment.value, 3)
+		c.weight_view = parseNum(fWView.value, 1); c.weight_squat = parseNum(fWSquat.value, 1.5)
+		c.weight_share = parseNum(fWShare.value, 2); c.weight_recent = parseNum(fWRecent.value, 1)
+		c.manual_boost = parseNum(fManualBoost.value, 0); c.auto_boost = parseNum(fAutoBoost.value, 0)
+		c.gravity = parseNum(fGravity.value, 1.8); c.hot_multiplier = parseNum(fHotMul.value, 1.25)
+		c.scale = parseNum(fScale.value, 1000); c.scale_v2 = parseNum(fScaleV2.value, 100)
+		c.max_popularity = parseNum(fMaxPop.value, 50000000); c.min_hours = parseNum(fMinHours.value, 0.001)
+		c.refresh_max_age_days = parseNum(fRefreshDays.value, 180)
+		c.view_dampen = parseNum(fVDampen.value, 20); c.view_debounce_sec = parseNum(fVDebounce.value, 0)
+		c.note_type_rules = {
+			normal: { enabled: typeRows.value[0].enabled, multiplier: parseNum(typeRows.value[0].multiplier, 1) },
+			video: { enabled: typeRows.value[1].enabled, multiplier: parseNum(typeRows.value[1].multiplier, 1) },
+			audio: { enabled: typeRows.value[2].enabled, multiplier: parseNum(typeRows.value[2].multiplier, 1) }
+		}
+	}
+	function cfgBody(c: HotCfg): any {
+		const body: any = cloneCfg(c) as any
+		delete body.name
+		delete body.logo
+		delete body.desc
+		delete body.region_name
+		delete body.region_logo
+		delete body.configured
+		delete body.id
+		delete body.created_at
+		delete body.updated_at
+		return body
+	}
+	async function saveCfg(c: HotCfg): Promise<void> {
+		await apiPut('/region-note-hot-settings/' + c.region_id, cfgBody(c), false)
 	}
 	function onSave(): void {
 		const c: HotCfg | null = findCfg(editId.value)
 		if (c == null) return
+		if (isApi) {
+			const next: HotCfg = cloneCfg(c)
+			applyForm(next)
+			;(async (): Promise<void> => {
+				try {
+					await saveCfg(next)
+					dialogOpen.value = false
+					uni.showToast({ title: '保存成功 · ' + c.name, icon: 'none' })
+					load()
+				} catch (e) { toastErr(e) }
+			})()
+			return
+		}
 		pushHistory(c, '保存前快照')
 		applyForm(c)
+		c.configured = true
 		c.version++
-		c.updated = '刚刚'
+		c.updated_at = Math.floor(Date.now() / 1000)
 		refresh()
 		dialogOpen.value = false
 		uni.showToast({ title: '保存成功 · ' + c.name + ' 配置 v' + c.version.toString(), icon: 'none' })
@@ -490,50 +546,76 @@
 	const latexText: string = '\\begin{aligned}\nE &= \\lambda \\Bigl( w_L\\ln(1+L) + w_C\\ln(1+C) + w_V\\ln\\!\\bigl(1+\\tfrac{V}{V_d}\\bigr) + w_S\\ln(1+S) \\Bigr) \\\\[6pt]\n\\text{raw} &= \\frac{E}{(h+2)^{g}} \\\\[6pt]\n\\text{popularity} &= \\min\\bigl(P_{\\max},\\ \\max(0,\\ \\lfloor \\text{raw}\\cdot s \\cdot \\mu_{type} \\rfloor)\\bigr)\n\\end{aligned}'
 
 	// 样本试算
-	type Sample = { title: string, cover: string, type: number, likes: number, comments: number, views: number, squats: number, hours: number, isHot: boolean, current: number }
+	type Sample = { title: string, cover: string, type: number, likes: number, comments: number, views: number, squats: number, hours: number, is_hot: boolean, current_score: number }
 	const samples: Sample[] = mockContentRegionNoteHotSettingSamples() as Sample[]
-	type PreviewRow = { title: string, cover: string, typeLabel: string, likes: number, comments: number, views: number, squats: number, hours: number, isHot: boolean, current: number, v1: number, v2: number }
+	type PreviewRow = { title: string, cover: string, meta: string, current_score: number, v1_score: number, v2_score: number }
 	const previewOpen = ref(false)
 	const previewName = ref('')
 	const previewRows = ref<PreviewRow[]>([])
 	function typeLabel(t: number): string { return t == 1 ? '视频' : t == 2 ? '语音' : '图文' }
 	function scoreV1(c: HotCfg, n: Sample): number {
 		if (!c.enabled) return 0
-		let on: boolean = c.normalOn; let mul: number = c.normalMul
-		if (n.type == 1) { on = c.videoOn; mul = c.videoMul }
-		if (n.type == 2) { on = c.audioOn; mul = c.audioMul }
+		let on: boolean = c.note_type_rules.normal.enabled; let mul: number = c.note_type_rules.normal.multiplier
+		if (n.type == 1) { on = c.note_type_rules.video.enabled; mul = c.note_type_rules.video.multiplier }
+		if (n.type == 2) { on = c.note_type_rules.audio.enabled; mul = c.note_type_rules.audio.multiplier }
 		if (!on) return 0
-		const vd: number = c.vDampen > 0 ? c.vDampen : 20
+		const vd: number = c.view_dampen > 0 ? c.view_dampen : 20
 		const g: number = c.gravity > 0 ? c.gravity : 1.8
 		const s: number = c.scale > 0 ? c.scale : 1000
-		const pMax: number = c.maxPop > 0 ? c.maxPop : 2000000000
-		const lambda: number = n.isHot ? c.hotMul : 1
-		const e: number = lambda * (c.wLike * Math.log(1 + n.likes) + c.wComment * Math.log(1 + n.comments) + c.wView * Math.log(1 + n.views / vd) + c.wSquat * Math.log(1 + n.squats))
-		const h: number = Math.max(n.hours, c.minHours)
+		const pMax: number = c.max_popularity > 0 ? c.max_popularity : 2000000000
+		const lambda: number = n.is_hot ? c.hot_multiplier : 1
+		const e: number = lambda * (c.weight_like * Math.log(1 + n.likes) + c.weight_comment * Math.log(1 + n.comments) + c.weight_view * Math.log(1 + n.views / vd) + c.weight_squat * Math.log(1 + n.squats))
+		const h: number = Math.max(n.hours, c.min_hours)
 		const raw: number = e / Math.pow(h + 2, g)
 		return Math.max(0, Math.min(pMax, Math.floor(raw * s * mul)))
 	}
 	function scoreV2(c: HotCfg, n: Sample): number {
 		if (!c.enabled) return 0
-		const q: number = c.wLike * Math.log(1 + n.likes) + c.wComment * Math.log(1 + n.comments) + c.wView * Math.log(1 + n.views / (c.vDampen > 0 ? c.vDampen : 20)) + c.wSquat * Math.log(1 + n.squats)
+		const q: number = c.weight_like * Math.log(1 + n.likes) + c.weight_comment * Math.log(1 + n.comments) + c.weight_view * Math.log(1 + n.views / (c.view_dampen > 0 ? c.view_dampen : 20)) + c.weight_squat * Math.log(1 + n.squats)
 		const recent: number = Math.log(1 + n.likes * 0.4 + n.comments * 0.6)
-		const half: number = c.halfLife > 0 ? c.halfLife : 36
+		const half: number = c.half_life_hours > 0 ? c.half_life_hours : 36
 		const fresh: number = Math.pow(2, -n.hours / half)
-		const boost: number = n.isHot ? c.manualBoost + c.autoBoost : 0
-		return Math.max(0, Math.floor((q + c.wRecent * recent) * fresh * (c.scaleV2 > 0 ? c.scaleV2 : 100) + boost))
+		const boost: number = n.is_hot ? c.manual_boost + c.auto_boost : 0
+		return Math.max(0, Math.floor((q + c.weight_recent * recent) * fresh * (c.scale_v2 > 0 ? c.scale_v2 : 100) + boost))
 	}
-	function openPreview(id: number, fromForm: boolean): void {
+	async function openPreview(id: string, fromForm: boolean): Promise<void> {
 		let c: HotCfg | null = null
 		if (fromForm) c = formCfg()
 		else { const src: HotCfg | null = findCfg(id); if (src != null) { fillForm(src); c = src } }
 		if (c == null) return
 		previewName.value = c.name
+		if (isApi) {
+			previewRows.value = []
+			previewOpen.value = true
+			try {
+				const data: any = await apiPost('/note-popularity-engine/preview',
+					{ region_id: c.region_id, limit: 20, setting: cfgBody(c) }, false)
+				const items: any[] = arrOf(data != null ? data.items : null)
+				const out: PreviewRow[] = []
+				for (let i: number = 0; i < items.length; i++) {
+					out.push({
+						title: strOf(items[i].title), cover: '',
+						meta: '笔记 ' + strOf(items[i].note_id).slice(-6) + ' · 选中 ' + strOf(items[i].selected_version).toUpperCase(),
+						current_score: numOf(items[i].current_score),
+						v1_score: numOf(items[i].v1_score), v2_score: numOf(items[i].v2_score)
+					})
+				}
+				previewRows.value = out
+			} catch (e) { toastErr(e) }
+			return
+		}
 		const out: PreviewRow[] = []
 		for (let i: number = 0; i < samples.length; i++) {
 			const n: Sample = samples[i]
-			out.push({ title: n.title, cover: n.cover, typeLabel: typeLabel(n.type), likes: n.likes, comments: n.comments, views: n.views, squats: n.squats, hours: n.hours, isHot: n.isHot, current: n.current, v1: scoreV1(c, n), v2: scoreV2(c, n) })
+			out.push({
+				title: n.title, cover: n.cover,
+				meta: typeLabel(n.type) + ' · 赞 ' + n.likes.toString() + ' · 评 ' + n.comments.toString() +
+					' · 浏览 ' + n.views.toString() + ' · 蹲 ' + n.squats.toString() + ' · ' +
+					n.hours.toString() + ' 小时前' + (n.is_hot ? ' · 热帖' : ''),
+				current_score: n.current_score, v1_score: scoreV1(c, n), v2_score: scoreV2(c, n)
+			})
 		}
-		out.sort((a: PreviewRow, b: PreviewRow): number => (c != null && c.active == 'v2' ? b.v2 - a.v2 : b.v1 - a.v1))
+		out.sort((a: PreviewRow, b: PreviewRow): number => (c != null && c.active_algorithm_version == 'v2' ? b.v2_score - a.v2_score : b.v1_score - a.v1_score))
 		previewRows.value = out
 		previewOpen.value = true
 	}
@@ -550,8 +632,8 @@
 			const n: Sample = samples[i]
 			scored.push({
 				idx: i,
-				score: cur.active == 'v2' ? scoreV2(cur, n) : scoreV1(cur, n),
-				oldScore: saved.active == 'v2' ? scoreV2(saved, n) : scoreV1(saved, n)
+				score: cur.active_algorithm_version == 'v2' ? scoreV2(cur, n) : scoreV1(cur, n),
+				oldScore: saved.active_algorithm_version == 'v2' ? scoreV2(saved, n) : scoreV1(saved, n)
 			})
 		}
 		const oldOrder: Scored[] = []
@@ -576,7 +658,7 @@
 			if (scoreDelta != 0) deltaText += ' · ' + (scoreDelta > 0 ? '+' : '') + scoreDelta.toString() + ' 分'
 			out.push({
 				title: n.title,
-				meta: typeLabel(n.type) + ' · ' + n.hours.toString() + ' 小时前 · 赞 ' + n.likes.toString() + ' · 评 ' + n.comments.toString() + ' · 浏览 ' + n.views.toString() + (n.isHot ? ' · 热帖' : ''),
+				meta: typeLabel(n.type) + ' · ' + n.hours.toString() + ' 小时前 · 赞 ' + n.likes.toString() + ' · 评 ' + n.comments.toString() + ' · 浏览 ' + n.views.toString() + (n.is_hot ? ' · 热帖' : ''),
 				score: sc.score, rank: rank,
 				bar: maxScore > 0 ? Math.max(sc.score > 0 ? 4 : 0, Math.round(sc.score / maxScore * 100)) : 0,
 				deltaText: deltaText, deltaCls: deltaCls
@@ -597,33 +679,38 @@
 	})
 
 	// 引擎运维
-	type RunRow = { cfgId: number, status: string, scanned: number, changed: number, failed: number, runType: string, version: number, time: string }
-	type DeadRow = { cfgId: number, noteId: string, retry: number, maxRetry: number, reason: string }
-	const allRuns = ref<RunRow[]>(mockContentRegionNoteHotSettingAllRuns() as RunRow[])
-	const allDead = ref<DeadRow[]>(mockContentRegionNoteHotSettingAllDead() as DeadRow[])
+	type RunRow = { id: string, region_id: string, status: string, scanned: number, changed: number, skipped: number, failed: number, run_type: string, algorithm_version: string, config_version: number, error_summary: string, started_at: number, finished_at: number }
+	type DeadRow = { id: string, region_id: string, note_id: string, status: string, retry_count: number, max_retries: number, reason: string, last_error: string, next_retry_at: number, updated_at: number }
+	const allRuns = ref<RunRow[]>(isApi ? [] as RunRow[] : mockContentRegionNoteHotSettingAllRuns() as RunRow[])
+	const allDead = ref<DeadRow[]>(isApi ? [] as DeadRow[] : mockContentRegionNoteHotSettingAllDead() as DeadRow[])
+	const healthPending = ref(0)
+	const healthRunning = ref(0)
+	const healthDead = ref(0)
 	const engineOpen = ref(false)
-	const engineCfgId = ref(1)
+	const engineCfgId = ref('0')
 	const engineName = computed<string>(() => {
 		const c: HotCfg | null = findCfg(engineCfgId.value)
 		return c != null ? c.name : ''
 	})
 	const engineRuns = computed<RunRow[]>(() => {
 		const out: RunRow[] = []
-		for (let i: number = 0; i < allRuns.value.length; i++) if (allRuns.value[i].cfgId == engineCfgId.value) out.push(allRuns.value[i])
+		for (let i: number = 0; i < allRuns.value.length; i++) if (allRuns.value[i].region_id == engineCfgId.value) out.push(allRuns.value[i])
 		return out
 	})
 	const deadTasks = computed<DeadRow[]>(() => {
 		const out: DeadRow[] = []
-		for (let i: number = 0; i < allDead.value.length; i++) if (allDead.value[i].cfgId == engineCfgId.value) out.push(allDead.value[i])
+		for (let i: number = 0; i < allDead.value.length; i++) if (allDead.value[i].region_id == engineCfgId.value) out.push(allDead.value[i])
 		return out
 	})
 	const engineSummary = computed<string>(() => {
-		let pending: number = 0; let running: number = 0
+		if (isApi) return '待处理 ' + healthPending.value.toString() + ' · 运行中 ' + healthRunning.value.toString() + ' · 死信 ' + healthDead.value.toString()
+		let running: number = 0
 		for (let i: number = 0; i < engineRuns.value.length; i++) if (engineRuns.value[i].status == '运行中') running++
-		return '待处理 ' + pending.toString() + ' · 运行中 ' + running.toString() + ' · 死信 ' + deadTasks.value.length.toString() + '（演示数据）'
+		return '待处理 0 · 运行中 ' + running.toString() + ' · 死信 ' + deadTasks.value.length.toString() + '（演示数据）'
 	})
-	type Report = { version: number, sample: number, spearman: string, top50: string, longTail: string, hhi: string, fairness: string, nextPercent: number, gateTier: string, canExpand: boolean, blockReason: string, gatePassed: boolean, gateReason: string }
-	const report = ref<Report>(mockContentRegionNoteHotSettingReport() as Report)
+	type Report = { id: string, scope: string, region_id: string, config_version: number, sample_size: number, spearman_correlation: number, top10_overlap: number, top50_overlap: number, top100_overlap: number, long_tail_share_v1: number, long_tail_share_v2: number, author_hhi_v1: number, author_hhi_v2: number, region_fairness_score: number, suggested_next_percent: number, required_gate_tier: string, can_increase_rollout: boolean, block_reason: string, gate_passed: boolean, gate_reason: string, generated_at: number }
+	const emptyReport: Report = { id: '0', scope: '', region_id: '0', config_version: 0, sample_size: 0, spearman_correlation: 0, top10_overlap: 0, top50_overlap: 0, top100_overlap: 0, long_tail_share_v1: 0, long_tail_share_v2: 0, author_hhi_v1: 0, author_hhi_v2: 0, region_fairness_score: 0, suggested_next_percent: 0, required_gate_tier: '', can_increase_rollout: false, block_reason: '', gate_passed: false, gate_reason: '', generated_at: 0 }
+	const report = ref<Report>(isApi ? emptyReport : mockContentRegionNoteHotSettingReport() as Report)
 	function openEngine(id: number): void {
 		engineCfgId.value = id > 0 ? id : 1
 		const c: HotCfg | null = findCfg(engineCfgId.value)
@@ -636,7 +723,7 @@
 		const list: DeadRow[] = []
 		for (let i: number = 0; i < allDead.value.length; i++) if (allDead.value[i] != t) list.push(allDead.value[i])
 		allDead.value = list
-		uni.showToast({ title: '死信笔记 ' + t.noteId + ' 已重新入队', icon: 'none' })
+		uni.showToast({ title: '死信笔记 ' + t.note_id + ' 已重新入队', icon: 'none' })
 	}
 	function genReport(): void {
 		report.value.sample = 5000 + Math.floor(Math.random() * 800)
@@ -644,83 +731,129 @@
 	}
 	function queueRecompute(c: HotCfg, mode: string): void {
 		const label: string = mode == 'candidates' ? '候选回算' : mode == 'window7' ? '近 7 天窗口' : '配置窗口'
-		const list: RunRow[] = [{ cfgId: c.id, status: '运行中', scanned: 0, changed: 0, failed: 0, runType: label, version: c.version, time: '刚刚' }]
+		const list: RunRow[] = [{ region_id: c.id, status: '运行中', scanned: 0, changed: 0, failed: 0, run_type: label, version: c.version, time: '刚刚' }]
 		for (let i: number = 0; i < allRuns.value.length; i++) list.push(allRuns.value[i])
 		allRuns.value = list
 		uni.showToast({ title: c.name + ' 已排队' + label, icon: 'none' })
 	}
 
 	// 配置历史
-	type HistRow = { cfgId: number, version: number, operator: string, time: string, summary: string, snap: HotCfg }
+	type HistRow = { id: string, region_id: string, operator_id: string, before_json: string, after_json: string, created_at: number, version: number, summary: string, snap: HotCfg | null }
 	const history = ref<HistRow[]>([])
 	function cloneCfg(c: HotCfg): HotCfg {
-		const n: HotCfg = baseCfg(c.id, c.regionId, c.name, c.logo, c.desc)
-		n.enabled = c.enabled; n.version = c.version; n.active = c.active; n.shadow = c.shadow; n.shadowOn = c.shadowOn
-		n.rollout = c.rollout; n.halfLife = c.halfLife
-		n.normalOn = c.normalOn; n.normalMul = c.normalMul; n.videoOn = c.videoOn; n.videoMul = c.videoMul; n.audioOn = c.audioOn; n.audioMul = c.audioMul
-		n.wLike = c.wLike; n.wComment = c.wComment; n.wView = c.wView; n.wSquat = c.wSquat; n.wShare = c.wShare; n.wRecent = c.wRecent
-		n.manualBoost = c.manualBoost; n.autoBoost = c.autoBoost
-		n.gravity = c.gravity; n.hotMul = c.hotMul; n.scale = c.scale; n.scaleV2 = c.scaleV2; n.maxPop = c.maxPop
-		n.minHours = c.minHours; n.refreshDays = c.refreshDays; n.vDampen = c.vDampen; n.vDebounce = c.vDebounce; n.updated = c.updated
-		return n
+		return JSON.parse(JSON.stringify(c)) as HotCfg
 	}
 	function pushHistory(c: HotCfg, summary: string): void {
-		const list: HistRow[] = [{ cfgId: c.id, version: c.version, operator: 'admin', time: '刚刚', summary: summary, snap: cloneCfg(c) }]
+		const list: HistRow[] = [{ id: '0', region_id: c.region_id, operator_id: 'admin', before_json: '', after_json: '', created_at: Math.floor(Date.now() / 1000), version: c.version, summary: summary, snap: cloneCfg(c) }]
 		for (let i: number = 0; i < history.value.length; i++) list.push(history.value[i])
 		history.value = list
 	}
-	{
-		// 预置两条历史，恢复/回放可直接演示
+	if (!isApi && cfgs.value.length > 1) {
 		const p: HotCfg = cfgs.value[0]
-		const old: HotCfg = cloneCfg(p); old.version = 11; old.rollout = 5; old.wComment = 3
+		const old: HotCfg = cloneCfg(p); old.version = 11; old.rollout_percent = 5; old.weight_comment = 3
 		history.value = [
-			{ cfgId: 1, version: 11, operator: 'admin', time: '2026-12-28 10:14', summary: '灰度 5% · 评论权重 3', snap: old },
-			{ cfgId: 2, version: 7, operator: '武汉管理员', time: '2026-12-27 16:02', summary: '视频倍率 1.0 → 1.2 前快照', snap: cloneCfg(cfgs.value[1]) }
+			{ id: '1', region_id: p.region_id, operator_id: 'admin', before_json: '', after_json: '', created_at: 1766888040, version: 11, summary: '灰度 5% · 评论权重 3', snap: old },
+			{ id: '2', region_id: cfgs.value[1].region_id, operator_id: '武汉管理员', before_json: '', after_json: '', created_at: 1766821320, version: 7, summary: '视频倍率 1.0 → 1.2 前快照', snap: cloneCfg(cfgs.value[1]) }
 		]
 	}
 	const historyOpen = ref(false)
-	const historyCfgId = ref(1)
+	const historyCfgId = ref('0')
 	const historyName = computed<string>(() => {
 		const c: HotCfg | null = findCfg(historyCfgId.value)
 		return c != null ? c.name : ''
 	})
 	const historyRows = computed<HistRow[]>(() => {
 		const out: HistRow[] = []
-		for (let i: number = 0; i < history.value.length; i++) if (history.value[i].cfgId == historyCfgId.value) out.push(history.value[i])
+		for (let i: number = 0; i < history.value.length; i++) if (history.value[i].region_id == historyCfgId.value) out.push(history.value[i])
 		return out
 	})
-	function replayHistory(idx: number): void {
+	async function loadHistory(): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await apiGet('/region-note-hot-setting-logs?region_id=' + historyCfgId.value + '&page=1&page_size=50', null, false)
+			const list: any[] = rowsOf(data)
+			const out: HistRow[] = []
+			for (let i: number = 0; i < list.length; i++) {
+				let ver: number = 0
+				try {
+					const after: any = JSON.parse(strOf(list[i].after_json))
+					if (after != null) ver = numOf(after.version)
+				} catch (e) { ver = 0 }
+				out.push({
+					id: strOf(list[i].id), region_id: strOf(list[i].region_id),
+					operator_id: strOf(list[i].operator_id),
+					before_json: strOf(list[i].before_json), after_json: strOf(list[i].after_json),
+					created_at: numOf(list[i].created_at), version: ver,
+					summary: '配置变更快照', snap: null
+				})
+			}
+			history.value = out
+		} catch (e) { toastErr(e) }
+	}
+	async function replayHistory(idx: number): Promise<void> {
 		const h: HistRow = historyRows.value[idx]
-		fillForm(h.snap)
-		openPreview(h.cfgId, true)
+		if (isApi) {
+			try {
+				const data: any = await apiPost('/note-popularity-engine/replay',
+					{ region_id: h.region_id, config_log_id: h.id, limit: 20 }, false)
+				const items: any[] = arrOf(data != null ? data.items : null)
+				const out: PreviewRow[] = []
+				for (let i: number = 0; i < items.length; i++) {
+					out.push({
+						title: strOf(items[i].title), cover: '',
+						meta: '笔记 ' + strOf(items[i].note_id).slice(-6) + ' · 选中 ' + strOf(items[i].selected_version).toUpperCase(),
+						current_score: numOf(items[i].current_score),
+						v1_score: numOf(items[i].v1_score), v2_score: numOf(items[i].v2_score)
+					})
+				}
+				previewName.value = historyName.value + ' · v' + h.version.toString() + ' 回放'
+				previewRows.value = out
+				previewOpen.value = true
+				uni.showToast({ title: '回放 v' + h.version.toString() + ' 试算，不修改线上热度', icon: 'none' })
+			} catch (e) { toastErr(e) }
+			return
+		}
+		if (h.snap != null) fillForm(h.snap)
+		openPreview(h.region_id, true)
 		uni.showToast({ title: '回放 v' + h.version.toString() + ' 试算，不修改线上热度', icon: 'none' })
 	}
 
 	// 确认弹窗（恢复历史 / 回算模式选择走确认）
 	const confirmOpen = ref(false)
 	const confirmKind = ref('')
-	const confirmTarget = ref(0)
+	const confirmTarget = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		if (confirmKind.value == 'rollback') return { title: '恢复配置', desc: '确认恢复到该版本快照吗？恢复会创建新版本，不会覆盖历史。', okText: '确定恢复', primary: false }
 		return { title: '排队回算', desc: '确认对该范围排队「配置窗口」回算吗？候选回算与近 7 天窗口可在引擎运维中查看进度。', okText: '确定排队', primary: true }
 	})
 	function askRollback(idx: number): void {
 		confirmKind.value = 'rollback'
-		confirmTarget.value = idx
+		confirmTarget.value = idx.toString()
 		confirmOpen.value = true
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		if (confirmKind.value == 'rollback') {
-			const h: HistRow = historyRows.value[confirmTarget.value]
-			const c: HotCfg | null = findCfg(h.cfgId)
+			const h: HistRow = historyRows.value[parseInt(confirmTarget.value)]
+			const c: HotCfg | null = findCfg(h.region_id)
 			if (c == null) return
+			if (isApi) {
+				try {
+					await apiPost('/note-popularity-engine/rollback',
+						{ region_id: h.region_id, config_log_id: h.id }, false)
+					historyOpen.value = false
+					uni.showToast({ title: '已恢复 ' + c.name + ' 到 v' + h.version.toString() + ' 快照', icon: 'none' })
+					load()
+				} catch (e) { toastErr(e) }
+				return
+			}
+			if (h.snap == null) return
 			pushHistory(c, '恢复 v' + h.version.toString() + ' 前快照')
 			const snap: HotCfg = cloneCfg(h.snap)
 			snap.version = c.version + 1
-			snap.updated = '刚刚'
+			snap.updated_at = Math.floor(Date.now() / 1000)
 			const list: HotCfg[] = []
-			for (let i: number = 0; i < cfgs.value.length; i++) list.push(cfgs.value[i].id == c.id ? snap : cfgs.value[i])
+			for (let i: number = 0; i < cfgs.value.length; i++) list.push(cfgs.value[i].region_id == c.region_id ? snap : cfgs.value[i])
 			cfgs.value = list
 			historyOpen.value = false
 			uni.showToast({ title: '已恢复 ' + c.name + ' 到 v' + h.version.toString() + '，新版本 v' + snap.version.toString(), icon: 'none' })
@@ -730,16 +863,77 @@
 		if (c2 != null) queueRecompute(c2, 'window')
 	}
 
-	function onRowAction(id: number, key: string): void {
-		const c: HotCfg | null = findCfg(id)
+	async function onCopyFromPlatform(region_id: string): Promise<void> {
+		const c: HotCfg | null = findCfg(region_id)
 		if (c == null) return
-		if (key == 'edit') { openEdit(id); return }
-		if (key == 'preview') { openPreview(id, false); return }
-		if (key == 'history') { historyCfgId.value = id; historyOpen.value = true; return }
-		if (key == 'recompute') { confirmKind.value = 'recompute'; confirmTarget.value = id; confirmOpen.value = true; return }
+		if (!isApi) {
+			const plat: HotCfg | null = findCfg('0')
+			if (plat == null || !plat.configured) {
+				uni.showToast({ title: '平台尚未配置，无法复制', icon: 'none' })
+				return
+			}
+			const next: HotCfg = cloneCfg(plat)
+			next.region_id = c.region_id
+			next.region_name = c.region_name
+			next.region_logo = c.region_logo
+			next.name = c.name
+			next.logo = c.logo
+			next.desc = '本区域独立配置，与平台互不影响'
+			next.configured = true
+			next.updated_at = Math.floor(Date.now() / 1000)
+			const list: HotCfg[] = []
+			for (let i: number = 0; i < cfgs.value.length; i++) list.push(cfgs.value[i].region_id == region_id ? next : cfgs.value[i])
+			cfgs.value = list
+			uni.showToast({ title: '已从平台复制 · ' + c.name, icon: 'none' })
+			return
+		}
+		try {
+			await copyConfigFromPlatform('region_note_hot_setting', region_id)
+			uni.showToast({ title: '已从平台复制 · ' + c.name, icon: 'none' })
+			load()
+		} catch (e) { toastErr(e) }
+	}
+	async function onDeleteConfig(region_id: string): Promise<void> {
+		const c: HotCfg | null = findCfg(region_id)
+		if (c == null) return
+		if (!isApi) {
+			const next: HotCfg = baseCfg(c.region_id, c.name, c.logo)
+			const list: HotCfg[] = []
+			for (let i: number = 0; i < cfgs.value.length; i++) list.push(cfgs.value[i].region_id == region_id ? next : cfgs.value[i])
+			cfgs.value = list
+			uni.showToast({ title: '已删除区域配置 · ' + c.name, icon: 'none' })
+			return
+		}
+		try {
+			await deleteRegionConfig('region_note_hot_setting', region_id)
+			uni.showToast({ title: '已删除区域配置 · ' + c.name, icon: 'none' })
+			load()
+		} catch (e) { toastErr(e) }
+	}
+	async function onRowAction(id: number, key: string): Promise<void> {
+		const region_id: string = id.toString()
+		const c: HotCfg | null = findCfg(region_id)
+		if (c == null) return
+		if (key == 'edit') { openEdit(region_id); return }
+		if (key == 'preview') { openPreview(region_id, false); return }
+		if (key == 'history') { historyCfgId.value = region_id; historyOpen.value = true; loadHistory(); return }
+		if (key == 'recompute') { confirmKind.value = 'recompute'; confirmTarget.value = region_id; confirmOpen.value = true; return }
+		if (key == 'copy') { onCopyFromPlatform(region_id); return }
+		if (key == 'delete') { onDeleteConfig(region_id); return }
 		if (key == 'toggle') {
+			if (isApi) {
+				const next: HotCfg = cloneCfg(c)
+				next.enabled = !c.enabled
+				try {
+					await saveCfg(next)
+					uni.showToast({ title: (next.enabled ? '算法已启用 · ' : '算法已关闭，popularity 恒为 0 · ') + c.name, icon: 'none' })
+					load()
+				} catch (e) { toastErr(e) }
+				return
+			}
 			c.enabled = !c.enabled
-			c.updated = '刚刚'
+			c.configured = true
+			c.updated_at = Math.floor(Date.now() / 1000)
 			refresh()
 			uni.showToast({ title: (c.enabled ? '算法已启用 · ' : '算法已关闭，popularity 恒为 0 · ') + c.name, icon: 'none' })
 		}

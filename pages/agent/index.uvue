@@ -166,7 +166,7 @@
 	import type { AssistantChatData, AssistantContextUsage, AssistantStreamEvent, AssistantStreamHandle, AssistantToolTrace } from '../../api/modules/ai.uts'
 	import { normalizeAgentChart } from '../../utils/agent-chart.uts'
 	import { effectiveRegionId, viewLabel } from '../../utils/scope.uts'
-	import { mockAgentSessions } from '../../api/mock/agent.uts'
+	import { mockAgentSessions, mockAgentSkills } from '../../api/mock/agent.uts'
 
 	type AgentMsg = { me: boolean, text: string, time: string, status: string, duration: string, streaming: boolean, startedAt: number, blocks: AgentBlock[] }
 	type AgentSession = { id: string, title: string, desc: string, time: string, msgs: AgentMsg[] }
@@ -227,7 +227,8 @@
 	// 一轮回复运行中：发送按钮变停止按钮、防重复发送（演示/接口同一口径）
 	const sending = ref<boolean>(false)
 	const model = ref('deepseek-flash')
-	const skill = ref('ops')
+	// 技能选择：value 为技能 ID 字符串，'' 表示不使用技能；接口模式拉真实已安装列表
+	const skill = ref('')
 	const msgScrollTop = ref(999999)
 	const scrollAnim = ref<boolean>(false)
 	let stickBottom = true
@@ -239,13 +240,24 @@
 		{ label: 'Kimi K2', value: 'kimi-k2' },
 		{ label: 'GLM 4.6', value: 'glm-4.6' }
 	]
-	const skillOpts: SelOpt[] = [
-		{ label: '技能 · 运营助手', value: 'ops' },
-		{ label: '技能 · 订单处理', value: 'order' },
-		{ label: '技能 · 内容审核', value: 'audit' },
-		{ label: '技能 · 用户运营', value: 'user-ops' },
-		{ label: '不使用技能', value: 'none' }
-	]
+	function skillOptions(rows: any[]): SelOpt[] {
+		const out: SelOpt[] = []
+		for (let i: number = 0; i < rows.length; i++) {
+			if (rows[i].enabled == true) out.push({ label: '技能 · ' + String(rows[i].title), value: String(rows[i].id) })
+		}
+		out.push({ label: '不使用技能', value: '' })
+		return out
+	}
+	const skillOpts = ref<SelOpt[]>(isApiMode() ? [{ label: '不使用技能', value: '' }] : skillOptions(mockAgentSkills() as any[]))
+	// 接口模式拉真实技能列表填充选项框，默认选第一个已启用技能
+	async function loadSkills(): Promise<void> {
+		try {
+			const data: any = await aiApi.assistantSkills()
+			const rows: any[] = Array.isArray(data) ? data : []
+			skillOpts.value = skillOptions(rows)
+			if (skill.value == '' && skillOpts.value.length > 1) skill.value = skillOpts.value[0].value
+		} catch (_e: any) { }
+	}
 
 
 	const filteredSessions = computed<AgentSession[]>(() => {
@@ -453,7 +465,8 @@
 	}
 	onMounted((): void => {
 		settleBottom()
-		if (isApiMode()) { void loadConversations(); void refreshContext() }
+		if (isApiMode()) { void loadConversations(); void refreshContext(); void loadSkills() }
+		else if (skillOpts.value.length > 1) skill.value = skillOpts.value[0].value
 	})
 	function fmtConvTime(iso: string): string {
 		if (iso == null || iso.length < 16) return ''
@@ -1069,6 +1082,7 @@
 			if (msgs0[i].text.length > 0) history.push({ role: msgs0[i].me ? 'user' : 'assistant', content: msgs0[i].text })
 		}
 		const body: any = { message: text, history: history }
+		if (skill.value != '') body.skill_id = skill.value
 		if (!selId.value.startsWith('local-')) body.conversation_id = selId.value
 		const rid = effectiveRegionId()
 		if (rid > 0) body.region_id = rid.toString()

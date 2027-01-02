@@ -1,0 +1,210 @@
+<template>
+	<!-- 技能面板：系统全部工具（17 工具/action 与发放状态）与技能（已安装/来源/状态），
+	     GitHub 链接安装入口在此。双模式：演示 mock 零请求，接口模式接真实接口，字段后端真实名 -->
+	<lm-shell title="技能面板" crumb="AI" active-module="agent" active-page="/agent/skills">
+		<view class="ct-page">
+			<view class="ct-row">
+				<view class="ct-col ct-w25"><lm-stat-card variant="workflow" label="工具" :value="toolCount.toString()" sub="管理员工具集" icon="tool" color="#377DFF"></lm-stat-card></view>
+				<view class="ct-col ct-w25"><lm-stat-card variant="workflow" label="动作" :value="actionCount.toString()" :sub="'已发放 ' + grantedCount.toString()" icon="zap" color="#13DEB9"></lm-stat-card></view>
+				<view class="ct-col ct-w25"><lm-stat-card variant="workflow" label="已安装技能" :value="skills.length.toString()" :sub="'启用中 ' + enabledCount.toString()" icon="sparkles" color="#FFAE1F"></lm-stat-card></view>
+				<view class="ct-col ct-w25"><lm-stat-card variant="workflow" label="GitHub 技能" :value="githubCount.toString()" sub="链接安装" icon="git" color="#FA896B"></lm-stat-card></view>
+			</view>
+
+			<lm-card>
+				<text class="lm-sec-title">从 GitHub 安装技能</text>
+				<text class="lm-hint lm-hint--mt6">粘贴仓库或 SKILL.md 链接，只保存指令文本供 Agent 遵循，不执行技能包代码；写操作仍走审批</text>
+				<view class="sk-install-row">
+					<view class="lm-flex-1"><lm-input v-model="installUrl" placeholder="https://github.com/owner/repo 或 .../blob/main/SKILL.md"></lm-input></view>
+					<view class="lm-ml16"><lm-btn perm="ai.assistant:execute" cls="primary" :text="installing ? '安装中' : '安装'" :loading="installing" @click="doInstall"></lm-btn></view>
+				</view>
+			</lm-card>
+
+			<lm-card>
+				<view class="lm-row-center">
+					<text class="lm-sec-title">已安装技能</text>
+					<view class="lm-flex-1"></view>
+					<lm-btn text="刷新" :loading="loading" @click="loadAll"></lm-btn>
+				</view>
+				<lm-empty v-if="!loading && skills.length == 0" text="暂无技能，从上方粘贴 GitHub 链接安装"></lm-empty>
+				<view v-for="s in skills" :key="s.id" class="sk-row">
+					<view class="lm-person-body">
+						<view class="sk-name-row">
+							<text class="lm-person-name">{{ s.title }}</text>
+							<text class="sk-chip">{{ s.source_type == 'builtin' ? '内置' : 'GitHub' }}</text>
+							<text :class="s.enabled ? 'sk-chip sk-chip-on' : 'sk-chip'">{{ s.enabled ? '启用中' : '已停用' }}</text>
+						</view>
+						<text class="lm-hint">{{ s.description.length > 0 ? s.description : s.name }}</text>
+						<text v-if="s.source_url.length > 0" class="lm-hint sk-url">{{ s.source_url }}</text>
+					</view>
+					<lm-switch :model-value="s.enabled" perm="ai.assistant:execute" @update:model-value="toggleSkill(s)"></lm-switch>
+					<view v-if="s.source_type != 'builtin'" class="lm-ml16">
+						<lm-btn perm="ai.assistant:execute" text="卸载" @click="removeSkill(s)"></lm-btn>
+					</view>
+				</view>
+			</lm-card>
+
+			<lm-card>
+				<text class="lm-sec-title">系统工具</text>
+				<text class="lm-hint lm-hint--mt6">Agent 可调用的全部工具与动作，发放状态按当前账号权限</text>
+				<lm-empty v-if="!loading && tools.length == 0" text="暂无工具数据"></lm-empty>
+				<view v-for="t in tools" :key="t.name" class="sk-tool">
+					<view class="lm-row-center sk-tool-head" @click="toggleTool(t.name)">
+						<text class="lm-person-name">{{ t.name }}</text>
+						<text :class="t.write ? 'sk-chip sk-chip-write' : 'sk-chip'">{{ t.write ? '写 · 审批' : '只读' }}</text>
+						<view class="lm-flex-1"></view>
+						<text class="lm-hint">{{ t.actions.length }} 个动作 · {{ expanded == t.name ? '收起' : '展开' }}</text>
+					</view>
+					<text class="lm-hint">{{ t.description }}</text>
+					<view v-if="expanded == t.name" class="sk-actions">
+						<view v-for="a in t.actions" :key="a.name" class="sk-action-row">
+							<text class="sk-action-name">{{ a.name }}</text>
+							<text class="lm-hint lm-flex-1">{{ a.description }}</text>
+							<text :class="a.granted ? 'sk-chip sk-chip-on' : 'sk-chip'">{{ a.disabled ? '未启用' : (a.granted ? '已发放' : '无权限') }}</text>
+						</view>
+					</view>
+				</view>
+			</lm-card>
+		</view>
+	</lm-shell>
+</template>
+
+<script setup lang="uts">
+	import { ref, computed, onMounted } from 'vue'
+	import { toast } from '../../utils/feedback.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import aiApi from '../../api/modules/ai.uts'
+	import { mockAgentSkills, mockAgentTools } from '../../api/mock/agent.uts'
+
+	type Skill = { id: string, name: string, title: string, description: string, source_type: string, source_url: string, enabled: boolean }
+	type ToolAction = { name: string, description: string, granted: boolean, disabled: boolean }
+	type Tool = { name: string, description: string, write: boolean, actions: ToolAction[] }
+
+	const isApi = isApiMode()
+	const loading = ref<boolean>(false)
+	const installing = ref<boolean>(false)
+	const installUrl = ref('')
+	const skills = ref<Skill[]>([])
+	const tools = ref<Tool[]>([])
+	const toolCount = ref<number>(0)
+	const actionCount = ref<number>(0)
+	const grantedCount = ref<number>(0)
+	const expanded = ref('')
+
+	const enabledCount = computed<number>(() => skills.value.filter((s: Skill): boolean => s.enabled).length)
+	const githubCount = computed<number>(() => skills.value.filter((s: Skill): boolean => s.source_type == 'github').length)
+
+	function normSkills(rows: any[]): Skill[] {
+		const out: Skill[] = []
+		for (let i: number = 0; i < rows.length; i++) {
+			const r: any = rows[i]
+			out.push({
+				id: String(r.id ?? ''), name: String(r.name ?? ''), title: String(r.title ?? r.name ?? ''),
+				description: String(r.description ?? ''), source_type: String(r.source_type ?? 'github'),
+				source_url: String(r.source_url ?? ''), enabled: r.enabled == true
+			})
+		}
+		return out
+	}
+	function normTools(data: any): void {
+		const rows: any[] = Array.isArray(data?.tools) ? data.tools : []
+		const out: Tool[] = []
+		for (let i: number = 0; i < rows.length; i++) {
+			const acts: any[] = Array.isArray(rows[i].actions) ? rows[i].actions : []
+			const list: ToolAction[] = []
+			for (let j: number = 0; j < acts.length; j++) {
+				list.push({ name: String(acts[j].name ?? ''), description: String(acts[j].description ?? ''), granted: acts[j].granted == true, disabled: acts[j].disabled == true })
+			}
+			out.push({ name: String(rows[i].name ?? ''), description: String(rows[i].description ?? ''), write: rows[i].write == true, actions: list })
+		}
+		tools.value = out
+		toolCount.value = Number(data?.tool_count ?? out.length)
+		actionCount.value = Number(data?.action_count ?? 0)
+		grantedCount.value = Number(data?.granted_action_count ?? 0)
+	}
+
+	async function loadAll(): Promise<void> {
+		if (!isApi) {
+			skills.value = normSkills(mockAgentSkills() as any[])
+			normTools(mockAgentTools())
+			return
+		}
+		loading.value = true
+		try {
+			const sdata: any = await aiApi.assistantSkills()
+			skills.value = normSkills(Array.isArray(sdata) ? sdata : [])
+			normTools(await aiApi.assistantTools())
+		} catch (e: any) {
+			toast('加载失败：' + String(e?.message ?? e))
+		} finally {
+			loading.value = false
+		}
+	}
+	async function doInstall(): Promise<void> {
+		const url = installUrl.value.trim()
+		if (url.length == 0) { toast('请粘贴 GitHub 链接'); return }
+		if (!isApi) { toast('演示模式不真实安装，接口模式可用'); return }
+		installing.value = true
+		try {
+			const item: any = await aiApi.assistantSkillInstall(url)
+			toast('已安装技能「' + String(item?.title ?? item?.name ?? '') + '」')
+			installUrl.value = ''
+			await loadAll()
+		} catch (e: any) {
+			toast('安装失败：' + String(e?.message ?? e))
+		} finally {
+			installing.value = false
+		}
+	}
+	async function toggleSkill(s: Skill): Promise<void> {
+		const next = !s.enabled
+		if (!isApi) { s.enabled = next; return }
+		try {
+			await aiApi.assistantSkillUpdate(s.id, next)
+			s.enabled = next
+			toast(next ? '已启用' : '已停用')
+		} catch (e: any) {
+			toast('操作失败：' + String(e?.message ?? e))
+		}
+	}
+	function removeSkill(s: Skill): void {
+		uni.showModal({
+			title: '卸载技能',
+			content: '确定卸载「' + s.title + '」吗？',
+			success: (res: any): void => {
+				if (res.confirm != true) return
+				void (async (): Promise<void> => {
+					if (!isApi) { skills.value = skills.value.filter((x: Skill): boolean => x.id != s.id); return }
+					try {
+						await aiApi.assistantSkillDelete(s.id)
+						toast('已卸载')
+						await loadAll()
+					} catch (e: any) {
+						toast('卸载失败：' + String(e?.message ?? e))
+					}
+				})()
+			}
+		})
+	}
+	function toggleTool(name: string): void {
+		expanded.value = expanded.value == name ? '' : name
+	}
+
+	onMounted((): void => { void loadAll() })
+</script>
+
+<style>
+	@import '../content/content.css';
+	@import '../../styles/lm-common.css';
+	.sk-install-row { flex-direction: row; align-items: center; margin-top: 24rpx; }
+	.sk-row { flex-direction: row; align-items: center; padding: 24rpx 0; border-bottom-width: 1rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.sk-name-row { flex-direction: row; align-items: center; }
+	.sk-chip { font-size: 22rpx; color: #909399; background-color: #F4F4F5; border-radius: 999rpx; padding: 4rpx 16rpx; margin-left: 16rpx; }
+	.sk-chip-on { color: #13DEB9; background-color: rgba(19, 222, 185, 0.12); }
+	.sk-chip-write { color: #FFAE1F; background-color: rgba(255, 174, 31, 0.14); }
+	.sk-url { margin-top: 6rpx; }
+	.sk-tool { padding: 24rpx 0; border-bottom-width: 1rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
+	.sk-tool-head { flex-direction: row; align-items: center; }
+	.sk-actions { margin-top: 16rpx; }
+	.sk-action-row { flex-direction: row; align-items: center; padding: 12rpx 0; }
+	.sk-action-name { font-size: 26rpx; color: var(--lm-text, #303133); width: 360rpx; flex-shrink: 0; }
+</style>

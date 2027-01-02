@@ -1,9 +1,44 @@
-// 区域接口（登录后拉区域列表衔接范围框架用）
-// 来源对照：灵萌 uniapp/pages_admin/utils/api/system.uts 的 listRegions/getRegion
-// （GET /system/regions 带 admin=true、GET /system/regions/:id）。
-// 区域 id 是雪花 ID 字符串，全程不要转 number（超 JS 安全整数会丢精度）。
+// 区域管理接口（批次A）：区域管理/区域地址配置/区域用户配置/区域闲置配置/
+// 区域等级特权/登录页轮播/换区审核/区域评分配置/用户标签/AI区域配置/服务表单配置。
+// 口径与 content.uts / user.uts 一致：页面字段直接用后端真实字段名，无字段映射层；
+// 本文件只做真实请求转发，通用小工具复用 content.uts 并转发导出。业务路径不带
+// /api/v1 前缀（client 自动补）。演示模式请求层硬拦截零请求，页面按 isApiMode()
+// 分流，演示数据与接口返回同结构。雪花 ID 全程字符串。
+//
+// 各页真实端点（联调核实）：
+// 区域 GET /system/regions?admin=true、POST /system/regions、
+//   GET/PUT/DELETE /system/regions/:id、PATCH /system/regions/:id/status、
+//   POST /system/regions/batch-update|batch-delete、
+//   GET/POST /system/regions/:id/deputies、DELETE /system/regions/:id/deputies/:user_id
+// 地址配置 GET /admin/user-address-region-configs（已配置行列表）、
+//   GET /admin/user-address-region-configs/effective?region_id=、
+//   PUT /admin/user-address-region-configs/:region_id
+// 用户配置 GET /admin/user-region-configs、PUT /admin/user-region-configs/:region_id
+// 闲置配置 GET /admin/idle-region-configs、PUT /admin/idle-region-configs/:region_id
+// AI配置 GET /admin/ai/region-configs、PUT /admin/ai/region-configs/:region_id
+// 服务表单 GET /admin/errand/region-configs、GET/PUT /admin/errand/region-configs/:region_id
+// 等级特权 GET/POST /region-level-privileges、PUT/DELETE /region-level-privileges/:id、
+//   POST /region-level-privileges/batch、等级定义 GET /user/level/defs、
+//   用户升级 POST /users/:id/exp-adjust（用户下拉 GET /users）
+// 登录轮播 平台 GET/PUT /system/site-config（login_carousel_columns）、
+//   区域 GET /system/regions/:id + PUT /system/regions/:id（carousel_images）
+// 换区审核 GET /admin/reviews?biz_type=region_change、GET /admin/reviews/:id、
+//   POST /admin/reviews/:id/approve|reject、GET /admin/reviews/pending-counts、
+//   POST /admin/reviews/batch-approve|batch-reject|batch-delete
+// 评分配置 GET /rating/region-settings（已配置行列表）、GET/PUT /rating/region-settings/:region_id
+// 用户标签 GET/POST /admin/user-tags、PUT/DELETE /admin/user-tags/:id、
+//   POST /admin/user-tags/batch-update|batch-delete
+// 配置通用 GET /system/admin/region-configs/catalog、
+//   GET /system/admin/region-configs/:config_key/:region_id/state、
+//   POST /system/admin/region-configs/:config_key/copy-from-platform、
+//   DELETE /system/admin/region-configs/:config_key/:region_id
+//   （平台/区域配置完全独立：复制是显式整行复制，删除回到未配置，不回退平台）
 
 import api from '../client.uts'
+import { rowsOf, totalOf } from './content.uts'
+
+export { rowsOf, totalOf, errText, toastErr, fmtTime, fmtDate, toEpoch, toIso, loadRegionOpts } from './content.uts'
+export type { Opt } from './content.uts'
 
 // 区域主键字段是 region_id（雪花 ID 字符串，实测 /system/regions 返回无 id 字段）
 export type RegionItem = {
@@ -20,16 +55,92 @@ export type ListRegionsResponse = {
 	total?: number
 }
 
-const regionApi = {
-	// 区域列表 GET /api/v1/system/regions?admin=true
+const regionApi: any = {
+	// 区域列表 GET /api/v1/system/regions?admin=true（登录后衔接范围框架用）
 	listRegions(): Promise<ListRegionsResponse> {
-		return api.get('/system/regions', { admin: true }, { showError: false }) as Promise<ListRegionsResponse>
+		return api.get('/system/regions', { admin: true, page: 1, page_size: 100 }, { showError: false }) as Promise<ListRegionsResponse>
 	},
 
 	// 区域详情 GET /api/v1/system/regions/:id
 	getRegion(id: string): Promise<RegionItem> {
 		return api.get('/system/regions/' + id, null, { showError: false }) as Promise<RegionItem>
+	},
+
+	// 通用真实调用：showError:false 由页面统一弹一处（见 api/README 约定）
+	get(path: string, params: any): Promise<any> {
+		return api.get(path, params, { showError: false }) as Promise<any>
+	},
+	post(path: string, body: any): Promise<any> {
+		return api.post(path, body, { showError: false }) as Promise<any>
+	},
+	put(path: string, body: any): Promise<any> {
+		return api.put(path, body, { showError: false }) as Promise<any>
+	},
+	patch(path: string, body: any): Promise<any> {
+		return api.patch(path, body, { showError: false }) as Promise<any>
+	},
+	del(path: string, body: any = null): Promise<any> {
+		return api.del(path, body, { showError: false }) as Promise<any>
 	}
 }
-
 export default regionApi as any
+
+// 全量区域（配置类页面要给每个区域一行：已配置行 + 未配置行）：
+// 后端 page_size 上限 100，逐页拉齐；返回原始行（含 region_id/name/logo）。
+export async function loadAllRegions(): Promise<any[]> {
+	const out: any[] = []
+	let page = 1
+	while (page <= 20) {
+		const data: any = await regionApi.get('/system/regions', { admin: true, page: page, page_size: 100 })
+		const list = rowsOf(data)
+		for (let i: number = 0; i < list.length; i++) out.push(list[i])
+		if (out.length >= totalOf(data) || list.length == 0) break
+		page++
+	}
+	return out
+}
+
+// 配置行拼装：后端配置列表只返回已配置行（含平台行 region_id=0）；页面按
+// 平台 + 全部区域逐行展示，未配置区域用 makeDefault 造同结构行（configured=false，
+// 内置默认关，不继承平台）。已配置行原样保留后端字段，只补 region_name/logo 兜底。
+export function mergeConfigRows(configuredRows: any[], regions: any[], makeDefault: (regionId: string, regionName: string, regionLogo: string) => any): any[] {
+	const byRegion: Map<string, any> = new Map<string, any>()
+	for (let i: number = 0; i < configuredRows.length; i++) {
+		byRegion.set(String(configuredRows[i].region_id), configuredRows[i])
+	}
+	const out: any[] = []
+	const platform: any = byRegion.get('0')
+	if (platform != null) {
+		if (platform.region_name == null || String(platform.region_name).length == 0) platform.region_name = '平台配置'
+		if (platform.region_logo == null) platform.region_logo = ''
+		if (platform.name == null) platform.name = platform.region_name
+		if (platform.logo == null) platform.logo = ''
+		out.push(platform)
+	} else {
+		out.push(makeDefault('0', '平台配置', ''))
+	}
+	for (let i: number = 0; i < regions.length; i++) {
+		const rid: string = String(regions[i].region_id)
+		const row: any = byRegion.get(rid)
+		if (row != null) {
+			if (row.region_name == null || String(row.region_name).length == 0) row.region_name = String(regions[i].name)
+			if (row.region_logo == null || String(row.region_logo).length == 0) row.region_logo = String(regions[i].logo != null ? regions[i].logo : '')
+			if (row.name == null) row.name = row.region_name
+			if (row.logo == null) row.logo = row.region_logo
+			out.push(row)
+		} else {
+			out.push(makeDefault(rid, String(regions[i].name), String(regions[i].logo != null ? regions[i].logo : '')))
+		}
+	}
+	return out
+}
+
+// 从平台复制配置到目标区域（显式整行复制，复制后两边独立；调用方先二次确认）
+export function copyConfigFromPlatform(configKey: string, regionId: string): Promise<any> {
+	return regionApi.post('/system/admin/region-configs/' + configKey + '/copy-from-platform', { region_id: regionId }) as Promise<any>
+}
+
+// 删除区域配置行（删后回到未配置、内置默认关；平台行不可删）
+export function deleteRegionConfig(configKey: string, regionId: string): Promise<any> {
+	return regionApi.del('/system/admin/region-configs/' + configKey + '/' + regionId) as Promise<any>
+}

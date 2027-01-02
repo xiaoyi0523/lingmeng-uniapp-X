@@ -1,8 +1,7 @@
 <template>
 	<!-- 区域等级特权：复刻 lingmeng admin region-level-privilege/list.uvue 业务（平台默认模板 +
 	     各区域单独覆盖等级能力开关与限制项；统计/补齐未配置/从平台默认复制/
-	     新增编辑删除配置/用户升级发放经验），UI 用 Pro X 组件重构，模拟数据不对接接口，
-	     配置增删改、批量补齐复制、经验发放均真实改本地数据 -->
+	     新增编辑删除配置/用户升级发放经验），UI 用 Pro X 组件重构，双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名 -->
 	<lm-shell title="区域等级特权" crumb="区域管理" active-module="region" active-page="/region/region-level-privilege">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域） -->
@@ -21,9 +20,9 @@
 				<lm-table title="等级特权列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
 					empty-text="暂无等级定义" :total="filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn text="补齐未配置" @click="fillMissingLevels"></lm-btn>
-					<view class="lp-tb-gap"><lm-btn text="从平台默认复制" @click="copyFromPlatform"></lm-btn></view>
-					<view class="lp-tb-gap"><lm-btn cls="primary" text="用户升级" @click="openGrantExp"></lm-btn></view>
+					<lm-btn perm="level.privilege:update" text="补齐未配置" @click="fillMissingLevels"></lm-btn>
+					<view class="lp-tb-gap"><lm-btn perm="level.privilege:update" text="从平台默认复制" @click="copyFromPlatform"></lm-btn></view>
+					<view class="lp-tb-gap"><lm-btn perm="user:update" cls="primary" text="用户升级" @click="openGrantExp"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
@@ -136,7 +135,7 @@
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="closeGrant"></lm-btn>
-				<view class="lm-ml24"><lm-btn perm="lingmeng:region-level-privilege:execute" cls="primary" text="确认发放" @click="submitGrant"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="user:update" cls="primary" text="确认发放" @click="submitGrant"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -145,11 +144,15 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { effectiveRegionId, regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import regionApi, { rowsOf, toastErr, fmtTime, loadAllRegions } from '../../api/modules/region.uts'
+
+	const isApi = isApiMode()
 
 	// 字段对照源 list.uvue：等级定义 level/name/icon/min_exp；特权 config 能力开关
 	// can_publish_note/can_publish_trade/can_create_debate/can_comment/can_send_message/
@@ -158,181 +161,254 @@
 	// max_notes_per_day/max_trade_notes_per_day/max_debate_notes_per_day/
 	// max_vote_notes_per_day/max_comments_per_day/max_likes_per_day/max_follows_per_day/
 	// max_daily_uploads/max_images_per_note/max_messages_per_day/max_shares_per_day/
-	// max_upload_size_mb/note_publish_interval。regionId 0=平台默认，>0=区域单独覆盖
-	type LevelDef = { level: number, name: string, icon: string, minExp: number }
-	type PrivConfig = {
-		canNote: boolean, canTrade: boolean, canDebate: boolean, canComment: boolean,
-		canMessage: boolean, canCircle: boolean, canTopic: boolean, canVote: boolean,
-		canAnonymous: boolean, canVideo: boolean, canAudio: boolean,
-		maxNoteLength: number, maxCommentLength: number, maxNotesPerDay: number,
-		maxTradePerDay: number, maxDebatePerDay: number, maxVotePerDay: number,
-		maxCommentsPerDay: number, maxLikesPerDay: number, maxFollowsPerDay: number,
-		maxUploadsPerDay: number, maxImagesPerNote: number, maxMessagesPerDay: number,
-		maxSharesPerDay: number, maxUploadSizeMb: number, noteInterval: number
+	// max_upload_size_mb/note_publish_interval。region_id 0=平台默认，>0=区域单独覆盖
+	type LevelDef = {
+		id: string, level: number, name: string, icon: string, min_exp: number,
+		description: string, highlight: string, next_level_min_exp: number,
+		exp_range_hint: string, has_coupon_grants: boolean
 	}
-	type PrivRow = { regionId: number, level: number, hasConfig: boolean, config: PrivConfig, updatedAt: string }
-	type MockUser = { id: number, nickname: string, avatar: string, level: number, exp: number }
+	type PrivConfig = {
+		can_publish_note: boolean, can_publish_trade: boolean, can_create_debate: boolean, can_comment: boolean,
+		can_send_message: boolean, can_create_circle: boolean, can_create_topic: boolean, can_create_vote: boolean,
+		can_create_anonymous: boolean, can_upload_video: boolean, can_upload_audio: boolean,
+		max_note_length: number, max_comment_length: number, max_notes_per_day: number,
+		max_trade_notes_per_day: number, max_debate_notes_per_day: number, max_vote_notes_per_day: number,
+		max_comments_per_day: number, max_likes_per_day: number, max_follows_per_day: number,
+		max_daily_uploads: number, max_images_per_note: number, max_messages_per_day: number,
+		max_shares_per_day: number, max_upload_size_mb: number, note_publish_interval: number
+	}
+	type PrivRow = {
+		id: string, region_id: string, region_name: string, level: number,
+		configured: boolean, config: PrivConfig, created_at: number, updated_at: number
+	}
+	type MockUser = { id: string, nickname: string, avatar: string, level: number, exp: number }
 
-	const levelDefs: LevelDef[] = [
-		{ level: 1, name: '新手', icon: '../../static/mock/logo-circle-1.png', minExp: 0 },
-		{ level: 2, name: '进阶', icon: '../../static/mock/logo-circle-2.png', minExp: 100 },
-		{ level: 3, name: '活跃', icon: '../../static/mock/logo-circle-3.png', minExp: 500 },
-		{ level: 4, name: '资深', icon: '../../static/mock/logo-circle-4.png', minExp: 1500 },
-		{ level: 5, name: '精英', icon: '../../static/mock/logo-circle-5.png', minExp: 4000 },
-		{ level: 6, name: '传奇', icon: '../../static/mock/logo-circle-6.png', minExp: 10000 }
-	]
+	const levelDefs = ref<LevelDef[]>([
+		{ id: '1', level: 1, name: '新手', icon: '../../static/mock/logo-circle-1.png', min_exp: 0, description: '', highlight: '', next_level_min_exp: 100, exp_range_hint: '', has_coupon_grants: false },
+		{ id: '2', level: 2, name: '进阶', icon: '../../static/mock/logo-circle-2.png', min_exp: 100, description: '', highlight: '', next_level_min_exp: 500, exp_range_hint: '', has_coupon_grants: false },
+		{ id: '3', level: 3, name: '活跃', icon: '../../static/mock/logo-circle-3.png', min_exp: 500, description: '', highlight: '', next_level_min_exp: 1500, exp_range_hint: '', has_coupon_grants: false },
+		{ id: '4', level: 4, name: '资深', icon: '../../static/mock/logo-circle-4.png', min_exp: 1500, description: '', highlight: '', next_level_min_exp: 4000, exp_range_hint: '', has_coupon_grants: false },
+		{ id: '5', level: 5, name: '精英', icon: '../../static/mock/logo-circle-5.png', min_exp: 4000, description: '', highlight: '', next_level_min_exp: 10000, exp_range_hint: '', has_coupon_grants: false },
+		{ id: '6', level: 6, name: '传奇', icon: '../../static/mock/logo-circle-6.png', min_exp: 10000, description: '', highlight: '', next_level_min_exp: 0, exp_range_hint: '', has_coupon_grants: false }
+	] as LevelDef[])
 	function levelDef(level: number): LevelDef {
-		for (let i: number = 0; i < levelDefs.length; i++) {
-			if (levelDefs[i].level == level) return levelDefs[i]
+		for (let i: number = 0; i < levelDefs.value.length; i++) {
+			if (levelDefs.value[i].level == level) return levelDefs.value[i]
 		}
-		return levelDefs[0]
+		return levelDefs.value[0]
 	}
 	// 默认特权（与源 defaultConfig 一致，补齐未配置/新增配置时用）
 	function defaultConfig(): PrivConfig {
 		return {
-			canNote: true, canTrade: true, canDebate: false, canComment: true,
-			canMessage: true, canCircle: false, canTopic: false, canVote: false,
-			canAnonymous: false, canVideo: false, canAudio: false,
-			maxNoteLength: 2000, maxCommentLength: 300, maxNotesPerDay: 10,
-			maxTradePerDay: 5, maxDebatePerDay: 3, maxVotePerDay: 3,
-			maxCommentsPerDay: 30, maxLikesPerDay: 100, maxFollowsPerDay: 50,
-			maxUploadsPerDay: 20, maxImagesPerNote: 9, maxMessagesPerDay: 50,
-			maxSharesPerDay: 30, maxUploadSizeMb: 20, noteInterval: 0
+			can_publish_note: true, can_publish_trade: true, can_create_debate: false, can_comment: true,
+			can_send_message: true, can_create_circle: false, can_create_topic: false, can_create_vote: false,
+			can_create_anonymous: false, can_upload_video: false, can_upload_audio: false,
+			max_note_length: 2000, max_comment_length: 300, max_notes_per_day: 10,
+			max_trade_notes_per_day: 5, max_debate_notes_per_day: 3, max_vote_notes_per_day: 3,
+			max_comments_per_day: 30, max_likes_per_day: 100, max_follows_per_day: 50,
+			max_daily_uploads: 20, max_images_per_note: 9, max_messages_per_day: 50,
+			max_shares_per_day: 30, max_upload_size_mb: 20, note_publish_interval: 0
 		}
 	}
 	function cloneConfig(c: PrivConfig): PrivConfig {
 		return {
-			canNote: c.canNote, canTrade: c.canTrade, canDebate: c.canDebate, canComment: c.canComment,
-			canMessage: c.canMessage, canCircle: c.canCircle, canTopic: c.canTopic, canVote: c.canVote,
-			canAnonymous: c.canAnonymous, canVideo: c.canVideo, canAudio: c.canAudio,
-			maxNoteLength: c.maxNoteLength, maxCommentLength: c.maxCommentLength,
-			maxNotesPerDay: c.maxNotesPerDay, maxTradePerDay: c.maxTradePerDay,
-			maxDebatePerDay: c.maxDebatePerDay, maxVotePerDay: c.maxVotePerDay,
-			maxCommentsPerDay: c.maxCommentsPerDay, maxLikesPerDay: c.maxLikesPerDay,
-			maxFollowsPerDay: c.maxFollowsPerDay, maxUploadsPerDay: c.maxUploadsPerDay,
-			maxImagesPerNote: c.maxImagesPerNote, maxMessagesPerDay: c.maxMessagesPerDay,
-			maxSharesPerDay: c.maxSharesPerDay, maxUploadSizeMb: c.maxUploadSizeMb,
-			noteInterval: c.noteInterval
+			can_publish_note: c.can_publish_note, can_publish_trade: c.can_publish_trade, can_create_debate: c.can_create_debate, can_comment: c.can_comment,
+			can_send_message: c.can_send_message, can_create_circle: c.can_create_circle, can_create_topic: c.can_create_topic, can_create_vote: c.can_create_vote,
+			can_create_anonymous: c.can_create_anonymous, can_upload_video: c.can_upload_video, can_upload_audio: c.can_upload_audio,
+			max_note_length: c.max_note_length, max_comment_length: c.max_comment_length,
+			max_notes_per_day: c.max_notes_per_day, max_trade_notes_per_day: c.max_trade_notes_per_day,
+			max_debate_notes_per_day: c.max_debate_notes_per_day, max_vote_notes_per_day: c.max_vote_notes_per_day,
+			max_comments_per_day: c.max_comments_per_day, max_likes_per_day: c.max_likes_per_day,
+			max_follows_per_day: c.max_follows_per_day, max_daily_uploads: c.max_daily_uploads,
+			max_images_per_note: c.max_images_per_note, max_messages_per_day: c.max_messages_per_day,
+			max_shares_per_day: c.max_shares_per_day, max_upload_size_mb: c.max_upload_size_mb,
+			note_publish_interval: c.note_publish_interval
 		}
 	}
 	// 按等级放大默认限制，生成各档演示配置（高等级能力逐步放开）
 	function scaledConfig(level: number): PrivConfig {
 		const c: PrivConfig = defaultConfig()
-		if (level >= 2) { c.canVote = true; c.canVideo = true }
-		if (level >= 3) { c.canDebate = true; c.canTopic = true; c.canAudio = true }
-		if (level >= 4) { c.canCircle = true; c.canAnonymous = true }
-		c.maxNoteLength = 1000 + level * 1000
-		c.maxCommentLength = 200 + level * 100
-		c.maxNotesPerDay = 5 + level * 5
-		c.maxTradePerDay = 2 + level * 3
-		c.maxDebatePerDay = level
-		c.maxVotePerDay = level
-		c.maxCommentsPerDay = 20 + level * 20
-		c.maxLikesPerDay = 50 + level * 50
-		c.maxFollowsPerDay = 20 + level * 20
-		c.maxUploadsPerDay = 10 + level * 10
-		c.maxImagesPerNote = 9
-		c.maxMessagesPerDay = 20 + level * 20
-		c.maxSharesPerDay = 10 + level * 10
-		c.maxUploadSizeMb = 10 + level * 10
-		c.noteInterval = level <= 1 ? 60 : 0
+		if (level >= 2) { c.can_create_vote = true; c.can_upload_video = true }
+		if (level >= 3) { c.can_create_debate = true; c.can_create_topic = true; c.can_upload_audio = true }
+		if (level >= 4) { c.can_create_circle = true; c.can_create_anonymous = true }
+		c.max_note_length = 1000 + level * 1000
+		c.max_comment_length = 200 + level * 100
+		c.max_notes_per_day = 5 + level * 5
+		c.max_trade_notes_per_day = 2 + level * 3
+		c.max_debate_notes_per_day = level
+		c.max_vote_notes_per_day = level
+		c.max_comments_per_day = 20 + level * 20
+		c.max_likes_per_day = 50 + level * 50
+		c.max_follows_per_day = 20 + level * 20
+		c.max_daily_uploads = 10 + level * 10
+		c.max_images_per_note = 9
+		c.max_messages_per_day = 20 + level * 20
+		c.max_shares_per_day = 10 + level * 10
+		c.max_upload_size_mb = 10 + level * 10
+		c.note_publish_interval = level <= 1 ? 60 : 0
 		return c
 	}
-	function makeRow(regionId: number, level: number, hasConfig: boolean, updatedAt: string): PrivRow {
-		return { regionId: regionId, level: level, hasConfig: hasConfig, config: scaledConfig(level), updatedAt: updatedAt }
+	function makeRow(region_id: string, region_name: string, level: number, configured: boolean, updated_at: number): PrivRow {
+		return {
+			id: configured ? region_id + '_' + level.toString() : '0', region_id: region_id,
+			region_name: region_name, level: level, configured: configured,
+			config: scaledConfig(level), created_at: updated_at, updated_at: updated_at
+		} as PrivRow
 	}
 	// 平台 6 档全配置；武汉缺 Lv.5/6、长沙缺 Lv.6、郑州只配 Lv.1/2（演示未配置与批量补齐）
 	const privRows = ref<PrivRow[]>([
-		makeRow(0, 1, true, '2026-12-26 11:02'), makeRow(0, 2, true, '2026-12-26 11:03'),
-		makeRow(0, 3, true, '2026-12-26 11:04'), makeRow(0, 4, true, '2026-12-26 11:05'),
-		makeRow(0, 5, true, '2026-12-26 11:06'), makeRow(0, 6, true, '2026-12-26 11:07'),
-		makeRow(1, 1, true, '2026-12-30 15:20'), makeRow(1, 2, true, '2026-12-30 15:21'),
-		makeRow(1, 3, true, '2026-12-30 15:22'), makeRow(1, 4, true, '2026-12-30 15:23'),
-		makeRow(1, 5, false, ''), makeRow(1, 6, false, ''),
-		makeRow(2, 1, true, '2026-12-29 10:11'), makeRow(2, 2, true, '2026-12-29 10:12'),
-		makeRow(2, 3, true, '2026-12-29 10:13'), makeRow(2, 4, true, '2026-12-29 10:14'),
-		makeRow(2, 5, true, '2026-12-29 10:15'), makeRow(2, 6, false, ''),
-		makeRow(3, 1, true, '2026-12-27 09:31'), makeRow(3, 2, true, '2026-12-27 09:32'),
-		makeRow(3, 3, false, ''), makeRow(3, 4, false, ''),
-		makeRow(3, 5, false, ''), makeRow(3, 6, false, '')
+		makeRow('0', '平台默认', 1, true, 1798267320), makeRow('0', '平台默认', 2, true, 1798267380),
+		makeRow('0', '平台默认', 3, true, 1798267440), makeRow('0', '平台默认', 4, true, 1798267500),
+		makeRow('0', '平台默认', 5, true, 1798267560), makeRow('0', '平台默认', 6, true, 1798267620),
+		makeRow('1', '武汉区域', 1, true, 1798677600), makeRow('1', '武汉区域', 2, true, 1798677660),
+		makeRow('1', '武汉区域', 3, true, 1798677720), makeRow('1', '武汉区域', 4, true, 1798677780),
+		makeRow('1', '武汉区域', 5, false, 0), makeRow('1', '武汉区域', 6, false, 0),
+		makeRow('2', '长沙区域', 1, true, 1798567860), makeRow('2', '长沙区域', 2, true, 1798567920),
+		makeRow('2', '长沙区域', 3, true, 1798567980), makeRow('2', '长沙区域', 4, true, 1798568040),
+		makeRow('2', '长沙区域', 5, true, 1798568100), makeRow('2', '长沙区域', 6, false, 0),
+		makeRow('3', '郑州区域', 1, true, 1798354260), makeRow('3', '郑州区域', 2, true, 1798354320),
+		makeRow('3', '郑州区域', 3, false, 0), makeRow('3', '郑州区域', 4, false, 0),
+		makeRow('3', '郑州区域', 5, false, 0), makeRow('3', '郑州区域', 6, false, 0)
 	])
+	// 接口模式：等级定义 + 区域列表 × 等级拼行，已配置行以后端列表为准；
+	// 后端 config 未设置的字段（nil=沿等级继承）编辑展示时以默认特权补齐
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const defs: any = await regionApi.get('/user/level/defs', null)
+			if (Array.isArray(defs) && defs.length > 0) levelDefs.value = defs as LevelDef[]
+			const regions = await loadAllRegions()
+			const configured: any[] = []
+			let pageNo: number = 1
+			while (pageNo <= 20) {
+				const data: any = await regionApi.get('/region-level-privileges', { page: pageNo, page_size: 100 })
+				const rows = rowsOf(data)
+				for (let i: number = 0; i < rows.length; i++) configured.push(rows[i])
+				const total: number = data != null && data.total != null ? data.total : configured.length
+				if (configured.length >= total || rows.length == 0) break
+				pageNo++
+			}
+			const scopes: any[] = [{ region_id: '0', name: '平台默认' }]
+			for (let i: number = 0; i < regions.length; i++) scopes.push(regions[i])
+			const out: PrivRow[] = []
+			for (let i: number = 0; i < scopes.length; i++) {
+				for (let j: number = 0; j < levelDefs.value.length; j++) {
+					const lv: number = levelDefs.value[j].level
+					let hit: any = null
+					for (let k: number = 0; k < configured.length; k++) {
+						if (configured[k].region_id == scopes[i].region_id && configured[k].level == lv) hit = configured[k]
+					}
+					if (hit != null) {
+						const cfg: PrivConfig = Object.assign(defaultConfig(), hit.config != null ? hit.config : {})
+						out.push({
+							id: hit.id, region_id: hit.region_id, region_name: scopes[i].name, level: lv,
+							configured: true, config: cfg, created_at: hit.created_at, updated_at: hit.updated_at
+						} as PrivRow)
+					} else {
+						out.push({
+							id: '0', region_id: scopes[i].region_id, region_name: scopes[i].name, level: lv,
+							configured: false, config: defaultConfig(), created_at: 0, updated_at: 0
+						} as PrivRow)
+					}
+				}
+			}
+			privRows.value = out
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
 	function refresh(): void {
 		const list: PrivRow[] = []
 		for (let i: number = 0; i < privRows.value.length; i++) list.push(privRows.value[i])
 		privRows.value = list
 	}
-	function findRow(regionId: number, level: number): PrivRow | null {
+	function findRow(region_id: string, level: number): PrivRow | null {
 		for (let i: number = 0; i < privRows.value.length; i++) {
-			if (privRows.value[i].regionId == regionId && privRows.value[i].level == level) return privRows.value[i]
+			if (privRows.value[i].region_id == region_id && privRows.value[i].level == level) return privRows.value[i]
 		}
 		return null
 	}
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台默认' : regionName(regionId)
+	function regionLabel(region_id: string): string {
+		if (region_id == '0') return '平台默认'
+		const r: PrivRow | null = findRow(region_id, levelDefs.value.length > 0 ? levelDefs.value[0].level : 1)
+		if (r != null && r.region_name.length > 0) return r.region_name
+		return regionName(parseInt(region_id))
 	}
 	function abilitySummary(c: PrivConfig): string {
 		const parts: string[] = []
-		if (c.canNote) parts.push('发笔记')
-		if (c.canTrade) parts.push('闲置交易')
-		if (c.canDebate) parts.push('话题辩论')
-		if (c.canComment) parts.push('评论')
-		if (c.canMessage) parts.push('私信')
-		if (c.canCircle) parts.push('建圈')
-		if (c.canTopic) parts.push('建话题')
-		if (c.canVote) parts.push('发投票')
-		if (c.canAnonymous) parts.push('匿名')
-		if (c.canVideo) parts.push('视频')
-		if (c.canAudio) parts.push('音频')
+		if (c.can_publish_note) parts.push('发笔记')
+		if (c.can_publish_trade) parts.push('闲置交易')
+		if (c.can_create_debate) parts.push('话题辩论')
+		if (c.can_comment) parts.push('评论')
+		if (c.can_send_message) parts.push('私信')
+		if (c.can_create_circle) parts.push('建圈')
+		if (c.can_create_topic) parts.push('建话题')
+		if (c.can_create_vote) parts.push('发投票')
+		if (c.can_create_anonymous) parts.push('匿名')
+		if (c.can_upload_video) parts.push('视频')
+		if (c.can_upload_audio) parts.push('音频')
 		return parts.length > 0 ? parts.join(' / ') : '未开启任何能力'
 	}
 	function limitSummary(c: PrivConfig): string {
-		return '普通笔记/日 ' + c.maxNotesPerDay.toString() +
-			' / 闲置交易/日 ' + c.maxTradePerDay.toString() +
-			' / 话题辩论/日 ' + c.maxDebatePerDay.toString() +
-			' / 投票笔记/日 ' + c.maxVotePerDay.toString() +
-			' / 评论/日 ' + c.maxCommentsPerDay.toString() +
-			' / 点赞/日 ' + c.maxLikesPerDay.toString() +
-			' / 关注/日 ' + c.maxFollowsPerDay.toString() +
-			' / 私信/日 ' + c.maxMessagesPerDay.toString() +
-			' / 分享/日 ' + c.maxSharesPerDay.toString() +
-			' / 上传/日 ' + c.maxUploadsPerDay.toString() +
-			' / 图片/帖 ' + c.maxImagesPerNote.toString() +
-			' / 字数 ' + c.maxNoteLength.toString() +
-			' / 评论长度 ' + c.maxCommentLength.toString() +
-			' / 上传上限 ' + c.maxUploadSizeMb.toString() + 'MB' +
-			' / 发笔记间隔 ' + c.noteInterval.toString() + 's'
+		return '普通笔记/日 ' + c.max_notes_per_day.toString() +
+			' / 闲置交易/日 ' + c.max_trade_notes_per_day.toString() +
+			' / 话题辩论/日 ' + c.max_debate_notes_per_day.toString() +
+			' / 投票笔记/日 ' + c.max_vote_notes_per_day.toString() +
+			' / 评论/日 ' + c.max_comments_per_day.toString() +
+			' / 点赞/日 ' + c.max_likes_per_day.toString() +
+			' / 关注/日 ' + c.max_follows_per_day.toString() +
+			' / 私信/日 ' + c.max_messages_per_day.toString() +
+			' / 分享/日 ' + c.max_shares_per_day.toString() +
+			' / 上传/日 ' + c.max_daily_uploads.toString() +
+			' / 图片/帖 ' + c.max_images_per_note.toString() +
+			' / 字数 ' + c.max_note_length.toString() +
+			' / 评论长度 ' + c.max_comment_length.toString() +
+			' / 上传上限 ' + c.max_upload_size_mb.toString() + 'MB' +
+			' / 发笔记间隔 ' + c.note_publish_interval.toString() + 's'
 	}
 	function abilityOn(c: PrivConfig, key: string): boolean {
-		if (key == 'note') return c.canNote
-		if (key == 'trade') return c.canTrade
-		if (key == 'debate') return c.canDebate
-		if (key == 'circle') return c.canCircle
-		if (key == 'anonymous') return c.canAnonymous
-		if (key == 'video') return c.canVideo
+		if (key == 'note') return c.can_publish_note
+		if (key == 'trade') return c.can_publish_trade
+		if (key == 'debate') return c.can_create_debate
+		if (key == 'circle') return c.can_create_circle
+		if (key == 'anonymous') return c.can_create_anonymous
+		if (key == 'video') return c.can_upload_video
 		return true
 	}
 
+	const regionFilter = ref('')
 	// 统计条：按当前查看范围（全部档统计全部行，指定区域/仅平台统计该归属）
 	const statRegionText = computed<string>(() => {
+		if (isApi) {
+			if (regionFilter.value == '0') return '0（平台默认）'
+			if (regionFilter.value.length > 1) return regionLabel(regionFilter.value)
+			return '全部数据'
+		}
 		const eff: number = effectiveRegionId()
 		if (eff < 0) return '全部数据'
 		if (eff == 0) return '0（平台默认）'
 		return regionName(eff)
 	})
-	const statConfigured = computed<number>(() => {
+	function statScopeMatch(r: PrivRow): boolean {
+		if (isApi) {
+			if (regionFilter.value == '0') return r.region_id == '0'
+			if (regionFilter.value.length > 1) return r.region_id == regionFilter.value
+			return true
+		}
 		const eff: number = effectiveRegionId()
+		return eff < 0 || r.region_id == eff.toString()
+	}
+	const statConfigured = computed<number>(() => {
 		let n: number = 0
 		for (let i: number = 0; i < privRows.value.length; i++) {
-			if (eff >= 0 && privRows.value[i].regionId != eff) continue
-			if (privRows.value[i].hasConfig) n++
+			if (!statScopeMatch(privRows.value[i])) continue
+			if (privRows.value[i].configured) n++
 		}
 		return n
 	})
 	const statUnconfigured = computed<number>(() => {
-		const eff: number = effectiveRegionId()
 		let total: number = 0
 		for (let i: number = 0; i < privRows.value.length; i++) {
-			if (eff >= 0 && privRows.value[i].regionId != eff) continue
+			if (!statScopeMatch(privRows.value[i])) continue
 			total++
 		}
 		return total - statConfigured.value
@@ -341,7 +417,6 @@
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
 	const keyword = ref('')
-	const regionFilter = ref('')
 	const configFilter = ref('')
 	const abilityFilter = ref('')
 	const page = ref(1)
@@ -393,10 +468,13 @@
 			const def: LevelDef = levelDef(r.level)
 			if (kw.length > 0 && def.name.indexOf(kw) < 0 && ('Lv.' + r.level.toString()).indexOf(kw) < 0) continue
 			// 双模式：当前查看范围收敛 + 列表内所属区域筛选
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
-			if (configFilter.value == 'done' && !r.hasConfig) continue
-			if (configFilter.value == 'missing' && r.hasConfig) continue
-			if (abilityFilter.value.length > 0 && (!r.hasConfig || !abilityOn(r.config, abilityFilter.value))) continue
+			if (isApi) {
+				if (regionFilter.value == '0' && r.region_id != '0') continue
+				if (regionFilter.value.length > 1 && r.region_id != regionFilter.value) continue
+			} else if (!rowInScope(parseInt(r.region_id), regionFilter.value)) continue
+			if (configFilter.value == 'done' && !r.configured) continue
+			if (configFilter.value == 'missing' && r.configured) continue
+			if (abilityFilter.value.length > 0 && (!r.configured || !abilityOn(r.config, abilityFilter.value))) continue
 			out.push(r)
 		}
 		return out
@@ -404,7 +482,7 @@
 	const cols: PtCol[] = [
 		ptCol('idx', '序号', 60), ptCol('level', '等级', 240), ptCol('region', '所属区域', 110),
 		ptCol('status', '配置状态', 100), ptCol('ability', '核心能力', 340),
-		ptCol('limit', '限制摘要', 420), ptCol('updatedAt', '更新时间', 150), ptCol('ops', '操作', 150)
+		ptCol('limit', '限制摘要', 420), ptCol('updated_at', '更新时间', 150), ptCol('ops', '操作', 150)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
@@ -413,7 +491,7 @@
 			const r: PrivRow = filtered.value[i]
 			const def: LevelDef = levelDef(r.level)
 			const ops: PtCell = ptCell('ops', 'actions', '')
-			if (r.hasConfig) {
+			if (r.configured) {
 				ops.acts = [
 					ptAct('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)'),
 					ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')
@@ -421,15 +499,15 @@
 			} else {
 				ops.acts = [ptAct('create', 'plus', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
 			}
-			out.push(ptRow(r.regionId * 100 + r.level, [
+			out.push(ptRow(r.region_id + '_' + r.level.toString(), [
 				ptCell('idx', 'text', (i + 1).toString()),
 				// 等级图标 + Lv.等级名 + 最低经验
-				ptMedia('level', 'Lv.' + r.level.toString() + ' · ' + def.name, '最低经验 ' + def.minExp.toString(), def.icon),
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'gray'),
-				ptPill('status', r.hasConfig ? '已配置' : '未配置', r.hasConfig ? 'green' : 'orange'),
-				ptCell('ability', 'text', r.hasConfig ? abilitySummary(r.config) : '未配置'),
-				ptCell('limit', 'text', r.hasConfig ? limitSummary(r.config) : '未配置'),
-				ptCell('updatedAt', 'text', r.updatedAt.length > 0 ? r.updatedAt : '—'),
+				ptMedia('level', 'Lv.' + r.level.toString() + ' · ' + def.name, '最低经验 ' + def.min_exp.toString(), def.icon),
+				ptPill('region', regionLabel(r.region_id), r.region_id == '0' ? 'blue' : 'gray'),
+				ptPill('status', r.configured ? '已配置' : '未配置', r.configured ? 'green' : 'orange'),
+				ptCell('ability', 'text', r.configured ? abilitySummary(r.config) : '未配置'),
+				ptCell('limit', 'text', r.configured ? limitSummary(r.config) : '未配置'),
+				ptCell('updated_at', 'text', r.updated_at > 0 ? fmtTime(r.updated_at) : '—'),
 				ops
 			]))
 		}
@@ -437,66 +515,92 @@
 	})
 
 	// 批量：补齐未配置 / 从平台默认复制（源仅具体区域可操作，目标取当前查看范围）
-	function batchTargetRegion(): number {
+	function batchTargetRegion(): string {
+		if (isApi) {
+			if (regionFilter.value.length <= 1) {
+				uni.showToast({ title: '请先在所属区域筛选中选择具体区域，再批量操作该区域配置', icon: 'none' })
+				return ''
+			}
+			return regionFilter.value
+		}
 		const eff: number = effectiveRegionId()
 		if (eff <= 0) {
 			uni.showToast({ title: '请先在顶栏切换到具体区域，再批量操作该区域配置', icon: 'none' })
-			return -1
+			return ''
 		}
-		return eff
+		return eff.toString()
 	}
-	function nowText(): string {
-		const d: Date = new Date()
-		const pad = (n: number): string => n < 10 ? '0' + n.toString() : n.toString()
-		return d.getFullYear().toString() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-			' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
-	}
-	function fillMissingLevels(): void {
-		const regionId: number = batchTargetRegion()
-		if (regionId < 0) return
-		let n: number = 0
+		async function fillMissingLevels(): Promise<void> {
+		const region_id: string = batchTargetRegion()
+		if (region_id.length == 0) return
+		const items: any[] = []
 		for (let i: number = 0; i < privRows.value.length; i++) {
 			const r: PrivRow = privRows.value[i]
-			if (r.regionId == regionId && !r.hasConfig) {
-				r.config = defaultConfig()
-				r.hasConfig = true
-				r.updatedAt = nowText()
-				n++
-			}
+			if (r.region_id == region_id && !r.configured) items.push({ level: r.level, config: defaultConfig() })
 		}
-		if (n == 0) {
+		if (items.length == 0) {
 			uni.showToast({ title: '所有等级均已配置', icon: 'none' })
 			return
 		}
-		refresh()
-		uni.showToast({ title: '已补齐 ' + n.toString() + ' 个等级 · ' + regionName(regionId), icon: 'none' })
-	}
-	function copyFromPlatform(): void {
-		const regionId: number = batchTargetRegion()
-		if (regionId < 0) return
-		let n: number = 0
+		if (isApi) {
+			try {
+				await regionApi.post('/region-level-privileges/batch', { region_id: region_id, items: items })
+				uni.showToast({ title: '已补齐 ' + items.length.toString() + ' 个等级 · ' + regionLabel(region_id), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		for (let i: number = 0; i < privRows.value.length; i++) {
 			const r: PrivRow = privRows.value[i]
-			if (r.regionId != regionId) continue
-			const p: PrivRow | null = findRow(0, r.level)
-			if (p == null || !p.hasConfig) continue
-			r.config = cloneConfig(p.config)
-			r.hasConfig = true
-			r.updatedAt = nowText()
-			n++
+			if (r.region_id == region_id && !r.configured) {
+				r.config = defaultConfig()
+				r.configured = true
+				r.updated_at = Math.floor(Date.now() / 1000)
+			}
 		}
-		if (n == 0) {
+		refresh()
+		uni.showToast({ title: '已补齐 ' + items.length.toString() + ' 个等级 · ' + regionLabel(region_id), icon: 'none' })
+	}
+	async function copyFromPlatform(): Promise<void> {
+		const region_id: string = batchTargetRegion()
+		if (region_id.length == 0) return
+		const items: any[] = []
+		for (let i: number = 0; i < privRows.value.length; i++) {
+			const r: PrivRow = privRows.value[i]
+			if (r.region_id != region_id) continue
+			const p: PrivRow | null = findRow('0', r.level)
+			if (p == null || !p.configured) continue
+			items.push({ level: r.level, config: cloneConfig(p.config) })
+		}
+		if (items.length == 0) {
 			uni.showToast({ title: '平台默认模板为空', icon: 'none' })
 			return
 		}
+		if (isApi) {
+			try {
+				await regionApi.post('/region-level-privileges/batch', { region_id: region_id, items: items })
+				uni.showToast({ title: '已从平台默认复制 ' + items.length.toString() + ' 个等级 · ' + regionLabel(region_id), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < privRows.value.length; i++) {
+			const r: PrivRow = privRows.value[i]
+			if (r.region_id != region_id) continue
+			const p: PrivRow | null = findRow('0', r.level)
+			if (p == null || !p.configured) continue
+			r.config = cloneConfig(p.config)
+			r.configured = true
+			r.updated_at = Math.floor(Date.now() / 1000)
+		}
 		refresh()
-		uni.showToast({ title: '已从平台默认复制 ' + n.toString() + ' 个等级 · ' + regionName(regionId), icon: 'none' })
+		uni.showToast({ title: '已从平台默认复制 ' + items.length.toString() + ' 个等级 · ' + regionLabel(region_id), icon: 'none' })
 	}
 
 	// 新增 / 编辑配置表单
 	const dialogOpen = ref(false)
 	const isCreating = ref(false)
-	const editRegionId = ref(0)
+	const editRegionId = ref('0')
 	const editLevel = ref(0)
 	const editRegionText = ref('')
 	const editLevelText = ref('')
@@ -526,49 +630,49 @@
 	const mMaxSharesPerDay = ref('30')
 	const mMaxUploadSizeMb = ref('20')
 	const mNoteInterval = ref('0')
-	function openEdit(regionId: number, level: number, creating: boolean): void {
-		const r: PrivRow | null = findRow(regionId, level)
+	function openEdit(region_id: string, level: number, creating: boolean): void {
+		const r: PrivRow | null = findRow(region_id, level)
 		if (r == null) return
 		const def: LevelDef = levelDef(level)
 		const c: PrivConfig = creating ? defaultConfig() : r.config
 		isCreating.value = creating
-		editRegionId.value = regionId
+		editRegionId.value = region_id
 		editLevel.value = level
-		editRegionText.value = regionLabel(regionId) + '（ID ' + regionId.toString() + '）'
+		editRegionText.value = regionLabel(region_id) + '（ID ' + region_id + '）'
 		editLevelText.value = 'Lv.' + level.toString() + ' · ' + def.name
-		mCanNote.value = c.canNote
-		mCanTrade.value = c.canTrade
-		mCanDebate.value = c.canDebate
-		mCanComment.value = c.canComment
-		mCanMessage.value = c.canMessage
-		mCanCircle.value = c.canCircle
-		mCanTopic.value = c.canTopic
-		mCanVote.value = c.canVote
-		mCanAnonymous.value = c.canAnonymous
-		mCanVideo.value = c.canVideo
-		mCanAudio.value = c.canAudio
-		mMaxNoteLength.value = c.maxNoteLength.toString()
-		mMaxCommentLength.value = c.maxCommentLength.toString()
-		mMaxNotesPerDay.value = c.maxNotesPerDay.toString()
-		mMaxTradePerDay.value = c.maxTradePerDay.toString()
-		mMaxDebatePerDay.value = c.maxDebatePerDay.toString()
-		mMaxVotePerDay.value = c.maxVotePerDay.toString()
-		mMaxCommentsPerDay.value = c.maxCommentsPerDay.toString()
-		mMaxLikesPerDay.value = c.maxLikesPerDay.toString()
-		mMaxFollowsPerDay.value = c.maxFollowsPerDay.toString()
-		mMaxUploadsPerDay.value = c.maxUploadsPerDay.toString()
-		mMaxImagesPerNote.value = c.maxImagesPerNote.toString()
-		mMaxMessagesPerDay.value = c.maxMessagesPerDay.toString()
-		mMaxSharesPerDay.value = c.maxSharesPerDay.toString()
-		mMaxUploadSizeMb.value = c.maxUploadSizeMb.toString()
-		mNoteInterval.value = c.noteInterval.toString()
+		mCanNote.value = c.can_publish_note
+		mCanTrade.value = c.can_publish_trade
+		mCanDebate.value = c.can_create_debate
+		mCanComment.value = c.can_comment
+		mCanMessage.value = c.can_send_message
+		mCanCircle.value = c.can_create_circle
+		mCanTopic.value = c.can_create_topic
+		mCanVote.value = c.can_create_vote
+		mCanAnonymous.value = c.can_create_anonymous
+		mCanVideo.value = c.can_upload_video
+		mCanAudio.value = c.can_upload_audio
+		mMaxNoteLength.value = c.max_note_length.toString()
+		mMaxCommentLength.value = c.max_comment_length.toString()
+		mMaxNotesPerDay.value = c.max_notes_per_day.toString()
+		mMaxTradePerDay.value = c.max_trade_notes_per_day.toString()
+		mMaxDebatePerDay.value = c.max_debate_notes_per_day.toString()
+		mMaxVotePerDay.value = c.max_vote_notes_per_day.toString()
+		mMaxCommentsPerDay.value = c.max_comments_per_day.toString()
+		mMaxLikesPerDay.value = c.max_likes_per_day.toString()
+		mMaxFollowsPerDay.value = c.max_follows_per_day.toString()
+		mMaxUploadsPerDay.value = c.max_daily_uploads.toString()
+		mMaxImagesPerNote.value = c.max_images_per_note.toString()
+		mMaxMessagesPerDay.value = c.max_messages_per_day.toString()
+		mMaxSharesPerDay.value = c.max_shares_per_day.toString()
+		mMaxUploadSizeMb.value = c.max_upload_size_mb.toString()
+		mNoteInterval.value = c.note_publish_interval.toString()
 		dialogOpen.value = true
 	}
 	function intOrNeg(s: string): number {
 		const n: number = parseInt(s.trim())
 		return isNaN(n) ? -1 : n
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		const r: PrivRow | null = findRow(editRegionId.value, editLevel.value)
 		if (r == null || editLevel.value <= 0) {
 			uni.showToast({ title: '请先选择区域和等级', icon: 'none' })
@@ -590,26 +694,40 @@
 				return
 			}
 		}
-		r.config = {
-			canNote: mCanNote.value, canTrade: mCanTrade.value, canDebate: mCanDebate.value,
-			canComment: mCanComment.value, canMessage: mCanMessage.value, canCircle: mCanCircle.value,
-			canTopic: mCanTopic.value, canVote: mCanVote.value, canAnonymous: mCanAnonymous.value,
-			canVideo: mCanVideo.value, canAudio: mCanAudio.value,
-			maxNoteLength: nums[0], maxCommentLength: nums[1], maxNotesPerDay: nums[2],
-			maxTradePerDay: nums[3], maxDebatePerDay: nums[4], maxVotePerDay: nums[5],
-			maxCommentsPerDay: nums[6], maxLikesPerDay: nums[7], maxFollowsPerDay: nums[8],
-			maxUploadsPerDay: nums[9], maxImagesPerNote: nums[10], maxMessagesPerDay: nums[11],
-			maxSharesPerDay: nums[12], maxUploadSizeMb: nums[13], noteInterval: nums[14]
+		const cfg: PrivConfig = {
+			can_publish_note: mCanNote.value, can_publish_trade: mCanTrade.value, can_create_debate: mCanDebate.value,
+			can_comment: mCanComment.value, can_send_message: mCanMessage.value, can_create_circle: mCanCircle.value,
+			can_create_topic: mCanTopic.value, can_create_vote: mCanVote.value, can_create_anonymous: mCanAnonymous.value,
+			can_upload_video: mCanVideo.value, can_upload_audio: mCanAudio.value,
+			max_note_length: nums[0], max_comment_length: nums[1], max_notes_per_day: nums[2],
+			max_trade_notes_per_day: nums[3], max_debate_notes_per_day: nums[4], max_vote_notes_per_day: nums[5],
+			max_comments_per_day: nums[6], max_likes_per_day: nums[7], max_follows_per_day: nums[8],
+			max_daily_uploads: nums[9], max_images_per_note: nums[10], max_messages_per_day: nums[11],
+			max_shares_per_day: nums[12], max_upload_size_mb: nums[13], note_publish_interval: nums[14]
 		}
-		r.hasConfig = true
-		r.updatedAt = nowText()
+		if (isApi) {
+			try {
+				if (isCreating.value) {
+					await regionApi.post('/region-level-privileges', { region_id: r.region_id, level: r.level, config: cfg })
+				} else {
+					await regionApi.put('/region-level-privileges/' + r.id, { config: cfg })
+				}
+				dialogOpen.value = false
+				uni.showToast({ title: (isCreating.value ? '创建成功 · ' : '保存成功 · ') + regionLabel(r.region_id) + ' Lv.' + r.level.toString(), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		r.config = cfg
+		r.configured = true
+		r.updated_at = Math.floor(Date.now() / 1000)
 		refresh()
 		dialogOpen.value = false
-		uni.showToast({ title: (isCreating.value ? '创建成功 · ' : '保存成功 · ') + regionLabel(r.regionId) + ' Lv.' + r.level.toString(), icon: 'none' })
+		uni.showToast({ title: (isCreating.value ? '创建成功 · ' : '保存成功 · ') + regionLabel(r.region_id) + ' Lv.' + r.level.toString(), icon: 'none' })
 	}
 
 	const confirmOpen = ref(false)
-	const deleteRegionId = ref(0)
+	const deleteRegionId = ref('0')
 	const deleteLevel = ref(0)
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		return {
@@ -618,44 +736,54 @@
 			okText: '确定', primary: false
 		}
 	})
-	function onConfirmDelete(): void {
+	async function onConfirmDelete(): Promise<void> {
 		confirmOpen.value = false
 		const r: PrivRow | null = findRow(deleteRegionId.value, deleteLevel.value)
 		if (r == null) return
-		r.hasConfig = false
-		r.updatedAt = ''
+		if (isApi) {
+			try {
+				await regionApi.del('/region-level-privileges/' + r.id, null)
+				uni.showToast({ title: '删除成功 · ' + regionLabel(r.region_id) + ' Lv.' + r.level.toString(), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		r.configured = false
+		r.id = '0'
+		r.updated_at = 0
 		refresh()
-		uni.showToast({ title: '删除成功 · ' + regionLabel(r.regionId) + ' Lv.' + r.level.toString(), icon: 'none' })
+		uni.showToast({ title: '删除成功 · ' + regionLabel(r.region_id) + ' Lv.' + r.level.toString(), icon: 'none' })
 	}
-	function onRowAction(id: number, key: string): void {
-		const regionId: number = Math.floor(id / 100)
-		const level: number = id % 100
+	function onRowAction(id: string, key: string): void {
+		const parts: string[] = id.split('_')
+		const region_id: string = parts[0]
+		const level: number = parseInt(parts[1])
 		if (key == 'create') {
-			openEdit(regionId, level, true)
+			openEdit(region_id, level, true)
 			return
 		}
 		if (key == 'edit') {
-			openEdit(regionId, level, false)
+			openEdit(region_id, level, false)
 			return
 		}
-		deleteRegionId.value = regionId
+		deleteRegionId.value = region_id
 		deleteLevel.value = level
 		confirmOpen.value = true
 	}
 
 	// 用户升级：模拟用户目录 + 按等级定义 min_exp 预览升级结果
 	const mockUsers = ref<MockUser[]>([
-		{ id: 1001, nickname: '陈晓峰', avatar: '../../static/mock/photo-1.png', level: 3, exp: 860 },
-		{ id: 1002, nickname: '周敏', avatar: '../../static/mock/photo-2.png', level: 2, exp: 240 },
-		{ id: 1003, nickname: '李思远', avatar: '../../static/mock/photo-3.png', level: 4, exp: 2100 },
-		{ id: 1004, nickname: '何静', avatar: '', level: 1, exp: 60 },
-		{ id: 1005, nickname: '张建国', avatar: '../../static/mock/photo-5.png', level: 5, exp: 5200 }
+		{ id: '1001', nickname: '陈晓峰', avatar: '../../static/mock/photo-1.png', level: 3, exp: 860 },
+		{ id: '1002', nickname: '周敏', avatar: '../../static/mock/photo-2.png', level: 2, exp: 240 },
+		{ id: '1003', nickname: '李思远', avatar: '../../static/mock/photo-3.png', level: 4, exp: 2100 },
+		{ id: '1004', nickname: '何静', avatar: '', level: 1, exp: 60 },
+		{ id: '1005', nickname: '张建国', avatar: '../../static/mock/photo-5.png', level: 5, exp: 5200 }
 	])
 	const userOpts = computed<FilterOption[]>(() => {
 		const out: FilterOption[] = []
 		for (let i: number = 0; i < mockUsers.value.length; i++) {
 			const u: MockUser = mockUsers.value[i]
-			out.push({ label: u.nickname + '（编号 ' + u.id.toString() + ' · Lv.' + u.level.toString() + '）', value: u.id.toString() })
+			out.push({ label: u.nickname + '（编号 ' + u.id + ' · Lv.' + u.level.toString() + '）', value: u.id })
 		}
 		return out
 	})
@@ -665,22 +793,20 @@
 	const grantTitle = ref('运营奖励')
 	const grantDesc = ref('')
 	const grantUser = computed<MockUser | null>(() => {
-		const id: number = parseInt(grantUserId.value)
-		if (isNaN(id)) return null
 		for (let i: number = 0; i < mockUsers.value.length; i++) {
-			if (mockUsers.value[i].id == id) return mockUsers.value[i]
+			if (mockUsers.value[i].id == grantUserId.value) return mockUsers.value[i]
 		}
 		return null
 	})
 	const grantUserSafe = computed<MockUser>(() => {
 		const u: MockUser | null = grantUser.value
 		if (u != null) return u
-		return { id: 0, nickname: '', avatar: '', level: 1, exp: 0 } as MockUser
+		return { id: '0', nickname: '', avatar: '', level: 1, exp: 0 } as MockUser
 	})
 	function levelForExp(exp: number): LevelDef {
-		let cur: LevelDef = levelDefs[0]
-		for (let i: number = 0; i < levelDefs.length; i++) {
-			if (exp >= levelDefs[i].minExp) cur = levelDefs[i]
+		let cur: LevelDef = levelDefs.value[0]
+		for (let i: number = 0; i < levelDefs.value.length; i++) {
+			if (exp >= levelDefs.value[i].min_exp) cur = levelDefs.value[i]
 		}
 		return cur
 	}
@@ -706,8 +832,18 @@
 		if (next.level > u.level) return '将从 Lv.' + u.level.toString() + ' 升至 Lv.' + next.level.toString()
 		return '发放后等级不变，仅增加经验值'
 	})
-	function openGrantExp(): void {
+	async function openGrantExp(): Promise<void> {
 		grantOpen.value = true
+		if (!isApi) return
+		try {
+			const data: any = await regionApi.get('/users', { page: 1, page_size: 100 })
+			const rows = rowsOf(data)
+			const list: MockUser[] = []
+			for (let i: number = 0; i < rows.length; i++) {
+				list.push({ id: rows[i].id, nickname: rows[i].nickname, avatar: rows[i].avatar, level: rows[i].level, exp: rows[i].exp } as MockUser)
+			}
+			mockUsers.value = list
+		} catch (e: any) { toastErr(e) }
 	}
 	function closeGrant(): void {
 		grantOpen.value = false
@@ -716,7 +852,7 @@
 		grantTitle.value = '运营奖励'
 		grantDesc.value = ''
 	}
-	function submitGrant(): void {
+	async function submitGrant(): Promise<void> {
 		const u: MockUser | null = grantUser.value
 		if (u == null) {
 			uni.showToast({ title: '请选择用户', icon: 'none' })
@@ -736,6 +872,25 @@
 			return
 		}
 		const before: number = u.level
+		if (isApi) {
+			try {
+				const res: any = await regionApi.post('/users/' + u.id + '/exp-adjust', {
+					exp: exp, title: grantTitle.value.trim(), description: grantDesc.value.trim()
+				})
+				u.exp = res != null && res.exp_after != null ? res.exp_after : u.exp + exp
+				u.level = res != null && res.level_after != null ? res.level_after : levelForExp(u.exp).level
+				const list: MockUser[] = []
+				for (let i: number = 0; i < mockUsers.value.length; i++) list.push(mockUsers.value[i])
+				mockUsers.value = list
+				if (u.level != before) {
+					uni.showToast({ title: '升级成功：Lv.' + before.toString() + ' → Lv.' + u.level.toString() + ' · ' + u.nickname, icon: 'none' })
+				} else {
+					uni.showToast({ title: '经验发放成功 · ' + u.nickname, icon: 'none' })
+				}
+				closeGrant()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		u.exp = u.exp + exp
 		u.level = levelForExp(u.exp).level
 		const list: MockUser[] = []

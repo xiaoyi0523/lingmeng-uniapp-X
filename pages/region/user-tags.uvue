@@ -1,5 +1,5 @@
 <template>
-	<!-- 用户标签：复刻 lingmeng pages_admin/user-tags/list.uvue 业务（模拟数据，不对接接口）。
+	<!-- 用户标签：双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名。
 	     平台/区域标签完全独立、未配置区域为空；筛选（区域手机单列）+ lm-table 全功能
 	     （操作列固定右侧）+ 新增/编辑弹窗（字段整行）+ 从平台复制/删除区域配置，改本地数据。 -->
 	<lm-shell title="用户标签" crumb="区域管理" active-module="region" active-page="/region/user-tags">
@@ -11,18 +11,21 @@
 			<lm-card cls="ct-table-card">
 				<lm-table title="用户标签列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
 					empty-text="暂无用户标签，切换区域筛选或点击新增标签" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn text="从平台复制" @click="onCopyFromPlatform"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:user-tags:delete" text="删除区域配置" @click="onDeleteRegionConfig"></lm-btn></view>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:user-tags:add" cls="primary" text="新增标签" @click="openCreate"></lm-btn></view>
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="user.tag:write" text="批量启用" @click="batchTags(true)"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="user.tag:write" text="批量停用" @click="batchTags(false)"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="user.tag:write" text="批量删除" @click="batchDeleteTags"></lm-btn>
+					<lm-btn perm="user.tag:write" text="从平台复制" @click="onCopyFromPlatform"></lm-btn>
+					<view class="lm-ml24"><lm-btn perm="user.tag:write" text="删除区域配置" @click="onDeleteRegionConfig"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn perm="user.tag:write" cls="primary" text="新增标签" @click="openCreate"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 新增 / 编辑标签（字段整行；所属区域仅新增时可选，编辑不改归属，与源一致） -->
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑标签' : '新增标签'" variant="legacy">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑标签' : '新增标签'" variant="legacy">
 			<view class="ct-form">
-				<view v-if="editId > 0" class="lm-head-row">
+				<view v-if="editId.length > 0" class="lm-head-row">
 					<image v-if="regionLogo(editRegionId).length > 0" class="lm-avatar" :src="regionLogo(editRegionId)" mode="aspectFill"></image>
 					<image v-else class="lm-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="lm-person-body lm-person-body--ml24">
@@ -31,7 +34,7 @@
 					</view>
 				</view>
 				<view class="ct-form-row">
-					<view v-if="editId == 0" class="ct-form-col ct-w100">
+					<view v-if="editId.length == 0" class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">所属区域</text>
 							<view class="lm-flex-1">
@@ -78,6 +81,24 @@
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
+							<text class="ct-ffield-label">图标</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="mIcon" placeholder="图标图片地址，选填"></lm-input>
+								<text class="lm-hint">标签图标图片地址，留空不显示图标</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">备注</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="mRemark" placeholder="运营备注，选填"></lm-input>
+								<text class="lm-hint">仅后台可见的运营备注</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
 							<text class="ct-ffield-label">状态</text>
 							<view class="lm-flex-1">
 								<view class="lm-pill-row"><lm-switch v-model="mEnabled" label="启用"></lm-switch></view>
@@ -98,54 +119,145 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import regionApi, { rowsOf, toastErr, loadAllRegions, copyConfigFromPlatform, deleteRegionConfig } from '../../api/modules/region.uts'
+
+	const isApi = isApiMode()
+	const CONFIG_KEY = 'user_tags'
+	const checkedIds = ref<string[]>([])
+	const regionNameMap = ref<any>({})
+	const regionLogoMap = ref<any>({})
 
 	type Opt = { label: string, value: string }
 	// 字段对照源 UserTagItem：name/slug/style_key/sort_order/region_id/enabled
-	// regionId 0=平台标签，>0=区域标签；平台与区域完全独立，未配置区域为空（郑州演示为空）
+	// region_id 0=平台标签，>0=区域标签；平台与区域完全独立，未配置区域为空（郑州演示为空）
 	type UserTag = {
-		id: number, name: string, slug: string, styleKey: string,
-		sortOrder: number, regionId: number, enabled: boolean
+		id: string, region_id: string, name: string, slug: string, style_key: string,
+		icon: string, sort_order: number, enabled: boolean, remark: string,
+		created_at: number, updated_at: number
 	}
-	const regionFormOpts: Opt[] = [
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
+	] as Opt[])
 
 	const store = ref<UserTag[]>([
-		{ id: 1, name: '考研', slug: 'kaoyan', styleKey: 'kaoyan', sortOrder: 100, regionId: 0, enabled: true },
-		{ id: 2, name: '篮球', slug: 'basketball', styleKey: 'sport-orange', sortOrder: 90, regionId: 0, enabled: true },
-		{ id: 3, name: '美食', slug: 'foodie', styleKey: 'foodie', sortOrder: 85, regionId: 0, enabled: true },
-		{ id: 4, name: '摄影', slug: 'photography', styleKey: 'photography', sortOrder: 80, regionId: 0, enabled: true },
-		{ id: 5, name: '旅行', slug: 'travel', styleKey: 'travel', sortOrder: 75, regionId: 0, enabled: true },
-		{ id: 6, name: '猫奴', slug: 'cat-lover', styleKey: 'cat-lover', sortOrder: 70, regionId: 0, enabled: true },
-		{ id: 7, name: '健身', slug: 'fitness', styleKey: 'sport-orange', sortOrder: 65, regionId: 0, enabled: true },
-		{ id: 8, name: '音乐', slug: 'music', styleKey: 'music', sortOrder: 60, regionId: 0, enabled: true },
-		{ id: 9, name: '夜猫子', slug: 'night-owl', styleKey: 'night-owl', sortOrder: 10, regionId: 0, enabled: false },
-		{ id: 11, name: '热干面', slug: 'reganmian', styleKey: 'foodie', sortOrder: 95, regionId: 1, enabled: true },
-		{ id: 12, name: '江滩夜跑', slug: 'jiangtan-run', styleKey: 'sport-orange', sortOrder: 88, regionId: 1, enabled: true },
-		{ id: 13, name: '樱花季', slug: 'sakura', styleKey: 'sakura', sortOrder: 82, regionId: 1, enabled: true },
-		{ id: 14, name: '武大校友', slug: 'whu-alumni', styleKey: 'whu-alumni', sortOrder: 50, regionId: 1, enabled: true },
-		{ id: 21, name: '湘菜', slug: 'xiangcai', styleKey: 'foodie', sortOrder: 92, regionId: 2, enabled: true },
-		{ id: 22, name: '橘子洲', slug: 'juzizhou', styleKey: 'travel', sortOrder: 78, regionId: 2, enabled: true },
-		{ id: 23, name: '茶颜打卡', slug: 'chayan', styleKey: 'chayan', sortOrder: 66, regionId: 2, enabled: false }
+		{ id: '1', name: '考研', slug: 'kaoyan', style_key: 'kaoyan', icon: '', sort_order: 100, region_id: '0', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '2', name: '篮球', slug: 'basketball', style_key: 'sport-orange', icon: '', sort_order: 90, region_id: '0', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '3', name: '美食', slug: 'foodie', style_key: 'foodie', icon: '', sort_order: 85, region_id: '0', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '4', name: '摄影', slug: 'photography', style_key: 'photography', icon: '', sort_order: 80, region_id: '0', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '5', name: '旅行', slug: 'travel', style_key: 'travel', icon: '', sort_order: 75, region_id: '0', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '6', name: '猫奴', slug: 'cat-lover', style_key: 'cat-lover', icon: '', sort_order: 70, region_id: '0', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '7', name: '健身', slug: 'fitness', style_key: 'sport-orange', icon: '', sort_order: 65, region_id: '0', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '8', name: '音乐', slug: 'music', style_key: 'music', icon: '', sort_order: 60, region_id: '0', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '9', name: '夜猫子', slug: 'night-owl', style_key: 'night-owl', icon: '', sort_order: 10, region_id: '0', enabled: false, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '11', name: '热干面', slug: 'reganmian', style_key: 'foodie', icon: '', sort_order: 95, region_id: '1', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '12', name: '江滩夜跑', slug: 'jiangtan-run', style_key: 'sport-orange', icon: '', sort_order: 88, region_id: '1', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '13', name: '樱花季', slug: 'sakura', style_key: 'sakura', icon: '', sort_order: 82, region_id: '1', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '14', name: '武大校友', slug: 'whu-alumni', style_key: 'whu-alumni', icon: '', sort_order: 50, region_id: '1', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '21', name: '湘菜', slug: 'xiangcai', style_key: 'foodie', icon: '', sort_order: 92, region_id: '2', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '22', name: '橘子洲', slug: 'juzizhou', style_key: 'travel', icon: '', sort_order: 78, region_id: '2', enabled: true, remark: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: 23, name: '茶颜打卡', slug: 'chayan', style_key: 'chayan', sort_order: 66, region_id: 2, enabled: false }
 	])
 
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	function regionLabel(region_id: string): string {
+		if (region_id == '0') return '平台'
+		const v: any = regionNameMap.value[region_id]
+		if (v != null && v.length > 0) return v
+		return regionName(parseInt(region_id))
 	}
-	// 行图片：区域 Logo（平台为空走系统 Logo 占位），标签本身无图片字段
-	function regionLogo(regionId: number): string {
-		if (regionId == 1) return '../../static/mock/logo-region-1.png'
-		if (regionId == 2) return '../../static/mock/logo-region-3.png'
-		if (regionId == 3) return '../../static/mock/logo-region-5.png'
-		return ''
+	// 行图片：区域 Logo（平台为空走系统 Logo 占位）
+	function regionLogo(region_id: string): string {
+		if (!isApi) {
+			if (region_id == '1') return '../../static/mock/logo-region-1.png'
+			if (region_id == '2') return '../../static/mock/logo-region-3.png'
+			if (region_id == '3') return '../../static/mock/logo-region-5.png'
+			return ''
+		}
+		const v: any = regionLogoMap.value[region_id]
+		return v != null ? v : ''
 	}
-	function findItem(id: number): UserTag | null {
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const regions = await loadAllRegions()
+			const names: any = {}
+			const logos: any = {}
+			const opts: Opt[] = [{ label: '平台', value: '0' }]
+			for (let i: number = 0; i < regions.length; i++) {
+				names[regions[i].region_id] = regions[i].name
+				logos[regions[i].region_id] = regions[i].logo
+				opts.push({ label: regions[i].name, value: regions[i].region_id })
+			}
+			regionNameMap.value = names
+			regionLogoMap.value = logos
+			regionFormOpts.value = opts
+			const all: UserTag[] = []
+			let pageNo: number = 1
+			while (pageNo <= 20) {
+				const data: any = await regionApi.get('/admin/user-tags', { page: pageNo, page_size: 100 })
+				const rows = rowsOf(data)
+				for (let i: number = 0; i < rows.length; i++) all.push(rows[i] as UserTag)
+				const total: number = data != null && data.total != null ? data.total : all.length
+				if (all.length >= total || rows.length == 0) break
+				pageNo++
+			}
+			store.value = all
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	async function batchTags(enabled: boolean): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await regionApi.post('/admin/user-tags/batch-update', { ids: checkedIds.value, enabled: enabled })
+				uni.showToast({ title: enabled ? '已批量启用' : '已批量停用', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (checkedIds.value.indexOf(store.value[i].id) >= 0) store.value[i].enabled = enabled
+		}
+		checkedIds.value = []
+		refresh()
+		uni.showToast({ title: enabled ? '已批量启用' : '已批量停用', icon: 'none' })
+	}
+	async function batchDeleteTags(): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await regionApi.post('/admin/user-tags/batch-delete', { ids: checkedIds.value })
+				uni.showToast({ title: '已批量删除', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		const next: UserTag[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (checkedIds.value.indexOf(store.value[i].id) < 0) next.push(store.value[i])
+		}
+		store.value = next
+		checkedIds.value = []
+		uni.showToast({ title: '已批量删除', icon: 'none' })
+	}
+	function findItem(id: string): UserTag | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -156,10 +268,10 @@
 		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
 		store.value = list
 	}
-	function regionTagCount(regionId: number): number {
+	function regionTagCount(region_id: string): number {
 		let n: number = 0
 		for (let i: number = 0; i < store.value.length; i++) {
-			if (store.value[i].regionId == regionId) n++
+			if (store.value[i].region_id == region_id) n++
 		}
 		return n
 	}
@@ -207,9 +319,12 @@
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < store.value.length; i++) {
 			const t: UserTag = store.value[i]
-			if (kw.length > 0 && t.name.indexOf(kw) < 0 && t.slug.indexOf(kw) < 0 && t.styleKey.indexOf(kw) < 0) continue
+			if (kw.length > 0 && t.name.indexOf(kw) < 0 && t.slug.indexOf(kw) < 0 && t.style_key.indexOf(kw) < 0) continue
 			// 双模式：当前查看范围收敛 + 列表内所属区域筛选
-			if (!rowInScope(t.regionId, regionFilter.value)) continue
+			if (isApi) {
+				if (regionFilter.value == '0' && t.region_id != '0') continue
+				if (regionFilter.value.length > 1 && t.region_id != regionFilter.value) continue
+			} else if (!rowInScope(parseInt(t.region_id), regionFilter.value)) continue
 			if (enabledFilter.value == '1' && !t.enabled) continue
 			if (enabledFilter.value == '0' && t.enabled) continue
 			out.push(t)
@@ -219,7 +334,7 @@
 			for (let j: number = 0; j + 1 < out.length - i; j++) {
 				const a: UserTag = out[j]
 				const b: UserTag = out[j + 1]
-				if (a.sortOrder < b.sortOrder || (a.sortOrder == b.sortOrder && a.id > b.id)) {
+				if (a.sort_order < b.sort_order || (a.sort_order == b.sort_order && a.id > b.id)) {
 					out[j] = b
 					out[j + 1] = a
 				}
@@ -229,8 +344,8 @@
 	})
 	const cols: PtCol[] = [
 		ptCol('idx', '序号', 60), ptCol('name', '标签名称', 260), ptCol('slug', '内部标识', 200),
-		ptCol('styleKey', '展示样式', 200), ptCol('sort', '排序', 90), ptCol('region', '区域', 130),
-		ptCol('status', '状态', 100), ptCol('ops', '操作', 110)
+		ptCol('style_key', '展示样式', 200), ptCol('sort_order', '排序', 90), ptCol('region', '区域', 130),
+		ptCol('status', '状态', 100), ptCol('ops', '操作', 170)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
@@ -238,35 +353,38 @@
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const t: UserTag = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
-			ops.acts = [ptLabelAct('edit', '编辑', '#377DFF')]
+			ops.acts = [ptLabelAct('edit', '编辑', '#377DFF'), ptLabelAct('delete', '删除', '#E5484D')]
 			out.push(ptRow(t.id, [
 				ptCell('idx', 'text', (i + 1).toString()),
 				// 区域 Logo + 标签名称 + 归属说明；平台标签系统 Logo 占位
-				ptMedia('name', t.name, regionLabel(t.regionId) + (t.regionId == 0 ? '标签 · 全站可用' : '标签 · 仅本区域'), regionLogo(t.regionId)),
+				ptMedia('name', t.name, regionLabel(t.region_id) + (t.region_id == '0' ? '标签 · 全站可用' : '标签 · 仅本区域'), regionLogo(t.region_id)),
 				ptCell('slug', 'mono', t.slug.length > 0 ? t.slug : '—'),
-				ptCell('styleKey', 'mono', t.styleKey.length > 0 ? t.styleKey : (t.slug.length > 0 ? t.slug : '—')),
-				ptCell('sort', 'text', t.sortOrder.toString()),
-				ptPill('region', regionLabel(t.regionId), t.regionId == 0 ? 'blue' : 'green'),
+				ptCell('style_key', 'mono', t.style_key.length > 0 ? t.style_key : (t.slug.length > 0 ? t.slug : '—')),
+				ptCell('sort_order', 'text', t.sort_order.toString()),
+				ptPill('region', regionLabel(t.region_id), t.region_id == '0' ? 'blue' : 'green'),
 				ptPill('status', t.enabled ? '启用' : '停用', t.enabled ? 'green' : 'gray'),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(t.id) >= 0
 		}
 		return out
 	})
 
 	// 新增 / 编辑弹窗
 	const dialogOpen = ref(false)
-	const editId = ref(0)
-	const editRegionId = ref(0)
+	const editId = ref('')
+	const editRegionId = ref('0')
 	const mRegion = ref('0')
 	const mName = ref('')
 	const mSlug = ref('')
 	const mStyleKey = ref('')
 	const mSort = ref('0')
 	const mEnabled = ref(true)
+	const mIcon = ref('')
+	const mRemark = ref('')
 	function openCreate(): void {
-		editId.value = 0
-		editRegionId.value = 0
+		editId.value = ''
+		editRegionId.value = '0'
 		// 默认归属：列表筛了具体范围用该范围，否则跟当前查看范围（源 openCreate 同口径）
 		if (regionFilter.value.length > 0) mRegion.value = regionFilter.value
 		else mRegion.value = defaultRegionIdForNew().toString()
@@ -275,34 +393,37 @@
 		mStyleKey.value = ''
 		mSort.value = '0'
 		mEnabled.value = true
+		mIcon.value = ''
+		mRemark.value = ''
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const t: UserTag | null = findItem(id)
 		if (t == null) return
 		editId.value = id
-		editRegionId.value = t.regionId
-		mRegion.value = t.regionId.toString()
+		editRegionId.value = t.region_id
+		mRegion.value = t.region_id
 		mName.value = t.name
 		mSlug.value = t.slug
-		mStyleKey.value = t.styleKey
-		mSort.value = t.sortOrder.toString()
+		mStyleKey.value = t.style_key
+		mSort.value = t.sort_order.toString()
 		mEnabled.value = t.enabled
+		mIcon.value = t.icon
+		mRemark.value = t.remark
 		dialogOpen.value = true
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		const name: string = mName.value.trim()
 		if (name.length == 0) {
 			uni.showToast({ title: '请填写标签名称', icon: 'none' })
 			return
 		}
-		let regionId: number = editId.value > 0 ? editRegionId.value : parseInt(mRegion.value)
-		if (isNaN(regionId)) regionId = 0
+		const region_id: string = editId.value.length > 0 ? editRegionId.value : (mRegion.value.length > 0 ? mRegion.value : '0')
 		// 同范围名称不重复（平台与区域之间互不影响）
 		for (let i: number = 0; i < store.value.length; i++) {
 			const t: UserTag = store.value[i]
-			if (t.regionId == regionId && t.name == name && t.id != editId.value) {
-				uni.showToast({ title: regionLabel(regionId) + '已有同名标签「' + name + '」', icon: 'none' })
+			if (t.region_id == region_id && t.name == name && t.id != editId.value) {
+				uni.showToast({ title: regionLabel(region_id) + '已有同名标签「' + name + '」', icon: 'none' })
 				return
 			}
 		}
@@ -310,39 +431,80 @@
 		if (isNaN(sort)) sort = 0
 		let slug: string = mSlug.value.trim()
 		if (slug.length == 0) slug = 'tag-' + Date.now().toString()
-		let styleKey: string = mStyleKey.value.trim()
-		if (styleKey.length == 0) styleKey = slug
-		if (editId.value > 0) {
+		let style_key: string = mStyleKey.value.trim()
+		if (style_key.length == 0) style_key = slug
+		if (isApi) {
+			try {
+				const body: any = {
+					region_id: region_id, name: name, slug: slug, style_key: style_key,
+					icon: mIcon.value.trim(), sort_order: sort, enabled: mEnabled.value,
+					remark: mRemark.value.trim()
+				}
+				if (editId.value.length > 0) await regionApi.put('/admin/user-tags/' + editId.value, body)
+				else await regionApi.post('/admin/user-tags', body)
+				dialogOpen.value = false
+				uni.showToast({ title: editId.value.length > 0 ? '已保存 · ' + name : '已新增 · ' + regionLabel(region_id) + '「' + name + '」', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const t: UserTag | null = findItem(editId.value)
 			if (t == null) return
 			t.name = name
 			t.slug = slug
-			t.styleKey = styleKey
-			t.sortOrder = sort
+			t.style_key = style_key
+			t.sort_order = sort
 			t.enabled = mEnabled.value
+			t.icon = mIcon.value.trim()
+			t.remark = mRemark.value.trim()
+			t.updated_at = Math.floor(Date.now() / 1000)
 			refresh()
 			uni.showToast({ title: '已保存 · ' + name, icon: 'none' })
 		} else {
 			const item: UserTag = {
-				id: Date.now(), name: name, slug: slug, styleKey: styleKey,
-				sortOrder: sort, regionId: regionId, enabled: mEnabled.value
-			}
+				id: Date.now().toString(), name: name, slug: slug, style_key: style_key,
+				icon: mIcon.value.trim(), sort_order: sort, region_id: region_id,
+				enabled: mEnabled.value, remark: mRemark.value.trim(),
+				created_at: Math.floor(Date.now() / 1000), updated_at: Math.floor(Date.now() / 1000)
+			} as UserTag
 			const list: UserTag[] = [item]
 			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
 			store.value = list
-			uni.showToast({ title: '已新增 · ' + regionLabel(regionId) + '「' + name + '」', icon: 'none' })
+			uni.showToast({ title: '已新增 · ' + regionLabel(region_id) + '「' + name + '」', icon: 'none' })
 		}
 		dialogOpen.value = false
 	}
-	function onRowAction(id: number, key: string): void {
-		if (key == 'edit') openEdit(id)
+	async function onRowAction(id: string, key: string): Promise<void> {
+		if (key == 'edit') {
+			openEdit(id)
+			return
+		}
+		if (key == 'delete') {
+			const t: UserTag | null = findItem(id)
+			if (t == null) return
+			if (isApi) {
+				try {
+					await regionApi.del('/admin/user-tags/' + id, null)
+					uni.showToast({ title: '已删除 · ' + t.name, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			const next: UserTag[] = []
+			for (let i: number = 0; i < store.value.length; i++) {
+				if (store.value[i].id != id) next.push(store.value[i])
+			}
+			store.value = next
+			uni.showToast({ title: '已删除 · ' + t.name, icon: 'none' })
+		}
 	}
 
 	// 配置范围动作（源 admin-region-config-state）：先在区域筛选选定具体区域再操作，
 	// 从平台复制整份覆盖本区标签、删除区域配置清空本区标签，复制后与平台完全独立
 	const confirmOpen = ref(false)
 	const confirmKind = ref('')
-	const confirmRegionId = ref(0)
+	const confirmRegionId = ref('0')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const name: string = regionLabel(confirmRegionId.value)
 		if (confirmKind.value == 'copy') {
@@ -351,7 +513,7 @@
 				title: '从平台复制',
 				desc: has
 					? name + '已有 ' + regionTagCount(confirmRegionId.value).toString() + ' 个标签，从平台复制将整份覆盖本区现有标签，覆盖后与平台完全独立。确定继续？'
-					: '将把平台 ' + regionTagCount(0).toString() + ' 个标签整份复制为' + name + '标签，复制后与平台完全独立。确定继续？',
+					: '将把平台 ' + regionTagCount('0').toString() + ' 个标签整份复制为' + name + '标签，复制后与平台完全独立。确定继续？',
 				okText: '确定复制', primary: true
 			}
 		}
@@ -361,18 +523,18 @@
 			okText: '确定删除', primary: false
 		}
 	})
-	function pickConfigRegion(): number {
-		const rid: number = parseInt(regionFilter.value)
-		if (isNaN(rid) || rid <= 0) {
+	function pickConfigRegion(): string {
+		const rid: string = regionFilter.value
+		if (rid.length == 0 || rid == '0' || (!isApi && parseInt(rid) <= 0)) {
 			uni.showToast({ title: '请先在「所属区域」筛选里选择具体区域', icon: 'none' })
-			return 0
+			return ''
 		}
 		return rid
 	}
 	function onCopyFromPlatform(): void {
-		const rid: number = pickConfigRegion()
-		if (rid == 0) return
-		if (regionTagCount(0) == 0) {
+		const rid: string = pickConfigRegion()
+		if (rid.length == 0) return
+		if (regionTagCount('0') == 0) {
 			uni.showToast({ title: '平台标签未配置，无法复制，请先配置平台标签', icon: 'none' })
 			return
 		}
@@ -381,8 +543,8 @@
 		confirmOpen.value = true
 	}
 	function onDeleteRegionConfig(): void {
-		const rid: number = pickConfigRegion()
-		if (rid == 0) return
+		const rid: string = pickConfigRegion()
+		if (rid.length == 0) return
 		if (regionTagCount(rid) == 0) {
 			uni.showToast({ title: regionLabel(rid) + '尚未配置，无需删除', icon: 'none' })
 			return
@@ -391,23 +553,34 @@
 		confirmKind.value = 'delete'
 		confirmOpen.value = true
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
-		const rid: number = confirmRegionId.value
+		const rid: string = confirmRegionId.value
+		if (isApi) {
+			try {
+				if (confirmKind.value == 'copy') await copyConfigFromPlatform(CONFIG_KEY, rid)
+				else await deleteRegionConfig(CONFIG_KEY, rid)
+				uni.showToast({ title: confirmKind.value == 'copy' ? '已从平台复制到' + regionLabel(rid) : '已删除' + regionLabel(rid) + '配置', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		if (confirmKind.value == 'copy') {
 			const list: UserTag[] = []
 			for (let i: number = 0; i < store.value.length; i++) {
-				if (store.value[i].regionId != rid) list.push(store.value[i])
+				if (store.value[i].region_id != rid) list.push(store.value[i])
 			}
 			let seq: number = 0
 			for (let i: number = 0; i < store.value.length; i++) {
 				const t: UserTag = store.value[i]
-				if (t.regionId != 0) continue
+				if (t.region_id != 0) continue
 				seq++
 				list.push({
-					id: Date.now() + seq, name: t.name, slug: t.slug, styleKey: t.styleKey,
-					sortOrder: t.sortOrder, regionId: rid, enabled: t.enabled
-				})
+					id: (Date.now() + seq).toString(), name: t.name, slug: t.slug, style_key: t.style_key,
+					icon: t.icon, sort_order: t.sort_order, region_id: rid, enabled: t.enabled,
+					remark: t.remark, created_at: Math.floor(Date.now() / 1000),
+					updated_at: Math.floor(Date.now() / 1000)
+				} as UserTag)
 			}
 			store.value = list
 			uni.showToast({ title: '已从平台复制到' + regionLabel(rid), icon: 'none' })
@@ -415,7 +588,7 @@
 		}
 		const rest: UserTag[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
-			if (store.value[i].regionId != rid) rest.push(store.value[i])
+			if (store.value[i].region_id != rid) rest.push(store.value[i])
 		}
 		store.value = rest
 		uni.showToast({ title: '已删除' + regionLabel(rid) + '配置', icon: 'none' })

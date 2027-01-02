@@ -2,7 +2,7 @@
 	<!-- 换区审核：复刻 lingmeng admin user/region-change-review.uvue 业务（biz_type=region_change
 	     审核任务：用户/换区路径/源区域/状态/提交时间，详情含审核说明，通过填可选备注、
 	     拒绝必填原因，统计待审核/已通过/已拒绝），UI 用 Pro X 组件重构，
-	     模拟数据不对接接口，通过/拒绝真实改本地数据 -->
+	     双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名 -->
 	<lm-shell title="换区审核" crumb="区域管理" active-module="region" active-page="/region/region-change-review">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列纵向） -->
@@ -12,10 +12,13 @@
 			<lm-card cls="ct-table-card">
 				<lm-table title="换区申请列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
 					empty-text="暂无换区申请" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-status-pill variant="soft-tb" color="warning" :text="'待审核 ' + (pendingCount)"></lm-status-pill>
 					<lm-status-pill variant="soft-tb" color="primary" :text="'已通过 ' + (approvedCount)"></lm-status-pill>
 					<lm-status-pill variant="soft-tb" color="danger" :text="'已拒绝 ' + (rejectedCount)"></lm-status-pill>
+					<lm-btn v-if="checkedIds.length > 0" perm="user.region_change_review:handle" text="批量通过" @click="batchReview('approve')"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="user.region_change_review:handle" text="批量拒绝" @click="batchReview('reject')"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="user.region_change_review:handle" text="批量删除" @click="batchReview('delete')"></lm-btn>
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
 				</lm-table>
 			</lm-card>
@@ -25,31 +28,31 @@
 		<lm-form-dialog v-model="detailOpen" title="换区审核详情" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<view class="lm-head-row lm-head-row--mb24">
-					<image v-if="detailItem.avatar.length > 0" class="rc-avatar" :src="detailItem.avatar" mode="aspectFill"></image>
+					<image v-if="detailItem.submitter.avatar.length > 0" class="rc-avatar" :src="detailItem.submitter.avatar" mode="aspectFill"></image>
 					<image v-else class="rc-avatar rc-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="lm-person-body lm-person-body--mlr24">
-						<text class="lm-card-title">{{ detailItem.nickname }}</text>
-						<text class="lm-hint">UID {{ detailItem.uid.toString() }} · 任务编号 #{{ detailItem.id.toString() }}</text>
+						<text class="lm-card-title">{{ detailItem.submitter.nickname }}</text>
+						<text class="lm-hint">UID {{ detailItem.submitter_id }} · 任务编号 #{{ detailItem.id }}</text>
 					</view>
 					<view :class="'rc-status rc-status-' + statusCls(detailItem.status)"><text :class="'rc-status-t rc-status-t-' + statusCls(detailItem.status)">{{ statusLabel(detailItem.status) }}</text></view>
 				</view>
 
 				<view class="rc-route">
 					<view class="lm-row-flex">
-						<image v-if="detailItem.fromLogo.length > 0" class="rc-route-logo" :src="detailItem.fromLogo" mode="aspectFill"></image>
+						<image v-if="detailItem.region_logo.length > 0" class="rc-route-logo" :src="detailItem.region_logo" mode="aspectFill"></image>
 						<image v-else class="rc-route-logo rc-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
 						<view class="rc-route-body">
 							<text class="lm-meta">源区域</text>
-							<text class="lm-sec-title">{{ detailItem.fromName }}</text>
+							<text class="lm-sec-title">{{ detailItem.payload.from_region_name }}</text>
 						</view>
 					</view>
 					<text class="rc-route-arrow">→</text>
 					<view class="lm-row-flex">
-						<image v-if="detailItem.toLogo.length > 0" class="rc-route-logo" :src="detailItem.toLogo" mode="aspectFill"></image>
+						<image v-if="toLogo(detailItem).length > 0" class="rc-route-logo" :src="toLogo(detailItem)" mode="aspectFill"></image>
 						<image v-else class="rc-route-logo rc-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
 						<view class="rc-route-body">
 							<text class="lm-meta">目标区域</text>
-							<text class="lm-sec-title">{{ detailItem.toName }}</text>
+							<text class="lm-sec-title">{{ detailItem.payload.to_region_name }}</text>
 						</view>
 					</view>
 				</view>
@@ -59,13 +62,13 @@
 						<view class="lm-col"><text class="lm-block-label">换区路径</text><text class="lm-block-value">{{ routeText(detailItem) }}</text></view>
 					</view>
 					<view class="ct-form-col ct-w100">
-						<view class="lm-col"><text class="lm-block-label">申请理由</text><text class="lm-block-value">{{ detailItem.applyReason.length > 0 ? detailItem.applyReason : '—' }}</text></view>
+						<view class="lm-col"><text class="lm-block-label">申请理由</text><text class="lm-block-value">{{ detailItem.payload.reason.length > 0 ? detailItem.payload.reason : '—' }}</text></view>
 					</view>
 					<view class="ct-form-col ct-w100">
-						<view class="lm-col"><text class="lm-block-label">提交时间</text><text class="lm-block-value">{{ detailItem.createdAt }}</text></view>
+						<view class="lm-col"><text class="lm-block-label">提交时间</text><text class="lm-block-value">{{ fmtTime(detailItem.created_at) }}</text></view>
 					</view>
-					<view v-if="detailItem.reviewedAt.length > 0" class="ct-form-col ct-w100">
-						<view class="lm-col"><text class="lm-block-label">审核时间</text><text class="lm-block-value">{{ detailItem.reviewedAt }}<text v-if="detailItem.reviewer.length > 0"> · 审核人 {{ detailItem.reviewer }}</text></text></view>
+					<view v-if="detailItem.reviewed_at > 0" class="ct-form-col ct-w100">
+						<view class="lm-col"><text class="lm-block-label">审核时间</text><text class="lm-block-value">{{ fmtTime(detailItem.reviewed_at) }}<text v-if="detailItem.reviewer.nickname.length > 0"> · 审核人 {{ detailItem.reviewer.nickname }}</text></text></view>
 					</view>
 					<view v-if="detailItem.reason.length > 0" class="ct-form-col ct-w100">
 						<view class="lm-col">
@@ -78,8 +81,8 @@
 			<template v-slot:footer>
 				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
 				<view class="lm-ml24"><lm-btn text="查看用户" @click="openUser(detailItem)"></lm-btn></view>
-				<view v-if="detailItem.status == 0" class="lm-ml24"><lm-btn perm="lingmeng:region-change-review:reject" text="拒绝申请" @click="openReview(detailItem, false)"></lm-btn></view>
-				<view v-if="detailItem.status == 0" class="lm-ml24"><lm-btn perm="lingmeng:region-change-review:approve" cls="primary" text="通过申请" @click="openReview(detailItem, true)"></lm-btn></view>
+				<view v-if="detailItem.status == 0" class="lm-ml24"><lm-btn perm="user.region_change_review:handle" text="拒绝申请" @click="openReview(detailItem, false)"></lm-btn></view>
+				<view v-if="detailItem.status == 0" class="lm-ml24"><lm-btn perm="user.region_change_review:handle" cls="primary" text="通过申请" @click="openReview(detailItem, true)"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -87,11 +90,11 @@
 		<lm-form-dialog v-model="reviewOpen" :title="reviewApprove ? '通过换区申请' : '拒绝换区申请'" variant="legacy">
 			<view class="ct-form">
 				<view class="lm-head-row lm-head-row--mb24">
-					<image v-if="reviewItem.avatar.length > 0" class="rc-avatar" :src="reviewItem.avatar" mode="aspectFill"></image>
+					<image v-if="reviewItem.submitter.avatar.length > 0" class="rc-avatar" :src="reviewItem.submitter.avatar" mode="aspectFill"></image>
 					<image v-else class="rc-avatar rc-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="lm-person-body lm-person-body--mlr24">
-						<text class="lm-card-title">{{ reviewItem.nickname }}</text>
-						<text class="lm-hint">UID {{ reviewItem.uid.toString() }} · 换区：{{ routeText(reviewItem) }}</text>
+						<text class="lm-card-title">{{ reviewItem.submitter.nickname }}</text>
+						<text class="lm-hint">UID {{ reviewItem.submitter_id }} · 换区：{{ routeText(reviewItem) }}</text>
 					</view>
 				</view>
 				<view class="ct-form-row">
@@ -108,51 +111,170 @@
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="reviewOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn perm="lingmeng:region-change-review:reject" cls="primary" :text="reviewApprove ? '确认通过' : '确认拒绝'" @click="submitReview"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="user.region_change_review:handle" cls="primary" :text="reviewApprove ? '确认通过' : '确认拒绝'" @click="submitReview"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 	</lm-shell>
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { FilterOption } from '../../utils/types.uts'
 	import { rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import regionApi, { rowsOf, toastErr, fmtTime, loadAllRegions } from '../../api/modules/region.uts'
+
+	const isApi = isApiMode()
+	const checkedIds = ref<string[]>([])
+	// 目标区域 Logo 后端任务不带，接口模式由区域列表补齐展示
+	const regionLogoMap = ref<any>({})
 
 	// 字段对照源 region-change-review.uvue：审核任务 id/title/submitter(id/nickname/avatar)/
 	// summary（换区路径）/region_id/region_name/region_logo/status(0待审核 1已通过 2已拒绝)/
 	// status_text/created_at/reviewed_at/reason（审核说明）；目标区域与申请理由由路径与内容卡拆出
+	type UserBrief = { id: string, nickname: string, avatar: string }
+	type ChangePayload = {
+		user_id: string, nickname: string, from_region_id: string, from_region_name: string,
+		to_region_id: string, to_region_name: string, fee_mode: string,
+		fee_points: number, fee_amount_fen: number, reason: string
+	}
 	type ChangeItem = {
-		id: number, nickname: string, uid: number, avatar: string,
-		fromRegionId: number, fromName: string, fromLogo: string,
-		toName: string, toLogo: string, applyReason: string,
-		status: number, createdAt: string, reviewedAt: string, reviewer: string, reason: string
+		id: string, biz_type: string, biz_type_text: string, target_id: string,
+		region_id: string, region_name: string, region_logo: string,
+		submitter_id: string, submitter_type: number, submitter: UserBrief,
+		title: string, summary: string, payload: ChangePayload, round: number,
+		close_reason: string, status: number, status_text: string, reason: string,
+		audit_reason: string, actions: string[], reviewer_id: string, reviewer: UserBrief,
+		reviewed_at: number, pending_since: number, created_at: number
 	}
 	const WH_LOGO: string = '../../static/mock/logo-region-1.png'
 	const CS_LOGO: string = '../../static/mock/logo-region-3.png'
 	const ZZ_LOGO: string = '../../static/mock/logo-region-5.png'
+	function makeItem(id: string, nickname: string, uid: string, avatar: string,
+		fromId: string, fromName: string, fromLogo: string, toId: string, toName: string,
+		applyReason: string, status: number, createdAt: number, reviewedAt: number,
+		reviewer: string, reason: string): ChangeItem {
+		return {
+			id: id, biz_type: 'region_change', biz_type_text: '换区审核', target_id: id,
+			region_id: fromId, region_name: fromName, region_logo: fromLogo,
+			submitter_id: uid, submitter_type: 0,
+			submitter: { id: uid, nickname: nickname, avatar: avatar } as UserBrief,
+			title: nickname + ' 申请换区', summary: fromName + ' → ' + toName,
+			payload: {
+				user_id: uid, nickname: nickname, from_region_id: fromId, from_region_name: fromName,
+				to_region_id: toId, to_region_name: toName, fee_mode: 'free',
+				fee_points: 0, fee_amount_fen: 0, reason: applyReason
+			} as ChangePayload,
+			round: 1, close_reason: '', status: status,
+			status_text: status == 1 ? '已通过' : status == 2 ? '已拒绝' : '待审核',
+			reason: reason, audit_reason: '', actions: status == 0 ? ['approve', 'reject'] as string[] : ['reconsider'] as string[],
+			reviewer_id: reviewer.length > 0 ? '1' : '',
+			reviewer: { id: reviewer.length > 0 ? '1' : '', nickname: reviewer, avatar: '' } as UserBrief,
+			reviewed_at: reviewedAt, pending_since: status == 0 ? createdAt : 0, created_at: createdAt
+		} as ChangeItem
+	}
 	const items = ref<ChangeItem[]>([
-		{ id: 9001, nickname: '林小满', uid: 10241, avatar: '../../static/mock/photo-1.png', fromRegionId: 1, fromName: '武汉区域', fromLogo: WH_LOGO, toName: '长沙区域', toLogo: CS_LOGO, applyReason: '工作调动到长沙，长期在岳麓区居住，想切换到长沙区域使用本地服务', status: 0, createdAt: '2026-12-31 09:12', reviewedAt: '', reviewer: '', reason: '' },
-		{ id: 9002, nickname: '周子航', uid: 10318, avatar: '../../static/mock/photo-2.png', fromRegionId: 1, fromName: '武汉区域', fromLogo: WH_LOGO, toName: '郑州区域', toLogo: ZZ_LOGO, applyReason: '回郑州老家发展，已在郑东新区租房', status: 0, createdAt: '2026-12-31 08:47', reviewedAt: '', reviewer: '', reason: '' },
-		{ id: 9003, nickname: '陈嘉怡', uid: 10402, avatar: '', fromRegionId: 2, fromName: '长沙区域', fromLogo: CS_LOGO, toName: '武汉区域', toLogo: WH_LOGO, applyReason: '考上武汉的研究生，开学后常驻武昌', status: 0, createdAt: '2026-12-30 21:35', reviewedAt: '', reviewer: '', reason: '' },
-		{ id: 9004, nickname: '王浩然', uid: 10557, avatar: '../../static/mock/photo-4.png', fromRegionId: 3, fromName: '郑州区域', fromLogo: ZZ_LOGO, toName: '武汉区域', toLogo: WH_LOGO, applyReason: '公司总部在光谷，通勤和生活都在武汉', status: 0, createdAt: '2026-12-30 18:20', reviewedAt: '', reviewer: '', reason: '' },
-		{ id: 9005, nickname: '刘思雨', uid: 10623, avatar: '../../static/mock/photo-5.png', fromRegionId: 2, fromName: '长沙区域', fromLogo: CS_LOGO, toName: '郑州区域', toLogo: ZZ_LOGO, applyReason: '随家人搬迁到郑州高新区', status: 0, createdAt: '2026-12-30 14:06', reviewedAt: '', reviewer: '', reason: '' },
-		{ id: 9006, nickname: '张天宇', uid: 10710, avatar: '', fromRegionId: 1, fromName: '武汉区域', fromLogo: WH_LOGO, toName: '长沙区域', toLogo: CS_LOGO, applyReason: '在长沙开了新店，日常经营都在芙蓉区', status: 1, createdAt: '2026-12-29 11:28', reviewedAt: '2026-12-29 15:40', reviewer: '武汉管理员', reason: '材料齐全，已核实经营地址' },
-		{ id: 9007, nickname: '吴佳宁', uid: 10886, avatar: '../../static/mock/photo-7.png', fromRegionId: 3, fromName: '郑州区域', fromLogo: ZZ_LOGO, toName: '长沙区域', toLogo: CS_LOGO, applyReason: '毕业后到长沙工作，已签劳动合同', status: 1, createdAt: '2026-12-28 16:52', reviewedAt: '2026-12-28 19:03', reviewer: '郑州管理员', reason: '' },
-		{ id: 9008, nickname: '郑凯文', uid: 10934, avatar: '../../static/mock/photo-8.png', fromRegionId: 2, fromName: '长沙区域', fromLogo: CS_LOGO, toName: '武汉区域', toLogo: WH_LOGO, applyReason: '想看看武汉区域的闲置和活动', status: 2, createdAt: '2026-12-27 10:15', reviewedAt: '2026-12-27 13:26', reviewer: '长沙管理员', reason: '未提供迁居证明，仅浏览需求不符合换区条件，请补充居住或工作证明后重新申请' },
-		{ id: 9009, nickname: '孙悦桐', uid: 11047, avatar: '../../static/mock/photo-3.png', fromRegionId: 1, fromName: '武汉区域', fromLogo: WH_LOGO, toName: '郑州区域', toLogo: ZZ_LOGO, applyReason: '考研上岸郑州高校，九月入学', status: 1, createdAt: '2026-12-26 09:44', reviewedAt: '2026-12-26 12:18', reviewer: '武汉管理员', reason: '已核实录取信息' },
-		{ id: 9010, nickname: '何俊杰', uid: 11129, avatar: '', fromRegionId: 3, fromName: '郑州区域', fromLogo: ZZ_LOGO, toName: '武汉区域', toLogo: WH_LOGO, applyReason: '短期出差武汉两个月', status: 2, createdAt: '2026-12-25 17:31', reviewedAt: '2026-12-25 20:02', reviewer: '郑州管理员', reason: '短期出差不建议换区，换区后原区域数据与权益将按目标区域规则处理' },
-		{ id: 9011, nickname: '唐婉清', uid: 11265, avatar: '../../static/mock/photo-6.png', fromRegionId: 2, fromName: '长沙区域', fromLogo: CS_LOGO, toName: '武汉区域', toLogo: WH_LOGO, applyReason: '婚后定居武汉江岸区，长期生活在武汉', status: 0, createdAt: '2026-12-31 10:58', reviewedAt: '', reviewer: '', reason: '' },
-		{ id: 9012, nickname: '郭子睿', uid: 11308, avatar: '../../static/mock/photo-2.png', fromRegionId: 3, fromName: '郑州区域', fromLogo: ZZ_LOGO, toName: '长沙区域', toLogo: CS_LOGO, applyReason: '调岗到长沙分公司，至少两年', status: 0, createdAt: '2026-12-31 11:24', reviewedAt: '', reviewer: '', reason: '' }
+		makeItem('9001', '林小满', '10241', '../../static/mock/photo-1.png', '1', '武汉区域', WH_LOGO, '2', '长沙区域', '工作调动到长沙，长期在岳麓区居住，想切换到长沙区域使用本地服务', 0, 1798776720, 0, '', ''),
+		makeItem('9002', '周子航', '10318', '../../static/mock/photo-2.png', '1', '武汉区域', WH_LOGO, '3', '郑州区域', '回郑州老家发展，已在郑东新区租房', 0, 1798775220, 0, '', ''),
+		makeItem('9003', '陈嘉怡', '10402', '', '2', '长沙区域', CS_LOGO, '1', '武汉区域', '考上武汉的研究生，开学后常驻武昌', 0, 1798734900, 0, '', ''),
+		makeItem('9004', '王浩然', '10557', '../../static/mock/photo-4.png', '3', '郑州区域', ZZ_LOGO, '1', '武汉区域', '公司总部在光谷，通勤和生活都在武汉', 0, 1798723200, 0, '', ''),
+		makeItem('9005', '刘思雨', '10623', '../../static/mock/photo-5.png', '2', '长沙区域', CS_LOGO, '3', '郑州区域', '随家人搬迁到郑州高新区', 0, 1798707960, 0, '', ''),
+		makeItem('9006', '张天宇', '10710', '', '1', '武汉区域', WH_LOGO, '2', '长沙区域', '在长沙开了新店，日常经营都在芙蓉区', 1, 1798612080, 1798627200, '武汉管理员', '材料齐全，已核实经营地址'),
+		makeItem('9007', '吴佳宁', '10886', '../../static/mock/photo-7.png', '3', '郑州区域', ZZ_LOGO, '2', '长沙区域', '毕业后到长沙工作，已签劳动合同', 1, 1798542720, 1798550580, '郑州管理员', ''),
+		makeItem('9008', '郑凯文', '10934', '../../static/mock/photo-8.png', '2', '长沙区域', CS_LOGO, '1', '武汉区域', '想看看武汉区域的闲置和活动', 2, 1798433700, 1798445160, '长沙管理员', '未提供迁居证明，仅浏览需求不符合换区条件，请补充居住或工作证明后重新申请'),
+		makeItem('9009', '孙悦桐', '11047', '../../static/mock/photo-3.png', '1', '武汉区域', WH_LOGO, '3', '郑州区域', '考研上岸郑州高校，九月入学', 1, 1798359840, 1798369080, '武汉管理员', '已核实录取信息'),
+		makeItem('9010', '何俊杰', '11129', '', '3', '郑州区域', ZZ_LOGO, '1', '武汉区域', '短期出差武汉两个月', 2, 1798278660, 1798287720, '郑州管理员', '短期出差不建议换区，换区后原区域数据与权益将按目标区域规则处理'),
+		makeItem('9011', '唐婉清', '11265', '../../static/mock/photo-6.png', '2', '长沙区域', CS_LOGO, '1', '武汉区域', '婚后定居武汉江岸区，长期生活在武汉', 0, 1798783080, 0, '', ''),
+		makeItem('9012', '郭子睿', '11308', '../../static/mock/photo-2.png', '3', '郑州区域', ZZ_LOGO, '2', '长沙区域', '调岗到长沙分公司，至少两年', 0, 1798784640, 0, '', '')
 	])
+	function toLogo(c: ChangeItem): string {
+		if (!isApi) {
+			if (c.payload.to_region_id == '1') return WH_LOGO
+			if (c.payload.to_region_id == '2') return CS_LOGO
+			if (c.payload.to_region_id == '3') return ZZ_LOGO
+			return ''
+		}
+		const v: any = regionLogoMap.value[c.payload.to_region_id]
+		return v != null ? v : ''
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const regions = await loadAllRegions()
+			const map: any = {}
+			for (let i: number = 0; i < regions.length; i++) map[regions[i].region_id] = regions[i].logo
+			regionLogoMap.value = map
+			const all: ChangeItem[] = []
+			let pageNo: number = 1
+			while (pageNo <= 20) {
+				const data: any = await regionApi.get('/admin/reviews', { biz_type: 'region_change', page: pageNo, page_size: 100 })
+				const rows = rowsOf(data)
+				for (let i: number = 0; i < rows.length; i++) {
+					const r: any = rows[i]
+					if (r.submitter == null) r.submitter = { id: r.submitter_id, nickname: r.payload != null ? r.payload.nickname : '', avatar: '' }
+					if (r.reviewer == null) r.reviewer = { id: '', nickname: '', avatar: '' }
+					if (r.payload == null) r.payload = { user_id: r.submitter_id, nickname: '', from_region_id: r.region_id, from_region_name: r.region_name, to_region_id: '', to_region_name: '', fee_mode: '', fee_points: 0, fee_amount_fen: 0, reason: '' }
+					if (r.region_name == null) r.region_name = r.payload.from_region_name
+					if (r.region_logo == null) r.region_logo = ''
+					if (r.reviewed_at == null) r.reviewed_at = 0
+					all.push(r as ChangeItem)
+				}
+				const total: number = data != null && data.total != null ? data.total : all.length
+				if (all.length >= total || rows.length == 0) break
+				pageNo++
+			}
+			items.value = all
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	async function batchReview(kind: string): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				if (kind == 'delete') await regionApi.post('/admin/reviews/batch-delete', { ids: checkedIds.value })
+				else await regionApi.post('/admin/reviews/batch-' + kind, { ids: checkedIds.value, reason: '' })
+				uni.showToast({ title: kind == 'delete' ? '已批量删除' : kind == 'approve' ? '已批量通过' : '已批量拒绝', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		const next: ChangeItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			const c: ChangeItem = items.value[i]
+			if (checkedIds.value.indexOf(c.id) >= 0) {
+				if (kind == 'delete') continue
+				if (c.status == 0) {
+					c.status = kind == 'approve' ? 1 : 2
+					c.status_text = kind == 'approve' ? '已通过' : '已拒绝'
+					c.reviewed_at = Math.floor(Date.now() / 1000)
+					c.reviewer = { id: '1', nickname: '当前管理员', avatar: '' } as UserBrief
+				}
+			}
+			next.push(c)
+		}
+		items.value = next
+		checkedIds.value = []
+		uni.showToast({ title: kind == 'delete' ? '已批量删除' : kind == 'approve' ? '已批量通过' : '已批量拒绝', icon: 'none' })
+	}
 	function refresh(): void {
 		const list: ChangeItem[] = []
 		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
 		items.value = list
 	}
-	function findItem(id: number): ChangeItem | null {
+	function findItem(id: string): ChangeItem | null {
 		for (let i: number = 0; i < items.value.length; i++) {
 			if (items.value[i].id == id) return items.value[i]
 		}
@@ -169,7 +291,7 @@
 		return 'warning'
 	}
 	function routeText(c: ChangeItem): string {
-		return c.fromName + ' → ' + c.toName
+		return c.summary.length > 0 ? c.summary : c.payload.from_region_name + ' → ' + c.payload.to_region_name
 	}
 
 	const searchBarOn = ref(true)
@@ -210,7 +332,8 @@
 		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
 	}
 	function onRefresh(): void {
-		refresh()
+		if (isApi) load()
+		else refresh()
 		uni.showToast({ title: '已刷新换区申请', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
@@ -219,9 +342,14 @@
 	// 范围内（当前查看范围 + 所属区域筛选 + 关键字）计数，对照源统计卡
 	function inBaseScope(c: ChangeItem): boolean {
 		const kw: string = keyword.value.trim()
-		if (kw.length > 0 && c.nickname.indexOf(kw) < 0 && c.uid.toString().indexOf(kw) < 0 &&
-			c.fromName.indexOf(kw) < 0 && c.toName.indexOf(kw) < 0) return false
-		return rowInScope(c.fromRegionId, regionFilter.value)
+		if (kw.length > 0 && c.submitter.nickname.indexOf(kw) < 0 && c.submitter_id.indexOf(kw) < 0 &&
+			c.payload.from_region_name.indexOf(kw) < 0 && c.payload.to_region_name.indexOf(kw) < 0) return false
+		if (isApi) {
+			if (regionFilter.value == '0') return c.region_id == '0'
+			if (regionFilter.value.length > 1) return c.region_id == regionFilter.value
+			return true
+		}
+		return rowInScope(parseInt(c.region_id), regionFilter.value)
 	}
 	const pendingCount = computed<number>(() => countByStatus(0))
 	const approvedCount = computed<number>(() => countByStatus(1))
@@ -247,7 +375,7 @@
 	const cols: PtCol[] = [
 		ptCol('idx', '序号', 60), ptCol('user', '用户', 260), ptCol('route', '换区路径', 240),
 		ptCol('region', '源区域', 220), ptCol('status', '状态', 100),
-		ptCol('createdAt', '提交时间', 160), ptCol('ops', '操作', 280)
+		ptCol('created_at', '提交时间', 160), ptCol('ops', '操作', 280)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
@@ -264,37 +392,38 @@
 			out.push(ptRow(c.id, [
 				ptCell('idx', 'text', (i + 1).toString()),
 				// 用户头像 + 昵称 + UID；无头像时系统 Logo 占位
-				ptPerson('user', c.nickname, 'UID ' + c.uid.toString(), c.avatar),
+				ptPerson('user', c.submitter.nickname, 'UID ' + c.submitter_id, c.submitter.avatar),
 				ptCell('route', 'text', routeText(c)),
 				// 源区域 Logo + 名称 + 目标区域说明
-				ptMedia('region', c.fromName, '申请换到 ' + c.toName, c.fromLogo),
+				ptMedia('region', c.payload.from_region_name, '申请换到 ' + c.payload.to_region_name, c.region_logo),
 				ptPill('status', statusLabel(c.status), c.status == 1 ? 'green' : c.status == 2 ? 'red' : 'orange'),
-				ptCell('createdAt', 'text', c.createdAt),
+				ptCell('created_at', 'text', fmtTime(c.created_at)),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(c.id) >= 0
 		}
 		return out
 	})
 
 	// 详情弹窗
 	const detailOpen = ref(false)
-	const detailId = ref(0)
+	const detailId = ref('')
 	const detailItem = computed<ChangeItem>(() => {
 		const c: ChangeItem | null = findItem(detailId.value)
-		return c != null ? c : items.value[0]
+		return c != null ? c : (items.value.length > 0 ? items.value[0] : makeItem('0', '', '0', '', '0', '', '', '0', '', '', 0, 0, 0, '', ''))
 	})
 	function openUser(c: ChangeItem): void {
-		uni.showToast({ title: '演示层暂不跳转用户列表 · ' + c.nickname + '（UID ' + c.uid.toString() + '）', icon: 'none' })
+		uni.showToast({ title: '暂不跳转用户列表 · ' + c.submitter.nickname + '（UID ' + c.submitter_id + '）', icon: 'none' })
 	}
 
 	// 通过 / 拒绝弹窗
 	const reviewOpen = ref(false)
 	const reviewApprove = ref(true)
-	const reviewId = ref(0)
+	const reviewId = ref('')
 	const reviewRemark = ref('')
 	const reviewItem = computed<ChangeItem>(() => {
 		const c: ChangeItem | null = findItem(reviewId.value)
-		return c != null ? c : items.value[0]
+		return c != null ? c : (items.value.length > 0 ? items.value[0] : makeItem('0', '', '0', '', '0', '', '', '0', '', '', 0, 0, 0, '', ''))
 	})
 	function openReview(c: ChangeItem, approve: boolean): void {
 		reviewId.value = c.id
@@ -302,29 +431,34 @@
 		reviewRemark.value = ''
 		reviewOpen.value = true
 	}
-	function nowText(): string {
-		const d: Date = new Date()
-		const pad = (n: number): string => n < 10 ? '0' + n.toString() : n.toString()
-		return d.getFullYear().toString() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-			' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
-	}
-	function submitReview(): void {
+		async function submitReview(): Promise<void> {
 		const c: ChangeItem | null = findItem(reviewId.value)
 		if (c == null || c.status != 0) return
 		if (!reviewApprove.value && reviewRemark.value.trim().length == 0) {
 			uni.showToast({ title: '请填写拒绝原因', icon: 'none' })
 			return
 		}
+		if (isApi) {
+			try {
+				await regionApi.post('/admin/reviews/' + c.id + (reviewApprove.value ? '/approve' : '/reject'), { reason: reviewRemark.value.trim() })
+				reviewOpen.value = false
+				detailOpen.value = false
+				uni.showToast({ title: (reviewApprove.value ? '已通过 · ' : '已拒绝 · ') + c.submitter.nickname, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		c.status = reviewApprove.value ? 1 : 2
+		c.status_text = reviewApprove.value ? '已通过' : '已拒绝'
 		c.reason = reviewRemark.value.trim()
-		c.reviewedAt = nowText()
-		c.reviewer = '当前管理员'
+		c.reviewed_at = Math.floor(Date.now() / 1000)
+		c.reviewer = { id: '1', nickname: '当前管理员', avatar: '' } as UserBrief
 		refresh()
 		reviewOpen.value = false
 		detailOpen.value = false
-		uni.showToast({ title: (reviewApprove.value ? '已通过 · ' : '已拒绝 · ') + c.nickname, icon: 'none' })
+		uni.showToast({ title: (reviewApprove.value ? '已通过 · ' : '已拒绝 · ') + c.submitter.nickname, icon: 'none' })
 	}
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		const c: ChangeItem | null = findItem(id)
 		if (c == null) return
 		if (key == 'user') {

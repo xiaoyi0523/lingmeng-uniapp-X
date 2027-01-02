@@ -2,7 +2,8 @@
 	<!-- AI 文案：复刻 lingmeng admin notification/ai-assist.uvue 业务（能力切换
 	     文案生成/推送优先级、发送范围、通知渠道/事件类型/原始标题/要点草稿/补充说明、
 	     消息类型/推送标题/正文摘要/业务紧急度/发送背景、生成结果、填入系统广播），
-	     UI 用 Pro X 组件重构，本地拼接生成模拟文案不对接接口，生成记录真实增删查 -->
+	     UI 用 Pro X 组件重构，批次B 双模式：演示本地拼接零请求，接口走
+	     POST /ai/notifications/:action（copy/push-priority），生成记录本地增删查 -->
 	<lm-shell title="AI 文案" crumb="通知中心" active-module="notification" active-page="/notification/ai-assist">
 		<view class="ct-page">
 			<lm-card>
@@ -21,7 +22,7 @@
 							<view class="ct-ffield">
 								<text class="ct-ffield-label">发送范围</text>
 								<view class="lm-flex-1">
-									<lm-select v-model="regionId" :options="regionOptions" placeholder="全站受众"></lm-select>
+									<lm-select v-model="region_id" :options="regionOptions" placeholder="全站受众"></lm-select>
 									<text class="lm-hint lm-hint--lh36 lm-hint--mt12">不选择具体区域即为全站受众；选择区域则按区域受众生成文案。</text>
 								</view>
 							</view>
@@ -113,9 +114,9 @@
 					</template>
 
 					<view class="lm-btn-row lm-btn-row--end lm-btn-row--rg20">
-						<lm-btn perm="lingmeng:notification-ai-assist:clear" text="清空结果" @click="clearResult"></lm-btn>
+						<lm-btn perm="notification.ai:write" text="清空结果" @click="clearResult"></lm-btn>
 						<view class="lm-ml24">
-							<lm-btn perm="lingmeng:notification-ai-assist:execute" cls="primary" :text="generating ? '生成中' : '生成'" :loading="generating" @click="generate"></lm-btn>
+							<lm-btn perm="notification.ai:write" cls="primary" :text="generating ? '生成中' : '生成'" :loading="generating" @click="generate"></lm-btn>
 						</view>
 					</view>
 				</view>
@@ -143,7 +144,7 @@
 				<view v-for="r in records" :key="r.id" class="lm-person lm-person--mb16">
 					<view class="lm-person-body" @click="loadRecord(r.id)">
 						<text class="lm-person-name">{{ r.title }}</text>
-						<text class="lm-hint lm-hint--mt4">{{ actionLabel(r.action) }} · {{ r.scope }} · {{ r.createdAt }}</text>
+						<text class="lm-hint lm-hint--mt4">{{ actionLabel(r.action) }} · {{ r.scope }} · {{ fmtTime(r.created_at) }}</text>
 					</view>
 					<lm-status-pill variant="soft" :color="r.action == 'copy' ? 'blue' : 'purple'" :text="(actionLabel(r.action))"></lm-status-pill>
 					<view class="nt-record-del" @click="removeRecord(r.id)">
@@ -157,31 +158,45 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import { regionName } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import noticeApi, { rowsOf, toastErr, fmtTime, loadRegionOpts } from '../../api/modules/notice.uts'
+	const isApi = isApiMode()
 
 	// 字段对照源 ai-assist.uvue：action(copy/push-priority)/region_id；
 	// copy: channel(inapp/push/webpush/sms)/event_type/title/content/notes；
 	// priority: msg_type(system/order/social/marketing/security)/title/summary/
 	// urgency(low/normal/high/urgent)/context；结果字段 title/content/deep_link/cover
 	type Opt = { label: string, value: string }
+	// 记录字段与后端 AI input 同名（region_id/event_type/msg_type），created_at 为 epoch 秒
 	type RecordItem = {
-		id: number, action: string, title: string, scope: string, regionId: string,
-		channel: string, eventType: string, content: string, notes: string,
-		msgType: string, summary: string, urgency: string, context: string,
-		result: string, createdAt: string
+		id: number, action: string, title: string, scope: string, region_id: string,
+		channel: string, event_type: string, content: string, notes: string,
+		msg_type: string, summary: string, urgency: string, context: string,
+		result: string, created_at: number
 	}
 
 	const actionOptions: Opt[] = [
 		{ label: '文案生成', value: 'copy' },
 		{ label: '推送优先级', value: 'push-priority' }
 	]
-	const regionOptions: Opt[] = [
+	const regionOptions = ref<Opt[]>([
 		{ label: '全站受众', value: '' },
 		{ label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' },
 		{ label: '郑州区域', value: '3' }
-	]
+	] as Opt[])
+	onMounted(async () => {
+		if (!isApi) return
+		const opts: any[] = await loadRegionOpts([], '')
+		const out: Opt[] = [{ label: '全站受众', value: '' }] as Opt[]
+		for (let i: number = 0; i < opts.length; i++) {
+			if (String(opts[i].value).length > 0 && String(opts[i].value) != '0') out.push({ label: String(opts[i].label), value: String(opts[i].value) } as Opt)
+		}
+		if (out.length > 1) regionOptions.value = out
+		try { await noticeApi.get('/ai/notifications/actions', {}) } catch (e: any) {}
+	})
 	const channelOptions: Opt[] = [
 		{ label: '站内信', value: 'inapp' },
 		{ label: 'App 推送', value: 'push' },
@@ -203,7 +218,7 @@
 	]
 
 	const selectedAction = ref('copy')
-	const regionId = ref('')
+	const region_id = ref('')
 	const generating = ref(false)
 	const resultText = ref('')
 	const lastCopyTitle = ref('')
@@ -223,14 +238,14 @@
 	const priorityContext = ref('')
 
 	const records = ref<RecordItem[]>([
-		{ id: 8, action: 'copy', title: '武汉区域周末市集开市', scope: '武汉区域', regionId: '1', channel: 'push', eventType: 'system', content: '周六上午 9 点江汉路市集开市，首单立减 5 元。', notes: '标题控制在 20 字内', msgType: 'marketing', summary: '', urgency: 'normal', context: '', result: '标题：武汉周末市集开市啦\n正文：周六上午 9 点江汉路市集开市，首单立减 5 元，喊上朋友一起来逛。', createdAt: '2026-12-31 20:12' },
-		{ id: 7, action: 'push-priority', title: '您的外卖订单已送达', scope: '全站受众', regionId: '', channel: 'push', eventType: 'order_paid', content: '', notes: '', msgType: 'order', summary: '接单员已完成配送，请及时取餐并确认。', urgency: 'high', context: '订单刚完成配送', result: '优先级：高\n打扰程度：低\n建议动作：立即发送\n建议发送时间：立即\n理由：与用户当前订单强相关，时效性高。\n置信度：0.92', createdAt: '2026-12-31 19:40' },
-		{ id: 6, action: 'copy', title: '系统维护通知', scope: '全站受众', regionId: '', channel: 'inapp', eventType: 'system', content: '今晚 22:00-23:00 进行系统升级，期间部分功能可能不可用。', notes: '', msgType: 'system', summary: '', urgency: 'normal', context: '', result: '标题：系统维护通知\n正文：今晚 22:00-23:00 进行系统升级，期间部分功能可能短暂不可用，请提前保存内容，给您带来不便敬请谅解。', createdAt: '2026-12-31 18:05' },
-		{ id: 5, action: 'copy', title: '长沙新店开业', scope: '长沙区域', regionId: '2', channel: 'inapp', eventType: 'system', content: '五一广场新店开业，全场第二件半价。', notes: '带跳转到商城首页', msgType: 'marketing', summary: '', urgency: 'low', context: '', result: '标题：长沙新店开业，第二件半价\n正文：五一广场新店开业啦，全场第二件半价，点开看看有没有你喜欢的。', createdAt: '2026-12-30 16:22' },
-		{ id: 4, action: 'push-priority', title: '限时秒杀即将开始', scope: '郑州区域', regionId: '3', channel: 'push', eventType: 'system', content: '', notes: '', msgType: 'marketing', summary: '今晚 20 点整点秒杀，库存有限。', urgency: 'normal', context: '用户 3 天未打开', result: '优先级：中\n打扰程度：中\n建议动作：延后到活动前 10 分钟发送\n建议发送时间：19:50\n理由：营销类推送打扰感较强，临近活动再发转化更好。\n置信度：0.81', createdAt: '2026-12-30 15:10' },
-		{ id: 3, action: 'copy', title: '账号安全提醒', scope: '全站受众', regionId: '', channel: 'sms', eventType: 'system', content: '检测到异地登录，如非本人操作请立即修改密码。', notes: '短信控制在 70 字内', msgType: 'security', summary: '', urgency: 'urgent', context: '', result: '标题：账号安全提醒\n正文：检测到您的账号在异地登录，如非本人操作，请立即修改密码并检查登录设备。', createdAt: '2026-12-29 22:31' },
-		{ id: 2, action: 'push-priority', title: '有人赞了你的笔记', scope: '武汉区域', regionId: '1', channel: 'inapp', eventType: 'note_liked', content: '', notes: '', msgType: 'social', summary: '你的笔记收到一个新的点赞。', urgency: 'low', context: '深夜时段', result: '优先级：低\n打扰程度：中\n建议动作：合并到站内信，不单独推送\n建议发送时间：次日上午\n理由：社交互动时效性弱，深夜推送易打扰。\n置信度：0.88', createdAt: '2026-12-29 23:48' },
-		{ id: 1, action: 'copy', title: '春节放假安排', scope: '全站受众', regionId: '', channel: 'webpush', eventType: 'system', content: '春节期间客服值班时间调整为 9:00-18:00。', notes: '', msgType: 'system', summary: '', urgency: 'normal', context: '', result: '标题：春节放假安排\n正文：春节期间客服值班时间调整为 9:00-18:00，其余服务正常运行，祝您新春快乐。', createdAt: '2026-12-28 10:06' }
+		{ id: 8, action: 'copy', title: '武汉区域周末市集开市', scope: '武汉区域', region_id: '1', channel: 'push', event_type: 'system', content: '周六上午 9 点江汉路市集开市，首单立减 5 元。', notes: '标题控制在 20 字内', msg_type: 'marketing', summary: '', urgency: 'normal', context: '', result: '标题：武汉周末市集开市啦\n正文：周六上午 9 点江汉路市集开市，首单立减 5 元，喊上朋友一起来逛。', created_at: 1798719120 },
+		{ id: 7, action: 'push-priority', title: '您的外卖订单已送达', scope: '全站受众', region_id: '', channel: 'push', event_type: 'order_paid', content: '', notes: '', msg_type: 'order', summary: '接单员已完成配送，请及时取餐并确认。', urgency: 'high', context: '订单刚完成配送', result: '优先级：高\n打扰程度：低\n建议动作：立即发送\n建议发送时间：立即\n理由：与用户当前订单强相关，时效性高。\n置信度：0.92', created_at: 1798717200 },
+		{ id: 6, action: 'copy', title: '系统维护通知', scope: '全站受众', region_id: '', channel: 'inapp', event_type: 'system', content: '今晚 22:00-23:00 进行系统升级，期间部分功能可能不可用。', notes: '', msg_type: 'system', summary: '', urgency: 'normal', context: '', result: '标题：系统维护通知\n正文：今晚 22:00-23:00 进行系统升级，期间部分功能可能短暂不可用，请提前保存内容，给您带来不便敬请谅解。', created_at: 1798711500 },
+		{ id: 5, action: 'copy', title: '长沙新店开业', scope: '长沙区域', region_id: '2', channel: 'inapp', event_type: 'system', content: '五一广场新店开业，全场第二件半价。', notes: '带跳转到商城首页', msg_type: 'marketing', summary: '', urgency: 'low', context: '', result: '标题：长沙新店开业，第二件半价\n正文：五一广场新店开业啦，全场第二件半价，点开看看有没有你喜欢的。', created_at: 1798618920 },
+		{ id: 4, action: 'push-priority', title: '限时秒杀即将开始', scope: '郑州区域', region_id: '3', channel: 'push', event_type: 'system', content: '', notes: '', msg_type: 'marketing', summary: '今晚 20 点整点秒杀，库存有限。', urgency: 'normal', context: '用户 3 天未打开', result: '优先级：中\n打扰程度：中\n建议动作：延后到活动前 10 分钟发送\n建议发送时间：19:50\n理由：营销类推送打扰感较强，临近活动再发转化更好。\n置信度：0.81', created_at: 1798614600 },
+		{ id: 3, action: 'copy', title: '账号安全提醒', scope: '全站受众', region_id: '', channel: 'sms', event_type: 'system', content: '检测到异地登录，如非本人操作请立即修改密码。', notes: '短信控制在 70 字内', msg_type: 'security', summary: '', urgency: 'urgent', context: '', result: '标题：账号安全提醒\n正文：检测到您的账号在异地登录，如非本人操作，请立即修改密码并检查登录设备。', created_at: 1798554660 },
+		{ id: 2, action: 'push-priority', title: '有人赞了你的笔记', scope: '武汉区域', region_id: '1', channel: 'inapp', event_type: 'note_liked', content: '', notes: '', msg_type: 'social', summary: '你的笔记收到一个新的点赞。', urgency: 'low', context: '深夜时段', result: '优先级：低\n打扰程度：中\n建议动作：合并到站内信，不单独推送\n建议发送时间：次日上午\n理由：社交互动时效性弱，深夜推送易打扰。\n置信度：0.88', created_at: 1798559280 },
+		{ id: 1, action: 'copy', title: '春节放假安排', scope: '全站受众', region_id: '', channel: 'webpush', event_type: 'system', content: '春节期间客服值班时间调整为 9:00-18:00。', notes: '', msg_type: 'system', summary: '', urgency: 'normal', context: '', result: '标题：春节放假安排\n正文：春节期间客服值班时间调整为 9:00-18:00，其余服务正常运行，祝您新春快乐。', created_at: 1798423560 }
 	])
 
 	const suppressClear = ref(false)
@@ -254,7 +269,7 @@
 			: '评估推送优先级与打扰程度：给出是否立即发送与建议发送时间。'
 	})
 	function scopeLabel(): string {
-		return regionId.value.length > 0 ? regionName(parseInt(regionId.value)) : '全站受众'
+		return region_id.value.length > 0 ? regionName(parseInt(region_id.value)) : '全站受众'
 	}
 	function channelLabel(v: string): string {
 		for (let i: number = 0; i < channelOptions.length; i++) {
@@ -271,7 +286,7 @@
 	function buildCopyResult(): string {
 		const title: string = copyTitle.value.trim()
 		const content: string = copyContent.value.trim()
-		const scope: string = regionId.value.length > 0 ? scopeLabel() + '的伙伴们，' : ''
+		const scope: string = region_id.value.length > 0 ? scopeLabel() + '的伙伴们，' : ''
 		let body: string = scope + content
 		if (copyChannel.value == 'sms') {
 			body = content + '【灵萌】'
@@ -330,18 +345,18 @@
 		const item: RecordItem = {
 			id: maxId + 1, action: selectedAction.value,
 			title: selectedAction.value == 'copy' ? copyTitle.value.trim() : priorityTitle.value.trim(),
-			scope: scopeLabel(), regionId: regionId.value,
-			channel: copyChannel.value, eventType: copyEventType.value.trim(),
+			scope: scopeLabel(), region_id: region_id.value,
+			channel: copyChannel.value, event_type: copyEventType.value.trim(),
 			content: copyContent.value.trim(), notes: copyNotes.value.trim(),
-			msgType: priorityMsgType.value, summary: prioritySummary.value.trim(),
+			msg_type: priorityMsgType.value, summary: prioritySummary.value.trim(),
 			urgency: priorityUrgency.value, context: priorityContext.value.trim(),
-			result: result, createdAt: '2027-01-01 07:50'
+			result: result, created_at: 1798765800
 		}
 		const list: RecordItem[] = [item]
 		for (let i: number = 0; i < records.value.length; i++) list.push(records.value[i])
 		records.value = list
 	}
-	function generate(): void {
+	async function generate(): Promise<void> {
 		if (generating.value) return
 		if (selectedAction.value == 'copy') {
 			if (copyTitle.value.trim().length == 0 || copyContent.value.trim().length == 0) {
@@ -357,6 +372,42 @@
 		generating.value = true
 		resultText.value = ''
 		broadcastDraftTip.value = ''
+		if (isApi) {
+			try {
+				const input: any = selectedAction.value == 'copy'
+					? { channel: copyChannel.value, event_type: copyEventType.value.trim(), title: copyTitle.value.trim(), content: copyContent.value.trim(), notes: copyNotes.value.trim() }
+					: { msg_type: priorityMsgType.value, title: priorityTitle.value.trim(), summary: prioritySummary.value.trim(), urgency: priorityUrgency.value, context: priorityContext.value.trim() }
+				const body: any = { input: input }
+				if (region_id.value.length > 0) body.region_id = parseInt(region_id.value)
+				const data: any = await noticeApi.post('/ai/notifications/' + selectedAction.value, body)
+				let result: string = ''
+				if (selectedAction.value == 'copy') {
+					const j: any = data.json
+					if (j != null && (j.title != null || j.content != null)) {
+						lastCopyTitle.value = j.title != null ? String(j.title) : copyTitle.value.trim()
+						lastCopyContent.value = j.content != null ? String(j.content) : ''
+						result = '标题：' + lastCopyTitle.value + '\n正文：' + lastCopyContent.value
+					} else {
+						result = data.content != null ? String(data.content) : ''
+						lastCopyTitle.value = copyTitle.value.trim()
+						lastCopyContent.value = result
+					}
+				} else {
+					const j: any = data.json != null ? data.json : {}
+					result = '优先级：' + (j.priority != null ? String(j.priority) : '—') +
+						'\n打扰程度：' + (j.disturbance_level != null ? String(j.disturbance_level) : '—') +
+						'\n立即发送：' + (j.send_now == true ? '是' : '否') +
+						'\n理由：' + (j.reason != null ? String(j.reason) : '') +
+						'\n置信度：' + (j.confidence != null ? String(j.confidence) : '—')
+					if (result.indexOf('—') >= 0 && data.content != null && String(data.content).length > 0) result = String(data.content)
+				}
+				resultText.value = result
+				pushRecord(result)
+				uni.showToast({ title: '生成完成', icon: 'none' })
+			} catch (e: any) { toastErr(e) }
+			generating.value = false
+			return
+		}
 		const result: string = selectedAction.value == 'copy' ? buildCopyResult() : buildPriorityResult()
 		resultText.value = result
 		pushRecord(result)
@@ -391,13 +442,13 @@
 			if (r.id != id) continue
 			suppressClear.value = selectedAction.value != r.action
 			selectedAction.value = r.action
-			regionId.value = r.regionId
+			region_id.value = r.region_id
 			copyChannel.value = r.channel
-			copyEventType.value = r.eventType
+			copyEventType.value = r.event_type
 			copyTitle.value = r.action == 'copy' ? r.title : copyTitle.value
 			copyContent.value = r.content.length > 0 ? r.content : copyContent.value
 			copyNotes.value = r.notes
-			priorityMsgType.value = r.msgType
+			priorityMsgType.value = r.msg_type
 			priorityTitle.value = r.action == 'push-priority' ? r.title : priorityTitle.value
 			prioritySummary.value = r.summary.length > 0 ? r.summary : prioritySummary.value
 			priorityUrgency.value = r.urgency

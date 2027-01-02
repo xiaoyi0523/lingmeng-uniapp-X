@@ -1,8 +1,8 @@
 <template>
 	<!-- 事件模板：复刻 lingmeng admin notification/templates.uvue 业务（筛选关键字、列事件类型/标题模板/
 	     内容模板/渠道/状态/更新时间、新增/编辑弹窗含通知文案与变量插入/推送渠道多选/启用开关/
-	     预览效果接收人·发送人·关联对象、删除确认），UI 用 Pro X 组件重构，模拟数据不对接接口，
-	     增删改/启停/变量插入/预览替换均真实作用于本地数据 -->
+	     预览效果接收人·发送人·关联对象、删除确认），UI 用 Pro X 组件重构，批次B 双模式：模板为平台级无区域维度（源语义纠正，
+	     去虚构区域筛选/列/表单字段），接口走 /notifications/templates 全套 -->
 	<lm-shell title="事件模板" crumb="通知中心" active-module="notification" active-page="/notification/templates">
 		<view class="ct-page">
 			<view class="ct-row lm-mb8">
@@ -13,14 +13,17 @@
 				</view>
 			</view>
 
-			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			<lm-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="事件模板列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
 					empty-text="暂无模板，业务事件触发通知前需在此配置模板" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:notification-templates:add" cls="primary" text="新增模板" @click="openCreate"></lm-btn></view>
+					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="notification.template:write" text="批量启用" @click="batchEnabled(true)"></lm-btn></view>
+					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="notification.template:write" text="批量停用" @click="batchEnabled(false)"></lm-btn></view>
+					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="notification.template:write" text="批量删除" @click="batchDelete"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn perm="notification.template:write" cls="primary" text="新增模板" @click="openCreate"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
@@ -38,7 +41,7 @@
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>事件类型</text>
-							<view class="lm-flex-1"><lm-input v-model="fEventType" :disabled="editingId > 0" placeholder="如 order_paid，创建后不可改"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="fEventType" :disabled="editingId.length > 0" placeholder="如 order_paid，创建后不可改"></lm-input></view>
 						</view>
 						<text class="lm-hint">与后端业务事件标识一致，新增时填写，保存后不可修改</text>
 					</view>
@@ -56,14 +59,14 @@
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
-							<text class="ct-ffield-label">可用变量（{{ filteredVars.length }}/{{ varCatalog.length }}）</text>
+							<text class="ct-ffield-label">可用变量（{{ filteredVars.length }}/{{ varCatalog.value.length }}）</text>
 							<view class="lm-flex-1"><lm-input v-model="varKeyword" placeholder="搜索变量名或中文说明"></lm-input></view>
 						</view>
 						<text v-if="filteredVars.length == 0" class="lm-hint">没有匹配的变量</text>
 						<view v-for="v in filteredVars" :key="v.name" class="nt-var-row">
 							<view class="nt-var-main">
 								<text class="nt-var-name">{{ v.name }}</text>
-								<text class="nt-var-desc">{{ v.desc }}</text>
+								<text class="nt-var-desc">{{ v.description }}</text>
 							</view>
 							<lm-btn text="插入标题" @click="insertVariable(v.name, 'title')"></lm-btn>
 							<view class="lm-ml16"><lm-btn cls="primary" text="插入正文" @click="insertVariable(v.name, 'content')"></lm-btn></view>
@@ -87,12 +90,6 @@
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">启用此模板</text>
 							<view class="lm-flex-1"><lm-switch v-model="fEnabled" :label="fEnabled ? '启用' : '停用'"></lm-switch></view>
-						</view>
-					</view>
-					<view class="ct-form-col ct-w50">
-						<view class="ct-ffield">
-							<text class="ct-ffield-label">所属区域</text>
-							<view class="lm-flex-1"><lm-select v-model="fRegion" :options="regionOptions" placeholder="平台"></lm-select></view>
 						</view>
 					</view>
 				</view>
@@ -132,14 +129,14 @@
 						</view>
 					</view>
 					<view class="nt-preview-acts">
-						<lm-btn perm="lingmeng:notification-templates:execute" cls="primary" text="生成预览" @click="runPreview"></lm-btn>
+						<lm-btn perm="notification.template:read" cls="primary" text="生成预览" @click="runPreview"></lm-btn>
 					</view>
 					<view v-if="previewDone" class="nt-preview">
 						<text class="nt-preview-label">预览标题</text>
 						<text class="nt-preview-title">{{ previewTitle.length > 0 ? previewTitle : '—' }}</text>
 						<text class="nt-preview-label nt-preview-gap">预览正文</text>
 						<text class="nt-preview-content">{{ previewContent.length > 0 ? previewContent : '—' }}</text>
-						<text v-if="editingId == 0" class="nt-preview-warn">尚未保存模板，预览仅基于当前表单内容</text>
+						<text v-if="editingId.length == 0" class="nt-preview-warn">尚未保存模板，预览仅基于当前表单内容</text>
 						<text v-for="w in previewWarnings" :key="w" class="nt-preview-warn">{{ w }}</text>
 					</view>
 				</view>
@@ -153,20 +150,23 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptAct, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptActPerm, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { FilterOption } from '../../utils/types.uts'
-	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import noticeApi, { rowsOf, toastErr, fmtTimeAny } from '../../api/modules/notice.uts'
+	const isApi = isApiMode()
+	const checkedIds = ref<string[]>([])
 
 	// 字段对照源 notification/templates.uvue：id/event_type/title/content/channels
 	// (inapp/wechat_oa/wechat_mini/sms/push/webpush)/enabled/updated_at/warnings；
 	// 变量目录对照 variableCatalog，预览对照 previewTemplate 入参
 	type TemplateItem = {
-		id: number, eventType: string, title: string, content: string,
-		channels: string[], enabled: boolean, regionId: number, updatedAt: string
+		id: string, event_type: string, title: string, content: string,
+		channels: string[], enabled: boolean, updated_at: any, warnings: string[]
 	}
-	type VarItem = { name: string, desc: string, demo: string }
+	type VarItem = { name: string, source: string, target_type: string, description: string }
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type SelOpt = { label: string, value: string }
 
@@ -177,58 +177,113 @@
 	const contentExample: string = '在「' + openBrace + '.circle_name' + closeBrace + '」发表了新评论'
 
 	const items = ref<TemplateItem[]>([
-		{ id: 1, eventType: 'comment', title: openBrace + '.sender_name' + closeBrace + ' 评论了你的笔记', content: '在「' + openBrace + '.circle_name' + closeBrace + '」发表了新评论：' + openBrace + '.comment_excerpt' + closeBrace, channels: ['inapp', 'push'] as string[], enabled: true, regionId: 0, updatedAt: '2026-12-31 21:14' },
-		{ id: 2, eventType: 'note_liked', title: '你的笔记收到一个赞', content: openBrace + '.sender_name' + closeBrace + ' 赞了你的笔记「' + openBrace + '.note_title' + closeBrace + '」', channels: ['inapp'] as string[], enabled: true, regionId: 0, updatedAt: '2026-12-31 20:42' },
-		{ id: 3, eventType: 'order_paid', title: '订单已支付', content: '商城订单 ' + openBrace + '.order_no' + closeBrace + ' 已支付 ' + openBrace + '.amount' + closeBrace + ' 元，商家正在备货', channels: ['inapp', 'wechat_mini', 'sms'] as string[], enabled: true, regionId: 1, updatedAt: '2026-12-31 19:05' },
-		{ id: 4, eventType: 'refund_success', title: '退款到账', content: '你的订单退款 ' + openBrace + '.amount' + closeBrace + ' 元已退回余额', channels: ['inapp', 'wechat_oa'] as string[], enabled: true, regionId: 0, updatedAt: '2026-12-31 18:31' },
-		{ id: 5, eventType: 'member_approved', title: '入圈审核通过', content: '你加入圈子「' + openBrace + '.circle_name' + closeBrace + '」的申请已通过，欢迎入圈', channels: ['inapp', 'push'] as string[], enabled: true, regionId: 2, updatedAt: '2026-12-31 17:12' },
-		{ id: 6, eventType: 'circle_member_apply', title: '新的入圈申请', content: openBrace + '.sender_name' + closeBrace + ' 申请加入圈子「' + openBrace + '.circle_name' + closeBrace + '」，请及时审核', channels: ['inapp'] as string[], enabled: true, regionId: 1, updatedAt: '2026-12-31 16:00' },
-		{ id: 7, eventType: 'takeaway_order_status', title: '外卖订单状态更新', content: '你的外卖订单' + openBrace + '.order_status' + closeBrace + '，请留意取餐通知', channels: ['inapp', 'push', 'sms'] as string[], enabled: true, regionId: 3, updatedAt: '2026-12-30 22:10' },
-		{ id: 8, eventType: 'coupon', title: '优惠券到账', content: '一张' + openBrace + '.coupon_name' + closeBrace + '已放入你的卡包，' + openBrace + '.expire_days' + closeBrace + ' 天内有效', channels: ['inapp', 'wechat_mini'] as string[], enabled: true, regionId: 2, updatedAt: '2026-12-30 20:15' },
-		{ id: 9, eventType: 'new_follower', title: '新增一位关注者', content: openBrace + '.sender_name' + closeBrace + ' 关注了你，去看看他的主页吧', channels: ['inapp'] as string[], enabled: false, regionId: 0, updatedAt: '2026-12-30 18:03' },
-		{ id: 10, eventType: 'system', title: openBrace + '.broadcast_title' + closeBrace, content: openBrace + '.broadcast_content' + closeBrace, channels: ['inapp', 'push', 'webpush'] as string[], enabled: true, regionId: 0, updatedAt: '2026-12-30 09:30' },
-		{ id: 11, eventType: 'wallet_change', title: '钱包变动提醒', content: '你的余额变动 ' + openBrace + '.amount' + closeBrace + ' 元，来源：' + openBrace + '.source' + closeBrace, channels: ['inapp', 'sms'] as string[], enabled: true, regionId: 3, updatedAt: '2026-12-29 15:26' },
-		{ id: 12, eventType: 'report_handled', title: '举报处理结果', content: '你举报的内容已核实处理，感谢你维护社区环境', channels: ['inapp'] as string[], enabled: false, regionId: 1, updatedAt: '2026-12-29 11:48' }
+		{ id: '1', event_type: 'comment', title: openBrace + '.sender_name' + closeBrace + ' 评论了你的笔记', content: '在「', channels: ['inapp', enabled: true, updated_at: 1798722840, warnings: [] as string[] },
+		{ id: '2', event_type: 'note_liked', title: '你的笔记收到一个赞', content: openBrace + '.sender_name' + closeBrace + ' 赞了你的笔记「' + openBrace + '.note_title' + closeBrace + '」', channels: ['inapp'] as string[], enabled: true, updated_at: 1798720920, warnings: [] as string[] },
+		{ id: '3', event_type: 'order_paid', title: '订单已支付', content: '商城订单 ', channels: ['inapp', enabled: true, updated_at: 1798715100, warnings: [] as string[] },
+		{ id: '4', event_type: 'refund_success', title: '退款到账', content: '你的订单退款 ', channels: ['inapp', enabled: true, updated_at: 1798713060, warnings: [] as string[] },
+		{ id: '5', event_type: 'member_approved', title: '入圈审核通过', content: '你加入圈子「', channels: ['inapp', enabled: true, updated_at: 1798708320, warnings: [] as string[] },
+		{ id: '6', event_type: 'circle_member_apply', title: '新的入圈申请', content: openBrace + '.sender_name' + closeBrace + ' 申请加入圈子「' + openBrace + '.circle_name' + closeBrace + '」，请及时审核', channels: ['inapp'] as string[], enabled: true, updated_at: 1798704000, warnings: [] as string[] },
+		{ id: '7', event_type: 'takeaway_order_status', title: '外卖订单状态更新', content: '你的外卖订单', channels: ['inapp', enabled: true, updated_at: 1798639800, warnings: [] as string[] },
+		{ id: '8', event_type: 'coupon', title: '优惠券到账', content: '一张', channels: ['inapp', enabled: true, updated_at: 1798632900, warnings: [] as string[] },
+		{ id: '9', event_type: 'new_follower', title: '新增一位关注者', content: openBrace + '.sender_name' + closeBrace + ' 关注了你，去看看他的主页吧', channels: ['inapp'] as string[], enabled: false, updated_at: 1798624980, warnings: [] as string[] },
+		{ id: '10', event_type: 'system', title: openBrace + '.broadcast_title' + closeBrace, content: openBrace + '.broadcast_content' + closeBrace, channels: ['inapp', enabled: true, updated_at: 1798594200, warnings: [] as string[] },
+		{ id: '11', event_type: 'wallet_change', title: '钱包变动提醒', content: '你的余额变动 ', channels: ['inapp', enabled: true, updated_at: 1798529160, warnings: [] as string[] },
+		{ id: '12', event_type: 'report_handled', title: '举报处理结果', content: '你举报的内容已核实处理，感谢你维护社区环境', channels: ['inapp'] as string[], enabled: false, updated_at: 1798516080, warnings: [] as string[] }
 	])
-	const varCatalog: VarItem[] = [
-		{ name: 'sender_name', desc: '发送人昵称', demo: '过早达人' },
-		{ name: 'receiver_name', desc: '接收人昵称', demo: '江边散步' },
-		{ name: 'circle_name', desc: '圈子名称', demo: '武汉夜跑团' },
-		{ name: 'note_title', desc: '笔记标题', demo: '汉口江滩夜跑路线' },
-		{ name: 'comment_excerpt', desc: '评论摘要', demo: '这条路线晚上人少吗？' },
-		{ name: 'order_no', desc: '订单编号', demo: '77120' },
-		{ name: 'order_status', desc: '订单状态文案', demo: '已送达' },
-		{ name: 'amount', desc: '金额（元）', demo: '29.90' },
-		{ name: 'coupon_name', desc: '优惠券名称', demo: '满 30 减 8 元外卖券' },
-		{ name: 'expire_days', desc: '有效天数', demo: '3' },
-		{ name: 'source', desc: '资金来源', demo: '接单员收益结算' },
-		{ name: 'broadcast_title', desc: '广播标题', demo: '元旦活动开启' },
-		{ name: 'broadcast_content', desc: '广播正文', demo: '完成打卡可领取优惠券' }
-	] as VarItem[]
+	// 变量目录字段与后端 variables/catalog 一致；演示预览示例值本地保留
+	const varCatalog = ref<VarItem[]>([
+		{ name: 'sender_name', source: 'sender', target_type: '', description: '发送人昵称' },
+		{ name: 'receiver_name', source: 'receiver', target_type: '', description: '接收人昵称' },
+		{ name: 'circle_name', source: 'target', target_type: 'circle', description: '圈子名称' },
+		{ name: 'note_title', source: 'target', target_type: 'note', description: '笔记标题' },
+		{ name: 'comment_excerpt', source: 'target', target_type: 'comment', description: '评论摘要' },
+		{ name: 'order_no', source: 'target', target_type: 'order', description: '订单编号' },
+		{ name: 'order_status', source: 'target', target_type: 'order', description: '订单状态文案' },
+		{ name: 'amount', source: 'vars', target_type: '', description: '金额（元）' },
+		{ name: 'coupon_name', source: 'target', target_type: 'coupon', description: '优惠券名称' },
+		{ name: 'expire_days', source: 'vars', target_type: '', description: '有效天数' },
+		{ name: 'source', source: 'vars', target_type: '', description: '资金来源' },
+		{ name: 'broadcast_title', source: 'vars', target_type: '', description: '广播标题' },
+		{ name: 'broadcast_content', source: 'vars', target_type: '', description: '广播正文' }
+	] as VarItem[])
+	const varDemo: Map<string, string> = new Map<string, string>([
+		['sender_name', '过早达人'], ['receiver_name', '江边散步'], ['circle_name', '武汉夜跑团'],
+		['note_title', '汉口江滩夜跑路线'], ['comment_excerpt', '这条路线晚上人少吗？'],
+		['order_no', '77120'], ['order_status', '已送达'], ['amount', '29.90'],
+		['coupon_name', '满 30 减 8 元外卖券'], ['expire_days', '3'],
+		['source', '接单员收益结算'], ['broadcast_title', '元旦活动开启'],
+		['broadcast_content', '完成打卡可领取优惠券']
+	])
 	const channelOptions: SelOpt[] = [
 		{ label: '站内', value: 'inapp' }, { label: '公众号', value: 'wechat_oa' },
 		{ label: '小程序', value: 'wechat_mini' }, { label: '短信', value: 'sms' },
 		{ label: 'App 推送', value: 'push' }, { label: '浏览器推送', value: 'webpush' }
 	] as SelOpt[]
 	const channelLabels: string[] = ['站内', '公众号', '小程序', '短信', 'App 推送', '浏览器推送'] as string[]
-	const regionOptions: SelOpt[] = [
-		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
-		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	] as SelOpt[]
 
 	function refresh(): void {
 		const list: TemplateItem[] = []
 		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
 		items.value = list
 	}
-	function findItem(id: number): TemplateItem | null {
+	function findItem(id: string): TemplateItem | null {
 		for (let i: number = 0; i < items.value.length; i++) {
 			if (items.value[i].id == id) return items.value[i]
 		}
 		return null
 	}
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	function norm(o: any): TemplateItem {
+		const ch: string[] = []
+		if (o.channels != null) for (let i: number = 0; i < o.channels.length; i++) ch.push(String(o.channels[i]))
+		const wn: string[] = []
+		if (o.warnings != null) for (let i: number = 0; i < o.warnings.length; i++) wn.push(String(o.warnings[i]))
+		return {
+			id: String(o.id), event_type: String(o.event_type), title: o.title != null ? String(o.title) : '',
+			content: o.content != null ? String(o.content) : '', channels: ch,
+			enabled: o.enabled == true, updated_at: o.updated_at, warnings: wn
+		} as TemplateItem
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await noticeApi.get('/notifications/templates', {})
+			const rows: any[] = rowsOf(data)
+			const out: TemplateItem[] = []
+			for (let i: number = 0; i < rows.length; i++) out.push(norm(rows[i]))
+			items.value = out
+			const cat: any = await noticeApi.get('/notifications/variables/catalog', {})
+			const vars: any[] = rowsOf(cat)
+			if (vars.length > 0) {
+				const vout: VarItem[] = []
+				for (let i: number = 0; i < vars.length; i++) {
+					vout.push({
+						name: String(vars[i].name), source: vars[i].source != null ? String(vars[i].source) : '',
+						target_type: vars[i].target_type != null ? String(vars[i].target_type) : '',
+						description: vars[i].description != null ? String(vars[i].description) : ''
+					} as VarItem)
+				}
+				varCatalog.value = vout
+			}
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) { if (checkedIds.value[i] == id) found = true; else out.push(checkedIds.value[i]) }
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	async function batchDelete(): Promise<void> {
+		if (isApi) { try { await noticeApi.post('/notifications/templates/batch-delete', { ids: checkedIds.value }); checkedIds.value = []; load() } catch (e: any) { toastErr(e) } return }
+		const out: TemplateItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) if (checkedIds.value.indexOf(items.value[i].id) < 0) out.push(items.value[i])
+		items.value = out; checkedIds.value = []
+	}
+	async function batchEnabled(enabled: boolean): Promise<void> {
+		if (isApi) { try { await noticeApi.post('/notifications/templates/batch-update', { ids: checkedIds.value, enabled: enabled }); checkedIds.value = []; load() } catch (e: any) { toastErr(e) } return }
+		for (let i: number = 0; i < items.value.length; i++) if (checkedIds.value.indexOf(items.value[i].id) >= 0) items.value[i].enabled = enabled
+		checkedIds.value = []; refresh()
 	}
 	function channelLabel(v: string): string {
 		for (let i: number = 0; i < channelOptions.length; i++) {
@@ -257,8 +312,8 @@
 			if (end < 0) break
 			const name: string = text.substring(idx + 3, end).trim()
 			let known: boolean = false
-			for (let i: number = 0; i < varCatalog.length; i++) {
-				if (varCatalog[i].name == name) known = true
+			for (let i: number = 0; i < varCatalog.value.length; i++) {
+				if (varCatalog.value[i].name == name) known = true
 			}
 			if (!known && out.indexOf('未知变量 ' + name + '，发送时将原样保留') < 0) {
 				out.push('未知变量 ' + name + '，发送时将原样保留')
@@ -269,9 +324,10 @@
 	}
 	function renderPreview(text: string): string {
 		let out: string = text
-		for (let i: number = 0; i < varCatalog.length; i++) {
-			const token: string = openBrace + '.' + varCatalog[i].name + closeBrace
-			out = out.split(token).join(varCatalog[i].demo)
+		for (let i: number = 0; i < varCatalog.value.length; i++) {
+			const token: string = openBrace + '.' + varCatalog.value[i].name + closeBrace
+			const demo: string | undefined = varDemo.get(varCatalog.value[i].name)
+			out = out.split(token).join(demo != null ? demo : '')
 		}
 		return out
 	}
@@ -281,10 +337,9 @@
 	const keyword = ref('')
 	const enabledFilter = ref('')
 	const channelFilter = ref('')
-	const regionFilter = ref('')
 	const page = ref(1)
 	const pageSize = ref(20)
-	watch([keyword, enabledFilter, channelFilter, regionFilter], () => {
+	watch([keyword, enabledFilter, channelFilter], () => {
 		page.value = 1
 	})
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
@@ -305,21 +360,21 @@
 		if (key == 'kw') keyword.value = value
 		else if (key == 'enabled') enabledFilter.value = value
 		else if (key == 'channel') channelFilter.value = value
-		else if (key == 'region') regionFilter.value = value
 	}
 	function onReset(): void {
 		filterState.value = {}
 		keyword.value = ''
 		enabledFilter.value = ''
 		channelFilter.value = ''
-		regionFilter.value = ''
 		page.value = 1
 	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) { load(); return }
 		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个事件模板', icon: 'none' })
 	}
 	function onRefresh(): void {
+		if (isApi) { load(); return }
 		refresh()
 		uni.showToast({ title: '已刷新事件模板，共 ' + items.value.length.toString() + ' 个', icon: 'none' })
 	}
@@ -331,11 +386,10 @@
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: TemplateItem = items.value[i]
-			if (kw.length > 0 && r.eventType.indexOf(kw) < 0 && r.title.indexOf(kw) < 0 && r.content.indexOf(kw) < 0) continue
+			if (kw.length > 0 && r.event_type.indexOf(kw) < 0 && r.title.indexOf(kw) < 0 && r.content.indexOf(kw) < 0) continue
 			if (enabledFilter.value == '1' && !r.enabled) continue
 			if (enabledFilter.value == '0' && r.enabled) continue
 			if (channelFilter.value.length > 0 && r.channels.indexOf(channelFilter.value) < 0) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
 			out.push(r)
 		}
 		return out
@@ -346,20 +400,18 @@
 		let off: number = 0
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: TemplateItem = items.value[i]
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
 			total = total + 1
 			if (r.enabled) on = on + 1
 			else off = off + 1
 		}
-		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
 		return [
-			{ key: 'total', label: '模板总数', value: total.toString(), sub: scope, icon: 'file', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'total', label: '模板总数', value: total.toString(), sub: '平台级模板', icon: 'file', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
 			{ key: 'on', label: '启用中', value: on.toString(), sub: '事件触发即发送', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
 			{ key: 'off', label: '已停用', value: off.toString(), sub: '触发不发送', icon: 'eyeOff', color: '#909399', bg: 'rgba(144, 147, 153, 0.14)' }
 		]
 	})
 	const cols: PtCol[] = [
-		ptCol('event', '事件类型', 240), ptCol('region', '所属区域', 110), ptCol('title', '标题模板', 320),
+		ptCol('event', '事件类型', 240), ptCol('title', '标题模板', 320),
 		ptCol('content', '内容模板', 360), ptCol('channels', '渠道', 240), ptCol('enabled', '状态', 110),
 		ptCol('time', '更新时间', 190), ptCol('ops', '操作', 190)
 	]
@@ -370,33 +422,33 @@
 			const r: TemplateItem = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = [
-				ptAct('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
-				ptAct('toggle', 'toggle', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'),
-				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')
+				ptActPerm('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)', 'notification.template:write'),
+				ptActPerm('toggle', 'toggle', '#0E9F6E', 'rgba(19, 185, 129, 0.12)', 'notification.template:write'),
+				ptActPerm('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)', 'notification.template:write')
 			]
-			out.push(ptRow(r.id, [
-				ptCell('event', 'mono', r.eventType),
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+			const row = ptRow(r.id, [
+				ptCell('event', 'mono', r.event_type),
 				ptCell('title', 'bold', r.title),
 				ptCell('content', 'text', r.content.length > 0 ? r.content : '—'),
 				ptCell('channels', 'text', channelText(r.channels)),
 				ptPill('enabled', r.enabled ? '启用' : '停用', r.enabled ? 'green' : 'gray'),
-				ptCell('time', 'text', r.updatedAt),
+				ptCell('time', 'text', fmtTimeAny(r.updated_at)),
 				ops
-			]))
+			])
+			row.checked = checkedIds.value.indexOf(r.id) >= 0
+			out.push(row)
 		}
 		return out
 	})
 
 	// 表单弹窗
 	const formOpen = ref(false)
-	const editingId = ref(0)
+	const editingId = ref('')
 	const fEventType = ref('')
 	const fTitle = ref('')
 	const fContent = ref('')
 	const fChannels = ref<string[]>(['inapp'] as string[])
 	const fEnabled = ref(true)
-	const fRegion = ref('0')
 	const varKeyword = ref('')
 	const previewExpanded = ref(false)
 	const pReceiverId = ref('')
@@ -407,7 +459,7 @@
 	const previewTitle = ref('')
 	const previewContent = ref('')
 	const previewWarnings = ref<string[]>([] as string[])
-	const formTitle = computed<string>(() => editingId.value > 0 ? '编辑模板' : '新增模板')
+	const formTitle = computed<string>(() => editingId.value.length > 0 ? '编辑模板' : '新增模板')
 	const selectedChannelLabels = computed<string[]>(() => {
 		const out: string[] = []
 		for (let i: number = 0; i < fChannels.value.length; i++) out.push(channelLabel(fChannels.value[i]))
@@ -416,9 +468,9 @@
 	const filteredVars = computed<VarItem[]>(() => {
 		const q: string = varKeyword.value.trim().toLowerCase()
 		const out: VarItem[] = []
-		for (let i: number = 0; i < varCatalog.length; i++) {
-			const v: VarItem = varCatalog[i]
-			if (q.length > 0 && v.name.toLowerCase().indexOf(q) < 0 && v.desc.indexOf(q) < 0) continue
+		for (let i: number = 0; i < varCatalog.value.length; i++) {
+			const v: VarItem = varCatalog.value[i]
+			if (q.length > 0 && v.name.toLowerCase().indexOf(q) < 0 && v.description.indexOf(q) < 0) continue
 			out.push(v)
 		}
 		return out
@@ -444,26 +496,24 @@
 		varKeyword.value = ''
 	}
 	function openCreate(): void {
-		editingId.value = 0
+		editingId.value = ''
 		fEventType.value = ''
 		fTitle.value = ''
 		fContent.value = ''
 		fChannels.value = ['inapp'] as string[]
 		fEnabled.value = true
-		fRegion.value = regionFilter.value.length > 0 ? regionFilter.value : '0'
 		resetPreview()
 		formOpen.value = true
 	}
 	function openEdit(r: TemplateItem): void {
 		editingId.value = r.id
-		fEventType.value = r.eventType
+		fEventType.value = r.event_type
 		fTitle.value = r.title
 		fContent.value = r.content
 		const ch: string[] = []
 		for (let i: number = 0; i < r.channels.length; i++) ch.push(r.channels[i])
 		fChannels.value = ch.length > 0 ? ch : ['inapp'] as string[]
 		fEnabled.value = r.enabled
-		fRegion.value = r.regionId.toString()
 		resetPreview()
 		formOpen.value = true
 	}
@@ -493,7 +543,7 @@
 		}
 		fChannels.value = arr
 	}
-	function runPreview(): void {
+	async function runPreview(): Promise<void> {
 		if (fEventType.value.trim().length == 0) {
 			uni.showToast({ title: '请先填写事件类型', icon: 'none' })
 			return
@@ -503,33 +553,64 @@
 			uni.showToast({ title: '请填写接收人编号', icon: 'none' })
 			return
 		}
+		if (isApi) {
+			try {
+				const body: any = { event_type: fEventType.value.trim(), receiver_id: receiver }
+				const sender: number = parseInt(pSenderId.value.trim())
+				if (!isNaN(sender) && sender > 0) body.sender_id = sender
+				if (pTargetType.value.trim().length > 0) body.target_type = pTargetType.value.trim()
+				if (pTargetId.value.trim().length > 0) body.target_id = pTargetId.value.trim()
+				const data: any = await noticeApi.post('/notifications/templates/preview', body)
+				previewTitle.value = data.title != null ? String(data.title) : ''
+				previewContent.value = data.content != null ? String(data.content) : ''
+				const wn: string[] = []
+				if (data.warnings != null) for (let i: number = 0; i < data.warnings.length; i++) wn.push(String(data.warnings[i]))
+				if (data.found == false) wn.push('该事件类型尚未保存模板，预览基于默认文案')
+				previewWarnings.value = wn
+				previewDone.value = true
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		previewTitle.value = renderPreview(fTitle.value)
 		previewContent.value = renderPreview(fContent.value)
 		previewWarnings.value = formWarnings.value
 		previewDone.value = true
 	}
-	function submitForm(): void {
+	async function submitForm(): Promise<void> {
 		const eventType: string = fEventType.value.trim()
 		const title: string = fTitle.value.trim()
 		if (eventType.length == 0 || title.length == 0) {
 			uni.showToast({ title: '请填写事件类型与标题', icon: 'none' })
 			return
 		}
-		if (editingId.value == 0) {
+		if (isApi) {
+			try {
+				const body: any = {
+					event_type: eventType, title: title, content: fContent.value.trim(),
+					channels: fChannels.value, enabled: fEnabled.value
+				}
+				const data: any = editingId.value.length == 0
+					? await noticeApi.post('/notifications/templates', body)
+					: await noticeApi.put('/notifications/templates/' + editingId.value, body)
+				const wn: any = data.warnings
+				if (wn != null && wn.length > 0) uni.showToast({ title: String(wn[0]), icon: 'none' })
+				else uni.showToast({ title: '已保存', icon: 'none' })
+				formOpen.value = false
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editingId.value.length == 0) {
 			for (let i: number = 0; i < items.value.length; i++) {
-				if (items.value[i].eventType == eventType && items.value[i].regionId == parseInt(fRegion.value)) {
-					uni.showToast({ title: '该区域已存在事件类型 ' + eventType + ' 的模板', icon: 'none' })
+				if (items.value[i].event_type == eventType) {
+					uni.showToast({ title: '已存在事件类型 ' + eventType + ' 的模板', icon: 'none' })
 					return
 				}
 			}
-			let maxId: number = 0
-			for (let i: number = 0; i < items.value.length; i++) {
-				if (items.value[i].id > maxId) maxId = items.value[i].id
-			}
 			const item: TemplateItem = {
-				id: maxId + 1, eventType: eventType, title: title, content: fContent.value.trim(),
+				id: 'demo-' + (items.value.length + 1).toString(), event_type: eventType, title: title, content: fContent.value.trim(),
 				channels: fChannels.value, enabled: fEnabled.value,
-				regionId: parseInt(fRegion.value), updatedAt: '2027-01-01 07:52'
+				updated_at: 1798765920, warnings: [] as string[]
 			}
 			const list: TemplateItem[] = [item]
 			for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
@@ -541,8 +622,7 @@
 			r.content = fContent.value.trim()
 			r.channels = fChannels.value
 			r.enabled = fEnabled.value
-			r.regionId = parseInt(fRegion.value)
-			r.updatedAt = '2027-01-01 07:52'
+			r.updated_at = 1798765920
 			refresh()
 		}
 		if (formWarnings.value.length > 0) {
@@ -552,22 +632,37 @@
 		}
 		formOpen.value = false
 	}
-	function onRowAction(id: number, key: string): void {
+	async function onRowAction(id: string, key: string): Promise<void> {
 		const r: TemplateItem | null = findItem(id)
 		if (r == null) return
 		if (key == 'edit') {
 			openEdit(r)
 		} else if (key == 'toggle') {
+			if (isApi) {
+				try {
+					await noticeApi.put('/notifications/templates/' + id, {
+						event_type: r.event_type, title: r.title, content: r.content,
+						channels: r.channels, enabled: !r.enabled
+					})
+					uni.showToast({ title: r.event_type + (!r.enabled ? ' 已启用' : ' 已停用'), icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
 			r.enabled = !r.enabled
-			r.updatedAt = '2027-01-01 07:52'
+			r.updated_at = 1798765920
 			refresh()
-			uni.showToast({ title: r.eventType + (r.enabled ? ' 已启用' : ' 已停用'), icon: 'none' })
+			uni.showToast({ title: r.event_type + (r.enabled ? ' 已启用' : ' 已停用'), icon: 'none' })
 		} else if (key == 'delete') {
 			uni.showModal({
 				title: '删除模板',
-				content: '确定删除「' + r.eventType + '」？',
-				success: (res) => {
+				content: '确定删除「' + r.event_type + '」？',
+				success: async (res) => {
 					if (!res.confirm) return
+					if (isApi) {
+						try { await noticeApi.del('/notifications/templates/' + id); load() } catch (e: any) { toastErr(e) }
+						return
+					}
 					const list: TemplateItem[] = []
 					for (let i: number = 0; i < items.value.length; i++) {
 						if (items.value[i].id != id) list.push(items.value[i])

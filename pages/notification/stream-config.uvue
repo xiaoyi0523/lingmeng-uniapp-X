@@ -5,7 +5,8 @@
 	     callback_concurrency/dlq_max_attempts/callback_circuit_threshold/
 	     key_rotation_grace_hours/rate_limit(events_pull/long_poll/notes_pull/orders_pull/
 	     callback_out)/max_limit_ceiling(仅平台)/remark/configured/updated_at。
-	     平台与区域配置完全独立，未配置为内置默认关。模拟数据，作用于本地数据 -->
+	     平台与区域配置完全独立，未配置为内置默认关。批次B 双模式：接口走
+	     /admin/open-stream/region-configs，未配置区域前端拼内置默认关行 -->
 	<lm-shell title="流配置" crumb="通知中心" active-module="notification" active-page="/notification/stream-config">
 		<view class="ct-page">
 			<view class="ct-row lm-mb8">
@@ -19,7 +20,7 @@
 					empty-text="暂无匹配配置，可新增区域专属配置或编辑平台配置" :total="filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:notification-stream-config:add" cls="primary" text="新增区域配置" @click="openCreate"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn perm="openstream.config:write" cls="primary" text="新增区域配置" @click="openCreate"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 			<text class="lm-hint lm-hint--lh36 lm-hint--mt16">平台配置与区域配置完全独立，未配置区域为内置默认关，不回退平台配置；从平台复制只能走编辑弹窗里的显式复制按钮。</text>
@@ -30,8 +31,8 @@
 				<view v-if="isNew" class="ct-form-col ct-w100"><view class="ct-ffield"><text class="ct-ffield-label"><text class="lm-status-danger">*</text>目标区域</text>
 					<view class="lm-flex-1"><lm-select v-model="mRegion" :options="targetOpts" placeholder="请选择目标区域"></lm-select>
 					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">选择具体区域创建专属配置；平台配置请直接编辑列表中的平台配置行。</text></view></view></view>
-				<view v-if="!isNew && editingRegionId > 0" class="ct-form-col ct-w100">
-					<view class="nt-sec-head"><text class="nt-sec-t">开放流区域配置</text><lm-btn text="从平台复制" @click="copyFromPlatform"></lm-btn></view>
+				<view v-if="!isNew && editingRegionId != '0'" class="ct-form-col ct-w100">
+					<view class="nt-sec-head"><text class="nt-sec-t">开放流区域配置</text><lm-btn perm="openstream.config:write" text="从平台复制" @click="copyFromPlatform"></lm-btn></view>
 					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">{{ mConfigured ? '本区域已配置，保存后覆盖本区配置行。' : '本区域未配置（内置默认关），保存后新建本区配置行。' }}</text>
 				</view>
 				<view class="ct-form-col ct-w100"><text class="nt-sec-t">总开关</text></view>
@@ -81,7 +82,7 @@
 					<view class="lm-flex-1"><lm-input v-model="mRlOrders" placeholder="次/分钟"></lm-input></view></view></view>
 				<view class="ct-form-col ct-w33"><view class="ct-ffield"><text class="ct-ffield-label">callback_out 限流</text>
 					<view class="lm-flex-1"><lm-input v-model="mRlCallback" placeholder="次/分钟"></lm-input></view></view></view>
-				<view v-if="editingRegionId == 0 && !isNew" class="ct-form-col ct-w100">
+				<view v-if="editingRegionId == '0' && !isNew" class="ct-form-col ct-w100">
 					<text class="nt-sec-t">限流硬顶 max_limit_ceiling</text>
 					<text class="lm-hint lm-hint--lh36 lm-hint--mt16">仅平台配置可配（安全硬顶）；区域与接入点不得超过下列上限。</text>
 					<view class="ct-form-row">
@@ -98,7 +99,7 @@
 					<view class="lm-flex-1"><lm-textarea v-model="mRemark" placeholder="运营备注" :rows="2"></lm-textarea></view></view></view>
 			</view></view>
 			<template v-slot:footer>
-				<lm-btn v-if="!isNew && editingRegionId > 0 && mConfigured" text="删除配置" @click="askDelete"></lm-btn>
+				<lm-btn v-if="!isNew && editingRegionId != '0' && mConfigured" perm="openstream.config:write" text="删除配置" @click="askDelete"></lm-btn>
 				<lm-btn text="取消" @click="formOpen = false"></lm-btn>
 				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="submitForm"></lm-btn></view>
 			</template>
@@ -108,16 +109,38 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptActPerm, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import noticeApi, { rowsOf, toastErr, fmtTimeAny, loadRegionOpts } from '../../api/modules/notice.uts'
+	const isApi = isApiMode()
 
-	type Cfg = { id: number, regionId: number, configured: boolean, enabled: boolean, allowCallback: boolean, allowPull: boolean, allowWs: boolean, maxEndpoints: number, events: string[], payload: string, retry: number, timeout: number, concurrency: number, dlq: number, circuit: number, grace: number, rlEvents: number, rlLong: number, rlNotes: number, rlOrders: number, rlCallback: number, ceilEvents: number, ceilLong: number, ceilNotes: number, ceilOrders: number, ceilCallback: number, ceilTicket: number, ceilConn: number, remark: string, updatedAt: string }
+	type Cfg = {
+		configured: boolean, id: string, region_id: string, region_name: string, enabled: boolean,
+		allow_event_types: string[], max_endpoints: number, allow_callback: boolean, allow_ws: boolean,
+		allow_content_pull: boolean, default_delivery_mode: string, callback_retry_max: number,
+		callback_timeout_ms: number, callback_concurrency: number, dlq_max_attempts: number,
+		callback_circuit_threshold: number, key_rotation_grace_hours: number,
+		rate_limit: any, max_limit_ceiling: any, payload_profile: string, remark: string, updated_at: any
+	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type Opt = { label: string, value: string }
-	function regionLabel(id: number): string { return id == 0 ? '平台配置' : regionName(id) }
+	function regionLabel(r: Cfg): string {
+		if (r.region_name.length > 0) return r.region_id == '0' ? '平台配置' : r.region_name
+		const n = parseInt(r.region_id)
+		return isNaN(n) || n == 0 ? '平台配置' : regionName(n)
+	}
+	function rlLimit(r: Cfg, scene: string, fallback: number): number {
+		if (r.rate_limit != null && r.rate_limit[scene] != null && r.rate_limit[scene].limit != null) return Number(r.rate_limit[scene].limit)
+		return fallback
+	}
+	function ceilLimit(r: Cfg, scene: string, fallback: number): number {
+		if (r.max_limit_ceiling != null && r.max_limit_ceiling[scene] != null) return Number(r.max_limit_ceiling[scene])
+		return fallback
+	}
 	// 事件目录对照 openStream.types.uts OPEN_STREAM_EVENT_TYPE_OPTIONS（排除 hidden）
 	const eventOpts: Opt[] = [
 		{ label: '笔记发布', value: 'note.published' }, { label: '笔记点赞', value: 'note.liked' },
@@ -136,9 +159,9 @@
 	const payloadOpts: Opt[] = [
 		{ label: '精简 minimal', value: 'minimal' }, { label: '标准 standard', value: 'standard' }, { label: '完整 full', value: 'full' }
 	]
-	const targetOpts: Opt[] = [
+	const targetOpts = ref<Opt[]>([
 		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
+	] as Opt[])
 	function eventLabels(evs: string[]): string {
 		const out: string[] = []
 		for (let i: number = 0; i < evs.length && i < 4; i++) {
@@ -149,28 +172,84 @@
 		if (evs.length > 4) out.push('+' + (evs.length - 4).toString())
 		return out.length > 0 ? out.join('、') : '—'
 	}
-	function mk(id: number, regionId: number, configured: boolean, enabled: boolean, cb: boolean, pull: boolean, ws: boolean, maxEp: number, payload: string, remark: string, updatedAt: string): Cfg {
-		return { id: id, regionId: regionId, configured: configured, enabled: enabled, allowCallback: cb, allowPull: pull, allowWs: ws,
-			maxEndpoints: maxEp, events: ['note.published', 'note.liked', 'circle.member.apply', 'user.follow.created'] as string[],
-			payload: payload, retry: 5, timeout: 5000, concurrency: 10, dlq: 10, circuit: 10, grace: 72,
-			rlEvents: 600, rlLong: 120, rlNotes: 300, rlOrders: 300, rlCallback: 600,
-			ceilEvents: 3000, ceilLong: 600, ceilNotes: 1500, ceilOrders: 1500, ceilCallback: 3000, ceilTicket: 600, ceilConn: 200,
-			remark: remark, updatedAt: updatedAt }
+	function mk(regionId: string, configured: boolean, enabled: boolean, cb: boolean, pull: boolean, ws: boolean, maxEp: number, payload: string, remark: string, updatedAt: any): Cfg {
+		const rl: any = {}
+		const scenes: string[] = ['events_pull', 'long_poll', 'notes_pull', 'orders_pull', 'callback_out'] as string[]
+		const limits: number[] = [600, 120, 300, 300, 600] as number[]
+		for (let i: number = 0; i < scenes.length; i++) rl[scenes[i]] = { enabled: true, window_seconds: 60, limit: limits[i] }
+		return {
+			configured: configured, id: configured ? 'demo-' + regionId : '', region_id: regionId, region_name: '',
+			enabled: enabled, allow_event_types: ['note.published', 'note.liked', 'circle.member.apply', 'user.follow.created'] as string[],
+			max_endpoints: maxEp, allow_callback: cb, allow_ws: ws, allow_content_pull: pull,
+			default_delivery_mode: 'callback', callback_retry_max: 5, callback_timeout_ms: 5000,
+			callback_concurrency: 10, dlq_max_attempts: 10, callback_circuit_threshold: 10,
+			key_rotation_grace_hours: 72, rate_limit: rl,
+			max_limit_ceiling: regionId == '0' ? { events_pull: 3000, long_poll: 600, notes_pull: 1500, orders_pull: 1500, callback_out: 3000, ws_ticket: 600, ws_conn: 200 } : null,
+			payload_profile: payload, remark: remark, updated_at: updatedAt
+		} as Cfg
 	}
-	// 演示 8 行：平台+三区域配置/未配置混排（同区域多行仅为演示筛选，真实一区一行）
+	// 演示行：平台+三区域一区一行（郑州未配置内置默认关）
 	const items = ref<Cfg[]>([
-		mk(1, 0, true, true, true, true, true, 50, 'standard', '平台配置，含限流硬顶', '2026-12-31 21:14'),
-		mk(2, 1, true, true, true, true, true, 20, 'full', '武汉机器人活跃', '2026-12-31 20:42'),
-		mk(3, 2, true, true, true, true, false, 15, 'standard', '长沙未开 WS', '2026-12-30 18:03'),
-		mk(4, 3, false, false, false, false, false, 0, 'standard', '未配置，内置默认关', '—'),
-		mk(5, 1, true, true, false, true, true, 10, 'minimal', '仅拉取与 WS', '2026-12-29 11:08'),
-		mk(6, 2, true, false, true, true, true, 8, 'standard', '暂停对外推送', '2026-12-28 22:15'),
-		mk(7, 3, true, true, true, false, true, 12, 'standard', '郑州回调为主', '2026-12-27 08:00'),
-		mk(8, 0, true, true, true, true, false, 30, 'minimal', '平台精简档演示行', '2026-12-26 15:31')
+		mk('0', true, true, true, true, true, 50, 'standard', '平台配置，含限流硬顶', 1798718040),
+		mk('1', true, true, true, true, true, 20, 'full', '武汉机器人活跃', 1798716120),
+		mk('2', true, true, true, true, false, 15, 'standard', '长沙未开 WS', 1798620180),
+		mk('3', false, false, false, false, false, 0, 'standard', '未配置，内置默认关', null)
 	])
 	function refresh(): void { const l: Cfg[] = []; for (let i: number = 0; i < items.value.length; i++) l.push(items.value[i]); items.value = l }
-	function findItem(id: number): Cfg | null { for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id == id) return items.value[i]; return null }
-	function platformCfg(): Cfg | null { for (let i: number = 0; i < items.value.length; i++) if (items.value[i].regionId == 0) return items.value[i]; return null }
+	function findItem(regionId: string): Cfg | null { for (let i: number = 0; i < items.value.length; i++) if (items.value[i].region_id == regionId) return items.value[i]; return null }
+	function platformCfg(): Cfg | null { return findItem('0') }
+	function norm(o: any): Cfg {
+		const evs: string[] = []
+		if (o.allow_event_types != null) for (let i: number = 0; i < o.allow_event_types.length; i++) evs.push(String(o.allow_event_types[i]))
+		return {
+			configured: o.configured == true, id: o.id != null ? String(o.id) : '',
+			region_id: String(o.region_id), region_name: o.region_name != null ? String(o.region_name) : '',
+			enabled: o.enabled == true, allow_event_types: evs,
+			max_endpoints: Number(o.max_endpoints != null ? o.max_endpoints : 0),
+			allow_callback: o.allow_callback == true, allow_ws: o.allow_ws == true,
+			allow_content_pull: o.allow_content_pull == true,
+			default_delivery_mode: o.default_delivery_mode != null ? String(o.default_delivery_mode) : '',
+			callback_retry_max: Number(o.callback_retry_max != null ? o.callback_retry_max : 0),
+			callback_timeout_ms: Number(o.callback_timeout_ms != null ? o.callback_timeout_ms : 0),
+			callback_concurrency: Number(o.callback_concurrency != null ? o.callback_concurrency : 0),
+			dlq_max_attempts: Number(o.dlq_max_attempts != null ? o.dlq_max_attempts : 0),
+			callback_circuit_threshold: Number(o.callback_circuit_threshold != null ? o.callback_circuit_threshold : 0),
+			key_rotation_grace_hours: Number(o.key_rotation_grace_hours != null ? o.key_rotation_grace_hours : 72),
+			rate_limit: o.rate_limit, max_limit_ceiling: o.max_limit_ceiling,
+			payload_profile: o.payload_profile != null ? String(o.payload_profile) : 'standard',
+			remark: o.remark != null ? String(o.remark) : '', updated_at: o.updated_at
+		} as Cfg
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await noticeApi.get('/admin/open-stream/region-configs', {})
+			const rows: any[] = rowsOf(data)
+			const out: Cfg[] = []
+			for (let i: number = 0; i < rows.length; i++) out.push(norm(rows[i]))
+			// 未配置区域拼内置默认关行（平台/区域独立，不回退平台）
+			const opts: any[] = await loadRegionOpts([], '')
+			const targets: Opt[] = []
+			for (let i: number = 0; i < opts.length; i++) {
+				const v: string = String(opts[i].value)
+				if (v.length == 0 || v == '0') continue
+				targets.push({ label: String(opts[i].label), value: v } as Opt)
+				if (findIn(out, v) == null) {
+					const row: Cfg = mk(v, false, false, false, false, false, 0, 'standard', '未配置，内置默认关', null)
+					row.region_name = String(opts[i].label)
+					out.push(row)
+				}
+			}
+			if (findIn(out, '0') == null) out.unshift(mk('0', false, false, false, false, false, 0, 'standard', '未配置，内置默认关', null))
+			if (targets.length > 0) targetOpts.value = targets
+			items.value = out
+		} catch (e: any) { toastErr(e) }
+	}
+	function findIn(list: Cfg[], regionId: string): Cfg | null {
+		for (let i: number = 0; i < list.length; i++) if (list[i].region_id == regionId) return list[i]
+		return null
+	}
+	onMounted(() => { load() })
 
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
@@ -191,8 +270,8 @@
 		else if (key == 'region') regionFilter.value = value
 	}
 	function onReset(): void { filterState.value = {}; statusFilter.value = ''; regionFilter.value = ''; page.value = 1 }
-	function onQuery(): void { page.value = 1; uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条配置', icon: 'none' }) }
-	function onRefresh(): void { uni.showToast({ title: '已刷新流配置，共 ' + items.value.length.toString() + ' 条', icon: 'none' }) }
+	function onQuery(): void { page.value = 1; if (isApi) { load(); return } uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条配置', icon: 'none' }) }
+	function onRefresh(): void { if (isApi) { load(); return } uni.showToast({ title: '已刷新流配置，共 ' + items.value.length.toString() + ' 条', icon: 'none' }) }
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
 
@@ -202,7 +281,7 @@
 			const r: Cfg = items.value[i]
 			if (statusFilter.value == 'enabled' && !r.enabled) continue
 			if (statusFilter.value == 'disabled' && r.enabled) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (!rowInScope(parseInt(r.region_id), regionFilter.value)) continue
 			out.push(r)
 		}
 		return out
@@ -214,7 +293,7 @@
 		for (let i: number = 0; i < filtered.value.length; i++) {
 			if (filtered.value[i].enabled) enabled = enabled + 1
 			if (filtered.value[i].configured) configured = configured + 1
-			maxEp = maxEp + filtered.value[i].maxEndpoints
+			maxEp = maxEp + filtered.value[i].max_endpoints
 		}
 		return [
 			{ key: 'total', label: '配置合计', value: filtered.value.length.toString(), sub: '符合当前筛选', icon: 'rss', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
@@ -233,19 +312,19 @@
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: Cfg = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
-			const acts = [ptAct('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
-				ptAct('toggle', 'toggle', '#0E9F6E', 'rgba(19, 185, 129, 0.12)')]
-			if (r.regionId > 0 && r.configured) acts.push(ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)'))
+			const acts = [ptActPerm('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)', 'openstream.config:write'),
+				ptActPerm('toggle', 'toggle', '#0E9F6E', 'rgba(19, 185, 129, 0.12)', 'openstream.config:write')]
+			if (r.region_id != '0' && r.configured) acts.push(ptActPerm('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)', 'openstream.config:write'))
 			ops.acts = acts
-			out.push(ptRow(r.id, [
-				ptMedia('region', regionLabel(r.regionId), 'region_id=' + r.regionId.toString() + (r.regionId == 0 ? ' · 平台' : (r.configured ? '' : ' · 未配置')), '../../static/mock/logo-region-' + (r.regionId + 1).toString() + '.png'),
+			out.push(ptRow(r.region_id, [
+				ptMedia('region', regionLabel(r), 'region_id=' + r.region_id + (r.region_id == '0' ? ' · 平台' : (r.configured ? '' : ' · 未配置')), '../../static/mock/logo-region-' + (parseInt(r.region_id) + 1).toString() + '.png'),
 				ptPill('status', r.enabled ? '已启用' : '已关闭', r.enabled ? 'green' : 'gray'),
-				ptPill('callback', r.allowCallback ? '允许回调' : '禁回调', r.allowCallback ? 'blue' : 'gray'),
-				ptCell('max', 'bold', r.maxEndpoints.toString()),
-				ptCell('payload', 'mono', r.payload),
-				ptCell('events', 'text', eventLabels(r.events)),
+				ptPill('callback', r.allow_callback ? '允许回调' : '禁回调', r.allow_callback ? 'blue' : 'gray'),
+				ptCell('max', 'bold', r.max_endpoints.toString()),
+				ptCell('payload', 'mono', r.payload_profile),
+				ptCell('events', 'text', eventLabels(r.allow_event_types)),
 				ptCell('remark', 'text', r.remark.length > 0 ? r.remark : '—'),
-				ptCell('updated', 'text', r.updatedAt),
+				ptCell('updated', 'text', fmtTimeAny(r.updated_at)),
 				ops
 			]))
 		}
@@ -254,8 +333,8 @@
 
 	const formOpen = ref(false)
 	const isNew = ref(false)
-	const editingId = ref(0)
-	const editingRegionId = ref(0)
+	const editingId = ref('')
+	const editingRegionId = ref('0')
 	const mConfigured = ref(true)
 	const mRegion = ref('1')
 	const mEnabled = ref(true)
@@ -272,28 +351,30 @@
 	const mCeilEvents = ref('3000'); const mCeilLong = ref('600'); const mCeilNotes = ref('1500')
 	const mCeilOrders = ref('1500'); const mCeilCallback = ref('3000'); const mCeilTicket = ref('600'); const mCeilConn = ref('200')
 	const mRemark = ref('')
-	const formTitle = computed<string>(() => isNew.value ? '新增区域配置' : (editingRegionId.value == 0 ? '编辑平台配置' : '编辑区域配置'))
+	const formTitle = computed<string>(() => isNew.value ? '新增区域配置' : (editingRegionId.value == '0' ? '编辑平台配置' : '编辑区域配置'))
 	function fillForm(r: Cfg): void {
-		mEnabled.value = r.enabled; mAllowCallback.value = r.allowCallback; mAllowPull.value = r.allowPull; mAllowWs.value = r.allowWs
-		mMaxEndpoints.value = r.maxEndpoints.toString(); mPayload.value = r.payload; mRemark.value = r.remark
-		const evs: string[] = []; for (let i: number = 0; i < r.events.length; i++) evs.push(r.events[i]); mEvents.value = evs
-		mRetry.value = r.retry.toString(); mTimeout.value = r.timeout.toString(); mConcurrency.value = r.concurrency.toString()
-		mDlq.value = r.dlq.toString(); mCircuit.value = r.circuit.toString(); mGrace.value = r.grace.toString()
-		mRlEvents.value = r.rlEvents.toString(); mRlLong.value = r.rlLong.toString(); mRlNotes.value = r.rlNotes.toString()
-		mRlOrders.value = r.rlOrders.toString(); mRlCallback.value = r.rlCallback.toString()
-		mCeilEvents.value = r.ceilEvents.toString(); mCeilLong.value = r.ceilLong.toString(); mCeilNotes.value = r.ceilNotes.toString()
-		mCeilOrders.value = r.ceilOrders.toString(); mCeilCallback.value = r.ceilCallback.toString()
-		mCeilTicket.value = r.ceilTicket.toString(); mCeilConn.value = r.ceilConn.toString()
+		mEnabled.value = r.enabled; mAllowCallback.value = r.allow_callback; mAllowPull.value = r.allow_content_pull; mAllowWs.value = r.allow_ws
+		mMaxEndpoints.value = r.max_endpoints.toString(); mPayload.value = r.payload_profile; mRemark.value = r.remark
+		const evs: string[] = []; for (let i: number = 0; i < r.allow_event_types.length; i++) evs.push(r.allow_event_types[i]); mEvents.value = evs
+		mRetry.value = r.callback_retry_max.toString(); mTimeout.value = r.callback_timeout_ms.toString(); mConcurrency.value = r.callback_concurrency.toString()
+		mDlq.value = r.dlq_max_attempts.toString(); mCircuit.value = r.callback_circuit_threshold.toString(); mGrace.value = r.key_rotation_grace_hours.toString()
+		mRlEvents.value = rlLimit(r, 'events_pull', 600).toString(); mRlLong.value = rlLimit(r, 'long_poll', 120).toString()
+		mRlNotes.value = rlLimit(r, 'notes_pull', 300).toString(); mRlOrders.value = rlLimit(r, 'orders_pull', 300).toString()
+		mRlCallback.value = rlLimit(r, 'callback_out', 600).toString()
+		mCeilEvents.value = ceilLimit(r, 'events_pull', 3000).toString(); mCeilLong.value = ceilLimit(r, 'long_poll', 600).toString()
+		mCeilNotes.value = ceilLimit(r, 'notes_pull', 1500).toString(); mCeilOrders.value = ceilLimit(r, 'orders_pull', 1500).toString()
+		mCeilCallback.value = ceilLimit(r, 'callback_out', 3000).toString(); mCeilTicket.value = ceilLimit(r, 'ws_ticket', 600).toString()
+		mCeilConn.value = ceilLimit(r, 'ws_conn', 200).toString()
 	}
 	function openCreate(): void {
-		isNew.value = true; editingId.value = 0; editingRegionId.value = 1; mConfigured.value = false; mRegion.value = '1'
-		const base: Cfg = mk(0, 1, false, true, true, true, true, 20, 'standard', '', '')
+		isNew.value = true; editingId.value = ''; editingRegionId.value = '1'; mConfigured.value = false; mRegion.value = '1'
+		const base: Cfg = mk('1', false, true, true, true, true, 20, 'standard', '', null)
 		fillForm(base); formOpen.value = true
 	}
-	function openEdit(id: number): void {
-		const r: Cfg | null = findItem(id)
+	function openEdit(regionId: string): void {
+		const r: Cfg | null = findItem(regionId)
 		if (r == null) return
-		isNew.value = false; editingId.value = r.id; editingRegionId.value = r.regionId; mConfigured.value = r.configured
+		isNew.value = false; editingId.value = r.id; editingRegionId.value = r.region_id; mConfigured.value = r.configured
 		fillForm(r); formOpen.value = true
 	}
 	function copyFromPlatform(): void {
@@ -314,68 +395,116 @@
 		mEvents.value = out
 	}
 	function num(v: string, fallback: number): number { const n: number = parseInt(v.trim()); return isNaN(n) ? fallback : n }
-	function applyForm(r: Cfg): void {
-		r.enabled = mEnabled.value; r.allowCallback = mAllowCallback.value; r.allowPull = mAllowPull.value; r.allowWs = mAllowWs.value
-		r.maxEndpoints = num(mMaxEndpoints.value, 20); r.payload = mPayload.value; r.remark = mRemark.value.trim()
-		const evs: string[] = []; for (let i: number = 0; i < mEvents.value.length; i++) evs.push(mEvents.value[i]); r.events = evs
-		r.retry = num(mRetry.value, 5); r.timeout = num(mTimeout.value, 5000); r.concurrency = num(mConcurrency.value, 10)
-		r.dlq = num(mDlq.value, 10); r.circuit = num(mCircuit.value, 10); r.grace = num(mGrace.value, 72)
-		r.rlEvents = num(mRlEvents.value, 600); r.rlLong = num(mRlLong.value, 120); r.rlNotes = num(mRlNotes.value, 300)
-		r.rlOrders = num(mRlOrders.value, 300); r.rlCallback = num(mRlCallback.value, 600)
-		if (r.regionId == 0) {
-			r.ceilEvents = num(mCeilEvents.value, 3000); r.ceilLong = num(mCeilLong.value, 600); r.ceilNotes = num(mCeilNotes.value, 1500)
-			r.ceilOrders = num(mCeilOrders.value, 1500); r.ceilCallback = num(mCeilCallback.value, 3000)
-			r.ceilTicket = num(mCeilTicket.value, 600); r.ceilConn = num(mCeilConn.value, 200)
-		}
-		r.configured = true; r.updatedAt = '2027-01-01 07:46'
+	function formRateLimit(): any {
+		const rl: any = {}
+		const pairs: any[] = [
+			['events_pull', num(mRlEvents.value, 600)], ['long_poll', num(mRlLong.value, 120)],
+			['notes_pull', num(mRlNotes.value, 300)], ['orders_pull', num(mRlOrders.value, 300)],
+			['callback_out', num(mRlCallback.value, 600)]
+		]
+		for (let i: number = 0; i < pairs.length; i++) rl[pairs[i][0]] = { enabled: true, window_seconds: 60, limit: pairs[i][1] }
+		return rl
 	}
-	function submitForm(): void {
+	function formCeiling(): any {
+		return {
+			events_pull: num(mCeilEvents.value, 3000), long_poll: num(mCeilLong.value, 600),
+			notes_pull: num(mCeilNotes.value, 1500), orders_pull: num(mCeilOrders.value, 1500),
+			callback_out: num(mCeilCallback.value, 3000), ws_ticket: num(mCeilTicket.value, 600),
+			ws_conn: num(mCeilConn.value, 200)
+		}
+	}
+	function applyForm(r: Cfg): void {
+		r.enabled = mEnabled.value; r.allow_callback = mAllowCallback.value; r.allow_content_pull = mAllowPull.value; r.allow_ws = mAllowWs.value
+		r.max_endpoints = num(mMaxEndpoints.value, 20); r.payload_profile = mPayload.value; r.remark = mRemark.value.trim()
+		const evs: string[] = []; for (let i: number = 0; i < mEvents.value.length; i++) evs.push(mEvents.value[i]); r.allow_event_types = evs
+		r.callback_retry_max = num(mRetry.value, 5); r.callback_timeout_ms = num(mTimeout.value, 5000); r.callback_concurrency = num(mConcurrency.value, 10)
+		r.dlq_max_attempts = num(mDlq.value, 10); r.callback_circuit_threshold = num(mCircuit.value, 10); r.key_rotation_grace_hours = num(mGrace.value, 72)
+		r.rate_limit = formRateLimit()
+		if (r.region_id == '0') r.max_limit_ceiling = formCeiling()
+		r.configured = true; r.updated_at = 1798765560
+	}
+	async function submitForm(): Promise<void> {
 		if (mEvents.value.length == 0) { uni.showToast({ title: '至少保留一种事件', icon: 'none' }); return }
 		const grace: number = num(mGrace.value, 72)
 		if (grace < 1 || grace > 168) { uni.showToast({ title: 'Key 轮换宽限范围 1～168 小时', icon: 'none' }); return }
+		const targetRegion: string = isNew.value ? mRegion.value : editingRegionId.value
 		if (isNew.value) {
 			const rid: number = parseInt(mRegion.value)
 			if (isNaN(rid) || rid <= 0) { uni.showToast({ title: '请选择区域', icon: 'none' }); return }
-			for (let i: number = 0; i < items.value.length; i++) {
-				if (items.value[i].regionId == rid && items.value[i].configured) {
-					uni.showToast({ title: '该区域已有配置，请从列表编辑', icon: 'none' }); return
-				}
+			const exist: Cfg | null = findItem(mRegion.value)
+			if (exist != null && exist.configured) {
+				uni.showToast({ title: '该区域已有配置，请从列表编辑', icon: 'none' }); return
 			}
-			let maxId: number = 0
-			for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id > maxId) maxId = items.value[i].id
-			const item: Cfg = mk(maxId + 1, rid, true, true, true, true, true, 20, 'standard', '', '')
+		}
+		if (isApi) {
+			try {
+				const body: any = {
+					enabled: mEnabled.value, allow_event_types: mEvents.value,
+					max_endpoints: num(mMaxEndpoints.value, 20), allow_callback: mAllowCallback.value,
+					allow_ws: mAllowWs.value, allow_content_pull: mAllowPull.value,
+					callback_retry_max: num(mRetry.value, 5), callback_timeout_ms: num(mTimeout.value, 5000),
+					callback_concurrency: num(mConcurrency.value, 10), dlq_max_attempts: num(mDlq.value, 10),
+					callback_circuit_threshold: num(mCircuit.value, 10),
+					key_rotation_grace_hours: grace, rate_limit: formRateLimit(),
+					payload_profile: mPayload.value, remark: mRemark.value.trim()
+				}
+				if (targetRegion == '0') body.max_limit_ceiling = formCeiling()
+				await noticeApi.put('/admin/open-stream/region-configs/' + targetRegion, body)
+				formOpen.value = false; uni.showToast({ title: '已保存', icon: 'none' }); load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (isNew.value) {
+			const exist: Cfg | null = findItem(mRegion.value)
+			if (exist != null) { applyForm(exist); refresh(); formOpen.value = false; uni.showToast({ title: '已保存', icon: 'none' }); return }
+			const item: Cfg = mk(mRegion.value, true, true, true, true, true, 20, 'standard', '', null)
 			applyForm(item)
 			const list: Cfg[] = [item]
 			for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
 			items.value = list; formOpen.value = false; uni.showToast({ title: '已保存', icon: 'none' }); return
 		}
-		const r: Cfg | null = findItem(editingId.value)
+		const r: Cfg | null = findItem(editingRegionId.value)
 		if (r != null) applyForm(r)
 		refresh(); formOpen.value = false; uni.showToast({ title: '已保存', icon: 'none' })
 	}
 
 	const confirmOpen = ref(false)
-	const deleteId = ref(0)
+	const deleteId = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const r: Cfg | null = findItem(deleteId.value)
-		return { title: '删除区域配置', desc: '删除后' + (r != null ? regionLabel(r.regionId) : '本区域') + '回到未配置状态（内置默认关），不会使用平台配置。确认继续？', okText: '确定', primary: false }
+		return { title: '删除区域配置', desc: '删除后' + (r != null ? regionLabel(r) : '本区域') + '回到未配置状态（内置默认关），不会使用平台配置。确认继续？', okText: '确定', primary: false }
 	})
-	function askDelete(): void { deleteId.value = editingId.value; confirmOpen.value = true }
-	function onConfirmDelete(): void {
+	function askDelete(): void { deleteId.value = editingRegionId.value; confirmOpen.value = true }
+	async function onConfirmDelete(): Promise<void> {
+		if (isApi) {
+			try {
+				await noticeApi.del('/admin/open-stream/region-configs/' + deleteId.value)
+				confirmOpen.value = false; formOpen.value = false; uni.showToast({ title: '已删除', icon: 'none' }); load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const r: Cfg | null = findItem(deleteId.value)
 		if (r != null) {
-			r.configured = false; r.enabled = false; r.allowCallback = false; r.allowPull = false; r.allowWs = false
-			r.maxEndpoints = 0; r.remark = '未配置，内置默认关'; r.updatedAt = '—'
+			r.configured = false; r.enabled = false; r.allow_callback = false; r.allow_content_pull = false; r.allow_ws = false
+			r.max_endpoints = 0; r.remark = '未配置，内置默认关'; r.updated_at = null
 		}
 		refresh(); confirmOpen.value = false; formOpen.value = false; uni.showToast({ title: '已删除', icon: 'none' })
 	}
-	function onRowAction(id: number, key: string): void {
+	async function onRowAction(id: string, key: string): Promise<void> {
 		if (key == 'edit') { openEdit(id); return }
 		if (key == 'toggle') {
 			const r: Cfg | null = findItem(id)
 			if (r != null) {
 				if (!r.configured && !r.enabled) { openEdit(id); uni.showToast({ title: '本区域未配置，请先保存配置再启用', icon: 'none' }); return }
-				r.enabled = !r.enabled; r.updatedAt = '2027-01-01 07:46'; refresh()
+				if (isApi) {
+					try {
+						await noticeApi.put('/admin/open-stream/region-configs/' + id, { enabled: !r.enabled })
+						uni.showToast({ title: !r.enabled ? '已启用' : '已关闭', icon: 'none' })
+						load()
+					} catch (e: any) { toastErr(e) }
+					return
+				}
+				r.enabled = !r.enabled; r.updated_at = 1798765560; refresh()
 				uni.showToast({ title: r.enabled ? '已启用' : '已关闭', icon: 'none' })
 			}
 			return

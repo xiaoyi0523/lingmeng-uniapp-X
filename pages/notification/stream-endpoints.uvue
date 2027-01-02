@@ -5,7 +5,7 @@
 	     enabled/callback_paused/callback_paused_reason/consecutive_callback_failures/
 	     last_used_at/rate_limit_override(events_pull)/remark/created_at/updated_at。
 	     筛选状态+分类+搜索名称，操作新建/编辑/轮换Key/测试回调/恢复回调/启停/删除。
-	     模拟数据不对接接口，Key 为演示串，作用于本地数据 -->
+	     批次B 双模式：接口走 /admin/open-stream/endpoints*，Key 仅创建/轮换时显示一次 -->
 	<lm-shell title="接入点" crumb="通知中心" active-module="notification" active-page="/notification/stream-endpoints">
 		<view class="ct-page">
 			<view class="ct-row lm-mb8">
@@ -16,10 +16,15 @@
 			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 			<lm-card cls="ct-table-card">
 				<lm-table title="推送机器人接入点列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无接入点，创建后请妥善保存 API Key" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					empty-text="暂无接入点，创建后请妥善保存 API Key" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize" :checked-ids="checkedIds"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<view v-if="checkedIds.length > 0" class="lm-row">
+						<lm-btn perm="openstream.endpoint:write" text="批量启用" @click="onBatchUpdate(1)"></lm-btn>
+						<view class="lm-ml16"><lm-btn perm="openstream.endpoint:write" text="批量停用" @click="onBatchUpdate(0)"></lm-btn></view>
+						<view class="lm-ml16"><lm-btn perm="openstream.endpoint:write" text="批量删除" @click="onBatchDelete"></lm-btn></view>
+					</view>
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:notification-stream-endpoints:add" cls="primary" text="新建接入点" @click="openCreate"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn perm="openstream.endpoint:write" cls="primary" text="新建接入点" @click="openCreate"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 			<text class="lm-hint lm-hint--lh36 lm-hint--mt16">外部脚本/服务用 API Key 拉取事件或接收 HTTP 回调；行操作依次为编辑、轮换 Key、测试回调、恢复回调（熔断时）、启停、删除。</text>
@@ -102,16 +107,42 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptActPerm, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import noticeApi, { rowsOf, totalOf, toastErr, fmtTimeAny, loadRegionOpts } from '../../api/modules/notice.uts'
+	const isApi = isApiMode()
+	const totalCount = ref(0)
+	const checkedIds = ref<string[]>([])
+	const apiCounts = ref<any>(null)
+	function onToggleRow(id: string, on: boolean): void {
+		const out: string[] = []
+		for (let i: number = 0; i < checkedIds.value.length; i++) if (checkedIds.value[i] != id) out.push(checkedIds.value[i])
+		if (on) out.push(id)
+		checkedIds.value = out
+	}
 
-	type Ep = { id: number, regionId: number, name: string, kind: string, env: string, keyPrefix: string, events: string[], callbackUrl: string, hasSecret: boolean, modes: string[], ipAllow: string, scopeAll: boolean, enabled: boolean, paused: boolean, pausedReason: string, failures: number, lastUsed: string, rlOverride: string, remark: string, updatedAt: string }
+	type Ep = {
+		id: string, region_id: string, region_name: string, name: string, kind: string, environment: string,
+		api_key_prefix: string, event_types: string[], callback_url: string, has_callback_secret: boolean,
+		delivery_modes: string[], ip_allowlist: string[], scope_all_regions: boolean, enabled: boolean,
+		callback_paused: boolean, callback_paused_reason: string, consecutive_callback_failures: number,
+		rate_limit_override: any, last_used_at: any, remark: string, created_at: any, updated_at: any
+	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type Opt = { label: string, value: string }
-	function regionLabel(id: number): string { return id == 0 ? '平台' : regionName(id) }
+	function regionLabel(r: Ep): string {
+		if (r.region_name.length > 0) return r.region_name
+		const n = parseInt(r.region_id)
+		return isNaN(n) || n == 0 ? '平台' : regionName(n)
+	}
+	function rlOverrideText(r: Ep): string {
+		if (r.rate_limit_override != null && r.rate_limit_override['events_pull'] != null && r.rate_limit_override['events_pull'].limit != null) return String(r.rate_limit_override['events_pull'].limit)
+		return ''
+	}
 	const kindOpts: Opt[] = [
 		{ label: '笔记转发', value: 'note_forward' }, { label: '社交通知', value: 'social_alert' },
 		{ label: '外卖告警', value: 'takeaway_alert' }, { label: '服务表单', value: 'errand_alert' },
@@ -123,10 +154,10 @@
 	const deliveryOpts: Opt[] = [
 		{ label: 'Pull 拉取', value: 'pull' }, { label: 'HTTP 回调', value: 'callback' }, { label: 'WebSocket', value: 'ws' }
 	]
-	const regionOpts: Opt[] = [
+	const regionOpts = ref<Opt[]>([
 		{ label: '平台配置', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
+	] as Opt[])
 	// 事件目录对照 openStream.types.uts（节选常用，含五分类默认事件）
 	const eventOpts: Opt[] = [
 		{ label: '笔记发布', value: 'note.published' }, { label: '笔记点赞', value: 'note.liked' },
@@ -152,28 +183,70 @@
 		if (vals.length > max) out.push('+' + (vals.length - max).toString())
 		return out.length > 0 ? out.join(' · ') : '—'
 	}
-	function mk(id: number, regionId: number, name: string, kind: string, env: string, prefix: string, events: string[], url: string, modes: string[], enabled: boolean, paused: boolean, reason: string, failures: number, lastUsed: string, remark: string): Ep {
-		return { id: id, regionId: regionId, name: name, kind: kind, env: env, keyPrefix: prefix, events: events,
-			callbackUrl: url, hasSecret: url.length > 0, modes: modes, ipAllow: '', scopeAll: regionId == 0,
-			enabled: enabled, paused: paused, pausedReason: reason, failures: failures, lastUsed: lastUsed,
-			rlOverride: '', remark: remark, updatedAt: '2026-12-31 21:14' }
-	}
-	const items = ref<Ep[]>([
-		mk(1, 1, '校园 QQ 群机器人', 'note_forward', 'live', 'osk_live_wh01', ['note.published'], 'https://bot.example.com/qq/hook', ['callback', 'pull'], true, false, '', 0, '2027-01-01 07:20', '武汉笔记转发'),
-		mk(2, 1, '武汉社交通知助手', 'social_alert', 'live', 'osk_live_wh02', ['note.published', 'circle.member.apply', 'user.follow.created'], '', ['pull', 'ws'], true, false, '', 1, '2027-01-01 06:58', ''),
-		mk(3, 2, '长沙外卖告警', 'takeaway_alert', 'live', 'osk_live_cs01', ['takeaway.order.new', 'takeaway.order.accepted'], 'https://alert.example.com/takeaway', ['callback'], true, true, '连续失败 10 次已熔断', 10, '2026-12-31 23:41', '待恢复回调'),
-		mk(4, 2, '星城服务表单机器人', 'errand_alert', 'live', 'osk_live_cs02', ['errand.order.created', 'errand.rider.assigned'], '', ['pull'], true, false, '', 0, '2026-12-31 22:10', ''),
-		mk(5, 3, '郑州混合推送', 'mixed', 'live', 'osk_live_zz01', ['note.published', 'circle.member.apply', 'user.follow.created'], 'https://push.example.com/zz', ['callback', 'ws'], true, false, '', 2, '2026-12-31 21:03', ''),
-		mk(6, 0, '平台数据同步', 'mixed', 'live', 'osk_live_pl01', ['note.published', 'store.order.paid'], '', ['pull'], true, false, '', 0, '2027-01-01 07:31', '跨区拉取'),
-		mk(7, 1, '沙箱联调机器人', 'mixed', 'test', 'osk_test_wh01', ['note.published'], 'https://sandbox.example.com/hook', ['callback'], true, false, '', 0, '2026-12-30 16:20', '联调用'),
-		mk(8, 3, '郑州笔记转发（停用）', 'note_forward', 'live', 'osk_live_zz02', ['note.published'], '', ['pull'], false, false, '', 0, '2026-12-20 10:05', '已停用'),
-		mk(9, 2, '长沙抽奖通知', 'social_alert', 'live', 'osk_live_cs03', ['lottery.published', 'lottery.drawn'], 'https://bot.example.com/lottery', ['callback', 'pull'], true, false, '', 0, '2026-12-31 19:44', ''),
-		mk(10, 0, '商城订单同步', 'mixed', 'live', 'osk_live_pl02', ['store.order.paid', 'store.order.shipped'], 'https://erp.example.com/orders', ['callback'], true, true, '回调返回 500 连续熔断', 12, '2026-12-31 18:31', ''),
-		mk(11, 1, '武汉圈子审核助手', 'social_alert', 'live', 'osk_live_wh03', ['circle.member.apply', 'circle.member.approved'], '', ['ws'], true, false, '', 0, '2027-01-01 07:12', ''),
-		mk(12, 3, '郑州外卖骑手派单', 'takeaway_alert', 'test', 'osk_test_zz01', ['takeaway.order.new'], '', ['pull'], false, false, '', 0, '—', '沙箱未启用')
-	])
+	const items = ref<Ep[]>([]>([
+		{ id: '1', region_id: '1', region_name: '', name: '校园 QQ 群机器人', kind: 'note_forward', environment: 'live', api_key_prefix: 'osk_live_wh01', event_types: ['note.published'], callback_url: 'https://bot.example.com/qq/hook', has_callback_secret: true, delivery_modes: ['callback', 'pull'], ip_allowlist: [] as string[], scope_all_regions: false, enabled: true, callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 0, rate_limit_override: null, last_used_at: 1798759200, remark: '武汉笔记转发', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '2', region_id: '1', region_name: '', name: '武汉社交通知助手', kind: 'social_alert', environment: 'live', api_key_prefix: 'osk_live_wh02', event_types: ['note.published', 'circle.member.apply', 'user.follow.created'], callback_url: '', has_callback_secret: false, delivery_modes: ['pull', 'ws'], ip_allowlist: [] as string[], scope_all_regions: false, enabled: true, callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 1, rate_limit_override: null, last_used_at: 1798757880, remark: '', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '3', region_id: '2', region_name: '', name: '长沙外卖告警', kind: 'takeaway_alert', environment: 'live', api_key_prefix: 'osk_live_cs01', event_types: ['takeaway.order.new', 'takeaway.order.accepted'], callback_url: 'https://alert.example.com/takeaway', has_callback_secret: true, delivery_modes: ['callback'], ip_allowlist: [] as string[], scope_all_regions: false, enabled: true, callback_paused: true, callback_paused_reason: '连续失败 10 次已熔断', consecutive_callback_failures: 10, rate_limit_override: null, last_used_at: 1798731660, remark: '待恢复回调', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '4', region_id: '2', region_name: '', name: '星城服务表单机器人', kind: 'errand_alert', environment: 'live', api_key_prefix: 'osk_live_cs02', event_types: ['errand.order.created', 'errand.rider.assigned'], callback_url: '', has_callback_secret: false, delivery_modes: ['pull'], ip_allowlist: [] as string[], scope_all_regions: false, enabled: true, callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 0, rate_limit_override: null, last_used_at: 1798726200, remark: '', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '5', region_id: '3', region_name: '', name: '郑州混合推送', kind: 'mixed', environment: 'live', api_key_prefix: 'osk_live_zz01', event_types: ['note.published', 'circle.member.apply', 'user.follow.created'], callback_url: 'https://push.example.com/zz', has_callback_secret: true, delivery_modes: ['callback', 'ws'], ip_allowlist: [] as string[], scope_all_regions: false, enabled: true, callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 2, rate_limit_override: null, last_used_at: 1798722180, remark: '', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '6', region_id: '0', region_name: '', name: '平台数据同步', kind: 'mixed', environment: 'live', api_key_prefix: 'osk_live_pl01', event_types: ['note.published', 'store.order.paid'], callback_url: '', has_callback_secret: false, delivery_modes: ['pull'], ip_allowlist: [] as string[], scope_all_regions: true, enabled: true, callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 0, rate_limit_override: null, last_used_at: 1798759860, remark: '跨区拉取', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '7', region_id: '1', region_name: '', name: '沙箱联调机器人', kind: 'mixed', environment: 'test', api_key_prefix: 'osk_test_wh01', event_types: ['note.published'], callback_url: 'https://sandbox.example.com/hook', has_callback_secret: true, delivery_modes: ['callback'], ip_allowlist: [] as string[], scope_all_regions: false, enabled: true, callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 0, rate_limit_override: null, last_used_at: 1798618800, remark: '联调用', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '8', region_id: '3', region_name: '', name: '郑州笔记转发（停用）', kind: 'note_forward', environment: 'live', api_key_prefix: 'osk_live_zz02', event_types: ['note.published'], callback_url: '', has_callback_secret: false, delivery_modes: ['pull'], ip_allowlist: [] as string[], scope_all_regions: false, enabled: false, callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 0, rate_limit_override: null, last_used_at: 1797732300, remark: '已停用', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '9', region_id: '2', region_name: '', name: '长沙抽奖通知', kind: 'social_alert', environment: 'live', api_key_prefix: 'osk_live_cs03', event_types: ['lottery.published', 'lottery.drawn'], callback_url: 'https://bot.example.com/lottery', has_callback_secret: true, delivery_modes: ['callback', 'pull'], ip_allowlist: [] as string[], scope_all_regions: false, enabled: true, callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 0, rate_limit_override: null, last_used_at: 1798717440, remark: '', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '10', region_id: '0', region_name: '', name: '商城订单同步', kind: 'mixed', environment: 'live', api_key_prefix: 'osk_live_pl02', event_types: ['store.order.paid', 'store.order.shipped'], callback_url: 'https://erp.example.com/orders', has_callback_secret: true, delivery_modes: ['callback'], ip_allowlist: [] as string[], scope_all_regions: true, enabled: true, callback_paused: true, callback_paused_reason: '回调返回 500 连续熔断', consecutive_callback_failures: 12, rate_limit_override: null, last_used_at: 1798713060, remark: '', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '11', region_id: '1', region_name: '', name: '武汉圈子审核助手', kind: 'social_alert', environment: 'live', api_key_prefix: 'osk_live_wh03', event_types: ['circle.member.apply', 'circle.member.approved'], callback_url: '', has_callback_secret: false, delivery_modes: ['ws'], ip_allowlist: [] as string[], scope_all_regions: false, enabled: true, callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 0, rate_limit_override: null, last_used_at: 1798758720, remark: '', created_at: 1798670340, updated_at: 1798670340 },
+		{ id: '12', region_id: '3', region_name: '', name: '郑州外卖骑手派单', kind: 'takeaway_alert', environment: 'test', api_key_prefix: 'osk_test_zz01', event_types: ['takeaway.order.new'], callback_url: '', has_callback_secret: false, delivery_modes: ['pull'], ip_allowlist: [] as string[], scope_all_regions: false, enabled: false, callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 0, rate_limit_override: null, last_used_at: null, remark: '沙箱未启用', created_at: 1798670340, updated_at: 1798670340 }
+	]))
 	function refresh(): void { const l: Ep[] = []; for (let i: number = 0; i < items.value.length; i++) l.push(items.value[i]); items.value = l }
-	function findItem(id: number): Ep | null { for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id == id) return items.value[i]; return null }
+	function findItem(id: string): Ep | null { for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id == id) return items.value[i]; return null }
+	function strArr(v: any): string[] {
+		const out: string[] = []
+		if (v != null) for (let i: number = 0; i < v.length; i++) out.push(String(v[i]))
+		return out
+	}
+	function norm(o: any): Ep {
+		return {
+			id: String(o.id), region_id: String(o.region_id),
+			region_name: o.region_name != null ? String(o.region_name) : '',
+			name: o.name != null ? String(o.name) : '', kind: o.kind != null ? String(o.kind) : '',
+			environment: o.environment != null ? String(o.environment) : '',
+			api_key_prefix: o.api_key_prefix != null ? String(o.api_key_prefix) : '',
+			event_types: strArr(o.event_types), callback_url: o.callback_url != null ? String(o.callback_url) : '',
+			has_callback_secret: o.has_callback_secret == true, delivery_modes: strArr(o.delivery_modes),
+			ip_allowlist: strArr(o.ip_allowlist), scope_all_regions: o.scope_all_regions == true,
+			enabled: o.enabled == true, callback_paused: o.callback_paused == true,
+			callback_paused_reason: o.callback_paused_reason != null ? String(o.callback_paused_reason) : '',
+			consecutive_callback_failures: Number(o.consecutive_callback_failures != null ? o.consecutive_callback_failures : 0),
+			rate_limit_override: o.rate_limit_override, last_used_at: o.last_used_at,
+			remark: o.remark != null ? String(o.remark) : '', created_at: o.created_at, updated_at: o.updated_at
+		} as Ep
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const q: string[] = ['page=' + page.value.toString(), 'page_size=' + pageSize.value.toString()]
+			if (keyword.value.trim().length > 0) q.push('keyword=' + encodeURIComponent(keyword.value.trim()))
+			if (statusFilter.value == 'enabled') q.push('enabled=true')
+			if (statusFilter.value == 'disabled') q.push('enabled=false')
+			if (kindFilter.value.length > 0) q.push('kind=' + kindFilter.value)
+			if (regionFilter.value.length > 0) q.push('region_id=' + regionFilter.value)
+			const data: any = await noticeApi.get('/admin/open-stream/endpoints?' + q.join('&'), {})
+			const rows: any[] = rowsOf(data)
+			const out: Ep[] = []
+			for (let i: number = 0; i < rows.length; i++) out.push(norm(rows[i]))
+			items.value = out
+			totalCount.value = totalOf(data)
+			const cq: string = regionFilter.value.length > 0 ? '?region_id=' + regionFilter.value : ''
+			apiCounts.value = await noticeApi.get('/admin/open-stream/endpoints/counts' + cq, {})
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(async () => {
+		if (isApi) {
+			const opts: any[] = await loadRegionOpts([{ label: '平台配置', value: '0' }] as any[], '')
+			if (opts.length > 1) regionOpts.value = opts as Opt[]
+		}
+		load()
+	})
 
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
@@ -203,13 +276,39 @@
 		else if (key == 'kind') kindFilter.value = value
 		else if (key == 'region') regionFilter.value = value
 	}
-	function onReset(): void { filterState.value = {}; keyword.value = ''; statusFilter.value = ''; kindFilter.value = ''; regionFilter.value = ''; page.value = 1 }
-	function onQuery(): void { page.value = 1; uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个接入点', icon: 'none' }) }
-	function onRefresh(): void { uni.showToast({ title: '已刷新接入点，共 ' + items.value.length.toString() + ' 条', icon: 'none' }) }
-	function onPage(p: number): void { page.value = p }
-	function onSize(s: number): void { pageSize.value = s }
+	function onReset(): void { filterState.value = {}; keyword.value = ''; statusFilter.value = ''; kindFilter.value = ''; regionFilter.value = ''; page.value = 1; if (isApi) load() }
+	function onQuery(): void { page.value = 1; if (isApi) { load(); return } uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个接入点', icon: 'none' }) }
+	function onRefresh(): void { if (isApi) { load(); return } uni.showToast({ title: '已刷新接入点，共 ' + items.value.length.toString() + ' 条', icon: 'none' }) }
+	function onPage(p: number): void { page.value = p; if (isApi) load() }
+	function onSize(s: number): void { pageSize.value = s; page.value = 1; if (isApi) load() }
+	async function onBatchUpdate(status: number): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await noticeApi.post('/admin/open-stream/endpoints/batch-update', { ids: checkedIds.value, status: status })
+				checkedIds.value = []; uni.showToast({ title: status == 1 ? '已批量启用' : '已批量停用', icon: 'none' }); load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < items.value.length; i++) if (checkedIds.value.indexOf(items.value[i].id) >= 0) items.value[i].enabled = status == 1
+		checkedIds.value = []; refresh(); uni.showToast({ title: status == 1 ? '已批量启用' : '已批量停用', icon: 'none' })
+	}
+	async function onBatchDelete(): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await noticeApi.post('/admin/open-stream/endpoints/batch-delete', { ids: checkedIds.value })
+				checkedIds.value = []; uni.showToast({ title: '已批量删除', icon: 'none' }); load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		const list: Ep[] = []
+		for (let i: number = 0; i < items.value.length; i++) if (checkedIds.value.indexOf(items.value[i].id) < 0) list.push(items.value[i])
+		items.value = list; checkedIds.value = []; uni.showToast({ title: '已批量删除', icon: 'none' })
+	}
 
 	const filtered = computed<Ep[]>(() => {
+		if (isApi) return items.value
 		const out: Ep[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < items.value.length; i++) {
@@ -218,17 +317,25 @@
 			if (statusFilter.value == 'enabled' && !r.enabled) continue
 			if (statusFilter.value == 'disabled' && r.enabled) continue
 			if (kindFilter.value.length > 0 && r.kind != kindFilter.value) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (!rowInScope(parseInt(r.region_id), regionFilter.value)) continue
 			out.push(r)
 		}
 		return out
 	})
 	const statCards = computed<StatCard[]>(() => {
+		if (isApi && apiCounts.value != null) {
+			const c: any = apiCounts.value
+			return [
+				{ key: 'total', label: '接入点合计', value: String(c.total), sub: '回调启用 ' + String(c.callback_enabled) + ' 个', icon: 'bot', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+				{ key: 'enabled', label: '已启用', value: String(c.enabled), sub: '停用 ' + String(c.disabled) + ' 个', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+				{ key: 'paused', label: '回调熔断', value: String(c.callback_paused), sub: Number(c.callback_paused) > 0 ? '需恢复回调' : '正常', icon: 'alert', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.1)' }
+			]
+		}
 		let enabled: number = 0
 		let paused: number = 0
 		for (let i: number = 0; i < filtered.value.length; i++) {
 			if (filtered.value[i].enabled) enabled = enabled + 1
-			if (filtered.value[i].paused) paused = paused + 1
+			if (filtered.value[i].callback_paused) paused = paused + 1
 		}
 		return [
 			{ key: 'total', label: '接入点合计', value: filtered.value.length.toString(), sub: '符合当前筛选', icon: 'bot', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
@@ -243,38 +350,40 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: Ep = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
-			const acts = [ptAct('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
-				ptAct('rotate', 'key', '#F59E0B', 'rgba(245, 158, 11, 0.14)'),
-				ptAct('test', 'send', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
-			if (r.paused) acts.push(ptAct('resume', 'restart', '#F59E0B', 'rgba(245, 158, 11, 0.14)'))
-			acts.push(ptAct('toggle', 'toggle', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'))
-			acts.push(ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)'))
+			const acts = [ptActPerm('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)', 'openstream.endpoint:write'),
+				ptActPerm('rotate', 'key', '#F59E0B', 'rgba(245, 158, 11, 0.14)', 'openstream.endpoint:write'),
+				ptActPerm('test', 'send', '#377DFF', 'rgba(55, 125, 255, 0.12)', 'openstream.endpoint:write')]
+			if (r.callback_paused) acts.push(ptActPerm('resume', 'restart', '#F59E0B', 'rgba(245, 158, 11, 0.14)', 'openstream.endpoint:write'))
+			acts.push(ptActPerm('toggle', 'toggle', '#0E9F6E', 'rgba(19, 185, 129, 0.12)', 'openstream.endpoint:write'))
+			acts.push(ptActPerm('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)', 'openstream.endpoint:write'))
 			ops.acts = acts
 			let statusText: string = r.enabled ? '启用' : '停用'
-			if (r.env == 'test') statusText = statusText + ' · 沙箱'
-			if (r.paused) statusText = '回调熔断'
-			if (r.scopeAll) statusText = statusText + ' · 跨区'
-			out.push(ptRow(r.id, [
-				ptMedia('ep', r.name, regionLabel(r.regionId) + ' · Key ' + r.keyPrefix + '***', '../../static/mock/logo-circle-' + ((r.id % 12) + 1).toString() + '.png'),
-				ptPill('status', statusText, r.paused ? 'red' : (r.enabled ? 'green' : 'gray')),
+			if (r.environment == 'test') statusText = statusText + ' · 沙箱'
+			if (r.callback_paused) statusText = '回调熔断'
+			if (r.scope_all_regions) statusText = statusText + ' · 跨区'
+			const row: PtRow = ptRow(r.id, [
+				ptMedia('ep', r.name, regionLabel(r) + ' · Key ' + r.api_key_prefix + '***', '../../static/mock/logo-circle-' + ((parseInt(r.id) % 12) + 1).toString() + '.png'),
+				ptPill('status', statusText, r.callback_paused ? 'red' : (r.enabled ? 'green' : 'gray')),
 				ptPill('kind', kindLabel(r.kind), 'blue'),
-				ptCell('events', 'text', labelsOf(eventOpts, r.events, 4)),
-				ptCell('modes', 'text', labelsOf(deliveryOpts, r.modes, 3)),
-				ptCell('callback', 'text', r.paused && r.pausedReason.length > 0 ? r.pausedReason : (r.callbackUrl.length > 0 ? '回调 ' + r.callbackUrl : '—')),
-				ptCell('last', 'text', r.lastUsed),
+				ptCell('events', 'text', labelsOf(eventOpts, r.event_types, 4)),
+				ptCell('modes', 'text', labelsOf(deliveryOpts, r.delivery_modes, 3)),
+				ptCell('callback', 'text', r.callback_paused && r.callback_paused_reason.length > 0 ? r.callback_paused_reason : (r.callback_url.length > 0 ? '回调 ' + r.callback_url : '—')),
+				ptCell('last', 'text', fmtTimeAny(r.last_used_at)),
 				ops
-			]))
+			])
+			row.checked = checkedIds.value.indexOf(r.id) >= 0
+			out.push(row)
 		}
 		return out
 	})
 
 	const formOpen = ref(false)
 	const isNew = ref(true)
-	const editingId = ref(0)
+	const editingId = ref('')
 	const mRegion = ref('0')
 	const mName = ref('')
 	const mKind = ref('mixed')
@@ -298,7 +407,7 @@
 		return ['note.published', 'circle.member.apply', 'user.follow.created']
 	}
 	function openCreate(): void {
-		isNew.value = true; editingId.value = 0
+		isNew.value = true; editingId.value = ''
 		mRegion.value = regionFilter.value.length > 0 ? regionFilter.value : '0'
 		mName.value = ''; mKind.value = 'mixed'; mEnv.value = 'live'
 		mEvents.value = defaultEvents('mixed'); mModes.value = ['pull']
@@ -306,16 +415,29 @@
 		mIpAllow.value = ''; mRlOverride.value = ''; mRemark.value = ''; plainKey.value = ''; keyHint.value = ''
 		formOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const r: Ep | null = findItem(id)
 		if (r == null) return
-		isNew.value = false; editingId.value = r.id; mRegion.value = r.regionId.toString(); mName.value = r.name
-		mKind.value = r.kind; mEnv.value = r.env; mCallbackUrl.value = r.callbackUrl; mCallbackSecret.value = ''
-		mEnabled.value = r.enabled; mScopeAll.value = r.scopeAll; mIpAllow.value = r.ipAllow
-		mRlOverride.value = r.rlOverride; mRemark.value = r.remark; plainKey.value = ''; keyHint.value = ''
-		const evs: string[] = []; for (let i: number = 0; i < r.events.length; i++) evs.push(r.events[i]); mEvents.value = evs
-		const ms: string[] = []; for (let i: number = 0; i < r.modes.length; i++) ms.push(r.modes[i]); mModes.value = ms
+		isNew.value = false; editingId.value = r.id; mRegion.value = r.region_id; mName.value = r.name
+		mKind.value = r.kind; mEnv.value = r.environment; mCallbackUrl.value = r.callback_url; mCallbackSecret.value = ''
+		mEnabled.value = r.enabled; mScopeAll.value = r.scope_all_regions; mIpAllow.value = r.ip_allowlist.join(',')
+		mRlOverride.value = rlOverrideText(r); mRemark.value = r.remark; plainKey.value = ''; keyHint.value = ''
+		const evs: string[] = []; for (let i: number = 0; i < r.event_types.length; i++) evs.push(r.event_types[i]); mEvents.value = evs
+		const ms: string[] = []; for (let i: number = 0; i < r.delivery_modes.length; i++) ms.push(r.delivery_modes[i]); mModes.value = ms
 		formOpen.value = true
+	}
+	function ipList(): string[] {
+		const out: string[] = []
+		const parts: string[] = mIpAllow.value.split(',')
+		for (let i: number = 0; i < parts.length; i++) if (parts[i].trim().length > 0) out.push(parts[i].trim())
+		return out
+	}
+	function rlOverrideBody(): any {
+		const v: number = parseInt(mRlOverride.value.trim())
+		if (isNaN(v) || v <= 0) return null
+		const o: any = {}
+		o['events_pull'] = { enabled: true, window_seconds: 60, limit: v }
+		return o
 	}
 	function isEventOn(v: string): boolean { return mEvents.value.indexOf(v) >= 0 }
 	function toggleEvent(v: string): void {
@@ -337,7 +459,7 @@
 		if (!found) out.push(v)
 		mModes.value = out
 	}
-	function submitForm(): void {
+	async function submitForm(): Promise<void> {
 		if (mName.value.trim().length == 0) { uni.showToast({ title: '请填写名称', icon: 'none' }); return }
 		if (mEvents.value.length == 0) { uni.showToast({ title: '请至少选择一种订阅事件', icon: 'none' }); return }
 		if (mModes.value.length == 0) { uni.showToast({ title: '至少启用一种取数方式', icon: 'none' }); return }
@@ -346,23 +468,64 @@
 		}
 		const evs: string[] = []; for (let i: number = 0; i < mEvents.value.length; i++) evs.push(mEvents.value[i])
 		const ms: string[] = []; for (let i: number = 0; i < mModes.value.length; i++) ms.push(mModes.value[i])
+		if (isApi) {
+			try {
+				if (!isNew.value) {
+					const body: any = {
+						name: mName.value.trim(), kind: mKind.value, event_types: evs,
+						callback_url: mCallbackUrl.value.trim(), delivery_modes: ms,
+						ip_allowlist: ipList(), remark: mRemark.value.trim(),
+						enabled: mEnabled.value, scope_all_regions: mScopeAll.value
+					}
+					if (mCallbackSecret.value.trim().length > 0) body.callback_secret = mCallbackSecret.value.trim()
+					const rl: any = rlOverrideBody()
+					if (rl != null) body.rate_limit_override = rl
+					await noticeApi.put('/admin/open-stream/endpoints/' + editingId.value, body)
+					formOpen.value = false; uni.showToast({ title: '已保存', icon: 'none' }); load()
+					return
+				}
+				const data: any = await noticeApi.post('/admin/open-stream/endpoints', {
+					region_id: mRegion.value, name: mName.value.trim(), kind: mKind.value,
+					environment: mEnv.value, event_types: evs, callback_url: mCallbackUrl.value.trim(),
+					callback_secret: mCallbackSecret.value.trim(), delivery_modes: ms,
+					ip_allowlist: ipList(), remark: mRemark.value.trim(),
+					enabled: true, scope_all_regions: mScopeAll.value
+				})
+				const created: Ep = norm(data)
+				// 创建接口无 rate_limit_override，填了覆盖值再补一次更新
+				const rl2: any = rlOverrideBody()
+				if (rl2 != null) await noticeApi.put('/admin/open-stream/endpoints/' + created.id, { rate_limit_override: rl2 })
+				plainKey.value = data.plain_api_key != null ? String(data.plain_api_key) : ''
+				keyHint.value = '关闭弹窗后不再显示。'
+				isNew.value = false; editingId.value = created.id
+				uni.showToast({ title: '已创建，请复制保存 API Key', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		if (!isNew.value) {
 			const r: Ep | null = findItem(editingId.value)
 			if (r != null) {
-				r.name = mName.value.trim(); r.kind = mKind.value; r.events = evs; r.modes = ms
-				r.callbackUrl = mCallbackUrl.value.trim()
-				if (mCallbackSecret.value.trim().length > 0) r.hasSecret = true
-				r.enabled = mEnabled.value; r.scopeAll = mScopeAll.value; r.ipAllow = mIpAllow.value.trim()
-				r.rlOverride = mRlOverride.value.trim(); r.remark = mRemark.value.trim(); r.updatedAt = '2027-01-01 07:46'
+				r.name = mName.value.trim(); r.kind = mKind.value; r.event_types = evs; r.delivery_modes = ms
+				r.callback_url = mCallbackUrl.value.trim()
+				if (mCallbackSecret.value.trim().length > 0) r.has_callback_secret = true
+				r.enabled = mEnabled.value; r.scope_all_regions = mScopeAll.value; r.ip_allowlist = ipList()
+				r.rate_limit_override = rlOverrideBody(); r.remark = mRemark.value.trim(); r.updated_at = 1798765560
 			}
 			refresh(); formOpen.value = false; uni.showToast({ title: '已保存', icon: 'none' }); return
 		}
 		let maxId: number = 0
-		for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id > maxId) maxId = items.value[i].id
+		for (let i: number = 0; i < items.value.length; i++) { const n: number = parseInt(items.value[i].id); if (!isNaN(n) && n > maxId) maxId = n }
 		const prefix: string = mEnv.value == 'test' ? 'osk_test_demo' + (maxId + 1).toString() : 'osk_live_demo' + (maxId + 1).toString()
-		const item: Ep = mk(maxId + 1, parseInt(mRegion.value), mName.value.trim(), mKind.value, mEnv.value, prefix,
-			evs, mCallbackUrl.value.trim(), ms, true, false, '', 0, '—', mRemark.value.trim())
-		item.scopeAll = mScopeAll.value; item.ipAllow = mIpAllow.value.trim(); item.rlOverride = mRlOverride.value.trim()
+		const item: Ep = {
+			id: (maxId + 1).toString(), region_id: mRegion.value, region_name: '', name: mName.value.trim(),
+			kind: mKind.value, environment: mEnv.value, api_key_prefix: prefix, event_types: evs,
+			callback_url: mCallbackUrl.value.trim(), has_callback_secret: mCallbackSecret.value.trim().length > 0,
+			delivery_modes: ms, ip_allowlist: ipList(), scope_all_regions: mScopeAll.value, enabled: true,
+			callback_paused: false, callback_paused_reason: '', consecutive_callback_failures: 0,
+			rate_limit_override: rlOverrideBody(), last_used_at: null, remark: mRemark.value.trim(),
+			created_at: 1798765560, updated_at: 1798765560
+		} as Ep
 		const list: Ep[] = [item]
 		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
 		items.value = list
@@ -373,14 +536,14 @@
 	}
 
 	const rotateOpen = ref(false)
-	const rotateId = ref(0)
+	const rotateId = ref('')
 	const rotateGrace = ref('')
 	const rotateName = computed<string>(() => {
 		const r: Ep | null = findItem(rotateId.value)
-		return r != null ? r.name + ' · Key ' + r.keyPrefix + '***' : '—'
+		return r != null ? r.name + ' · Key ' + r.api_key_prefix + '***' : '—'
 	})
-	function openRotate(id: number): void { rotateId.value = id; rotateGrace.value = ''; plainKey.value = ''; keyHint.value = ''; rotateOpen.value = true }
-	function confirmRotate(): void {
+	function openRotate(id: string): void { rotateId.value = id; rotateGrace.value = ''; plainKey.value = ''; keyHint.value = ''; rotateOpen.value = true }
+	async function confirmRotate(): Promise<void> {
 		const r: Ep | null = findItem(rotateId.value)
 		if (r == null) return
 		let grace: number = 72
@@ -388,48 +551,96 @@
 			grace = parseInt(rotateGrace.value.trim())
 			if (isNaN(grace) || grace < 1 || grace > 168) { uni.showToast({ title: '旧 Key 宽限范围 1～168 小时', icon: 'none' }); return }
 		}
-		const base: string = r.env == 'test' ? 'osk_test_rot' : 'osk_live_rot'
-		r.keyPrefix = base + r.id.toString() + 'n'
-		r.updatedAt = '2027-01-01 07:46'
-		plainKey.value = r.keyPrefix + '_demoRotatedKey' + r.id.toString()
+		if (isApi) {
+			try {
+				const body: any = {}
+				if (rotateGrace.value.trim().length > 0) body.grace_hours = grace
+				const data: any = await noticeApi.post('/admin/open-stream/endpoints/' + rotateId.value + '/rotate-key', body)
+				plainKey.value = data.plain_api_key != null ? String(data.plain_api_key) : ''
+				const gh: number = data.key_rotation_grace_hours != null ? Number(data.key_rotation_grace_hours) : grace
+				keyHint.value = '旧 Key 将于宽限 ' + gh.toString() + ' 小时后失效。'
+				uni.showToast({ title: '已轮换 Key，旧 Key 宽限 ' + gh.toString() + ' 小时', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		const base: string = r.environment == 'test' ? 'osk_test_rot' : 'osk_live_rot'
+		r.api_key_prefix = base + r.id + 'n'
+		r.updated_at = 1798765560
+		plainKey.value = r.api_key_prefix + '_demoRotatedKey' + r.id
 		keyHint.value = '旧 Key 将于宽限 ' + grace.toString() + ' 小时后失效。'
 		refresh()
 		uni.showToast({ title: '已轮换 Key，旧 Key 宽限 ' + grace.toString() + ' 小时', icon: 'none' })
 	}
-	function testCallback(id: number): void {
+	async function testCallback(id: string): Promise<void> {
 		const r: Ep | null = findItem(id)
 		if (r == null) return
-		if (r.callbackUrl.length == 0) { uni.showToast({ title: '该接入点未填写回调 URL，无法测试回调', icon: 'none' }); return }
-		if (r.paused) { uni.showToast({ title: '回调已熔断，请先恢复回调再测试', icon: 'none' }); return }
-		r.lastUsed = '2027-01-01 07:46'; refresh()
-		uni.showToast({ title: '已发送测试回调' + (r.env == 'test' ? '（沙箱 test 标记）' : ''), icon: 'none' })
+		if (r.callback_url.length == 0) { uni.showToast({ title: '该接入点未填写回调 URL，无法测试回调', icon: 'none' }); return }
+		if (r.callback_paused) { uni.showToast({ title: '回调已熔断，请先恢复回调再测试', icon: 'none' }); return }
+		if (isApi) {
+			try {
+				await noticeApi.post('/admin/open-stream/test-callback', {
+					endpoint_id: id, event_type: r.event_types.length > 0 ? r.event_types[0] : 'note.published'
+				})
+				uni.showToast({ title: '已发送测试回调' + (r.environment == 'test' ? '（沙箱 test 标记）' : ''), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		r.last_used_at = 1798765560; refresh()
+		uni.showToast({ title: '已发送测试回调' + (r.environment == 'test' ? '（沙箱 test 标记）' : ''), icon: 'none' })
 	}
-	function resumeCallback(id: number): void {
+	async function resumeCallback(id: string): Promise<void> {
 		const r: Ep | null = findItem(id)
 		if (r == null) return
-		r.paused = false; r.pausedReason = ''; r.failures = 0; r.updatedAt = '2027-01-01 07:46'; refresh()
+		if (isApi) {
+			try {
+				await noticeApi.post('/admin/open-stream/endpoints/' + id + '/resume-callback', {})
+				uni.showToast({ title: '已恢复回调投递', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		r.callback_paused = false; r.callback_paused_reason = ''; r.consecutive_callback_failures = 0; r.updated_at = 1798765560; refresh()
 		uni.showToast({ title: '已恢复回调投递', icon: 'none' })
 	}
 
 	const confirmOpen = ref(false)
-	const deleteId = ref(0)
+	const deleteId = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const r: Ep | null = findItem(deleteId.value)
 		return { title: '删除接入点', desc: '删除接入点' + (r != null ? '「' + r.name + '」' : '') + '后将停用该 Key，确认继续？', okText: '确定', primary: false }
 	})
-	function onConfirmDelete(): void {
+	async function onConfirmDelete(): Promise<void> {
+		if (isApi) {
+			try {
+				await noticeApi.del('/admin/open-stream/endpoints/' + deleteId.value)
+				confirmOpen.value = false; uni.showToast({ title: '已删除', icon: 'none' }); load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const list: Ep[] = []
 		for (let i: number = 0; i < items.value.length; i++) if (items.value[i].id != deleteId.value) list.push(items.value[i])
 		items.value = list; confirmOpen.value = false; uni.showToast({ title: '已删除', icon: 'none' })
 	}
-	function onRowAction(id: number, key: string): void {
+	async function onRowAction(id: string, key: string): Promise<void> {
 		if (key == 'edit') { openEdit(id); return }
 		if (key == 'rotate') { openRotate(id); return }
 		if (key == 'test') { testCallback(id); return }
 		if (key == 'resume') { resumeCallback(id); return }
 		if (key == 'toggle') {
 			const r: Ep | null = findItem(id)
-			if (r != null) { r.enabled = !r.enabled; r.updatedAt = '2027-01-01 07:46'; refresh(); uni.showToast({ title: r.enabled ? '已启用' : '已停用', icon: 'none' }) }
+			if (r != null) {
+				if (isApi) {
+					try {
+						await noticeApi.put('/admin/open-stream/endpoints/' + id, { enabled: !r.enabled })
+						uni.showToast({ title: !r.enabled ? '已启用' : '已停用', icon: 'none' })
+						load()
+					} catch (e: any) { toastErr(e) }
+					return
+				}
+				r.enabled = !r.enabled; r.updated_at = 1798765560; refresh(); uni.showToast({ title: r.enabled ? '已启用' : '已停用', icon: 'none' })
+			}
 			return
 		}
 		if (key == 'delete') { deleteId.value = id; confirmOpen.value = true }

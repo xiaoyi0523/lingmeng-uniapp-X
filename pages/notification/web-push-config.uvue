@@ -3,7 +3,8 @@
 	     （分区切换基础配置/试推验证/用户订阅、状态标签、启用开关、联系标识、
 	     公钥复制、私钥留空保留、内部备注、刷新/检测配置/生成密钥/保存、
 	     试推、订阅查询与删除），平台配置口径，UI 用 Pro X 组件重构，
-	     模拟数据不对接接口，私钥掩码不回显，操作真实作用于本地数据 -->
+	     批次B 双模式：演示本地数据零请求，接口走 web-push config/generate-vapid/
+	     probe/test-push/subscriptions，私钥留空保留不回显 -->
 	<lm-shell title="浏览器推送" crumb="通知中心" active-module="notification" active-page="/notification/web-push-config">
 		<view class="ct-page">
 			<lm-card>
@@ -11,16 +12,16 @@
 					<lm-seg v-model="activePanel" :options="panelTabs"></lm-seg>
 					<view class="lm-btn-row lm-btn-row--end lm-btn-row--rg20">
 						<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-						<view class="lm-ml24"><lm-btn perm="lingmeng:notification-web-push-config:execute" text="检测配置" @click="probe"></lm-btn></view>
-						<view class="lm-ml24"><lm-btn perm="lingmeng:notification-web-push-config:execute" text="生成密钥" @click="generateKeys"></lm-btn></view>
-						<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="save"></lm-btn></view>
+						<view class="lm-ml24"><lm-btn perm="notification.web_push:write" text="检测配置" @click="probe"></lm-btn></view>
+						<view class="lm-ml24"><lm-btn perm="notification.web_push:write" text="生成密钥" @click="generateKeys"></lm-btn></view>
+						<view class="lm-ml24"><lm-btn perm="notification.web_push:write" cls="primary" text="保存" @click="save"></lm-btn></view>
 					</view>
 				</view>
 				<view class="lm-wrap-row">
-					<view :class="formEnabled ? 'nt-chip nt-chip-on' : 'nt-chip'"><text :class="formEnabled ? 'nt-chip-t nt-chip-t-on' : 'nt-chip-t'">{{ formEnabled ? '通道已启用' : '通道已关闭' }}</text></view>
+					<view :class="enabled ? 'nt-chip nt-chip-on' : 'nt-chip'"><text :class="enabled ? 'nt-chip-t nt-chip-t-on' : 'nt-chip-t'">{{ enabled ? '通道已启用' : '通道已关闭' }}</text></view>
 					<view :class="configured ? 'nt-chip nt-chip-on' : 'nt-chip'"><text :class="configured ? 'nt-chip-t nt-chip-t-on' : 'nt-chip-t'">{{ configured ? '密钥已齐备' : '密钥未齐' }}</text></view>
-					<view :class="hasPrivateKey ? 'nt-chip nt-chip-on' : 'nt-chip'"><text :class="hasPrivateKey ? 'nt-chip-t nt-chip-t-on' : 'nt-chip-t'">{{ hasPrivateKey ? '私钥已保存' : '私钥未配置' }}</text></view>
-					<view v-if="updatedAt.length > 0" class="nt-chip"><text class="nt-chip-t">更新 {{ updatedAt }}</text></view>
+					<view :class="has_private_key ? 'nt-chip nt-chip-on' : 'nt-chip'"><text :class="has_private_key ? 'nt-chip-t nt-chip-t-on' : 'nt-chip-t'">{{ has_private_key ? '私钥已保存' : '私钥未配置' }}</text></view>
+					<view v-if="fmtTimeAny(updated_at) != '—'" class="nt-chip"><text class="nt-chip-t">更新 {{ fmtTimeAny(updated_at) }}</text></view>
 					<view class="nt-chip"><text class="nt-chip-t">平台配置</text></view>
 				</view>
 			</lm-card>
@@ -33,7 +34,7 @@
 							<view class="ct-ffield">
 								<text class="ct-ffield-label">启用浏览器推送</text>
 								<view class="lm-flex-1">
-									<view class="lm-pill-row"><lm-switch v-model="formEnabled" :label="formEnabled ? '已启用' : '已关闭'"></lm-switch></view>
+									<view class="lm-pill-row"><lm-switch v-model="enabled" :label="enabled ? '已启用' : '已关闭'"></lm-switch></view>
 									<text class="lm-hint lm-hint--lh36 lm-hint--mt12">关闭后不再下发，已有订阅保留</text>
 								</view>
 							</view>
@@ -42,7 +43,7 @@
 							<view class="ct-ffield">
 								<text class="ct-ffield-label"><text class="lm-status-danger">*</text>联系标识</text>
 								<view class="lm-flex-1">
-									<lm-input v-model="formSubject" placeholder="运营邮箱或站点地址"></lm-input>
+									<lm-input v-model="subject" placeholder="运营邮箱或站点地址"></lm-input>
 								</view>
 							</view>
 						</view>
@@ -50,7 +51,7 @@
 							<view class="ct-ffield">
 								<text class="ct-ffield-label">内部备注</text>
 								<view class="lm-flex-1">
-									<lm-input v-model="formRemark" placeholder="可选，仅管理员可见"></lm-input>
+									<lm-input v-model="remark" placeholder="可选，仅管理员可见"></lm-input>
 								</view>
 							</view>
 						</view>
@@ -58,10 +59,10 @@
 							<view class="ct-ffield">
 								<text class="ct-ffield-label">公钥</text>
 								<view class="lm-flex-1">
-									<lm-textarea v-model="formPublicKey" placeholder="生成后自动填写，也可粘贴" :rows="3"></lm-textarea>
+									<lm-textarea v-model="vapid_public_key" placeholder="生成后自动填写，也可粘贴" :rows="3"></lm-textarea>
 									<view class="lm-btn-row lm-btn-row--end lm-btn-row--rg20 lm-mt20">
 										<lm-btn text="复制公钥" @click="copyPublicKey"></lm-btn>
-										<view class="lm-ml24"><lm-btn perm="lingmeng:notification-web-push-config:execute" text="生成密钥" @click="generateKeys"></lm-btn></view>
+										<view class="lm-ml24"><lm-btn perm="notification.web_push:write" text="生成密钥" @click="generateKeys"></lm-btn></view>
 									</view>
 								</view>
 							</view>
@@ -70,15 +71,15 @@
 							<view class="ct-ffield">
 								<text class="ct-ffield-label">私钥</text>
 								<view class="lm-flex-1">
-									<lm-input v-model="formPrivateKey" :password="true" :placeholder="hasPrivateKey ? '留空保留原密钥，输入新私钥则覆盖' : '请生成或粘贴私钥'"></lm-input>
-									<text class="lm-hint lm-hint--lh36 lm-hint--mt12">{{ hasPrivateKey ? '私钥已保存且不回显，当前以掩码保护；留空保存不会清除原私钥。' : '尚未配置私钥，可点生成密钥自动生成一对。' }}</text>
+									<lm-input v-model="vapid_private_key" :password="true" :placeholder="has_private_key ? '留空保留原密钥，输入新私钥则覆盖' : '请生成或粘贴私钥'"></lm-input>
+									<text class="lm-hint lm-hint--lh36 lm-hint--mt12">{{ has_private_key ? '私钥已保存且不回显，当前以掩码保护；留空保存不会清除原私钥。' : '尚未配置私钥，可点生成密钥自动生成一对。' }}</text>
 								</view>
 							</view>
 						</view>
 					</view>
 					<text v-if="probeResult.length > 0" class="nt-result">{{ probeResult }}</text>
 					<view class="lm-btn-row lm-btn-row--end lm-btn-row--rg20">
-						<lm-btn perm="lingmeng:notification-web-push-config:execute" text="检测配置" @click="probe"></lm-btn>
+						<lm-btn perm="notification.web_push:write" text="检测配置" @click="probe"></lm-btn>
 						<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="save"></lm-btn></view>
 					</view>
 				</view>
@@ -106,7 +107,7 @@
 					<text v-if="testResult.length > 0" class="nt-result">{{ testResult }}</text>
 					<view class="lm-btn-row lm-btn-row--end lm-btn-row--rg20">
 						<view class="lm-ml24">
-							<lm-btn perm="lingmeng:notification-web-push-config:execute" cls="primary" :text="testSending ? '发送中' : '发送试推'" :loading="testSending" @click="sendTest"></lm-btn>
+							<lm-btn perm="notification.web_push:write" cls="primary" :text="testSending ? '发送中' : '发送试推'" :loading="testSending" @click="sendTest"></lm-btn>
 						</view>
 					</view>
 				</view>
@@ -141,8 +142,8 @@
 				</view>
 				<view v-for="s in subItems" :key="s.id" class="lm-person lm-person--mb16">
 					<view class="lm-person-body">
-						<text class="lm-person-name">订阅尾号 …{{ s.tail }}</text>
-						<text class="lm-hint lm-hint--mt4">用户 {{ s.userId }} · {{ s.userAgent }} · 最近 {{ s.lastSeen }} · {{ regionLabel(s.regionId) }}</text>
+						<text class="lm-person-name">订阅尾号 …{{ s.endpoint_tail }}</text>
+						<text class="lm-hint lm-hint--mt4">用户 {{ s.user_id }} · {{ s.user_agent }} · 最近 {{ fmtTimeAny(s.last_seen_at) }} · {{ regionLabel(s.region_id) }}</text>
 					</view>
 					<view class="nt-device-del" @click="removeSub(s.id)">
 						<lm-icon name="trash" :size="17" color="#E5484D"></lm-icon>
@@ -158,13 +159,13 @@
 					<text class="nt-sec-title">订阅概览</text>
 					<text class="nt-hint-inline">共 {{ subs.length }} 条订阅，点选用户可带入查询</text>
 				</view>
-				<view v-for="s in subs" :key="s.id" class="lm-person lm-person--mb16" @click="pickSubUser(s.userId)">
-					<view class="lm-avatar-wrap"><lm-avatar :name="s.nickname" :src="s.avatar" :size="36"></lm-avatar></view>
+				<view v-for="s in subs" :key="s.id" class="lm-person lm-person--mb16" @click="pickSubUser(s.user_id)">
+					<view class="lm-avatar-wrap"><lm-avatar :name="s.user_nickname" :src="s.user_avatar" :size="36"></lm-avatar></view>
 					<view class="lm-person-body">
-						<text class="lm-person-name">{{ s.nickname }} · 尾号 …{{ s.tail }}</text>
-						<text class="lm-hint lm-hint--mt4">用户 {{ s.userId }} · {{ s.userAgent }} · {{ regionLabel(s.regionId) }}</text>
+						<text class="lm-person-name">{{ s.user_nickname }} · 尾号 …{{ s.endpoint_tail }}</text>
+						<text class="lm-hint lm-hint--mt4">用户 {{ s.user_id }} · {{ s.user_agent }} · {{ regionLabel(s.region_id) }}</text>
 					</view>
-					<text class="nt-device-time">{{ s.lastSeen }}</text>
+					<text class="nt-device-time">{{ fmtTimeAny(s.last_seen_at) }}</text>
 				</view>
 				<text v-if="subs.length == 0" class="lm-hint lm-hint--lh36 lm-hint--mt12">暂无浏览器订阅记录</text>
 			</lm-card>
@@ -173,16 +174,19 @@
 </template>
 
 <script setup lang="uts">
-	import { ref } from 'vue'
+	import { ref, computed, onMounted } from 'vue'
 	import { regionName } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import noticeApi, { rowsOf, toastErr, fmtTimeAny } from '../../api/modules/notice.uts'
+	const isApi = isApiMode()
 
 	// 字段对照源 web-push-config.uvue：enabled/subject/vapid_public_key/
 	// vapid_private_key（永不回显）/remark/has_private_key/configured/updated_at；
 	// 试推 user_id/title；订阅 id/endpoint_tail/user_agent/last_seen_at
 	type Opt = { label: string, value: string }
 	type SubItem = {
-		id: number, userId: string, nickname: string, avatar: string, regionId: number,
-		tail: string, userAgent: string, lastSeen: string
+		id: string, user_id: string, user_nickname: string, user_avatar: string, region_id: string,
+		endpoint_tail: string, user_agent: string, last_seen_at: any
 	}
 
 	const panelTabs: Opt[] = [
@@ -191,14 +195,30 @@
 		{ label: '用户订阅', value: 'subs' }
 	]
 	const activePanel = ref('config')
-	const formEnabled = ref(true)
-	const formSubject = ref('mailto:ops@lingmeng.example')
-	const formPublicKey = ref('BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VjRSfX6pJ7kJkK0JkJkK0JkJkK0JkJkK0JkJkK0')
-	const formPrivateKey = ref('')
-	const formRemark = ref('2026 年 12 月生成，轮换时需通知前端同步公钥')
-	const hasPrivateKey = ref(true)
+	const enabled = ref(true)
+	const subject = ref('mailto:ops@lingmeng.example')
+	const vapid_public_key = ref('BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VjRSfX6pJ7kJkK0JkJkK0JkJkK0JkJkK0JkJkK0')
+	const vapid_private_key = ref('')
+	const remark = ref('2026 年 12 月生成，轮换时需通知前端同步公钥')
+	const has_private_key = ref(true)
 	const configured = ref(true)
-	const updatedAt = ref('2026-12-30 18:20')
+	const updated_at = ref<any>(1798640400)
+	function applyConfig(o: any): void {
+		enabled.value = o.enabled == true
+		subject.value = o.subject != null ? String(o.subject) : ''
+		vapid_public_key.value = o.vapid_public_key != null ? String(o.vapid_public_key) : ''
+		vapid_private_key.value = ''
+		remark.value = o.remark != null ? String(o.remark) : ''
+		has_private_key.value = o.has_private_key == true
+		configured.value = o.configured == true
+		updated_at.value = o.updated_at
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try { applyConfig(await noticeApi.get('/notifications/web-push/config', {})) }
+		catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
 	const probeResult = ref('')
 	const keySerial = ref(1)
 
@@ -212,16 +232,16 @@
 	const subQueried = ref(true)
 
 	const subs = ref<SubItem[]>([
-		{ id: 1, userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', regionId: 1, tail: 'a8f3', userAgent: 'Chrome 131 · Windows', lastSeen: '2026-12-31 21:08' },
-		{ id: 2, userId: '100238', nickname: '江边散步', avatar: '../../static/mock/photo-1.png', regionId: 1, tail: 'c21d', userAgent: 'Edge 131 · Windows', lastSeen: '2026-12-30 09:14' },
-		{ id: 3, userId: '100512', nickname: '过早达人', avatar: '../../static/mock/photo-2.png', regionId: 1, tail: '7e90', userAgent: 'Chrome 130 · macOS', lastSeen: '2026-12-31 19:20' },
-		{ id: 4, userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', regionId: 2, tail: '5b6f', userAgent: 'Chrome 131 · Windows', lastSeen: '2026-12-31 18:52' },
-		{ id: 5, userId: '100429', nickname: '橙子汽水', avatar: '../../static/mock/photo-4.png', regionId: 2, tail: '3e8d', userAgent: 'Safari 18 · macOS', lastSeen: '2026-12-30 22:10' },
-		{ id: 6, userId: '100720', nickname: '黄河风', avatar: '../../static/mock/photo-6.png', regionId: 3, tail: '6f2b', userAgent: 'Firefox 133 · Windows', lastSeen: '2026-12-30 21:01' },
-		{ id: 7, userId: '100902', nickname: '铲屎官阿橘', avatar: '../../static/mock/photo-3.png', regionId: 2, tail: '1a4e', userAgent: 'Chrome 131 · Android', lastSeen: '2026-12-29 16:38' },
-		{ id: 8, userId: '100118', nickname: '武昌鱼', avatar: '../../static/mock/photo-7.png', regionId: 1, tail: '0d7c', userAgent: 'Chrome 129 · Windows', lastSeen: '2026-12-29 11:24' },
-		{ id: 9, userId: '100855', nickname: '嵩山夜跑', avatar: '../../static/mock/photo-8.png', regionId: 3, tail: '4c5a', userAgent: 'Edge 130 · Windows', lastSeen: '2026-12-28 09:16' },
-		{ id: 10, userId: '100601', nickname: '星城吃货', avatar: '../../static/mock/photo-5.png', regionId: 2, tail: '9a0c', userAgent: 'Chrome 131 · Android', lastSeen: '2026-12-27 20:45' }
+		{ id: '1', user_id: '100238', user_nickname: '江边散步', user_avatar: '../../static/mock/photo-1.png', region_id: '1', endpoint_tail: 'a8f3', user_agent: 'Chrome 131 · Windows', last_seen_at: 1798722480 },
+		{ id: '2', user_id: '100238', user_nickname: '江边散步', user_avatar: '../../static/mock/photo-1.png', region_id: '1', endpoint_tail: 'c21d', user_agent: 'Edge 131 · Windows', last_seen_at: 1798593240 },
+		{ id: '3', user_id: '100512', user_nickname: '过早达人', user_avatar: '../../static/mock/photo-2.png', region_id: '1', endpoint_tail: '7e90', user_agent: 'Chrome 130 · macOS', last_seen_at: 1798716000 },
+		{ id: '4', user_id: '100601', user_nickname: '星城吃货', user_avatar: '../../static/mock/photo-5.png', region_id: '2', endpoint_tail: '5b6f', user_agent: 'Chrome 131 · Windows', last_seen_at: 1798714320 },
+		{ id: '5', user_id: '100429', user_nickname: '橙子汽水', user_avatar: '../../static/mock/photo-4.png', region_id: '2', endpoint_tail: '3e8d', user_agent: 'Safari 18 · macOS', last_seen_at: 1798639800 },
+		{ id: '6', user_id: '100720', user_nickname: '黄河风', user_avatar: '../../static/mock/photo-6.png', region_id: '3', endpoint_tail: '6f2b', user_agent: 'Firefox 133 · Windows', last_seen_at: 1798635660 },
+		{ id: '7', user_id: '100902', user_nickname: '铲屎官阿橘', user_avatar: '../../static/mock/photo-3.png', region_id: '2', endpoint_tail: '1a4e', user_agent: 'Chrome 131 · Android', last_seen_at: 1798533480 },
+		{ id: '8', user_id: '100118', user_nickname: '武昌鱼', user_avatar: '../../static/mock/photo-7.png', region_id: '1', endpoint_tail: '0d7c', user_agent: 'Chrome 129 · Windows', last_seen_at: 1798514640 },
+		{ id: '9', user_id: '100855', user_nickname: '嵩山夜跑', user_avatar: '../../static/mock/photo-8.png', region_id: '3', endpoint_tail: '4c5a', user_agent: 'Edge 130 · Windows', last_seen_at: 1798420560 },
+		{ id: '10', user_id: '100601', user_nickname: '星城吃货', user_avatar: '../../static/mock/photo-5.png', region_id: '2', endpoint_tail: '9a0c', user_agent: 'Chrome 131 · Android', last_seen_at: 1798375500 }
 	])
 
 	const subItems = computed<SubItem[]>(() => {
@@ -229,64 +249,99 @@
 		if (!subQueried.value) return out
 		const uid: string = subUserId.value.trim()
 		for (let i: number = 0; i < subs.value.length; i++) {
-			if (subs.value[i].userId == uid) out.push(subs.value[i])
+			if (subs.value[i].user_id == uid) out.push(subs.value[i])
 		}
 		return out
 	})
 
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	function regionLabel(regionId: string): string {
+		const n = parseInt(regionId)
+		return isNaN(n) || n == 0 ? '平台' : regionName(n)
 	}
 	function refreshConfigured(): void {
-		configured.value = formSubject.value.trim().length > 0 &&
-			formPublicKey.value.trim().length > 0 && hasPrivateKey.value
+		configured.value = subject.value.trim().length > 0 &&
+			vapid_public_key.value.trim().length > 0 && has_private_key.value
 	}
 	function onRefresh(): void {
+		if (isApi) { load(); return }
 		refreshConfigured()
 		uni.showToast({ title: '已刷新浏览器推送配置', icon: 'none' })
 	}
-	function save(): void {
-		if (formSubject.value.trim().length == 0) {
+	async function save(): Promise<void> {
+		if (subject.value.trim().length == 0) {
 			uni.showToast({ title: '请填写联系标识', icon: 'none' })
 			return
 		}
-		if (formPublicKey.value.trim().length == 0) {
+		if (vapid_public_key.value.trim().length == 0) {
 			uni.showToast({ title: '公钥为空，请生成密钥或粘贴公钥', icon: 'none' })
 			return
 		}
-		if (formPrivateKey.value.trim().length > 0) {
-			hasPrivateKey.value = true
-			formPrivateKey.value = ''
+		if (vapid_private_key.value.trim().length > 0) {
+			has_private_key.value = true
+			vapid_private_key.value = ''
 		}
-		if (formEnabled.value && !hasPrivateKey.value) {
+		if (enabled.value && !has_private_key.value) {
 			uni.showToast({ title: '私钥未配置，启用前请先生成密钥', icon: 'none' })
 			return
 		}
+		if (isApi) {
+			try {
+				const body: any = {
+					enabled: enabled.value, vapid_public_key: vapid_public_key.value.trim(),
+					subject: subject.value.trim(), remark: remark.value.trim()
+				}
+				if (vapid_private_key.value.trim().length > 0) body.vapid_private_key = vapid_private_key.value.trim()
+				applyConfig(await noticeApi.put('/notifications/web-push/config', body))
+				probeResult.value = '浏览器推送配置已保存' + (enabled.value ? '，通道已启用。' : '，通道当前关闭，已有订阅保留。')
+				uni.showToast({ title: '浏览器推送配置已保存', icon: 'none' })
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		refreshConfigured()
-		updatedAt.value = '2027-01-01 07:58'
-		probeResult.value = '浏览器推送配置已保存' + (formEnabled.value ? '，通道已启用。' : '，通道当前关闭，已有订阅保留。')
+		updated_at.value = 1798766280
+		probeResult.value = '浏览器推送配置已保存' + (enabled.value ? '，通道已启用。' : '，通道当前关闭，已有订阅保留。')
 		uni.showToast({ title: '浏览器推送配置已保存', icon: 'none' })
 	}
-	function generateKeys(): void {
+	async function generateKeys(): Promise<void> {
+		if (isApi) {
+			try {
+				const data: any = await noticeApi.post('/notifications/web-push/generate-vapid', {
+					enable: enabled.value, subject: subject.value.trim(), remark: remark.value.trim()
+				})
+				applyConfig(data.config != null ? data.config : data)
+				activePanel.value = 'config'
+				probeResult.value = '已生成新的推送密钥，公钥已更新，私钥已保存且不回显；已有订阅需在下次打开页面时用新公钥重新订阅。'
+				uni.showToast({ title: '已生成新的推送密钥', icon: 'none' })
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		keySerial.value = keySerial.value + 1
 		const serial: string = keySerial.value.toString()
-		formPublicKey.value = 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA0QTpQtUbVlUls0VjRSfX6pJ7kJkK' + serial + 'JkJkK0JkJkK0JkJkK0JkJkK0'
-		formPrivateKey.value = ''
-		hasPrivateKey.value = true
+		vapid_public_key.value = 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA0QTpQtUbVlUls0VjRSfX6pJ7kJkK' + serial + 'JkJkK0JkJkK0JkJkK0JkJkK0'
+		vapid_private_key.value = ''
+		has_private_key.value = true
 		refreshConfigured()
-		updatedAt.value = '2027-01-01 07:58'
+		updated_at.value = 1798766280
 		activePanel.value = 'config'
 		probeResult.value = '已生成新的推送密钥，公钥已更新，私钥已保存且不回显；已有订阅需在下次打开页面时用新公钥重新订阅。'
 		uni.showToast({ title: '已生成新的推送密钥', icon: 'none' })
 	}
-	function probe(): void {
+	async function probe(): Promise<void> {
+		if (isApi) {
+			try {
+				const data: any = await noticeApi.post('/notifications/web-push/probe', {})
+				probeResult.value = data.message != null ? String(data.message) : (data.ok == true ? '检测通过' : '检测未通过')
+				uni.showToast({ title: data.ok == true ? '检测通过' : '检测未通过', icon: 'none' })
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		refreshConfigured()
 		if (!configured.value) {
 			probeResult.value = '检测未通过：联系标识、公钥、私钥需齐备，请补全后保存。'
 			uni.showToast({ title: '检测未通过，密钥未齐', icon: 'none' })
 			return
 		}
-		if (!formEnabled.value) {
+		if (!enabled.value) {
 			probeResult.value = '检测通过：密钥齐备，但通道当前已关闭，开启后即可下发。'
 			uni.showToast({ title: '密钥齐备，通道已关闭', icon: 'none' })
 			return
@@ -295,7 +350,7 @@
 		uni.showToast({ title: '检测通过', icon: 'none' })
 	}
 	function copyPublicKey(): void {
-		const key: string = formPublicKey.value.trim()
+		const key: string = vapid_public_key.value.trim()
 		if (key.length == 0) {
 			uni.showToast({ title: '暂无公钥可复制', icon: 'none' })
 			return
@@ -306,24 +361,36 @@
 			fail: () => { uni.showToast({ title: '复制失败', icon: 'none' }) }
 		})
 	}
-	function sendTest(): void {
+	async function sendTest(): Promise<void> {
 		if (testSending.value) return
 		const uid: string = testUserId.value.trim()
 		if (uid.length == 0) {
 			uni.showToast({ title: '请填写用户编号', icon: 'none' })
 			return
 		}
-		if (!formEnabled.value) {
+		if (!enabled.value) {
 			testResult.value = '试推未提交：浏览器推送通道当前已关闭，请先在基础配置中启用并保存。'
 			uni.showToast({ title: '通道已关闭', icon: 'none' })
+			return
+		}
+		if (isApi) {
+			testSending.value = true
+			try {
+				const body: any = { user_id: parseInt(uid) }
+				if (testTitle.value.trim().length > 0) body.title = testTitle.value.trim()
+				const data: any = await noticeApi.post('/notifications/web-push/test-push', body)
+				testResult.value = data.message != null ? String(data.message) : (data.ok == true ? '试推已提交' : '试推未提交')
+				uni.showToast({ title: data.ok == true ? '试推已提交' : '试推未提交', icon: 'none' })
+			} catch (e: any) { toastErr(e) }
+			testSending.value = false
 			return
 		}
 		let count: number = 0
 		let tail: string = ''
 		for (let i: number = 0; i < subs.value.length; i++) {
-			if (subs.value[i].userId == uid) {
+			if (subs.value[i].user_id == uid) {
 				count = count + 1
-				if (tail.length == 0) tail = subs.value[i].tail
+				if (tail.length == 0) tail = subs.value[i].endpoint_tail
 			}
 		}
 		if (count == 0) {
@@ -337,7 +404,7 @@
 		testSending.value = false
 		uni.showToast({ title: '试推已提交', icon: 'none' })
 	}
-	function loadSubs(): void {
+	async function loadSubs(): Promise<void> {
 		if (subLoading.value) return
 		const uid: string = subUserId.value.trim()
 		if (uid.length == 0) {
@@ -346,6 +413,26 @@
 		}
 		subLoading.value = true
 		subQueried.value = true
+		if (isApi) {
+			try {
+				const data: any = await noticeApi.get('/notifications/web-push/subscriptions', { user_id: uid })
+				const rows: any[] = rowsOf(data)
+				const out: SubItem[] = []
+				for (let i: number = 0; i < rows.length; i++) {
+					const o: any = rows[i]
+					out.push({
+						id: String(o.id), user_id: String(o.user_id),
+						user_nickname: o.user_nickname != null ? String(o.user_nickname) : '',
+						user_avatar: o.user_avatar != null ? String(o.user_avatar) : '',
+						region_id: String(o.region_id != null ? o.region_id : '0'),
+						endpoint_tail: o.endpoint_tail != null ? String(o.endpoint_tail) : '',
+						user_agent: o.user_agent != null ? String(o.user_agent) : '',
+						last_seen_at: o.last_seen_at
+					} as SubItem)
+				}
+				subs.value = out
+			} catch (e: any) { toastErr(e) }
+		}
 		subLoading.value = false
 		if (subItems.value.length == 0) {
 			uni.showToast({ title: '该用户暂无浏览器订阅', icon: 'none' })
@@ -353,7 +440,11 @@
 			uni.showToast({ title: '查询完成，共 ' + subItems.value.length.toString() + ' 条订阅', icon: 'none' })
 		}
 	}
-	function removeSub(id: number): void {
+	async function removeSub(id: string): Promise<void> {
+		if (isApi) {
+			try { await noticeApi.del('/notifications/web-push/subscriptions/' + id) }
+			catch (e: any) { toastErr(e); return }
+		}
 		const list: SubItem[] = []
 		for (let i: number = 0; i < subs.value.length; i++) {
 			if (subs.value[i].id != id) list.push(subs.value[i])

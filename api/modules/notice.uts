@@ -1,5 +1,95 @@
-// 通知接口（待对接）
-// 对照来源：灵萌 uniapp/api/modules/notification.uts 与 pages_admin/utils/api/ 下通知相关文件
-// 本批只建结构占位，不写假数据；逐页对接时按页面实际调用移植。
-const noticeApi = {}
-export default noticeApi
+// 通知中心 16 页接口（批次B：通知 9 页 + 对外事件流 7 页）：页面字段直接用后端
+// 真实字段名，无字段映射层；本文件只做真实请求转发，通用小工具复用 content.uts
+// 并转发导出。业务路径不带 /api/v1 前缀（client 自动补）。演示模式请求层硬拦截
+// 零请求，页面按 isApiMode() 分流，演示数据与接口返回同结构。雪花 ID 全程字符串。
+// 平台/区域口径：事件模板/系统推送/浏览器推送/微信模板为平台级无区域维度；
+// 通知编排与流配置平台/区域配置完全独立无兜底，未编排/未配置即模板默认/内置
+// 默认关，从平台复制走显式接口；通知记录/广播/链路/接入点/回调/死信按区域收敛。
+//
+// 通知记录 GET /notifications、GET /notifications/counts、DELETE /notifications/:id、
+//   POST /notifications/batch-delete、POST /notifications/:id/read、
+//   POST /notifications/batch-read（notification:read/delete/update）
+// 系统广播 POST /notifications/broadcast、GET /notifications/broadcast/tasks
+//   （notification.broadcast:read/write；任务源 delivery_traces 派发记录）
+// 事件模板 GET/POST /notifications/templates、PUT/DELETE /:id、
+//   POST /batch-delete|batch-update、POST /templates/preview、
+//   GET /notifications/variables/catalog（notification.template:read/write）
+// 通知编排 GET /notifications/orchestration/overview?region_id=、
+//   PUT/DELETE /orchestration/rules、POST /orchestration/copy-from-platform
+//   （notification.orchestration:read/write）
+// AI 文案 GET /ai/notifications/actions、POST /ai/notifications/:action
+//   （notification.ai:read/write；copy 文案生成、push-priority 推送优先级）
+// 链路追踪 GET /notifications/delivery-traces、GET /delivery-traces/stats、
+//   GET /delivery-traces/:trace_id（notification.delivery_trace:read）
+// 系统推送 GET /notifications/mobile-push/catalog|providers、
+//   PUT /mobile-push/providers/:provider、POST /:provider/probe、
+//   POST /mobile-push/test-push、GET /mobile-push/device-tokens?user_id=、
+//   DELETE /mobile-push/device-tokens/:id、POST .../batch-delete
+//   （notification.mobile_push:read/write，平台级）
+// 浏览器推送 GET/PUT /notifications/web-push/config、POST /web-push/generate-vapid|
+//   probe|test-push、GET /web-push/subscriptions?user_id=、
+//   DELETE /web-push/subscriptions/:id、POST .../batch-delete
+//   （notification.web_push:read/write，平台级）
+// 微信模板 GET/POST /system/wechat-notify-templates、PUT/DELETE /:id、
+//   POST /batch-delete|batch-update、POST /provision-mini-program、
+//   GET /:id/user-subscribe-quota?user_id=、POST /:id/test-send
+//   （notification.wechat_template:read/write，平台级）
+// 推送概览 GET /admin/open-stream/overview（openstream.dashboard:read）
+// 流配置 GET /admin/open-stream/region-configs、GET /:region_id/effective|compare、
+//   PUT/DELETE /region-configs/:region_id（openstream.config:read/write）
+// 接入点 GET/POST /admin/open-stream/endpoints、GET /endpoints/counts、
+//   GET/PUT/DELETE /endpoints/:id、POST /:id/rotate-key|resume-callback、
+//   POST /endpoints/batch-delete|batch-update、POST /admin/open-stream/test-callback
+//   （openstream.endpoint:read/write）
+// 回调日志 GET /admin/open-stream/deliveries、GET /deliveries/stats、
+//   POST /admin/open-stream/replay|replay-event、POST /deliveries/batch-replay
+//   （openstream.delivery:read/replay）
+// 死信队列 GET /admin/open-stream/dlq、GET /dlq/stats、POST /dlq/:id/replay、
+//   POST /dlq/batch-replay、POST /dlq/discard
+//   （openstream.dlq:read、openstream.delivery:replay）
+// 事件目录 GET /admin/open-stream/event-catalog、GET /schema-changelog
+//   （openstream.catalog:read；接入指南事件表同源 openstream.guide:read）
+
+import api from '../client.uts'
+
+export { rowsOf, totalOf, errText, toastErr, fmtTime, fmtDate, toEpoch, toIso, loadRegionOpts } from './content.uts'
+export type { Opt } from './content.uts'
+
+const noticeApi: any = {
+	// 通用真实调用：showError:false 由页面统一弹一处（见 api/README 约定）
+	get(path: string, params: any): Promise<any> {
+		return api.get(path, params, { showError: false }) as Promise<any>
+	},
+	post(path: string, body: any): Promise<any> {
+		return api.post(path, body, { showError: false }) as Promise<any>
+	},
+	put(path: string, body: any): Promise<any> {
+		return api.put(path, body, { showError: false }) as Promise<any>
+	},
+	patch(path: string, body: any): Promise<any> {
+		return api.patch(path, body, { showError: false }) as Promise<any>
+	},
+	del(path: string, body: any = null): Promise<any> {
+		return api.del(path, body, { showError: false }) as Promise<any>
+	}
+}
+export default noticeApi as any
+
+// epoch 秒或 RFC3339 字符串 -> 'YYYY-MM-DD HH:mm'（推送配置 updated_at 等为时间字符串）
+export function fmtTimeAny(v: any): string {
+	if (v == null) return '—'
+	if (typeof v == 'number') {
+		if (v <= 0) return '—'
+		return fmtLocal(new Date(v * 1000))
+	}
+	const s = String(v).trim()
+	if (s.length == 0 || s.indexOf('0001-01-01') == 0) return '—'
+	const d = new Date(s)
+	if (isNaN(d.getTime())) return s.length >= 16 ? s.substring(0, 16).replace('T', ' ') : s
+	return fmtLocal(d)
+}
+function fmtLocal(d: Date): string {
+	return d.getFullYear().toString() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+		' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+}
+function pad2(n: number): string { return n < 10 ? '0' + n.toString() : n.toString() }

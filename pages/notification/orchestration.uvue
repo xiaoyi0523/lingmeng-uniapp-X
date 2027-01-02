@@ -1,8 +1,8 @@
 <template>
 	<!-- 通知编排：复刻 lingmeng admin notification/orchestration.uvue 业务（配置范围平台/区域独立、
 	     按事件查看站内/微信/短信/Push 渠道策略与近 7 日投递表现、已编排/模板默认状态、
-	     编辑编排弹窗渠道启停/优先级/失败降级、刷新），UI 用 Pro X 组件重构，模拟数据不对接接口，
-	     编辑保存与从平台复制均真实作用于本地数据 -->
+	     编辑编排弹窗渠道启停/优先级/失败降级、刷新），UI 用 Pro X 组件重构，批次B 双模式：配置范围即所属区域筛选（空/0=平台配置，
+	     >0=该区域独立配置），接口走 orchestration/overview|rules|copy-from-platform -->
 	<lm-shell title="通知编排" crumb="通知中心" active-module="notification" active-page="/notification/orchestration">
 		<view class="ct-page">
 			<view class="ct-row lm-mb8">
@@ -18,7 +18,7 @@
 				<view class="lm-card-head">
 					<text class="lm-card-title lm-card-title--w700 lm-card-title--mr24">通知编排规则</text>
 					<view class="lm-btn-row">
-						<lm-btn v-if="canCopyFromPlatform" text="从平台复制" @click="copyFromPlatform"></lm-btn>
+						<lm-btn v-if="canCopyFromPlatform" perm="notification.orchestration:write" text="从平台复制" @click="copyFromPlatform"></lm-btn>
 						<view class="lm-ml16"><lm-btn text="刷新" @click="onRefresh"></lm-btn></view>
 					</view>
 				</view>
@@ -75,58 +75,132 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptAct, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptActPerm, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { FilterOption } from '../../utils/types.uts'
-	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { regionName } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import noticeApi, { rowsOf, toastErr } from '../../api/modules/notice.uts'
+	const isApi = isApiMode()
 
 	// 字段对照源 notification/orchestration.uvue：event_type/title/has_orchestration/
 	// channels(channel/enabled/priority/fallback)/channel_stats(channel/priority/enabled/
 	// fallback/success/total/success_rate)/days；配置范围 region_id 平台与区域独立
-	type ChannelStep = {
+	type ChannelStep = { channel: string, enabled: boolean, priority: number, fallback: boolean }
+	type ChannelStat = {
 		channel: string, enabled: boolean, priority: number, fallback: boolean,
-		success: number, total: number
+		total: number, success: number, failed: number, skipped: number, success_rate: number
 	}
 	type OrchItem = {
-		id: number, eventType: string, title: string, regionId: number,
-		hasOrchestration: boolean, steps: ChannelStep[]
+		event_type: string, title: string, template_enabled: boolean,
+		has_orchestration: boolean, channels: ChannelStep[], channel_stats: ChannelStat[]
 	}
 	type FormStep = { channel: string, enabled: boolean, priorityText: string, fallback: boolean }
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 
-	function step(channel: string, enabled: boolean, priority: number, fallback: boolean, success: number, total: number): ChannelStep {
-		return { channel: channel, enabled: enabled, priority: priority, fallback: fallback, success: success, total: total }
+	function step(channel: string, enabled: boolean, priority: number, fallback: boolean): ChannelStep {
+		return { channel: channel, enabled: enabled, priority: priority, fallback: fallback }
 	}
-	const items = ref<OrchItem[]>([
-		{ id: 1, eventType: 'comment', title: '有人评论了你的笔记', regionId: 0, hasOrchestration: true, steps: [step('inapp', true, 1, true, 8420, 8512), step('push', true, 2, true, 6105, 6400), step('wechat_mini', false, 3, false, 0, 0), step('sms', false, 4, false, 0, 0)] as ChannelStep[] },
-		{ id: 2, eventType: 'order_paid', title: '订单已支付', regionId: 0, hasOrchestration: true, steps: [step('inapp', true, 1, true, 5230, 5266), step('wechat_mini', true, 2, true, 4980, 5102), step('sms', true, 3, false, 860, 905), step('push', false, 4, false, 0, 0)] as ChannelStep[] },
-		{ id: 3, eventType: 'refund_success', title: '退款到账', regionId: 0, hasOrchestration: true, steps: [step('inapp', true, 1, true, 1120, 1135), step('wechat_oa', true, 2, true, 940, 1018), step('sms', true, 3, false, 210, 226)] as ChannelStep[] },
-		{ id: 4, eventType: 'system', title: '系统广播', regionId: 0, hasOrchestration: false, steps: [step('inapp', true, 1, false, 12840, 12980), step('push', true, 2, true, 9020, 9850), step('webpush', true, 3, false, 1310, 1605)] as ChannelStep[] },
-		{ id: 5, eventType: 'takeaway_order_status', title: '外卖订单状态更新', regionId: 1, hasOrchestration: true, steps: [step('inapp', true, 1, true, 4310, 4355), step('push', true, 2, true, 3890, 4102), step('sms', true, 3, false, 640, 688)] as ChannelStep[] },
-		{ id: 6, eventType: 'circle_member_apply', title: '新的入圈申请', regionId: 1, hasOrchestration: true, steps: [step('inapp', true, 1, false, 386, 392), step('push', true, 2, false, 301, 340)] as ChannelStep[] },
-		{ id: 7, eventType: 'member_approved', title: '入圈审核通过', regionId: 2, hasOrchestration: true, steps: [step('inapp', true, 1, true, 512, 520), step('push', true, 2, false, 430, 478), step('wechat_mini', false, 3, false, 0, 0)] as ChannelStep[] },
-		{ id: 8, eventType: 'coupon', title: '优惠券到账', regionId: 2, hasOrchestration: false, steps: [step('inapp', true, 1, false, 2210, 2266), step('wechat_mini', true, 2, true, 1830, 2015)] as ChannelStep[] },
-		{ id: 9, eventType: 'wallet_change', title: '钱包变动提醒', regionId: 3, hasOrchestration: false, steps: [step('inapp', true, 1, false, 980, 1004), step('sms', true, 2, false, 455, 502)] as ChannelStep[] },
-		{ id: 10, eventType: 'note_liked', title: '你的笔记收到一个赞', regionId: 3, hasOrchestration: false, steps: [step('inapp', true, 1, false, 6640, 6718), step('push', false, 2, false, 0, 0)] as ChannelStep[] },
-		{ id: 11, eventType: 'new_follower', title: '新增一位关注者', regionId: 1, hasOrchestration: false, steps: [step('inapp', true, 1, false, 1730, 1762)] as ChannelStep[] },
-		{ id: 12, eventType: 'report_handled', title: '举报处理结果', regionId: 2, hasOrchestration: true, steps: [step('inapp', true, 1, true, 142, 145), step('wechat_oa', false, 2, false, 0, 0)] as ChannelStep[] }
+	function stat(channel: string, enabled: boolean, priority: number, fallback: boolean, success: number, total: number): ChannelStat {
+		return {
+			channel: channel, enabled: enabled, priority: priority, fallback: fallback,
+			total: total, success: success, failed: total - success, skipped: 0,
+			success_rate: total > 0 ? Math.round(success * 1000 / total) / 10 : 0
+		}
+	}
+	// 演示事件集（与接口 items 同结构）；各配置范围已编排集合不同，平台/区域完全独立
+	const demoEvents: OrchItem[] = [
+		{ event_type: 'comment', title: '有人评论了你的笔记', template_enabled: true, has_orchestration: true, channels: [step('inapp', true, 1, true), step('push', true, 2, true), step('wechat_mini', false, 3, false), step('sms', false, 4, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, true, 8420, 8512), stat('push', true, 2, true, 6105, 6400)] as ChannelStat[] },
+		{ event_type: 'order_paid', title: '订单已支付', template_enabled: true, has_orchestration: true, channels: [step('inapp', true, 1, true), step('wechat_mini', true, 2, true), step('sms', true, 3, false), step('push', false, 4, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, true, 5230, 5266), stat('wechat_mini', true, 2, true, 4980, 5102), stat('sms', true, 3, false, 860, 905)] as ChannelStat[] },
+		{ event_type: 'refund_success', title: '退款到账', template_enabled: true, has_orchestration: true, channels: [step('inapp', true, 1, true), step('wechat_oa', true, 2, true), step('sms', true, 3, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, true, 1120, 1135), stat('wechat_oa', true, 2, true, 940, 1018), stat('sms', true, 3, false, 210, 226)] as ChannelStat[] },
+		{ event_type: 'system', title: '系统广播', template_enabled: true, has_orchestration: false, channels: [step('inapp', true, 1, false), step('push', true, 2, true), step('webpush', true, 3, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, false, 12840, 12980), stat('push', true, 2, true, 9020, 9850), stat('webpush', true, 3, false, 1310, 1605)] as ChannelStat[] },
+		{ event_type: 'takeaway_order_status', title: '外卖订单状态更新', template_enabled: true, has_orchestration: false, channels: [step('inapp', true, 1, true), step('push', true, 2, true), step('sms', true, 3, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, true, 4310, 4355), stat('push', true, 2, true, 3890, 4102), stat('sms', true, 3, false, 640, 688)] as ChannelStat[] },
+		{ event_type: 'circle_member_apply', title: '新的入圈申请', template_enabled: true, has_orchestration: false, channels: [step('inapp', true, 1, false), step('push', true, 2, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, false, 386, 392), stat('push', true, 2, false, 301, 340)] as ChannelStat[] },
+		{ event_type: 'member_approved', title: '入圈审核通过', template_enabled: true, has_orchestration: false, channels: [step('inapp', true, 1, true), step('push', true, 2, false), step('wechat_mini', false, 3, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, true, 512, 520), stat('push', true, 2, false, 430, 478)] as ChannelStat[] },
+		{ event_type: 'coupon', title: '优惠券到账', template_enabled: true, has_orchestration: false, channels: [step('inapp', true, 1, false), step('wechat_mini', true, 2, true)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, false, 2210, 2266), stat('wechat_mini', true, 2, true, 1830, 2015)] as ChannelStat[] },
+		{ event_type: 'wallet_change', title: '钱包变动提醒', template_enabled: true, has_orchestration: false, channels: [step('inapp', true, 1, false), step('sms', true, 2, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, false, 980, 1004), stat('sms', true, 2, false, 455, 502)] as ChannelStat[] },
+		{ event_type: 'note_liked', title: '你的笔记收到一个赞', template_enabled: true, has_orchestration: false, channels: [step('inapp', true, 1, false), step('push', false, 2, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, false, 6640, 6718)] as ChannelStat[] },
+		{ event_type: 'new_follower', title: '新增一位关注者', template_enabled: false, has_orchestration: false, channels: [step('inapp', true, 1, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, false, 1730, 1762)] as ChannelStat[] },
+		{ event_type: 'report_handled', title: '举报处理结果', template_enabled: false, has_orchestration: false, channels: [step('inapp', true, 1, true), step('wechat_oa', false, 2, false)] as ChannelStep[], channel_stats: [stat('inapp', true, 1, true, 142, 145)] as ChannelStat[] }
+	] as OrchItem[]
+	// 演示各范围已编排事件（平台 comment/order_paid/refund_success；武汉 takeaway/circle_member_apply；
+	// 长沙 member_approved/report_handled；郑州无编排走模板默认）
+	const demoOrchestrated: Map<string, string[]> = new Map<string, string[]>([
+		['0', ['comment', 'order_paid', 'refund_success'] as string[]],
+		['1', ['takeaway_order_status', 'circle_member_apply'] as string[]],
+		['2', ['member_approved', 'report_handled'] as string[]],
+		['3', [] as string[]]
 	])
+	const items = ref<OrchItem[]>([] as OrchItem[])
+	function demoLoad(scope: string): void {
+		const orch: string[] = demoOrchestrated.get(scope) != null ? demoOrchestrated.get(scope) as string[] : [] as string[]
+		const out: OrchItem[] = []
+		for (let i: number = 0; i < demoEvents.length; i++) {
+			const e: OrchItem = demoEvents[i]
+			const ch: ChannelStep[] = []
+			for (let j: number = 0; j < e.channels.length; j++) ch.push(step(e.channels[j].channel, e.channels[j].enabled, e.channels[j].priority, e.channels[j].fallback))
+			out.push({
+				event_type: e.event_type, title: e.title, template_enabled: e.template_enabled,
+				has_orchestration: orch.indexOf(e.event_type) >= 0, channels: ch, channel_stats: e.channel_stats
+			} as OrchItem)
+		}
+		items.value = out
+	}
 	const days = ref(7)
 	function refresh(): void {
 		const list: OrchItem[] = []
 		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
 		items.value = list
 	}
-	function findItem(id: number): OrchItem | null {
+	function findItem(eventType: string): OrchItem | null {
 		for (let i: number = 0; i < items.value.length; i++) {
-			if (items.value[i].id == id) return items.value[i]
+			if (items.value[i].event_type == eventType) return items.value[i]
 		}
 		return null
 	}
 	function regionLabel(regionId: number): string {
 		return regionId == 0 ? '平台' : regionName(regionId)
 	}
+	// 配置范围：区域筛选空或 0 = 平台配置，>0 = 该区域独立配置
+	function scopeRegionId(): string {
+		return regionFilter.value.length == 0 ? '0' : regionFilter.value
+	}
+	function norm(o: any): OrchItem {
+		const ch: ChannelStep[] = []
+		if (o.channels != null) for (let i: number = 0; i < o.channels.length; i++) {
+			const c: any = o.channels[i]
+			ch.push(step(String(c.channel), c.enabled == true, Number(c.priority != null ? c.priority : i + 1), c.fallback == true))
+		}
+		const st: ChannelStat[] = []
+		if (o.channel_stats != null) for (let i: number = 0; i < o.channel_stats.length; i++) {
+			const c: any = o.channel_stats[i]
+			st.push({
+				channel: String(c.channel), enabled: c.enabled == true,
+				priority: Number(c.priority != null ? c.priority : i + 1), fallback: c.fallback == true,
+				total: Number(c.total != null ? c.total : 0), success: Number(c.success != null ? c.success : 0),
+				failed: Number(c.failed != null ? c.failed : 0), skipped: Number(c.skipped != null ? c.skipped : 0),
+				success_rate: Number(c.success_rate != null ? c.success_rate : 0)
+			} as ChannelStat)
+		}
+		return {
+			event_type: String(o.event_type), title: o.title != null ? String(o.title) : '',
+			template_enabled: o.template_enabled == true, has_orchestration: o.has_orchestration == true,
+			channels: ch, channel_stats: st
+		} as OrchItem
+	}
+	async function load(): Promise<void> {
+		if (!isApi) { demoLoad(scopeRegionId()); return }
+		try {
+			const data: any = await noticeApi.get('/notifications/orchestration/overview', { days: days.value, region_id: scopeRegionId() })
+			if (data.days != null) days.value = Number(data.days)
+			const rows: any[] = data.items != null ? data.items : rowsOf(data)
+			const out: OrchItem[] = []
+			for (let i: number = 0; i < rows.length; i++) out.push(norm(rows[i]))
+			items.value = out
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
 	function channelLabel(ch: string): string {
 		if (ch == 'inapp') return '站内'
 		if (ch == 'wechat_oa') return '公众号'
@@ -138,12 +212,12 @@
 	}
 	function itemSuccess(r: OrchItem): number {
 		let n: number = 0
-		for (let i: number = 0; i < r.steps.length; i++) n = n + r.steps[i].success
+		for (let i: number = 0; i < r.channel_stats.length; i++) n = n + r.channel_stats[i].success
 		return n
 	}
 	function itemTotal(r: OrchItem): number {
 		let n: number = 0
-		for (let i: number = 0; i < r.steps.length; i++) n = n + r.steps[i].total
+		for (let i: number = 0; i < r.channel_stats.length; i++) n = n + r.channel_stats[i].total
 		return n
 	}
 	function formatRate(success: number, total: number): string {
@@ -152,8 +226,8 @@
 	}
 	function strategyText(r: OrchItem): string {
 		const parts: string[] = []
-		for (let i: number = 0; i < r.steps.length; i++) {
-			const s: ChannelStep = r.steps[i]
+		for (let i: number = 0; i < r.channels.length; i++) {
+			const s: ChannelStep = r.channels[i]
 			parts.push(channelLabel(s.channel) + ' P' + s.priority.toString() + ' ' + (s.enabled ? '启用' : '停用') + (s.fallback ? ' 可降级' : ''))
 		}
 		return parts.join(' · ')
@@ -180,7 +254,7 @@
 	function onFilterChange(key: string, value: string): void {
 		if (key == 'kw') keyword.value = value
 		else if (key == 'orch') orchFilter.value = value
-		else if (key == 'region') regionFilter.value = value
+		else if (key == 'region') { regionFilter.value = value; load() }
 	}
 	function onReset(): void {
 		filterState.value = {}
@@ -188,12 +262,15 @@
 		orchFilter.value = ''
 		regionFilter.value = ''
 		page.value = 1
+		load()
 	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) { load(); return }
 		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个事件', icon: 'none' })
 	}
 	function onRefresh(): void {
+		if (isApi) { load(); return }
 		refresh()
 		uni.showToast({ title: '已刷新通知编排，共 ' + items.value.length.toString() + ' 个事件', icon: 'none' })
 	}
@@ -205,10 +282,9 @@
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: OrchItem = items.value[i]
-			if (kw.length > 0 && r.eventType.indexOf(kw) < 0 && r.title.indexOf(kw) < 0) continue
-			if (orchFilter.value == '1' && !r.hasOrchestration) continue
-			if (orchFilter.value == '0' && r.hasOrchestration) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (kw.length > 0 && r.event_type.indexOf(kw) < 0 && r.title.indexOf(kw) < 0) continue
+			if (orchFilter.value == '1' && !r.has_orchestration) continue
+			if (orchFilter.value == '0' && r.has_orchestration) continue
 			out.push(r)
 		}
 		return out
@@ -220,13 +296,12 @@
 		let all: number = 0
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: OrchItem = items.value[i]
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
 			total = total + 1
-			if (r.hasOrchestration) orch = orch + 1
+			if (r.has_orchestration) orch = orch + 1
 			success = success + itemSuccess(r)
 			all = all + itemTotal(r)
 		}
-		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
+		const scope: string = scopeRegionId() == '0' ? '平台配置' : regionLabel(parseInt(scopeRegionId()))
 		return [
 			{ key: 'total', label: '事件总数', value: total.toString(), sub: scope, icon: 'layers', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
 			{ key: 'orch', label: '已编排', value: orch.toString(), sub: '模板默认 ' + (total - orch).toString() + ' 个', icon: 'sliders', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
@@ -235,46 +310,52 @@
 	})
 	// 配置范围状态文案（对照源 region-config-state：已配置/未配置独立提示）
 	const scopeStateText = computed<string>(() => {
-		if (regionFilter.value.length == 0) return '当前查看全部范围：平台与各区域编排混排，可按所属区域筛选后单独编辑'
-		const rid: number = parseInt(regionFilter.value)
+		const rid: number = parseInt(scopeRegionId())
 		let total: number = 0
 		let orch: number = 0
 		for (let i: number = 0; i < items.value.length; i++) {
-			if (items.value[i].regionId != rid) continue
 			total = total + 1
-			if (items.value[i].hasOrchestration) orch = orch + 1
+			if (items.value[i].has_orchestration) orch = orch + 1
 		}
-		if (rid == 0) return '平台配置：' + total.toString() + ' 个事件，已编排 ' + orch.toString() + ' 个'
+		if (rid == 0) return '当前为平台配置：' + total.toString() + ' 个事件，已编排 ' + orch.toString() + ' 个，其余按模板默认渠道'
 		if (orch == 0) return regionLabel(rid) + '尚未配置编排规则，当前按模板默认渠道发送（内置默认，不继承平台）'
-		return regionLabel(rid) + '已配置编排规则：' + total.toString() + ' 个事件中已编排 ' + orch.toString() + ' 个'
+		return regionLabel(rid) + '独立配置：' + total.toString() + ' 个事件中已编排 ' + orch.toString() + ' 个，未编排按模板默认'
 	})
 	const canCopyFromPlatform = computed<boolean>(() => {
-		if (regionFilter.value.length == 0) return false
-		const rid: number = parseInt(regionFilter.value)
-		if (rid == 0) return false
+		if (scopeRegionId() == '0') return false
 		for (let i: number = 0; i < items.value.length; i++) {
-			if (items.value[i].regionId == rid && !items.value[i].hasOrchestration) return true
+			if (!items.value[i].has_orchestration) return true
 		}
 		return false
 	})
-	function copyFromPlatform(): void {
-		const rid: number = parseInt(regionFilter.value)
+	async function copyFromPlatform(): Promise<void> {
+		const rid: string = scopeRegionId()
+		if (isApi) {
+			try {
+				const data: any = await noticeApi.post('/notifications/orchestration/copy-from-platform', { region_id: parseInt(rid) })
+				uni.showToast({ title: '已从平台复制编排到' + regionLabel(parseInt(rid)) + '，共 ' + Number(data.copied != null ? data.copied : 0).toString() + ' 个事件', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		let copied: number = 0
+		const orch: string[] = demoOrchestrated.get(rid) != null ? demoOrchestrated.get(rid) as string[] : [] as string[]
 		for (let i: number = 0; i < items.value.length; i++) {
-			const r: OrchItem = items.value[i]
-			if (r.regionId == rid && !r.hasOrchestration) {
-				r.hasOrchestration = true
+			if (!items.value[i].has_orchestration) {
+				items.value[i].has_orchestration = true
+				orch.push(items.value[i].event_type)
 				copied = copied + 1
 			}
 		}
+		demoOrchestrated.set(rid, orch)
 		refresh()
-		uni.showToast({ title: '已从平台复制编排到' + regionLabel(rid) + '，共 ' + copied.toString() + ' 个事件', icon: 'none' })
+		uni.showToast({ title: '已从平台复制编排到' + regionLabel(parseInt(rid)) + '，共 ' + copied.toString() + ' 个事件', icon: 'none' })
 	}
 
 	const cols: PtCol[] = [
-		ptCol('event', '事件类型', 240), ptCol('title', '通知标题', 280), ptCol('region', '所属区域', 110),
+		ptCol('event', '事件类型', 240), ptCol('title', '通知标题', 280),
 		ptCol('orch', '编排状态', 120), ptCol('strategy', '渠道策略', 460),
-		ptCol('delivery', '近 7 日投递', 240), ptCol('ops', '操作', 90)
+		ptCol('delivery', '近 7 日投递', 240), ptCol('ops', '操作', 130)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
@@ -282,12 +363,12 @@
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: OrchItem = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
-			ops.acts = [ptAct('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)')]
-			out.push(ptRow(r.id, [
-				ptCell('event', 'mono', r.eventType),
+			ops.acts = [ptActPerm('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)', 'notification.orchestration:write')]
+			if (r.has_orchestration) ops.acts.push(ptActPerm('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)', 'notification.orchestration:write'))
+			out.push(ptRow(r.event_type, [
+				ptCell('event', 'mono', r.event_type),
 				ptCell('title', 'bold', r.title),
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
-				ptPill('orch', r.hasOrchestration ? '已编排' : '模板默认', r.hasOrchestration ? 'blue' : 'gray'),
+				ptPill('orch', r.has_orchestration ? '已编排' : '模板默认', r.has_orchestration ? 'blue' : 'gray'),
 				ptCell('strategy', 'text', strategyText(r)),
 				ptCell('delivery', 'text', '成功 ' + itemSuccess(r).toString() + '/' + itemTotal(r).toString() + '（' + formatRate(itemSuccess(r), itemTotal(r)) + '）'),
 				ops
@@ -298,17 +379,17 @@
 
 	// 编辑编排弹窗
 	const editOpen = ref(false)
-	const editingId = ref(0)
+	const editingId = ref('')
 	const editingEventType = ref('')
 	const editingScopeText = ref('')
 	const formSteps = ref<FormStep[]>([] as FormStep[])
 	function openEdit(r: OrchItem): void {
-		editingId.value = r.id
-		editingEventType.value = r.eventType
-		editingScopeText.value = r.regionId == 0 ? '平台配置' : regionLabel(r.regionId)
+		editingId.value = r.event_type
+		editingEventType.value = r.event_type
+		editingScopeText.value = scopeRegionId() == '0' ? '平台配置' : regionLabel(parseInt(scopeRegionId()))
 		const steps: FormStep[] = []
-		for (let i: number = 0; i < r.steps.length; i++) {
-			const s: ChannelStep = r.steps[i]
+		for (let i: number = 0; i < r.channels.length; i++) {
+			const s: ChannelStep = r.channels[i]
 			steps.push({ channel: s.channel, enabled: s.enabled, priorityText: s.priority.toString(), fallback: s.fallback })
 		}
 		formSteps.value = steps
@@ -320,7 +401,7 @@
 		steps[idx].fallback = !steps[idx].fallback
 		formSteps.value = steps
 	}
-	function submitForm(): void {
+	async function submitForm(): Promise<void> {
 		const r: OrchItem | null = findItem(editingId.value)
 		if (r == null) return
 		let enabledCount: number = 0
@@ -331,23 +412,66 @@
 			uni.showToast({ title: '至少启用一个渠道', icon: 'none' })
 			return
 		}
-		for (let i: number = 0; i < formSteps.value.length && i < r.steps.length; i++) {
+		const channelSteps: any[] = []
+		for (let i: number = 0; i < formSteps.value.length; i++) {
 			const fs: FormStep = formSteps.value[i]
 			const n: number = parseInt(fs.priorityText.trim())
-			r.steps[i].enabled = fs.enabled
-			r.steps[i].priority = isNaN(n) || n <= 0 ? i + 1 : n
-			r.steps[i].fallback = fs.fallback
+			channelSteps.push({
+				channel: fs.channel, enabled: fs.enabled,
+				priority: isNaN(n) || n <= 0 ? i + 1 : n, fallback: fs.fallback
+			})
 		}
-		r.hasOrchestration = true
+		if (isApi) {
+			try {
+				await noticeApi.put('/notifications/orchestration/rules', {
+					event_type: r.event_type, region_id: parseInt(scopeRegionId()),
+					channel_steps: channelSteps, enabled: true
+				})
+				editOpen.value = false
+				uni.showToast({ title: '编排已保存', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < channelSteps.length && i < r.channels.length; i++) {
+			r.channels[i].enabled = channelSteps[i].enabled
+			r.channels[i].priority = channelSteps[i].priority
+			r.channels[i].fallback = channelSteps[i].fallback
+		}
+		r.has_orchestration = true
+		const orch: string[] = demoOrchestrated.get(scopeRegionId()) != null ? demoOrchestrated.get(scopeRegionId()) as string[] : [] as string[]
+		if (orch.indexOf(r.event_type) < 0) { orch.push(r.event_type); demoOrchestrated.set(scopeRegionId(), orch) }
 		refresh()
 		editOpen.value = false
 		uni.showToast({ title: '编排已保存', icon: 'none' })
 	}
-	function onRowAction(id: number, key: string): void {
-		if (key != 'edit') return
+	function onRowAction(id: string, key: string): void {
 		const r: OrchItem | null = findItem(id)
 		if (r == null) return
-		openEdit(r)
+		if (key == 'edit') { openEdit(r); return }
+		if (key == 'delete') {
+			uni.showModal({
+				title: '删除编排',
+				content: '删除后「' + r.event_type + '」在当前范围恢复模板默认渠道，确定继续？',
+				success: async (res) => {
+					if (!res.confirm) return
+					if (isApi) {
+						try {
+							await noticeApi.del('/notifications/orchestration/rules?event_type=' + r.event_type + '&region_id=' + scopeRegionId())
+							load()
+						} catch (e: any) { toastErr(e) }
+						return
+					}
+					r.has_orchestration = false
+					const orch: string[] = demoOrchestrated.get(scopeRegionId()) != null ? demoOrchestrated.get(scopeRegionId()) as string[] : [] as string[]
+					const idx: number = orch.indexOf(r.event_type)
+					if (idx >= 0) orch.splice(idx, 1)
+					demoOrchestrated.set(scopeRegionId(), orch)
+					refresh()
+					uni.showToast({ title: '已删除编排，恢复模板默认', icon: 'none' })
+				}
+			})
+		}
 	}
 </script>
 

@@ -2,7 +2,8 @@
 	<!-- 接入指南：移植 lingmeng admin open-stream/integration-guide.uvue（平台只发
 	     JSON 事件/后台先配置/三步上手/三种取数方式/认证/GET 参数表/回调验签/
 	     WebSocket/事件类型/payload 字段/Python 示例/常见问题），内容对照源页文案
-	     精简，UI 用 Pro X 组件重构，复制按钮 toast 模拟，顶部以步骤卡起头 -->
+	     精简，UI 用 Pro X 组件重构。批次B 双模式：事件表接口走 event-catalog，
+	     其余静态指南双模式共用，复制走剪贴板 -->
 	<lm-shell title="接入指南" crumb="通知中心" active-module="notification" active-page="/notification/stream-guide">
 		<view class="ct-page">
 			<!-- 步骤卡起头（对照源三步上手；点选切换当前步） -->
@@ -29,7 +30,7 @@
 				<text class="nt-step-desc">{{ stepItems[stepCur].desc }}</text>
 			</lm-card>
 
-			<!-- 后台先配置（对照源快捷入口五卡，点击 toast 模拟跳转） -->
+			<!-- 后台先配置（对照源快捷入口五卡，点击真跳转） -->
 			<lm-card cls="nt-guide-card">
 				<text class="nt-sec-t">后台要先配置这些</text>
 				<text class="nt-sec-d">按顺序完成设置，再往下看代码示例</text>
@@ -98,11 +99,11 @@
 				<text class="lm-hint lm-hint--lh36 lm-hint--mt16">若消费端处理过慢导致 send 队列积压，服务端会丢弃最旧消息以避免断连（背压策略）。请务必在断线后用 GET 按 last_event_id 补漏，不要仅依赖 WS 单通道。</text>
 			</lm-card>
 
-			<!-- 可订阅事件（对照源 event-table；按区域筛选演示，统计随区域重算） -->
-			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			<!-- 可订阅事件（对照源 event-table；平台目录） -->
+			<lm-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 			<lm-card cls="ct-table-card">
 				<lm-table title="能订阅哪些事件？" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="当前区域暂无可订阅事件，请先在流配置开启白名单" :total="filtered.length" :page="page" :size="pageSize"
+					empty-text="暂无可订阅事件，请检查后端 schema 配置" :total="filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
 					<view class="lm-ml24"><lm-btn cls="primary" text="复制全部类型" @click="copyAllTypes"></lm-btn></view>
@@ -146,11 +147,13 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptAct, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptActPerm, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { FilterOption } from '../../utils/types.uts'
-	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import noticeApi, { rowsOf, toastErr } from '../../api/modules/notice.uts'
+	const isApi = isApiMode()
 
 	// 文案对照源 integration-guide.uvue 精简移植：hero/快捷入口/三步上手/三种方式/
 	// 认证/GET 参数（since_id/limit/types/wait/region_id）/信封示例/回调验签头/
@@ -160,7 +163,35 @@
 	type LinkCard = { step: string, title: string, desc: string }
 	type Mode = { key: string, tag: string, title: string, desc: string, icon: string, color: string, hint: string }
 	type Param = { key: string, desc: string }
-	type EventRow = { id: number, type: string, label: string, category: string, regionId: number }
+	type EventRow = { type: string, description: string }
+	// 中文含义与分类为本地展示字典（后端目录无 label/category 字段）
+	function labelOf(t: string): string {
+		if (t == 'note.published') return '笔记发布'
+		if (t == 'note.liked') return '笔记点赞'
+		if (t == 'note.commented') return '笔记评论'
+		if (t == 'circle.member.apply') return '入圈申请'
+		if (t == 'circle.announcement.updated') return '圈子公告'
+		if (t == 'user.follow.created') return '新增关注'
+		if (t == 'lottery.drawn') return '抽奖开奖'
+		if (t == 'errand.order.created') return '服务表单新订单'
+		if (t == 'takeaway.order.new') return '外卖新订单'
+		if (t == 'takeaway.rider.assigned') return '外卖骑手派单'
+		if (t == 'store.order.paid') return '商城订单已支付'
+		if (t == 'store.order.shipped') return '商城订单已发货'
+		return t
+	}
+	function categoryOf(t: string): string {
+		const dot: number = t.indexOf('.')
+		const head: string = dot > 0 ? t.substring(0, dot) : t
+		if (head == 'note' || head == 'comment') return '笔记互动'
+		if (head == 'circle') return '圈子'
+		if (head == 'user') return '用户'
+		if (head == 'lottery') return '抽奖'
+		if (head == 'errand') return '服务表单'
+		if (head == 'takeaway') return '外卖'
+		if (head == 'store') return '商城'
+		return head
+	}
 	type Faq = { q: string, a: string }
 
 	const stepCur = ref(0)
@@ -177,7 +208,13 @@
 		{ step: '◎', title: '推送概览', desc: '看今日事件量与回调成功率' }
 	]
 	function goPage(title: string): void {
-		uni.showToast({ title: '演示跳转：' + title + '（移植页陆续接入）', icon: 'none' })
+		let url: string = ''
+		if (title == '流配置') url = '/pages/notification/stream-config'
+		else if (title == '接入点') url = '/pages/notification/stream-endpoints'
+		else if (title == '回调日志') url = '/pages/notification/stream-deliveries'
+		else if (title == '事件目录') url = '/pages/notification/stream-event-catalog'
+		else if (title == '推送概览') url = '/pages/notification/stream-dashboard'
+		if (url.length > 0) uni.navigateTo({ url: url })
 	}
 
 	const modeCur = ref('pull')
@@ -246,29 +283,41 @@
 
 	// 事件表对照 OPEN_STREAM_EVENT_TYPE_OPTIONS（节选），须区域白名单 ∩ 接入点订阅
 	const events = ref<EventRow[]>([
-		{ id: 1, type: 'note.published', label: '笔记发布', category: '笔记互动', regionId: 0 },
-		{ id: 2, type: 'note.liked', label: '笔记点赞', category: '笔记互动', regionId: 1 },
-		{ id: 3, type: 'note.commented', label: '笔记评论', category: '笔记互动', regionId: 1 },
-		{ id: 4, type: 'circle.member.apply', label: '入圈申请', category: '圈子', regionId: 2 },
-		{ id: 5, type: 'circle.announcement.updated', label: '圈子公告', category: '圈子', regionId: 0 },
-		{ id: 6, type: 'user.follow.created', label: '新增关注', category: '用户', regionId: 3 },
-		{ id: 7, type: 'lottery.drawn', label: '抽奖开奖', category: '抽奖', regionId: 0 },
-		{ id: 8, type: 'errand.order.created', label: '服务表单新订单', category: '服务表单', regionId: 3 },
-		{ id: 9, type: 'takeaway.order.new', label: '外卖新订单', category: '外卖', regionId: 2 },
-		{ id: 10, type: 'takeaway.rider.assigned', label: '外卖骑手派单', category: '外卖', regionId: 2 },
-		{ id: 11, type: 'store.order.paid', label: '商城订单已支付', category: '商城', regionId: 0 },
-		{ id: 12, type: 'store.order.shipped', label: '商城订单已发货', category: '商城', regionId: 1 }
+		{ type: 'note.published', description: '笔记发布' },
+		{ type: 'note.liked', description: '笔记点赞' },
+		{ type: 'note.commented', description: '笔记评论' },
+		{ type: 'circle.member.apply', description: '入圈申请' },
+		{ type: 'circle.announcement.updated', description: '圈子公告' },
+		{ type: 'user.follow.created', description: '新增关注' },
+		{ type: 'lottery.drawn', description: '抽奖开奖' },
+		{ type: 'errand.order.created', description: '服务表单新订单' },
+		{ type: 'takeaway.order.new', description: '外卖新订单' },
+		{ type: 'takeaway.rider.assigned', description: '外卖骑手派单' },
+		{ type: 'store.order.paid', description: '商城订单已支付' },
+		{ type: 'store.order.shipped', description: '商城订单已发货' }
 	])
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await noticeApi.get('/admin/open-stream/event-catalog', {})
+			const rows: any[] = rowsOf(data)
+			const out: EventRow[] = []
+			for (let i: number = 0; i < rows.length; i++) {
+				out.push({
+					type: String(rows[i].type),
+					description: rows[i].description != null ? String(rows[i].description) : ''
+				} as EventRow)
+			}
+			events.value = out
+		} catch (e: any) { toastErr(e) }
 	}
+	onMounted(() => { load() })
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
 	const keyword = ref('')
-	const regionFilter = ref('')
-	const page = ref(1)
+		const page = ref(1)
 	const pageSize = ref(20)
-	watch([keyword, regionFilter], () => {
+	watch([keyword], () => {
 		page.value = 1
 	})
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
@@ -278,19 +327,19 @@
 	])
 	function onFilterChange(key: string, value: string): void {
 		if (key == 'kw') keyword.value = value
-		else if (key == 'region') regionFilter.value = value
 	}
 	function onReset(): void {
 		filterState.value = {}
 		keyword.value = ''
-		regionFilter.value = ''
 		page.value = 1
 	}
 	function onQuery(): void {
 		page.value = 1
-		uni.showToast({ title: '查询完成，当前范围可订阅 ' + filtered.value.length.toString() + ' 种事件', icon: 'none' })
+		if (isApi) { load(); return }
+		uni.showToast({ title: '查询完成，可订阅 ' + filtered.value.length.toString() + ' 种事件', icon: 'none' })
 	}
 	function onRefresh(): void {
+		if (isApi) { load(); return }
 		uni.showToast({ title: '已刷新事件表，共 ' + events.value.length.toString() + ' 种事件', icon: 'none' })
 	}
 	function copyAllTypes(): void {
@@ -300,7 +349,7 @@
 			text = text + filtered.value[i].type
 		}
 		if (text.length == 0) {
-			uni.showToast({ title: '当前范围没有可订阅事件', icon: 'none' })
+			uni.showToast({ title: '当前筛选没有可订阅事件', icon: 'none' })
 			return
 		}
 		copySnippet(text, ' ' + filtered.value.length.toString() + ' 个类型代码')
@@ -312,15 +361,15 @@
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < events.value.length; i++) {
 			const r: EventRow = events.value[i]
-			if (kw.length > 0 && r.type.indexOf(kw) < 0 && r.label.indexOf(kw) < 0) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (kw.length > 0 && r.type.indexOf(kw) < 0 && labelOf(r.type).indexOf(kw) < 0 &&
+				r.description.indexOf(kw) < 0) continue
 			out.push(r)
 		}
 		return out
 	})
 	const cols: PtCol[] = [
 		ptCol('type', '类型代码', 340), ptCol('label', '含义', 200), ptCol('category', '分类', 150),
-		ptCol('region', '所属区域', 120), ptCol('ops', '操作', 90)
+		ptCol('desc', '说明', 420), ptCol('ops', '操作', 90)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
@@ -328,22 +377,20 @@
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: EventRow = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
-			ops.acts = [ptAct('copy', 'copy', '#0E9F6E', 'rgba(19, 185, 129, 0.12)')]
-			out.push(ptRow(r.id, [
+			ops.acts = [ptActPerm('copy', 'copy', '#0E9F6E', 'rgba(19, 185, 129, 0.12)', 'openstream.guide:read')]
+			out.push(ptRow(r.type, [
 				ptCell('type', 'mono', r.type),
-				ptPill('label', r.label, 'purple'),
-				ptPill('category', r.category, 'blue'),
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('label', labelOf(r.type), 'purple'),
+				ptPill('category', categoryOf(r.type), 'blue'),
+				ptCell('desc', 'text', r.description),
 				ops
 			]))
 		}
 		return out
 	})
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		if (key != 'copy') return
-		for (let i: number = 0; i < events.value.length; i++) {
-			if (events.value[i].id == id) copySnippet(events.value[i].type, '类型代码 ' + events.value[i].type)
-		}
+		copySnippet(id, '类型代码 ' + id)
 	}
 
 	const faqOpen = ref(0)

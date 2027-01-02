@@ -1,7 +1,7 @@
 <template>
 	<!-- 死信队列：移植 lingmeng admin open-stream/dlq.uvue（待处理/已重放/已丢弃
 	     统计、接入点与状态筛选、立即重放/丢弃均须填理由），UI 用 Pro X 组件重构，
-	     模拟数据不对接接口，重放/丢弃真实作用于本地数据并移出待处理 -->
+	     批次B 双模式：接口走 /admin/open-stream/dlq* -->
 	<lm-shell title="死信队列" crumb="通知中心" active-module="notification" active-page="/notification/stream-dlq">
 		<view class="ct-page">
 			<!-- 统计卡（对照源 stats.by_status：待处理/已重放/已丢弃，随区域筛选重算） -->
@@ -19,8 +19,12 @@
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
 				<lm-table title="回调死信队列（DLQ）" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无死信记录，回调重试耗尽后会进入 DLQ" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					empty-text="暂无死信记录，回调重试耗尽后会进入 DLQ" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize" :checked-ids="checkedIds"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<view v-if="checkedIds.length > 0" class="lm-row">
+						<lm-btn perm="openstream.delivery:replay" text="批量重放" @click="askBatch('batch-replay')"></lm-btn>
+						<view class="lm-ml16"><lm-btn perm="openstream.delivery:replay" text="批量丢弃" @click="askBatch('batch-discard')"></lm-btn></view>
+					</view>
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
 					<view class="lm-ml24"><lm-btn cls="primary" text="只看待处理" @click="onlyPending"></lm-btn></view>
 				</lm-table>
@@ -31,28 +35,28 @@
 		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<view class="lm-person">
-					<view class="lm-avatar-wrap"><lm-avatar :name="detailItem.endpointName" :src="detailItem.endpointImg" :size="40"></lm-avatar></view>
+					<view class="lm-avatar-wrap"><lm-avatar :name="detailItem.endpoint_name" :src="endpointImg(detailItem)" :size="40"></lm-avatar></view>
 					<view class="lm-person-body">
-						<text class="lm-person-name">{{ detailItem.endpointName }}</text>
-						<text class="lm-meta">事件 {{ detailItem.eventId }} · {{ regionLabel(detailItem.regionId) }}</text>
+						<text class="lm-person-name">{{ detailItem.endpoint_name }}</text>
+						<text class="lm-meta">事件 {{ detailItem.event_id }} · {{ regionLabel(detailItem) }}</text>
 					</view>
 					<lm-status-pill variant="soft" :color="statusColor(detailItem.status) == 'gray' ? 'gray-text' : (statusColor(detailItem.status) == 'orange' ? 'orange-deep' : (statusColor(detailItem.status)))" :text="(statusLabel(detailItem.status))"></lm-status-pill>
 				</view>
 				<view class="ct-form-row">
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">事件类型</text><text class="lm-kv-v">{{ eventLabel(detailItem.eventType) }}（{{ detailItem.eventType }}）</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">已尝试</text><text class="lm-kv-v">{{ detailItem.attemptCount }} 次</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">下次重试</text><text class="lm-kv-v">{{ detailItem.nextRetryAt.length > 0 ? detailItem.nextRetryAt : '-' }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">入队时间</text><text class="lm-kv-v">{{ detailItem.createdAt }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">更新时间</text><text class="lm-kv-v">{{ detailItem.updatedAt }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">事件类型</text><text class="lm-kv-v">{{ eventLabel(detailItem.event_type) }}（{{ detailItem.event_type }}）</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">已尝试</text><text class="lm-kv-v">{{ detailItem.attempt_count }} 次</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">下次重试</text><text class="lm-kv-v">{{ fmtTimeAny(detailItem.next_retry_at) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">入队时间</text><text class="lm-kv-v">{{ fmtTimeAny(detailItem.created_at) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">更新时间</text><text class="lm-kv-v">{{ fmtTimeAny(detailItem.updated_at) }}</text></view></view>
 					<view v-if="detailItem.reason.length > 0" class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">处理理由</text><text class="lm-kv-v">{{ detailItem.reason }}</text></view></view>
-					<view v-if="detailItem.lastError.length > 0" class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">最后错误</text><text class="lm-kv-v lm-status-danger">{{ detailItem.lastError }}</text></view></view>
+					<view v-if="detailItem.last_error.length > 0" class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">最后错误</text><text class="lm-kv-v lm-status-danger">{{ detailItem.last_error }}</text></view></view>
 				</view>
 				<text class="lm-hint lm-hint--lh36">立即重放会再次向接入点投递该事件；丢弃后不可恢复。两者均须填写理由（对照源确认弹窗）。</text>
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
-				<lm-btn v-if="detailItem.status == 'pending'" text="丢弃" @click="askDiscard(detailItem.id)"></lm-btn>
-				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn cls="primary" text="立即重放" @click="askReplay(detailItem.id)"></lm-btn></view>
+				<lm-btn v-if="detailItem.status == 'pending'" perm="openstream.delivery:replay" text="丢弃" @click="askDiscard(detailItem.id)"></lm-btn>
+				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn perm="openstream.delivery:replay" cls="primary" text="立即重放" @click="askReplay(detailItem.id)"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -63,8 +67,8 @@
 				<view class="ct-form-row lm-mt24">
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
-							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>{{ confirmMode == 'replay' ? '重放理由' : '丢弃理由' }}</text>
-							<view class="lm-flex-1"><lm-textarea v-model="reason" :placeholder="confirmMode == 'replay' ? '请填写重放理由' : '请填写丢弃理由'" :rows="3"></lm-textarea></view>
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>{{ confirmMode.indexOf('replay') >= 0 ? '重放理由' : '丢弃理由' }}</text>
+							<view class="lm-flex-1"><lm-textarea v-model="reason" :placeholder="confirmMode.indexOf('replay') >= 0 ? '请填写重放理由' : '请填写丢弃理由'" :rows="3"></lm-textarea></view>
 						</view>
 					</view>
 				</view>
@@ -78,51 +82,113 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptActPerm, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { FilterOption } from '../../utils/types.uts'
 	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import noticeApi, { rowsOf, totalOf, toastErr, fmtTimeAny } from '../../api/modules/notice.uts'
+	const isApi = isApiMode()
+	const totalCount = ref(0)
+	const checkedIds = ref<string[]>([])
+	const apiStats = ref<any>(null)
+	const endpointOpts = ref<FilterOption[]>([
+		{ label: '全部接入点', value: '' }, { label: '武汉笔记转发机器人', value: 'ep-101' },
+		{ label: '长沙外卖告警群', value: 'ep-102' }, { label: '郑州服务表单助手', value: 'ep-103' },
+		{ label: '平台商城订单同步', value: 'ep-104' }, { label: '武汉社交通知', value: 'ep-105' }
+	] as FilterOption[])
+	function onToggleRow(id: string, on: boolean): void {
+		const out: string[] = []
+		for (let i: number = 0; i < checkedIds.value.length; i++) if (checkedIds.value[i] != id) out.push(checkedIds.value[i])
+		if (on) out.push(id)
+		checkedIds.value = out
+	}
 
 	// 字段对照源 openStream.types.uts OpenStreamDLQItem：id/endpoint_id/endpoint_name/
 	// region_id/event_id/attempt_count/last_error/status(pending|replayed|discarded)/
 	// next_retry_at/created_at/updated_at；eventType 为演示补充便于识别事件，
 	// reason 记录源页重放/丢弃弹窗填写的理由
 	type DlqItem = {
-		id: number, endpointId: string, endpointName: string, endpointImg: string,
-		regionId: number, eventId: string, eventType: string, attemptCount: number,
-		lastError: string, status: string, nextRetryAt: string,
-		createdAt: string, updatedAt: string, reason: string
+		id: string, endpoint_id: string, endpoint_name: string, region_id: string, region_name: string,
+		event_id: string, event_type: string, attempt_count: number, last_error: string,
+		status: string, next_retry_at: any, created_at: any, updated_at: any, reason: string
+	}
+	function endpointImg(r: DlqItem): string {
+		const n: number = parseInt(r.endpoint_id)
+		return '../../static/mock/photo-' + ((isNaN(n) ? 0 : n) % 8 + 1).toString() + '.png'
 	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 
 	const list = ref<DlqItem[]>([
-		{ id: 3120, endpointId: 'ep-102', endpointName: '长沙外卖告警群', endpointImg: '../../static/mock/photo-2.png', regionId: 2, eventId: '334084717789843455', eventType: 'takeaway.order.new', attemptCount: 8, lastError: '回调地址返回 502 Bad Gateway，重试耗尽', status: 'pending', nextRetryAt: '', createdAt: '2026-12-31 20:42', updatedAt: '2026-12-31 21:02', reason: '' },
-		{ id: 3119, endpointId: 'ep-103', endpointName: '郑州服务表单助手', endpointImg: '../../static/mock/photo-3.png', regionId: 3, eventId: '334084717789843377', eventType: 'errand.rider.assigned', attemptCount: 8, lastError: '接收端返回 500：签名校验未通过', status: 'pending', nextRetryAt: '', createdAt: '2026-12-31 14:48', updatedAt: '2026-12-31 15:20', reason: '' },
-		{ id: 3118, endpointId: 'ep-101', endpointName: '武汉笔记转发机器人', endpointImg: '../../static/mock/photo-1.png', regionId: 1, eventId: '334084717789843301', eventType: 'note.published', attemptCount: 6, lastError: '连接超时：5 秒内无响应', status: 'pending', nextRetryAt: '2027-01-01 08:30', createdAt: '2026-12-31 11:16', updatedAt: '2026-12-31 12:00', reason: '' },
-		{ id: 3117, endpointId: 'ep-104', endpointName: '平台商城订单同步', endpointImg: '../../static/mock/photo-4.png', regionId: 0, eventId: '334084717789843288', eventType: 'store.order.paid', attemptCount: 8, lastError: '接收端返回 404：回调路径已变更', status: 'pending', nextRetryAt: '', createdAt: '2026-12-31 09:41', updatedAt: '2026-12-31 10:15', reason: '' },
-		{ id: 3116, endpointId: 'ep-105', endpointName: '武汉社交通知', endpointImg: '../../static/mock/photo-5.png', regionId: 1, eventId: '334084717789843260', eventType: 'circle.member.apply', attemptCount: 5, lastError: '接收端限流 429 持续未恢复', status: 'pending', nextRetryAt: '2027-01-01 09:00', createdAt: '2026-12-30 23:08', updatedAt: '2026-12-31 00:30', reason: '' },
-		{ id: 3115, endpointId: 'ep-102', endpointName: '长沙外卖告警群', endpointImg: '../../static/mock/photo-2.png', regionId: 2, eventId: '334084717789843240', eventType: 'takeaway.rider.assigned', attemptCount: 8, lastError: 'DNS 解析失败：回调域名无法解析', status: 'replayed', nextRetryAt: '', createdAt: '2026-12-30 19:52', updatedAt: '2026-12-31 08:12', reason: '商家已修复域名解析，手动重放' },
-		{ id: 3114, endpointId: 'ep-101', endpointName: '武汉笔记转发机器人', endpointImg: '../../static/mock/photo-1.png', regionId: 1, eventId: '334084717789843221', eventType: 'note.commented', attemptCount: 8, lastError: '回调地址返回 503 Service Unavailable', status: 'replayed', nextRetryAt: '', createdAt: '2026-12-30 16:37', updatedAt: '2026-12-30 18:05', reason: '机器人服务重启后重放' },
-		{ id: 3113, endpointId: 'ep-103', endpointName: '郑州服务表单助手', endpointImg: '../../static/mock/photo-3.png', regionId: 3, eventId: '334084717789843205', eventType: 'errand.order.created', attemptCount: 8, lastError: 'TLS 握手失败：证书已过期', status: 'discarded', nextRetryAt: '', createdAt: '2026-12-30 13:20', updatedAt: '2026-12-30 15:44', reason: '接入点已下线，事件无业务价值' },
-		{ id: 3112, endpointId: 'ep-104', endpointName: '平台商城订单同步', endpointImg: '../../static/mock/photo-4.png', regionId: 0, eventId: '334084717789843190', eventType: 'store.order.shipped', attemptCount: 7, lastError: '接收端返回 400：payload 版本不兼容', status: 'pending', nextRetryAt: '', createdAt: '2026-12-30 10:03', updatedAt: '2026-12-30 11:28', reason: '' },
-		{ id: 3111, endpointId: 'ep-105', endpointName: '武汉社交通知', endpointImg: '../../static/mock/photo-5.png', regionId: 1, eventId: '334084717789843171', eventType: 'user.follow.created', attemptCount: 8, lastError: '连接被拒绝：目标端口未监听', status: 'discarded', nextRetryAt: '', createdAt: '2026-12-29 21:15', updatedAt: '2026-12-30 09:02', reason: '测试接入点遗留数据，清理丢弃' },
-		{ id: 3110, endpointId: 'ep-102', endpointName: '长沙外卖告警群', endpointImg: '../../static/mock/photo-2.png', regionId: 2, eventId: '334084717789843150', eventType: 'takeaway.order.cancelled', attemptCount: 6, lastError: '回调地址返回 502 Bad Gateway', status: 'pending', nextRetryAt: '2027-01-01 10:00', createdAt: '2026-12-29 18:46', updatedAt: '2026-12-29 20:10', reason: '' }
+		{ id: '3120', endpoint_id: 'ep-102', endpoint_name: '长沙外卖告警群', region_id: '2', region_name: '', event_id: '334084717789843455', event_type: 'takeaway.order.new', attempt_count: 8, last_error: '回调地址返回 502 Bad Gateway，重试耗尽', status: 'pending', next_retry_at: null, created_at: 1798720920, updated_at: 1798722120, reason: '' },
+		{ id: '3119', endpoint_id: 'ep-103', endpoint_name: '郑州服务表单助手', region_id: '3', region_name: '', event_id: '334084717789843377', event_type: 'errand.rider.assigned', attempt_count: 8, last_error: '接收端返回 500：签名校验未通过', status: 'pending', next_retry_at: null, created_at: 1798699680, updated_at: 1798701600, reason: '' },
+		{ id: '3118', endpoint_id: 'ep-101', endpoint_name: '武汉笔记转发机器人', region_id: '1', region_name: '', event_id: '334084717789843301', event_type: 'note.published', attempt_count: 6, last_error: '连接超时：5 秒内无响应', status: 'pending', next_retry_at: 1798763400, created_at: 1798686960, updated_at: 1798689600, reason: '' },
+		{ id: '3117', endpoint_id: 'ep-104', endpoint_name: '平台商城订单同步', region_id: '0', region_name: '', event_id: '334084717789843288', event_type: 'store.order.paid', attempt_count: 8, last_error: '接收端返回 404：回调路径已变更', status: 'pending', next_retry_at: null, created_at: 1798681260, updated_at: 1798683300, reason: '' },
+		{ id: '3116', endpoint_id: 'ep-105', endpoint_name: '武汉社交通知', region_id: '1', region_name: '', event_id: '334084717789843260', event_type: 'circle.member.apply', attempt_count: 5, last_error: '接收端限流 429 持续未恢复', status: 'pending', next_retry_at: 1798765200, created_at: 1798643280, updated_at: 1798648200, reason: '' },
+		{ id: '3115', endpoint_id: 'ep-102', endpoint_name: '长沙外卖告警群', region_id: '2', region_name: '', event_id: '334084717789843240', event_type: 'takeaway.rider.assigned', attempt_count: 8, last_error: 'DNS 解析失败：回调域名无法解析', status: 'replayed', next_retry_at: null, created_at: 1798631520, updated_at: 1798675920, reason: '商家已修复域名解析，手动重放' },
+		{ id: '3114', endpoint_id: 'ep-101', endpoint_name: '武汉笔记转发机器人', region_id: '1', region_name: '', event_id: '334084717789843221', event_type: 'note.commented', attempt_count: 8, last_error: '回调地址返回 503 Service Unavailable', status: 'replayed', next_retry_at: null, created_at: 1798619820, updated_at: 1798625100, reason: '机器人服务重启后重放' },
+		{ id: '3113', endpoint_id: 'ep-103', endpoint_name: '郑州服务表单助手', region_id: '3', region_name: '', event_id: '334084717789843205', event_type: 'errand.order.created', attempt_count: 8, last_error: 'TLS 握手失败：证书已过期', status: 'discarded', next_retry_at: null, created_at: 1798608000, updated_at: 1798616640, reason: '接入点已下线，事件无业务价值' },
+		{ id: '3112', endpoint_id: 'ep-104', endpoint_name: '平台商城订单同步', region_id: '0', region_name: '', event_id: '334084717789843190', event_type: 'store.order.shipped', attempt_count: 7, last_error: '接收端返回 400：payload 版本不兼容', status: 'pending', next_retry_at: null, created_at: 1798596180, updated_at: 1798601280, reason: '' },
+		{ id: '3111', endpoint_id: 'ep-105', endpoint_name: '武汉社交通知', region_id: '1', region_name: '', event_id: '334084717789843171', event_type: 'user.follow.created', attempt_count: 8, last_error: '连接被拒绝：目标端口未监听', status: 'discarded', next_retry_at: null, created_at: 1798550100, updated_at: 1798592520, reason: '测试接入点遗留数据，清理丢弃' },
+		{ id: '3110', endpoint_id: 'ep-102', endpoint_name: '长沙外卖告警群', region_id: '2', region_name: '', event_id: '334084717789843150', event_type: 'takeaway.order.cancelled', attempt_count: 6, last_error: '回调地址返回 502 Bad Gateway', status: 'pending', next_retry_at: 1798768800, created_at: 1798541160, updated_at: 1798546200, reason: '' }
 	])
 	function refresh(): void {
 		const out: DlqItem[] = []
 		for (let i: number = 0; i < list.value.length; i++) out.push(list.value[i])
 		list.value = out
 	}
-	function findItem(id: number): DlqItem | null {
+	function findItem(id: string): DlqItem | null {
 		for (let i: number = 0; i < list.value.length; i++) {
 			if (list.value[i].id == id) return list.value[i]
 		}
 		return null
 	}
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	function regionLabel(r: DlqItem): string {
+		if (r.region_name.length > 0) return r.region_name
+		const n: number = parseInt(r.region_id)
+		return isNaN(n) || n == 0 ? '平台' : regionName(n)
 	}
+	function norm(o: any): DlqItem {
+		return {
+			id: String(o.id), endpoint_id: String(o.endpoint_id),
+			endpoint_name: o.endpoint_name != null && String(o.endpoint_name).length > 0 ? String(o.endpoint_name) : '接入点 ' + String(o.endpoint_id),
+			region_id: String(o.region_id), region_name: o.region_name != null ? String(o.region_name) : '',
+			event_id: String(o.event_id), event_type: o.event_type != null ? String(o.event_type) : '',
+			attempt_count: Number(o.attempt_count != null ? o.attempt_count : 0),
+			last_error: o.last_error != null ? String(o.last_error) : '', status: String(o.status),
+			next_retry_at: o.next_retry_at, created_at: o.created_at, updated_at: o.updated_at, reason: ''
+		} as DlqItem
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const q: string[] = ['page=' + page.value.toString(), 'page_size=' + pageSize.value.toString()]
+			if (endpointFilter.value.length > 0) q.push('endpoint_id=' + endpointFilter.value)
+			if (statusFilter.value.length > 0) q.push('status=' + statusFilter.value)
+			if (regionFilter.value.length > 0) q.push('region_id=' + regionFilter.value)
+			const data: any = await noticeApi.get('/admin/open-stream/dlq?' + q.join('&'), {})
+			const rows: any[] = rowsOf(data)
+			const out: DlqItem[] = []
+			for (let i: number = 0; i < rows.length; i++) out.push(norm(rows[i]))
+			list.value = out
+			totalCount.value = totalOf(data)
+			const sq: string = regionFilter.value.length > 0 ? '?region_id=' + regionFilter.value : ''
+			apiStats.value = await noticeApi.get('/admin/open-stream/dlq/stats' + sq, {})
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(async () => {
+		if (isApi) {
+			try {
+				const data: any = await noticeApi.get('/admin/open-stream/endpoints?page=1&page_size=100', {})
+				const rows: any[] = rowsOf(data)
+				const opts: FilterOption[] = [{ label: '全部接入点', value: '' }]
+				for (let i: number = 0; i < rows.length; i++) opts.push({ label: String(rows[i].name), value: String(rows[i].id) })
+				endpointOpts.value = opts
+			} catch (e: any) { /* 接入点下拉失败保留演示项 */ }
+		}
+		load()
+	})
 	// 事件中文对照 OPEN_STREAM_EVENT_TYPE_CATALOG（节选本页出现的类型）
 	function eventLabel(t: string): string {
 		if (t == 'note.published') return '笔记发布'
@@ -166,11 +232,7 @@
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
 		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索事件 ID / 接入点 / 错误', value: keyword.value, options: [] as FilterOption[] },
-		{ label: '接入点', key: 'endpoint', type: 'select', placeholder: '全部接入点', value: endpointFilter.value, options: [
-			{ label: '全部接入点', value: '' }, { label: '武汉笔记转发机器人', value: 'ep-101' },
-			{ label: '长沙外卖告警群', value: 'ep-102' }, { label: '郑州服务表单助手', value: 'ep-103' },
-			{ label: '平台商城订单同步', value: 'ep-104' }, { label: '武汉社交通知', value: 'ep-105' }
-		] as FilterOption[] },
+		{ label: '接入点', key: 'endpoint', type: 'select', placeholder: '全部接入点', value: endpointFilter.value, options: endpointOpts.value },
 		{ label: '状态', key: 'status', type: 'select', placeholder: '全部', value: statusFilter.value, options: [
 			{ label: '待处理', value: 'pending' }, { label: '已重放', value: 'replayed' },
 			{ label: '已丢弃', value: 'discarded' }, { label: '全部', value: '' }
@@ -189,32 +251,37 @@
 		statusFilter.value = 'pending'
 		regionFilter.value = ''
 		page.value = 1
+		if (isApi) load()
 	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) { load(); return }
 		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条死信记录', icon: 'none' })
 	}
 	function onRefresh(): void {
+		if (isApi) { load(); return }
 		uni.showToast({ title: '已刷新死信队列，共 ' + list.value.length.toString() + ' 条', icon: 'none' })
 	}
 	function onlyPending(): void {
 		statusFilter.value = 'pending'
 		page.value = 1
+		if (isApi) { load(); return }
 		uni.showToast({ title: '已筛选待处理死信，共 ' + filtered.value.length.toString() + ' 条', icon: 'none' })
 	}
-	function onPage(p: number): void { page.value = p }
-	function onSize(s: number): void { pageSize.value = s }
+	function onPage(p: number): void { page.value = p; if (isApi) load() }
+	function onSize(s: number): void { pageSize.value = s; page.value = 1; if (isApi) load() }
 
 	const filtered = computed<DlqItem[]>(() => {
 		const out: DlqItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < list.value.length; i++) {
 			const r: DlqItem = list.value[i]
-			if (kw.length > 0 && r.eventId.indexOf(kw) < 0 && r.endpointName.indexOf(kw) < 0 &&
-				r.lastError.indexOf(kw) < 0 && r.eventType.indexOf(kw) < 0) continue
-			if (endpointFilter.value.length > 0 && r.endpointId != endpointFilter.value) continue
+			if (kw.length > 0 && r.event_id.indexOf(kw) < 0 && r.endpoint_name.indexOf(kw) < 0 &&
+				r.last_error.indexOf(kw) < 0 && r.event_type.indexOf(kw) < 0) continue
+			if (isApi) { out.push(r); continue }
+			if (endpointFilter.value.length > 0 && r.endpoint_id != endpointFilter.value) continue
 			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (!rowInScope(parseInt(r.region_id), regionFilter.value)) continue
 			out.push(r)
 		}
 		return out
@@ -224,14 +291,21 @@
 		let pending: number = 0
 		let replayed: number = 0
 		let discarded: number = 0
-		for (let i: number = 0; i < list.value.length; i++) {
-			const r: DlqItem = list.value[i]
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
-			if (r.status == 'pending') pending = pending + 1
-			else if (r.status == 'replayed') replayed = replayed + 1
-			else if (r.status == 'discarded') discarded = discarded + 1
+		if (isApi && apiStats.value != null && apiStats.value.by_status != null) {
+			const bs: any = apiStats.value.by_status
+			pending = Number(bs['pending'] != null ? bs['pending'] : 0)
+			replayed = Number(bs['replayed'] != null ? bs['replayed'] : 0)
+			discarded = Number(bs['discarded'] != null ? bs['discarded'] : 0)
+		} else {
+			for (let i: number = 0; i < list.value.length; i++) {
+				const r: DlqItem = list.value[i]
+				if (!rowInScope(parseInt(r.region_id), regionFilter.value)) continue
+				if (r.status == 'pending') pending = pending + 1
+				else if (r.status == 'replayed') replayed = replayed + 1
+				else if (r.status == 'discarded') discarded = discarded + 1
+			}
 		}
-		const scope: string = regionFilter.value.length > 0 ? regionLabel(parseInt(regionFilter.value)) : '全部区域'
+		const scope: string = regionFilter.value.length > 0 ? (regionFilter.value == '0' ? '平台' : regionName(parseInt(regionFilter.value))) : '全部区域'
 		return [
 			{ key: 'pending', label: '待处理', value: pending.toString(), sub: scope + ' · 重试耗尽待人工处理', icon: 'alert', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)' },
 			{ key: 'replayed', label: '已重放', value: replayed.toString(), sub: '手动重放成功移出', icon: 'restart', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
@@ -246,90 +320,143 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: DlqItem = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
-			ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
+			ops.acts = [ptActPerm('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)', 'openstream.dlq:read')]
 			if (r.status == 'pending') {
-				ops.acts.push(ptAct('replay', 'restart', '#F59E0B', 'rgba(245, 158, 11, 0.14)'))
-				ops.acts.push(ptAct('discard', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)'))
+				ops.acts.push(ptActPerm('replay', 'restart', '#F59E0B', 'rgba(245, 158, 11, 0.14)', 'openstream.delivery:replay'))
+				ops.acts.push(ptActPerm('discard', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)', 'openstream.delivery:replay'))
 			}
-			out.push(ptRow(r.id, [
-				ptCell('id', 'mono', r.id.toString()),
-				ptMedia('endpoint', r.endpointName, r.endpointId, r.endpointImg),
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
-				ptPill('event', eventLabel(r.eventType), 'purple'),
-				ptCell('eventId', 'mono', r.eventId),
+			const row: PtRow = ptRow(r.id, [
+				ptCell('id', 'mono', r.id),
+				ptMedia('endpoint', r.endpoint_name, r.endpoint_id, endpointImg(r)),
+				ptPill('region', regionLabel(r), r.region_id == '0' ? 'blue' : 'green'),
+				ptPill('event', eventLabel(r.event_type), 'purple'),
+				ptCell('eventId', 'mono', r.event_id),
 				ptPill('status', statusLabel(r.status), statusColor(r.status)),
-				ptCell('attempt', 'text', r.attemptCount.toString() + ' 次'),
-				ptCell('next', 'text', r.nextRetryAt.length > 0 ? r.nextRetryAt : '-'),
-				ptCell('time', 'text', r.createdAt),
+				ptCell('attempt', 'text', r.attempt_count.toString() + ' 次'),
+				ptCell('next', 'text', fmtTimeAny(r.next_retry_at)),
+				ptCell('time', 'text', fmtTimeAny(r.created_at)),
 				ops
-			]))
+			])
+			row.checked = checkedIds.value.indexOf(r.id) >= 0
+			out.push(row)
 		}
 		return out
 	})
 
 	const detailOpen = ref(false)
-	const detailId = ref(0)
+	const detailId = ref('')
 	const detailItem = computed<DlqItem>(() => {
 		const r: DlqItem | null = findItem(detailId.value)
 		return r != null ? r : list.value[0]
 	})
-	const detailTitle = computed<string>(() => '死信详情 #' + detailItem.value.id.toString())
+	const detailTitle = computed<string>(() => '死信详情 #' + detailItem.value.id)
 
 	// 重放/丢弃（对照源 replayDLQ / discardDLQ，理由必填，处理后移出待处理）
 	const confirmOpen = ref(false)
 	const confirmMode = ref('')
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const reason = ref('')
-	const confirmTitle = computed<string>(() => confirmMode.value == 'replay' ? '确认重放' : '确认丢弃')
-	const confirmBtn = computed<string>(() => confirmMode.value == 'replay' ? '立即重放' : '确认丢弃')
+	const confirmTitle = computed<string>(() => confirmMode.value.indexOf('replay') >= 0 ? '确认重放' : '确认丢弃')
+	const confirmBtn = computed<string>(() => confirmMode.value.indexOf('replay') >= 0 ? '立即重放' : '确认丢弃')
 	const confirmText = computed<string>(() => {
+		if (confirmMode.value == 'batch-replay') return '将批量重放已选 ' + checkedIds.value.length.toString() + ' 条死信，请确认业务可接受重复回调。'
+		if (confirmMode.value == 'batch-discard') return '将批量丢弃已选 ' + checkedIds.value.length.toString() + ' 条死信，丢弃后不可恢复。'
 		const r: DlqItem | null = findItem(confirmId.value)
 		if (r == null) return ''
-		if (confirmMode.value == 'replay') return '将再次向「' + r.endpointName + '」投递该事件（死信编号 ' + r.id.toString() + '，事件 ' + r.eventId + '）。请确认业务可接受重复回调。'
-		return '丢弃后不可恢复。死信编号 ' + r.id.toString() + '，接入点「' + r.endpointName + '」，事件 ' + r.eventId + '。'
+		if (confirmMode.value == 'replay') return '将再次向「' + r.endpoint_name + '」投递该事件（死信编号 ' + r.id + '，事件 ' + r.event_id + '）。请确认业务可接受重复回调。'
+		return '丢弃后不可恢复。死信编号 ' + r.id + '，接入点「' + r.endpoint_name + '」，事件 ' + r.event_id + '。'
 	})
-	function askReplay(id: number): void {
+	function askBatch(mode: string): void {
+		confirmMode.value = mode
+		reason.value = ''
+		confirmOpen.value = true
+	}
+	function askReplay(id: string): void {
 		confirmMode.value = 'replay'
 		confirmId.value = id
 		reason.value = ''
 		detailOpen.value = false
 		confirmOpen.value = true
 	}
-	function askDiscard(id: number): void {
+	function askDiscard(id: string): void {
 		confirmMode.value = 'discard'
 		confirmId.value = id
 		reason.value = ''
 		detailOpen.value = false
 		confirmOpen.value = true
 	}
-	function submitConfirm(): void {
-		const r: DlqItem | null = findItem(confirmId.value)
-		if (r == null) { confirmOpen.value = false; return }
+	async function submitConfirm(): Promise<void> {
 		if (reason.value.trim().length == 0) {
-			uni.showToast({ title: confirmMode.value == 'replay' ? '请填写重放理由' : '请填写丢弃理由', icon: 'none' })
+			uni.showToast({ title: confirmMode.value.indexOf('replay') >= 0 ? '请填写重放理由' : '请填写丢弃理由', icon: 'none' })
 			return
 		}
-		r.reason = reason.value.trim()
-		r.nextRetryAt = ''
-		r.updatedAt = '2027-01-01 07:46'
+		const isBatch: boolean = confirmMode.value.indexOf('batch-') == 0
+		const r: DlqItem | null = isBatch ? null : findItem(confirmId.value)
+		if (!isBatch && r == null) { confirmOpen.value = false; return }
+		if (isApi) {
+			try {
+				if (confirmMode.value == 'batch-replay') {
+					await noticeApi.post('/admin/open-stream/dlq/batch-replay', { ids: checkedIds.value, reason: reason.value.trim() })
+					checkedIds.value = []
+					uni.showToast({ title: '已触发批量重放', icon: 'none' })
+				} else if (confirmMode.value == 'batch-discard') {
+					await noticeApi.post('/admin/open-stream/dlq/discard', { ids: checkedIds.value, reason: reason.value.trim() })
+					checkedIds.value = []
+					uni.showToast({ title: '已批量丢弃死信', icon: 'none' })
+				} else if (confirmMode.value == 'replay') {
+					await noticeApi.post('/admin/open-stream/dlq/' + confirmId.value + '/replay', { reason: reason.value.trim() })
+					uni.showToast({ title: '已触发重放：' + reason.value.trim(), icon: 'none' })
+				} else {
+					await noticeApi.post('/admin/open-stream/dlq/discard', { ids: [confirmId.value], reason: reason.value.trim() })
+					uni.showToast({ title: '已丢弃死信 #' + confirmId.value, icon: 'none' })
+				}
+				confirmOpen.value = false
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (isBatch) {
+			for (let i: number = 0; i < list.value.length; i++) {
+				if (checkedIds.value.indexOf(list.value[i].id) >= 0 && list.value[i].status == 'pending') {
+					list.value[i].reason = reason.value.trim()
+					list.value[i].next_retry_at = null
+					list.value[i].updated_at = 1798765560
+					if (confirmMode.value == 'batch-replay') {
+						list.value[i].status = 'replayed'
+						list.value[i].attempt_count = list.value[i].attempt_count + 1
+					} else {
+						list.value[i].status = 'discarded'
+					}
+				}
+			}
+			checkedIds.value = []
+			refresh()
+			confirmOpen.value = false
+			uni.showToast({ title: confirmMode.value == 'batch-replay' ? '已触发批量重放' : '已批量丢弃死信', icon: 'none' })
+			return
+		}
+		const item: DlqItem = r as DlqItem
+		item.reason = reason.value.trim()
+		item.next_retry_at = null
+		item.updated_at = 1798765560
 		if (confirmMode.value == 'replay') {
-			r.status = 'replayed'
-			r.attemptCount = r.attemptCount + 1
+			item.status = 'replayed'
+			item.attempt_count = item.attempt_count + 1
 			refresh()
 			confirmOpen.value = false
-			uni.showToast({ title: '已触发重放：' + r.reason, icon: 'none' })
+			uni.showToast({ title: '已触发重放：' + item.reason, icon: 'none' })
 		} else {
-			r.status = 'discarded'
+			item.status = 'discarded'
 			refresh()
 			confirmOpen.value = false
-			uni.showToast({ title: '已丢弃死信 #' + r.id.toString(), icon: 'none' })
+			uni.showToast({ title: '已丢弃死信 #' + item.id, icon: 'none' })
 		}
 	}
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		if (key == 'detail') { detailId.value = id; detailOpen.value = true }
 		else if (key == 'replay') askReplay(id)
 		else if (key == 'discard') askDiscard(id)

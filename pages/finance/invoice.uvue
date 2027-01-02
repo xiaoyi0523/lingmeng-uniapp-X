@@ -1,8 +1,7 @@
 <template>
 	<!-- 发票办理：复刻 lingmeng admin invoice/list.uvue 业务（状态页签/订单号·抬头·
 	     税号搜索/标记已开票填税控单号/驳回必填原因），UI 用 Pro X 组件重构，
-	     模拟数据不对接接口，筛选、开票、驳回均真实作用于本地数据；
-	     所属区域与申请人为演示层补齐（源页无区域筛选），详情弹窗展示办理结果 -->
+	     接口走 /payment/admin/invoices 真实列表/开票/驳回（申请人与区域后端回填），演示本地作用 -->
 	<lm-shell title="发票办理" crumb="财务管理" active-module="finance" active-page="/finance/invoice">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
@@ -13,7 +12,7 @@
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
 				<lm-table title="发票申请列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无发票申请，用户提交开票后会出现在这里" :total="filtered.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无发票申请，用户提交开票后会出现在这里'" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
 				</lm-table>
@@ -27,28 +26,28 @@
 					<view class="lm-avatar-wrap"><lm-avatar :name="detailItem.nickname" :src="detailItem.avatar" :size="40"></lm-avatar></view>
 					<view class="lm-person-body">
 						<text class="lm-person-name">{{ detailItem.title }}</text>
-						<text class="lm-meta">{{ titleTypeLabel(detailItem.titleType) }}抬头 · 申请人 {{ detailItem.nickname }}（UID {{ detailItem.userId }}）· {{ regionLabel(detailItem.regionId) }}</text>
+						<text class="lm-meta">{{ titleTypeLabel(detailItem.title_type) }}抬头 · 申请人 {{ detailItem.nickname }}（UID {{ detailItem.user_id }}）· {{ regionLabel(detailItem.region_id, detailItem.region_name) }}</text>
 					</view>
 					<lm-status-pill variant="soft" :color="statusTagColor(detailItem.status)" :text="(statusLabel(detailItem.status))"></lm-status-pill>
 				</view>
 				<view class="ct-form-row">
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">编号</text><text class="lm-kv-v">{{ detailItem.id.toString() }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">订单号</text><text class="lm-kv-v">{{ detailItem.orderNo }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">开票金额</text><text class="lm-kv-v">¥{{ fenToYuan(detailItem.amountFen) }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">抬头类型</text><text class="lm-kv-v">{{ titleTypeLabel(detailItem.titleType) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">编号</text><text class="lm-kv-v">{{ detailItem.id }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">订单号</text><text class="lm-kv-v">{{ detailItem.order_no }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">开票金额</text><text class="lm-kv-v">¥{{ fenToYuan(detailItem.amount_fen) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">抬头类型</text><text class="lm-kv-v">{{ titleTypeLabel(detailItem.title_type) }}</text></view></view>
 					<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">发票抬头</text><text class="lm-kv-v">{{ detailItem.title }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">税号</text><text class="lm-kv-v">{{ detailItem.taxNo.length > 0 ? detailItem.taxNo : '无' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">税号</text><text class="lm-kv-v">{{ detailItem.tax_no.length > 0 ? detailItem.tax_no : '无' }}</text></view></view>
 					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">接收邮箱</text><text class="lm-kv-v">{{ detailItem.email.length > 0 ? detailItem.email : '无' }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请时间</text><text class="lm-kv-v">{{ detailItem.createdAt }}</text></view></view>
-					<view v-if="detailItem.providerRef.length > 0" class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">税控单号</text><text class="lm-kv-v">{{ detailItem.providerRef }}</text></view></view>
-					<view v-if="detailItem.handledAt.length > 0" class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">办理时间</text><text class="lm-kv-v">{{ detailItem.handledAt }}</text></view></view>
-					<view v-if="detailItem.rejectReason.length > 0" class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">驳回原因</text><text class="lm-kv-v">{{ detailItem.rejectReason }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请时间</text><text class="lm-kv-v">{{ fmtTime(detailItem.created_at) }}</text></view></view>
+					<view v-if="detailItem.provider_ref.length > 0" class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">税控单号</text><text class="lm-kv-v">{{ detailItem.provider_ref }}</text></view></view>
+					<view v-if="detailItem.issued_at > 0" class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">办理时间</text><text class="lm-kv-v">{{ fmtTime(detailItem.issued_at) }}</text></view></view>
+					<view v-if="detailItem.reject_reason.length > 0" class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">驳回原因</text><text class="lm-kv-v">{{ detailItem.reject_reason }}</text></view></view>
 				</view>
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
-				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn perm="lingmeng:invoice:reject" text="驳回" @click="openReject(detailItem.id)"></lm-btn></view>
-				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn cls="primary" text="标记已开" @click="openIssue(detailItem.id)"></lm-btn></view>
+				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn perm="invoice:write" text="驳回" @click="openReject(detailItem.id)"></lm-btn></view>
+				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn perm="invoice:write" cls="primary" text="标记已开" @click="openIssue(detailItem.id)"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -57,7 +56,7 @@
 			<view class="ct-form">
 				<text class="lm-meta lm-hint--lh36 lm-mb24">请确认抬头与订单金额无误后再开具。可填写税控单号便于对账。</text>
 				<view class="ct-form-row">
-					<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">发票抬头</text><text class="lm-kv-v">{{ actingItem.title }} · ¥{{ fenToYuan(actingItem.amountFen) }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">发票抬头</text><text class="lm-kv-v">{{ actingItem.title }} · ¥{{ fenToYuan(actingItem.amount_fen) }}</text></view></view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">税控单号</text>
@@ -68,7 +67,7 @@
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="issueOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn cls="primary" text="确认开具" @click="submitIssue"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="invoice:write" cls="primary" text="确认开具" @click="submitIssue"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -76,7 +75,7 @@
 		<lm-form-dialog v-model="rejectOpen" title="驳回发票申请" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<view class="ct-form-row">
-					<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">发票抬头</text><text class="lm-kv-v">{{ actingItem.title }} · ¥{{ fenToYuan(actingItem.amountFen) }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">发票抬头</text><text class="lm-kv-v">{{ actingItem.title }} · ¥{{ fenToYuan(actingItem.amount_fen) }}</text></view></view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>驳回原因</text>
@@ -87,18 +86,20 @@
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="rejectOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn perm="lingmeng:invoice:reject" cls="primary" text="确认驳回" @click="submitReject"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="invoice:write" cls="primary" text="确认驳回" @click="submitReject"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 	</lm-shell>
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptAct, ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { FilterOption } from '../../utils/types.uts'
-	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { regionNameStr, rowInScopeStr } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import financeApi, { rowsOf, totalOf, toastErr, fmtTime } from '../../api/modules/finance.uts'
 	import { mockFinanceInvoiceInvoices } from '../../api/mock/finance.uts'
 
 	// 字段对照源 invoice/list.uvue：id/title/status/order_no/amount_fen/title_type/
@@ -107,26 +108,53 @@
 	// 办理结果的演示层记录（源页开票传 provider_ref、驳回传 reason），
 	// userId/nickname/avatar/regionId 为演示层申请人与所属区域
 	type InvoiceItem = {
-		id: number, title: string, status: string, orderNo: string, amountFen: number,
-		titleType: string, taxNo: string, email: string, createdAt: string,
-		userId: string, nickname: string, avatar: string, regionId: number, logo: string,
-		providerRef: string, rejectReason: string, handledAt: string
+		id: string, user_id: string, unified_order_id: string, order_no: string,
+		amount_fen: number, title_type: string, title: string, tax_no: string, email: string,
+		status: string, reject_reason: string, provider_ref: string, issued_at: number,
+		created_at: number, nickname: string, avatar: string, region_id: string, region_name: string
 	}
 
-	const invoices = ref<InvoiceItem[]>(mockFinanceInvoiceInvoices() as InvoiceItem[])
+	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
+	const totalCount = ref(0)
+	const invoices = ref<InvoiceItem[]>(isApi ? [] as InvoiceItem[] : mockFinanceInvoiceInvoices() as InvoiceItem[])
+	function norm(o: any): InvoiceItem {
+		o.id = String(o.id); o.user_id = String(o.user_id); o.unified_order_id = String(o.unified_order_id); o.region_id = String(o.region_id)
+		const strs: string[] = ['order_no', 'title', 'tax_no', 'email', 'reject_reason', 'provider_ref', 'nickname', 'avatar', 'region_name']
+		for (let i: number = 0; i < strs.length; i++) if (o[strs[i]] == null) o[strs[i]] = ''
+		if (o.issued_at == null) o.issued_at = 0
+		return o as InvoiceItem
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		loading.value = true
+		try {
+			const q: any = { page: page.value, page_size: pageSize.value }
+			if (keyword.value.trim().length > 0) q.keyword = keyword.value.trim()
+			if (statusFilter.value.length > 0) q.status = statusFilter.value
+			if (regionFilter.value.length > 0) q.region_id = regionFilter.value
+			const data: any = await financeApi.get('/payment/admin/invoices', q)
+			const rows: any[] = rowsOf(data); const out: InvoiceItem[] = []
+			for (let i: number = 0; i < rows.length; i++) out.push(norm(rows[i]))
+			invoices.value = out; totalCount.value = totalOf(data)
+			loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
+	}
+	onMounted(() => { load() })
 	function refresh(): void {
 		const list: InvoiceItem[] = []
 		for (let i: number = 0; i < invoices.value.length; i++) list.push(invoices.value[i])
 		invoices.value = list
 	}
-	function findItem(id: number): InvoiceItem | null {
+	function findItem(id: string): InvoiceItem | null {
 		for (let i: number = 0; i < invoices.value.length; i++) {
 			if (invoices.value[i].id == id) return invoices.value[i]
 		}
 		return null
 	}
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	function regionLabel(region_id: string, region_name: string): string {
+		if (region_name.length > 0) return region_name
+		return regionNameStr(region_id)
 	}
 	function fenToYuan(fen: number): string {
 		return (fen / 100).toFixed(2)
@@ -189,22 +217,25 @@
 	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) { load(); return }
 		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条发票申请', icon: 'none' })
 	}
 	function onRefresh(): void {
+		if (isApi) { load(); return }
 		uni.showToast({ title: '已刷新发票申请，共 ' + invoices.value.length.toString() + ' 条', icon: 'none' })
 	}
-	function onPage(p: number): void { page.value = p }
-	function onSize(s: number): void { pageSize.value = s }
+	function onPage(p: number): void { page.value = p; load() }
+	function onSize(s: number): void { pageSize.value = s; page.value = 1; load() }
 
 	const filtered = computed<InvoiceItem[]>(() => {
+		if (isApi) return invoices.value
 		const out: InvoiceItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < invoices.value.length; i++) {
 			const r: InvoiceItem = invoices.value[i]
-			if (kw.length > 0 && r.orderNo.indexOf(kw) < 0 && r.title.indexOf(kw) < 0 && r.taxNo.indexOf(kw) < 0) continue
+			if (kw.length > 0 && r.order_no.indexOf(kw) < 0 && r.title.indexOf(kw) < 0 && r.tax_no.indexOf(kw) < 0) continue
 			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (!rowInScopeStr(r.region_id, regionFilter.value)) continue
 			out.push(r)
 		}
 		return out
@@ -217,7 +248,7 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: InvoiceItem = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
@@ -231,18 +262,18 @@
 			} else {
 				ops.acts = [ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)')]
 			}
-			const tax: PtCell = ptCell('tax', 'main', r.taxNo.length > 0 ? r.taxNo : '无税号')
+			const tax: PtCell = ptCell('tax', 'main', r.tax_no.length > 0 ? r.tax_no : '无税号')
 			tax.sub = r.email.length > 0 ? r.email : '无邮箱'
 			out.push(ptRow(r.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
-				ptMedia('title', r.title, '编号 ' + r.id.toString() + ' · ' + r.nickname, r.logo),
-				ptCell('order', 'mono', r.orderNo),
-				ptCell('amount', 'bold', '¥' + fenToYuan(r.amountFen)),
-				ptPill('type', titleTypeLabel(r.titleType), r.titleType == 'company' ? 'blue' : 'purple'),
+				ptCell('idx', 'text', ((page.value - 1) * pageSize.value + i - start + 1).toString()),
+				ptMedia('title', r.title, '编号 ' + r.id + ' · ' + r.nickname, r.avatar),
+				ptCell('order', 'mono', r.order_no),
+				ptCell('amount', 'bold', '¥' + fenToYuan(r.amount_fen)),
+				ptPill('type', titleTypeLabel(r.title_type), r.title_type == 'company' ? 'blue' : 'purple'),
 				tax,
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('region', regionLabel(r.region_id, r.region_name), r.region_id == '0' ? 'blue' : 'green'),
 				ptPill('status', statusLabel(r.status), statusPillColor(r.status)),
-				ptCell('time', 'text', r.createdAt),
+				ptCell('time', 'text', fmtTime(r.created_at)),
 				ops
 			]))
 		}
@@ -250,51 +281,60 @@
 	})
 
 	const emptyItem: InvoiceItem = {
-		id: 0, title: '', status: '', orderNo: '', amountFen: 0, titleType: '', taxNo: '', email: '',
-		createdAt: '', userId: '', nickname: '', avatar: '', regionId: 0, logo: '', providerRef: '',
-		rejectReason: '', handledAt: ''
+		id: '0', user_id: '', unified_order_id: '0', order_no: '', amount_fen: 0, title_type: '',
+		title: '', tax_no: '', email: '', status: '', reject_reason: '', provider_ref: '',
+		issued_at: 0, created_at: 0, nickname: '', avatar: '', region_id: '0', region_name: ''
 	}
 	const detailOpen = ref(false)
-	const detailId = ref(0)
+	const detailId = ref('')
 	const detailItem = computed<InvoiceItem>(() => {
 		const r: InvoiceItem | null = findItem(detailId.value)
 		return r != null ? r : (invoices.value.length > 0 ? invoices.value[0] : emptyItem)
 	})
-	const detailTitle = computed<string>(() => '发票详情 #' + detailItem.value.id.toString())
+	const detailTitle = computed<string>(() => '发票详情 #' + detailItem.value.id)
 
 	const issueOpen = ref(false)
 	const rejectOpen = ref(false)
-	const actingId = ref(0)
+	const actingId = ref('')
 	const actingItem = computed<InvoiceItem>(() => {
 		const r: InvoiceItem | null = findItem(actingId.value)
 		return r != null ? r : (invoices.value.length > 0 ? invoices.value[0] : emptyItem)
 	})
 	const providerRef = ref('')
 	const rejectReason = ref('')
-	function openIssue(id: number): void {
+	function openIssue(id: string): void {
 		actingId.value = id
 		providerRef.value = ''
 		detailOpen.value = false
 		issueOpen.value = true
 	}
-	function openReject(id: number): void {
+	function openReject(id: string): void {
 		actingId.value = id
 		rejectReason.value = ''
 		detailOpen.value = false
 		rejectOpen.value = true
 	}
-	function submitIssue(): void {
+	async function submitIssue(): Promise<void> {
 		const r: InvoiceItem | null = findItem(actingId.value)
 		if (r == null) return
+		if (isApi) {
+			try {
+				await financeApi.post('/payment/admin/invoices/' + r.id + '/issue', { provider_ref: providerRef.value.trim() })
+				issueOpen.value = false
+				uni.showToast({ title: '已标记开具 · ' + r.title, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		r.status = 'issued'
-		r.providerRef = providerRef.value.trim()
-		r.rejectReason = ''
-		r.handledAt = '2027-01-01 07:08'
+		r.provider_ref = providerRef.value.trim()
+		r.reject_reason = ''
+		r.issued_at = Math.floor(Date.now() / 1000)
 		refresh()
 		issueOpen.value = false
 		uni.showToast({ title: '已标记开具 · ' + r.title, icon: 'none' })
 	}
-	function submitReject(): void {
+	async function submitReject(): Promise<void> {
 		const reason: string = rejectReason.value.trim()
 		if (reason.length == 0) {
 			uni.showToast({ title: '请填写驳回原因', icon: 'none' })
@@ -302,14 +342,22 @@
 		}
 		const r: InvoiceItem | null = findItem(actingId.value)
 		if (r == null) return
+		if (isApi) {
+			try {
+				await financeApi.post('/payment/admin/invoices/' + r.id + '/reject', { reason: reason })
+				rejectOpen.value = false
+				uni.showToast({ title: '已驳回 · ' + r.title, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		r.status = 'rejected'
-		r.rejectReason = reason
-		r.handledAt = '2027-01-01 07:08'
+		r.reject_reason = reason
 		refresh()
 		rejectOpen.value = false
 		uni.showToast({ title: '已驳回 · ' + r.title, icon: 'none' })
 	}
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		if (key == 'detail') {
 			detailId.value = id
 			detailOpen.value = true

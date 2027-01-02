@@ -1,8 +1,7 @@
 <template>
 	<!-- 分账运营：复刻 lingmeng admin profit-sharing/index.uvue 业务（分账单/接收方
 	     双页签、失败单重试、分账明细、绑定接收方、重新同步/启停），UI 用 Pro X
-	     组件重构，模拟数据不对接接口，筛选与操作均真实作用于本地数据；
-	     账号已脱敏展示（照源口径），所属区域为演示层补齐 -->
+	     组件重构，接口走 /payment/admin/profit-sharing 真实主单/明细/接收方/绑定/启停/同步/重试，演示本地作用；账号与实名后端已脱敏 -->
 	<lm-shell title="分账运营" crumb="财务管理" active-module="finance" active-page="/finance/profit-sharing">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列；字段随页签切换） -->
@@ -14,7 +13,7 @@
 					<lm-seg v-model="activeTab" :options="tabOpts"></lm-seg>
 					<view class="fn-tabs-act">
 						<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-						<view v-if="activeTab == 'receivers'" class="lm-ml24"><lm-btn cls="primary" text="绑定接收方" @click="openBind"></lm-btn></view>
+						<view v-if="activeTab == 'receivers'" class="lm-ml24"><lm-btn perm="payment.profit_sharing:write" cls="primary" text="绑定接收方" @click="openBind"></lm-btn></view>
 					</view>
 				</view>
 				<text class="fn-tabs-hint">查看分账主单与接收方，失败单可受控重试；账号已脱敏。</text>
@@ -23,7 +22,7 @@
 			<!-- 分账单表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card v-if="activeTab == 'orders'" cls="ct-table-card">
 				<lm-table title="分账单列表" :columns="orderCols" :rows="orderRows" :selectable="true" :has-search="true"
-					empty-text="暂无分账单，有业务分账后会出现在这里" :total="filteredOrders.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无分账单，有业务分账后会出现在这里'" :total="isApi ? totalCount : filteredOrders.length" :page="page" :size="pageSize"
 					@action="onOrderAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 				</lm-table>
 			</lm-card>
@@ -31,9 +30,9 @@
 			<!-- 接收方表格 -->
 			<lm-card v-else cls="ct-table-card">
 				<lm-table title="分账接收方列表" :columns="receiverCols" :rows="receiverRows" :selectable="true" :has-search="true"
-					empty-text="暂无分账接收方，有业务分账后会出现在这里" :total="filteredReceivers.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无分账接收方，有业务分账后会出现在这里'" :total="isApi ? totalCount : filteredReceivers.length" :page="page" :size="pageSize"
 					@action="onReceiverAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn cls="primary" text="绑定接收方" @click="openBind"></lm-btn>
+					<lm-btn perm="payment.profit_sharing:write" cls="primary" text="绑定接收方" @click="openBind"></lm-btn>
 				</lm-table>
 			</lm-card>
 		</view>
@@ -42,27 +41,27 @@
 		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<view class="fn-person">
-					<view class="lm-avatar-wrap"><lm-avatar :name="'分'" :src="detailOrder.logo" :size="40"></lm-avatar></view>
+					<view class="lm-avatar-wrap"><lm-avatar :name="'分'" :src="''" :size="40"></lm-avatar></view>
 					<view class="lm-person-body">
-						<text class="lm-person-name">主单 {{ detailOrder.id.toString() }} · ¥{{ fenToYuan(detailOrder.amountFen) }}</text>
-						<text class="lm-meta">统一订单 {{ detailOrder.unifiedOrderId }} · 商户单号 {{ detailOrder.outOrderNo }} · {{ regionLabel(detailOrder.regionId) }}</text>
+						<text class="lm-person-name">主单 {{ detailOrder.id }} · ¥{{ fenToYuan(detailOrder.amount_fen) }}</text>
+						<text class="lm-meta">统一订单 {{ detailOrder.unified_order_id }} · 商户单号 {{ detailOrder.out_order_no }} </text>
 					</view>
 					<lm-status-pill variant="soft" :color="statusTagColor(detailOrder.status)" :text="(orderStatusLabel(detailOrder.status))"></lm-status-pill>
 				</view>
-				<text v-if="detailOrder.failureReason.length > 0" class="fn-err">{{ detailOrder.failureReason }}</text>
+				<text v-if="detailOrder.failure_reason.length > 0" class="fn-err">{{ detailOrder.failure_reason }}</text>
 				<view v-for="d in detailRows" :key="d.id" class="fn-detail-row">
 					<view class="lm-row-center">
-						<text class="fn-detail-title">{{ d.account }} · ¥{{ fenToYuan(d.amountFen) }}</text>
+						<text class="fn-detail-title">{{ d.account }} · ¥{{ fenToYuan(d.amount_fen) }}</text>
 						<lm-status-pill variant="soft" :color="statusTagColor(d.status)" :text="(orderStatusLabel(d.status))"></lm-status-pill>
 					</view>
 					<text class="fn-detail-meta">{{ d.description.length > 0 ? d.description : '—' }}</text>
-					<text v-if="d.failureReason.length > 0" class="fn-detail-err">{{ d.failureReason }}</text>
+					<text v-if="d.failure_reason.length > 0" class="fn-detail-err">{{ d.failure_reason }}</text>
 				</view>
 				<text v-if="detailRows.length == 0" class="lm-meta lm-hint--lh36">暂无明细</text>
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
-				<view v-if="detailOrder.status == 'failed'" class="lm-ml24"><lm-btn perm="lingmeng:profit-sharing:retry" cls="primary" text="重试分账" @click="askRetry(detailOrder.id)"></lm-btn></view>
+				<view v-if="detailOrder.status == 'failed'" class="lm-ml24"><lm-btn perm="payment.profit_sharing:write" cls="primary" text="重试分账" @click="askRetry(detailOrder.id)"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -124,7 +123,7 @@
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="bindOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn cls="primary" text="确认绑定" @click="submitBind"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="payment.profit_sharing:write" cls="primary" text="确认绑定" @click="submitBind"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -133,11 +132,13 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption, SelOpt } from '../../utils/types.uts'
-	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { regionNameStr, rowInScopeStr } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import financeApi, { rowsOf, totalOf, toastErr, fmtIso, loadRegionOpts } from '../../api/modules/finance.uts'
 	import { mockFinanceProfitSharingOrders, mockFinanceProfitSharingDetails, mockFinanceProfitSharingReceivers } from '../../api/mock/finance.uts'
 
 	// 字段对照源 profit-sharing/index.uvue：分账单 id/status/unified_order_id/
@@ -146,17 +147,22 @@
 	// legal_name/status；状态页签默认失败（照源 orderStatus 初值），主体/接收方/
 	// 关系选项对照源 ownerTabs/receiverTypeOptions/relationOptions，账号脱敏展示
 	type OrderItem = {
-		id: number, status: string, unifiedOrderId: string, amountFen: number,
-		outOrderNo: string, failureReason: string, regionId: number, logo: string, createdAt: string
+		id: string, payment_order_id: string, unified_order_id: string, phase: string,
+		out_order_no: string, wechat_order_id: string, amount_fen: number,
+		unfreeze_unsplit: boolean, status: string, failure_reason: string,
+		created_at: string, updated_at: string
 	}
 	type DetailItem = {
-		id: number, orderId: number, account: string, amountFen: number,
-		status: string, description: string, failureReason: string
+		id: string, profit_sharing_order_id: string, receiver_binding_id: string,
+		receiver_type: string, account: string, amount_fen: number,
+		description: string, status: string, failure_reason: string,
+		created_at: string, updated_at: string
 	}
 	type ReceiverItem = {
-		id: number, ownerType: string, ownerId: string, account: string,
-		receiverType: string, legalName: string, status: string, regionId: number,
-		relationType: string, logo: string
+		id: string, owner_type: string, owner_id: string, region_id: string, region_name: string,
+		receiver_type: string, account: string, legal_name: string, status: string,
+		relation_type: string, custom_relation: string, failure_reason: string,
+		created_at: string, updated_at: string
 	}
 
 	const tabOpts: SelOpt[] = [
@@ -173,14 +179,74 @@
 		{ label: '服务商', value: 'SERVICE_PROVIDER' }, { label: '分销商', value: 'DISTRIBUTOR' },
 		{ label: '用户', value: 'USER' }, { label: '员工', value: 'STAFF' }, { label: '其他', value: 'CUSTOM' }
 	]
-	const formRegionOpts: FilterOption[] = [
+	const demoFormRegionOpts: FilterOption[] = [
 		{ label: '可空（自动对齐）', value: '' }, { label: '平台', value: '0' },
 		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
 	]
+	const formRegionOpts = ref<FilterOption[]>(demoFormRegionOpts)
 
-	const orders = ref<OrderItem[]>(mockFinanceProfitSharingOrders() as OrderItem[])
-	const details = ref<DetailItem[]>(mockFinanceProfitSharingDetails() as DetailItem[])
-	const receivers = ref<ReceiverItem[]>(mockFinanceProfitSharingReceivers() as ReceiverItem[])
+	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
+	const totalCount = ref(0)
+	const orders = ref<OrderItem[]>(isApi ? [] as OrderItem[] : mockFinanceProfitSharingOrders() as OrderItem[])
+	const details = ref<DetailItem[]>(isApi ? [] as DetailItem[] : mockFinanceProfitSharingDetails() as DetailItem[])
+	const receivers = ref<ReceiverItem[]>(isApi ? [] as ReceiverItem[] : mockFinanceProfitSharingReceivers() as ReceiverItem[])
+	function normOrder(o: any): OrderItem {
+		o.id = String(o.id); o.payment_order_id = String(o.payment_order_id); o.unified_order_id = String(o.unified_order_id)
+		if (o.failure_reason == null) o.failure_reason = ''
+		if (o.wechat_order_id == null) o.wechat_order_id = ''
+		return o as OrderItem
+	}
+	function normDetail(o: any): DetailItem {
+		o.id = String(o.id); o.profit_sharing_order_id = String(o.profit_sharing_order_id); o.receiver_binding_id = String(o.receiver_binding_id)
+		if (o.failure_reason == null) o.failure_reason = ''
+		if (o.description == null) o.description = ''
+		return o as DetailItem
+	}
+	function normReceiver(o: any): ReceiverItem {
+		o.id = String(o.id); o.owner_id = String(o.owner_id); o.region_id = String(o.region_id)
+		const strs: string[] = ['region_name', 'legal_name', 'custom_relation', 'failure_reason']
+		for (let i: number = 0; i < strs.length; i++) if (o[strs[i]] == null) o[strs[i]] = ''
+		return o as ReceiverItem
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		loading.value = true
+		try {
+			if (activeTab.value == 'orders') {
+				const q: any = { page: page.value, page_size: pageSize.value }
+				if (orderStatus.value.length > 0) q.status = orderStatus.value
+				if (keyword.value.trim().length > 0) q.keyword = keyword.value.trim()
+				if (regionFilter.value.length > 0) q.region_id = regionFilter.value
+				const data: any = await financeApi.get('/payment/admin/profit-sharing/orders', q)
+				const rows: any[] = rowsOf(data); const out: OrderItem[] = []
+				for (let i: number = 0; i < rows.length; i++) out.push(normOrder(rows[i]))
+				orders.value = out; totalCount.value = totalOf(data)
+			} else {
+				const q: any = { page: page.value, page_size: pageSize.value }
+				if (ownerType.value.length > 0) q.owner_type = ownerType.value
+				if (keyword.value.trim().length > 0) q.keyword = keyword.value.trim()
+				if (regionFilter.value.length > 0) q.region_id = regionFilter.value
+				const data: any = await financeApi.get('/payment/admin/profit-sharing/receivers', q)
+				const rows: any[] = rowsOf(data); const out: ReceiverItem[] = []
+				for (let i: number = 0; i < rows.length; i++) out.push(normReceiver(rows[i]))
+				receivers.value = out; totalCount.value = totalOf(data)
+			}
+			loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
+	}
+	onMounted(async () => {
+		if (!isApi) return
+		load()
+		try {
+			const opts: any[] = await loadRegionOpts([], '平台')
+			const out: FilterOption[] = [{ label: '可空（自动对齐）', value: '' }, { label: '平台', value: '0' }]
+			for (let i: number = 0; i < opts.length; i++) {
+				if (String(opts[i].value).length > 0 && String(opts[i].value) != '0') out.push({ label: String(opts[i].label), value: String(opts[i].value) })
+			}
+			formRegionOpts.value = out
+		} catch (e: any) { toastErr(e) }
+	})
 	function refreshOrders(): void {
 		const list: OrderItem[] = []
 		for (let i: number = 0; i < orders.value.length; i++) list.push(orders.value[i])
@@ -194,20 +260,21 @@
 		for (let i: number = 0; i < receivers.value.length; i++) list.push(receivers.value[i])
 		receivers.value = list
 	}
-	function findOrder(id: number): OrderItem | null {
+	function findOrder(id: string): OrderItem | null {
 		for (let i: number = 0; i < orders.value.length; i++) {
 			if (orders.value[i].id == id) return orders.value[i]
 		}
 		return null
 	}
-	function findReceiver(id: number): ReceiverItem | null {
+	function findReceiver(id: string): ReceiverItem | null {
 		for (let i: number = 0; i < receivers.value.length; i++) {
 			if (receivers.value[i].id == id) return receivers.value[i]
 		}
 		return null
 	}
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	function regionLabel(region_id: string, region_name: string): string {
+		if (region_name.length > 0) return region_name
+		return regionNameStr(region_id)
 	}
 	function fenToYuan(fen: number): string {
 		return (fen / 100).toFixed(2)
@@ -314,50 +381,54 @@
 	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) { load(); return }
 		const n: number = activeTab.value == 'orders' ? filteredOrders.value.length : filteredReceivers.value.length
 		uni.showToast({ title: '查询完成，共 ' + n.toString() + (activeTab.value == 'orders' ? ' 条分账单' : ' 个接收方'), icon: 'none' })
 	}
 	function onRefresh(): void {
+		if (isApi) { load(); return }
 		uni.showToast({ title: activeTab.value == 'orders' ? '已刷新分账单' : '已刷新接收方', icon: 'none' })
 	}
-	function onPage(p: number): void { page.value = p }
-	function onSize(s: number): void { pageSize.value = s }
+	function onPage(p: number): void { page.value = p; load() }
+	function onSize(s: number): void { pageSize.value = s; page.value = 1; load() }
+	watch(activeTab, () => { page.value = 1; load() })
 
 	const filteredOrders = computed<OrderItem[]>(() => {
+		if (isApi) return orders.value
 		const out: OrderItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < orders.value.length; i++) {
 			const r: OrderItem = orders.value[i]
-			if (kw.length > 0 && r.id.toString().indexOf(kw) < 0 && r.unifiedOrderId.indexOf(kw) < 0 && r.outOrderNo.indexOf(kw) < 0) continue
+			if (kw.length > 0 && r.id.indexOf(kw) < 0 && r.unified_order_id.indexOf(kw) < 0 && r.out_order_no.indexOf(kw) < 0) continue
 			// 处理中页签含 pending、成功页签含 success（对照源 statusLabel 归并口径）
 			if (orderStatus.value == 'processing' && r.status != 'processing' && r.status != 'pending') continue
 			if (orderStatus.value == 'finished' && r.status != 'finished' && r.status != 'success') continue
 			if (orderStatus.value == 'failed' && r.status != 'failed') continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
 			out.push(r)
 		}
 		return out
 	})
 	const filteredReceivers = computed<ReceiverItem[]>(() => {
+		if (isApi) return receivers.value
 		const out: ReceiverItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < receivers.value.length; i++) {
 			const r: ReceiverItem = receivers.value[i]
-			if (kw.length > 0 && r.ownerId.indexOf(kw) < 0 && r.account.indexOf(kw) < 0 && r.legalName.indexOf(kw) < 0) continue
-			if (ownerType.value.length > 0 && r.ownerType != ownerType.value) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (kw.length > 0 && r.owner_id.indexOf(kw) < 0 && r.account.indexOf(kw) < 0 && r.legal_name.indexOf(kw) < 0) continue
+			if (ownerType.value.length > 0 && r.owner_type != ownerType.value) continue
+			if (!rowInScopeStr(r.region_id, regionFilter.value)) continue
 			out.push(r)
 		}
 		return out
 	})
 	const orderCols: PtCol[] = [
 		ptCol('main', '分账主单', 300), ptCol('unified', '统一订单', 230), ptCol('amount', '金额', 150),
-		ptCol('outNo', '商户单号', 230), ptCol('region', '所属区域', 110), ptCol('status', '状态', 110),
+		ptCol('outNo', '商户单号', 230), ptCol('phase', '分账阶段', 130), ptCol('status', '状态', 110),
 		ptCol('fail', '失败原因', 340), ptCol('time', '创建时间', 190), ptCol('ops', '操作', 190)
 	]
 	const orderRows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filteredOrders.value.length && i < start + pageSize.value; i++) {
 			const r: OrderItem = filteredOrders.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
@@ -367,14 +438,14 @@
 				ops.acts = [ptLabelAct('detail', '明细', '#377DFF')]
 			}
 			out.push(ptRow(r.id, [
-				ptMedia('main', '主单 ' + r.id.toString(), r.outOrderNo, r.logo),
-				ptCell('unified', 'mono', r.unifiedOrderId),
-				ptCell('amount', 'bold', '¥' + fenToYuan(r.amountFen)),
-				ptCell('outNo', 'mono', r.outOrderNo),
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptMedia('main', '主单 ' + r.id, r.out_order_no, ''),
+				ptCell('unified', 'mono', r.unified_order_id),
+				ptCell('amount', 'bold', '¥' + fenToYuan(r.amount_fen)),
+				ptCell('outNo', 'mono', r.out_order_no),
+				ptCell('phase', 'text', r.phase.length > 0 ? r.phase : '-'),
 				ptPill('status', orderStatusLabel(r.status), statusPillColor(r.status)),
-				ptCell('fail', 'text', r.failureReason.length > 0 ? r.failureReason : '-'),
-				ptCell('time', 'text', r.createdAt),
+				ptCell('fail', 'text', r.failure_reason.length > 0 ? r.failure_reason : '-'),
+				ptCell('time', 'text', fmtIso(r.created_at)),
 				ops
 			]))
 		}
@@ -387,7 +458,7 @@
 	]
 	const receiverRows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filteredReceivers.value.length && i < start + pageSize.value; i++) {
 			const r: ReceiverItem = filteredReceivers.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
@@ -400,12 +471,12 @@
 				ops.acts = [ptLabelAct('resync', '重新同步', '#377DFF')]
 			}
 			out.push(ptRow(r.id, [
-				ptMedia('owner', ownerLabel(r.ownerType) + ' ' + r.ownerId, r.ownerType, r.logo),
+				ptMedia('owner', ownerLabel(r.owner_type) + ' ' + r.owner_id, r.owner_type, ''),
 				ptCell('account', 'mono', maskAccount(r.account)),
-				ptPill('rtype', receiverTypeLabel(r.receiverType), r.receiverType == 'MERCHANT_ID' ? 'blue' : 'purple'),
-				ptCell('legal', 'text', r.legalName.length > 0 ? r.legalName : '—'),
-				ptCell('relation', 'text', relationLabel(r.relationType)),
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('rtype', receiverTypeLabel(r.receiver_type), r.receiver_type == 'MERCHANT_ID' ? 'blue' : 'purple'),
+				ptCell('legal', 'text', r.legal_name.length > 0 ? r.legal_name : '—'),
+				ptCell('relation', 'text', relationLabel(r.relation_type)),
+				ptPill('region', regionLabel(r.region_id, r.region_name), r.region_id == '0' ? 'blue' : 'green'),
 				ptPill('status', receiverStatusLabel(r.status), statusPillColor(r.status)),
 				ops
 			]))
@@ -414,11 +485,12 @@
 	})
 
 	const emptyOrder: OrderItem = {
-		id: 0, status: '', unifiedOrderId: '', amountFen: 0, outOrderNo: '', failureReason: '',
-		regionId: 0, logo: '', createdAt: ''
+		id: '0', payment_order_id: '0', unified_order_id: '0', phase: '', out_order_no: '',
+		wechat_order_id: '', amount_fen: 0, unfreeze_unsplit: false, status: '', failure_reason: '',
+		created_at: '', updated_at: ''
 	}
 	const detailOpen = ref(false)
-	const detailOrderId = ref(0)
+	const detailOrderId = ref('')
 	const detailOrder = computed<OrderItem>(() => {
 		const r: OrderItem | null = findOrder(detailOrderId.value)
 		return r != null ? r : (orders.value.length > 0 ? orders.value[0] : emptyOrder)
@@ -426,59 +498,93 @@
 	const detailRows = computed<DetailItem[]>(() => {
 		const out: DetailItem[] = []
 		for (let i: number = 0; i < details.value.length; i++) {
-			if (details.value[i].orderId == detailOrderId.value) out.push(details.value[i])
+			if (details.value[i].profit_sharing_order_id == detailOrderId.value) out.push(details.value[i])
 		}
 		return out
 	})
-	const detailTitle = computed<string>(() => '分账明细 · 主单 ' + detailOrder.value.id.toString())
+	const detailTitle = computed<string>(() => '分账明细 · 主单 ' + detailOrder.value.id)
 
 	// 重试分账（对照源确认弹窗文案；演示层重试后转处理中并清失败原因）
 	const confirmOpen = ref(false)
-	const retryId = ref(0)
+	const retryId = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		return { title: '重试分账', desc: '将按原单重新发起失败分账，确定继续？', okText: '确定', primary: true }
 	})
-	function askRetry(id: number): void {
+	function askRetry(id: string): void {
 		retryId.value = id
 		confirmOpen.value = true
 	}
-	function onConfirmRetry(): void {
+	async function onConfirmRetry(): Promise<void> {
 		confirmOpen.value = false
 		const r: OrderItem | null = findOrder(retryId.value)
 		if (r == null) return
+		if (isApi) {
+			try {
+				await financeApi.post('/payment/admin/profit-sharing/orders/' + r.id + '/retry', {})
+				detailOpen.value = false
+				uni.showToast({ title: '已提交重试 · 主单 ' + r.id, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		r.status = 'processing'
-		r.failureReason = ''
+		r.failure_reason = ''
 		for (let i: number = 0; i < details.value.length; i++) {
 			const d: DetailItem = details.value[i]
-			if (d.orderId == r.id && d.status == 'failed') {
+			if (d.profit_sharing_order_id == r.id && d.status == 'failed') {
 				d.status = 'processing'
-				d.failureReason = ''
+				d.failure_reason = ''
 			}
 		}
 		refreshOrders()
-		uni.showToast({ title: '已提交重试 · 主单 ' + r.id.toString(), icon: 'none' })
+		uni.showToast({ title: '已提交重试 · 主单 ' + r.id, icon: 'none' })
 	}
-	function onOrderAction(id: number, key: string): void {
+	function onOrderAction(id: string, key: string): void {
 		if (key == 'detail') {
 			detailOrderId.value = id
 			detailOpen.value = true
+			if (isApi) {
+				details.value = []
+				financeApi.get('/payment/admin/profit-sharing/orders/' + id + '/details', { page: 1, page_size: 100 }).then((data: any) => {
+					const rows: any[] = rowsOf(data); const out: DetailItem[] = []
+					for (let i: number = 0; i < rows.length; i++) out.push(normDetail(rows[i]))
+					details.value = out
+				}).catch((e: any) => { toastErr(e) })
+			}
 			return
 		}
 		if (key == 'retry') { askRetry(id); return }
 	}
-	function onReceiverAction(id: number, key: string): void {
+	async function onReceiverAction(id: string, key: string): Promise<void> {
 		const r: ReceiverItem | null = findReceiver(id)
 		if (r == null) return
 		if (key == 'resync') {
+			if (isApi) {
+				try {
+					await financeApi.post('/payment/admin/profit-sharing/receivers/' + r.id + '/resync', {})
+					uni.showToast({ title: '已重新同步 · ' + ownerLabel(r.owner_type) + ' ' + r.owner_id, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
 			r.status = 'active'
 			refreshReceivers()
-			uni.showToast({ title: '已重新同步 · ' + ownerLabel(r.ownerType) + ' ' + r.ownerId, icon: 'none' })
+			uni.showToast({ title: '已重新同步 · ' + ownerLabel(r.owner_type) + ' ' + r.owner_id, icon: 'none' })
 			return
 		}
 		if (key == 'toggle') {
-			r.status = r.status == 'disabled' ? 'active' : 'disabled'
+			const enable: boolean = r.status == 'disabled'
+			if (isApi) {
+				try {
+					await financeApi.patch('/payment/admin/profit-sharing/receivers/' + r.id + '/status', { enabled: enable })
+					uni.showToast({ title: (enable ? '已启用 · ' : '已停用 · ') + ownerLabel(r.owner_type) + ' ' + r.owner_id, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			r.status = enable ? 'active' : 'disabled'
 			refreshReceivers()
-			uni.showToast({ title: (r.status == 'active' ? '已启用 · ' : '已停用 · ') + ownerLabel(r.ownerType) + ' ' + r.ownerId, icon: 'none' })
+			uni.showToast({ title: (r.status == 'active' ? '已启用 · ' : '已停用 · ') + ownerLabel(r.owner_type) + ' ' + r.owner_id, icon: 'none' })
 			return
 		}
 	}
@@ -504,7 +610,7 @@
 		mCustomRelation.value = ''
 		bindOpen.value = true
 	}
-	function submitBind(): void {
+	async function submitBind(): Promise<void> {
 		if (mOwnerId.value.trim().length == 0) {
 			uni.showToast({ title: '请填写主体编号', icon: 'none' })
 			return
@@ -517,23 +623,36 @@
 			uni.showToast({ title: '请填写自定义关系', icon: 'none' })
 			return
 		}
-		let maxId: number = 0
-		for (let i: number = 0; i < receivers.value.length; i++) {
-			if (receivers.value[i].id > maxId) maxId = receivers.value[i].id
+		if (isApi) {
+			try {
+				await financeApi.post('/payment/admin/profit-sharing/receivers', {
+					owner_type: mOwnerType.value, owner_id: mOwnerId.value.trim(),
+					region_id: mRegionId.value.length > 0 ? mRegionId.value : '0',
+					receiver_type: mReceiverType.value, account: mAccount.value.trim(),
+					legal_name: mLegalName.value.trim(), relation_type: mRelationType.value,
+					custom_relation: mRelationType.value == 'CUSTOM' ? mCustomRelation.value.trim() : ''
+				})
+				bindOpen.value = false
+				uni.showToast({ title: '已绑定 · ' + ownerLabel(mOwnerType.value) + ' ' + mOwnerId.value.trim() + '（待同步）', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
 		}
-		const regionId: number = mRegionId.value.length > 0 ? parseInt(mRegionId.value) : 1
 		const item: ReceiverItem = {
-			id: maxId + 1, ownerType: mOwnerType.value, ownerId: mOwnerId.value.trim(),
-			account: maskAccount(mAccount.value.trim()), receiverType: mReceiverType.value,
-			legalName: mLegalName.value.trim(), status: 'pending',
-			regionId: isNaN(regionId) ? 1 : regionId, relationType: mRelationType.value,
-			logo: '../../static/mock/logo-circle-' + ((receivers.value.length % 12) + 1).toString() + '.png'
+			id: (Date.now()).toString(), owner_type: mOwnerType.value, owner_id: mOwnerId.value.trim(),
+			region_id: mRegionId.value.length > 0 ? mRegionId.value : '1',
+			region_name: regionNameStr(mRegionId.value.length > 0 ? mRegionId.value : '1'),
+			receiver_type: mReceiverType.value, account: maskAccount(mAccount.value.trim()),
+			legal_name: mLegalName.value.trim(), status: 'pending',
+			relation_type: mRelationType.value,
+			custom_relation: mRelationType.value == 'CUSTOM' ? mCustomRelation.value.trim() : '',
+			failure_reason: '', created_at: '', updated_at: ''
 		}
 		const list: ReceiverItem[] = [item]
 		for (let i: number = 0; i < receivers.value.length; i++) list.push(receivers.value[i])
 		receivers.value = list
 		bindOpen.value = false
-		uni.showToast({ title: '已绑定 · ' + ownerLabel(item.ownerType) + ' ' + item.ownerId + '（待同步）', icon: 'none' })
+		uni.showToast({ title: '已绑定 · ' + ownerLabel(item.owner_type) + ' ' + item.owner_id + '（待同步）', icon: 'none' })
 	}
 </script>
 

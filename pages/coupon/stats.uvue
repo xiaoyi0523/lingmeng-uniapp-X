@@ -1,14 +1,14 @@
 <template>
 	<!-- 运营看板：复刻 lingmeng admin coupon/stats.uvue（概览 9 指标/过期预警 3 指标/
 	     营销投入产出漏斗 6 指标/营销分析快捷入口，源带区域筛选），UI 用 Pro X 组件重构，
-	     模拟数据不对接接口，区域档与日期档切换本地重算全部指标与趋势 -->
+	     演示本地重算；接口走 /coupon/stats/overview|funnel|expiry|trend 真实数据 -->
 	<lm-shell title="运营看板" crumb="平台推广" active-module="promotion" active-page="/coupon/stats">
 		<view class="cp-page">
 			<lm-page-header variant="monitor" title="运营看板" desc="核销、发放与预算概览；可按区域筛选查看平台营销券中心运营数据。" :blocks="heroBlocks">
 				<template v-slot:actions>
-					<view class="cp-act"><view class="cp-sel"><lm-select v-model="regionFilter" :options="regionOpts" placeholder="全部区域"></lm-select></view></view>
+					<view class="cp-act"><view class="cp-sel"><lm-select :model-value="regionFilter" @update:model-value="onRegion($event)" :options="regionOpts" placeholder="全部区域"></lm-select></view></view>
 					<view class="cp-act"><lm-seg variant="chips" :options="dateTabs" :current="dateTab" @select="onDateTab"></lm-seg></view>
-					<view class="cp-act"><lm-btn cls="primary" text="导出看板" perm="lingmeng:coupon-stats:export" @click="exportData"></lm-btn></view>
+					<view class="cp-act"><lm-btn cls="primary" text="导出看板" perm="coupon.stats:read" @click="exportData"></lm-btn></view>
 				</template>
 			</lm-page-header>
 
@@ -76,10 +76,18 @@
 	// expire_in_3d/expired_unused）+ 漏斗（impressions/claims/redeems/claim_rate/
 	// redeem_rate/roi）。区域档与日期档按倍率重算；生效模板/可用券/过期预警为存量，
 	// 只随区域档变化、不随日期档缩放。
-	import { ref, computed } from 'vue'
+	import { ref, computed, onMounted } from 'vue'
 	import { fmtInt } from '../../utils/format.uts'
 	import { regionFilterOptions, regionName } from '../../utils/scope.uts'
 	import type { FilterOption } from '../../utils/types.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import promotionApi, { toastErr, loadRegionOpts } from '../../api/modules/promotion.uts'
+
+	const isApi = isApiMode()
+	const apiOverview = ref<any>(null)
+	const apiFunnel = ref<any>(null)
+	const apiExpiry = ref<any>(null)
+	const apiTrend = ref<any>(null)
 
 	type Foot = { label: string, value: string }
 	function foot(label: string, value: string): Foot { return { label: label, value: value } }
@@ -98,7 +106,7 @@
 
 	const regionFilter = ref('')
 	const dateTab = ref('d90')
-	const regionOpts: FilterOption[] = regionFilterOptions() as FilterOption[]
+	const regionOpts = ref<FilterOption[]>(regionFilterOptions() as FilterOption[])
 	const dateTabs: SegOpt[] = [{ label: '近7天', value: 'd7' }, { label: '近30天', value: 'd30' }, { label: '近90天', value: 'd90' }]
 
 	// 区域倍率：全部=1，平台/武汉/长沙/郑州按演示占比拆分（合计为全部口径）
@@ -111,7 +119,13 @@
 	})
 	const dateFactor = computed<number>(() => dateTab.value == 'd7' ? 0.16 : dateTab.value == 'd30' ? 0.52 : 1)
 	const dateRangeText = computed<string>(() => dateTab.value == 'd7' ? '近7天' : dateTab.value == 'd30' ? '近30天' : '近90天')
-	const scopeText = computed<string>(() => regionFilter.value.length > 0 ? regionName(parseInt(regionFilter.value)) : '全部区域')
+	const scopeText = computed<string>(() => {
+		if (regionFilter.value.length == 0) return '全部区域'
+		for (let i: number = 0; i < regionOpts.value.length; i++) {
+			if (regionOpts.value[i].value == regionFilter.value) return regionOpts.value[i].label
+		}
+		return regionName(parseInt(regionFilter.value))
+	})
 
 	// 基准值 = 全部区域近 90 天口径（金额单位分，同源 *_fen 字段）
 	function scaled(base: number): number { return Math.round(base * regionFactor.value * dateFactor.value) }
@@ -119,35 +133,36 @@
 	function yuan(fen: number): string { return '¥' + fmtInt(Math.round(fen / 100)) }
 	function pctText(rate: number): string { return (rate * 100).toFixed(1) + '%' }
 
-	const issued = computed<number>(() => scaled(486320))
-	const redeemed = computed<number>(() => scaled(312480))
-	const discountFen = computed<number>(() => scaled(684250000))
-	const available = computed<number>(() => stocked(98420))
-	const impressions = computed<number>(() => scaled(2864000))
+	const issued = computed<number>(() => isApi && apiOverview.value != null ? Number(apiOverview.value.total_issued) : scaled(486320))
+	const redeemed = computed<number>(() => isApi && apiOverview.value != null ? Number(apiOverview.value.total_redeemed) : scaled(312480))
+	const discountFen = computed<number>(() => isApi && apiOverview.value != null ? Number(apiOverview.value.total_discount_fen) : scaled(684250000))
+	const available = computed<number>(() => isApi && apiOverview.value != null ? Number(apiOverview.value.available_coupons) : stocked(98420))
+	const impressions = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.impressions) : scaled(2864000))
+	const rollbackCount = computed<number>(() => isApi && apiOverview.value != null ? Number(apiOverview.value.rollback_count) : scaled(1246))
 	const claimRate = computed<number>(() => impressions.value > 0 ? issued.value / impressions.value : 0)
 	const redeemRate = computed<number>(() => issued.value > 0 ? redeemed.value / issued.value : 0)
 
 	const heroBlocks = computed((): HeadBlock[] => [
 		{ label: '统计范围', value: scopeText.value + ' · ' + dateRangeText.value, badge: dateRangeText.value },
 		{ label: '累计核销', value: fmtInt(redeemed.value) + ' 张', badge: '核销率 ' + pctText(redeemRate.value) },
-		{ label: '核销优惠额', value: yuan(discountFen.value), badge: '回滚 ' + fmtInt(scaled(1246)) + ' 次' },
+		{ label: '核销优惠额', value: yuan(discountFen.value), badge: '回滚 ' + fmtInt(rollbackCount.value) + ' 次' },
 	])
 	const metrics = computed((): Metric[] => [
 		{ label: '累计发放', value: fmtInt(issued.value), unit: '张', icon: 'ticket', color: C_PRIMARY, footL: '范围', footLv: scopeText.value, footR: '领券率', footRv: pctText(claimRate.value) },
-		{ label: '累计核销', value: fmtInt(redeemed.value), unit: '张', icon: 'check', color: C_SUCCESS, footL: '核销率', footLv: pctText(redeemRate.value), footR: '回滚', footRv: fmtInt(scaled(1246)) + ' 次' },
+		{ label: '累计核销', value: fmtInt(redeemed.value), unit: '张', icon: 'check', color: C_SUCCESS, footL: '核销率', footLv: pctText(redeemRate.value), footR: '回滚', footRv: fmtInt(rollbackCount.value) + ' 次' },
 		{ label: '核销优惠额', value: yuan(discountFen.value), unit: '', icon: 'wallet', color: C_WARNING, footL: '单均优惠', footLv: redeemed.value > 0 ? '¥' + (discountFen.value / redeemed.value / 100).toFixed(2) : '¥0.00', footR: '范围', footRv: dateRangeText.value },
-		{ label: '可用券实例', value: fmtInt(available.value), unit: '张', icon: 'gift', color: C_INFO, footL: '口径', footLv: '当前存量', footR: '临期3天', footRv: fmtInt(stocked(9640)) + ' 张' },
+		{ label: '可用券实例', value: fmtInt(available.value), unit: '张', icon: 'gift', color: C_INFO, footL: '口径', footLv: '当前存量', footR: '临期3天', footRv: fmtInt(isApi && apiExpiry.value != null ? Number(apiExpiry.value.expire_in_3d) : stocked(9640)) + ' 张' },
 	])
 	const tiles = computed((): Tile[] => [
-		{ l: '生效模板', v: fmtInt(stocked(128)) + ' 个' },
-		{ l: '券包售出', v: fmtInt(scaled(18640)) + ' 份' },
-		{ l: '平台承担', v: yuan(scaled(412380000)) },
-		{ l: '商家承担', v: yuan(scaled(271870000)) },
+		{ l: '生效模板', v: fmtInt(isApi && apiOverview.value != null ? Number(apiOverview.value.active_template_count) : stocked(128)) + ' 个' },
+		{ l: '券包售出', v: fmtInt(isApi && apiOverview.value != null ? Number(apiOverview.value.product_sold_count) : scaled(18640)) + ' 份' },
+		{ l: '平台承担', v: yuan(isApi && apiOverview.value != null ? Number(apiOverview.value.platform_borne_fen) : scaled(412380000)) },
+		{ l: '商家承担', v: yuan(isApi && apiOverview.value != null ? Number(apiOverview.value.merchant_borne_fen) : scaled(271870000)) },
 	])
 	const expiryRows = computed((): ExpiryRow[] => {
-		const d1: number = stocked(3280)
-		const d3: number = stocked(9640)
-		const unused: number = stocked(45210)
+		const d1: number = isApi && apiExpiry.value != null ? Number(apiExpiry.value.expire_in_24h) : stocked(3280)
+		const d3: number = isApi && apiExpiry.value != null ? Number(apiExpiry.value.expire_in_3d) : stocked(9640)
+		const unused: number = isApi && apiExpiry.value != null ? Number(apiExpiry.value.expired_unused) : stocked(45210)
 		const base: number = Math.max(1, available.value)
 		return [
 			{ label: '24h 内过期', value: fmtInt(d1), pct: Math.min(100, Math.round(d1 / base * 100)), color: C_DANGER, sub: '占可用券 ' + pctText(d1 / base) + '，建议推送临期提醒' },
@@ -161,30 +176,64 @@
 		{ key: 'redeems', label: '核销', value: fmtInt(redeemed.value), sub: '核销率 ' + pctText(redeemRate.value), icon: 'check', color: C_SUCCESS, bg: 'rgba(19, 185, 129, 0.12)' },
 		{ key: 'claim_rate', label: '领券率', value: pctText(claimRate.value), sub: '领取 / 曝光', icon: 'percent', color: C_WARNING, bg: 'rgba(245, 158, 11, 0.12)' },
 		{ key: 'redeem_rate', label: '核销率', value: pctText(redeemRate.value), sub: '核销 / 领取', icon: 'chart', color: C_SUCCESS, bg: 'rgba(19, 185, 129, 0.12)' },
-		{ key: 'roi', label: '投入产出比', value: (4.86 * (regionFilter.value == '1' ? 1.06 : regionFilter.value == '3' ? 0.92 : 1)).toFixed(2), sub: '回滚 ' + fmtInt(scaled(1246)) + ' 次', icon: 'wallet', color: C_DANGER, bg: 'rgba(229, 72, 77, 0.1)' },
+		{ key: 'roi', label: '投入产出比', value: (isApi && apiFunnel.value != null ? Number(apiFunnel.value.roi) : 4.86 * (regionFilter.value == '1' ? 1.06 : regionFilter.value == '3' ? 0.92 : 1)).toFixed(2), sub: '回滚 ' + fmtInt(rollbackCount.value) + ' 次', icon: 'wallet', color: C_DANGER, bg: 'rgba(229, 72, 77, 0.1)' },
 	])
 
 	// 趋势 7 段：基准段量随区域/日期倍率缩放，核销恒低于发放
 	const trendBaseIssued: number[] = [58240, 62480, 59860, 68920, 74260, 80140, 62420]
 	const trendBaseRedeemed: number[] = [36480, 39860, 38240, 44120, 47980, 51460, 44290]
 	const trendIssued = computed<number[]>(() => {
+		if (isApi && apiTrend.value != null) return apiTrend.value.issued as number[]
 		const out: number[] = []
 		for (let i: number = 0; i < trendBaseIssued.length; i++) out.push(scaled(trendBaseIssued[i]))
 		return out
 	})
 	const trendRedeemed = computed<number[]>(() => {
+		if (isApi && apiTrend.value != null) return apiTrend.value.redeemed as number[]
 		const out: number[] = []
 		for (let i: number = 0; i < trendBaseRedeemed.length; i++) out.push(scaled(trendBaseRedeemed[i]))
 		return out
 	})
 	const trendLabels = computed<string[]>(() => {
+		if (isApi && apiTrend.value != null) return apiTrend.value.labels as string[]
 		if (dateTab.value == 'd7') return ['12-26', '12-27', '12-28', '12-29', '12-30', '12-31', '01-01'] as string[]
 		if (dateTab.value == 'd30') return ['第1周', '第2周', '第3周', '第4周', '近3天', '昨日', '今日'] as string[]
 		return ['10月下', '11月上', '11月下', '12月上', '12月中', '12月下', '01月'] as string[]
 	})
 
-	function onDateTab(v: string): void { dateTab.value = v }
-	function exportData(): void { uni.showToast({ title: '看板导出已开始（演示）· ' + scopeText.value + ' ' + dateRangeText.value, icon: 'none' }) }
+	function daysOf(): number { return dateTab.value == 'd7' ? 7 : dateTab.value == 'd30' ? 30 : 90 }
+	function dateStr(daysAgo: number): string {
+		const d: Date = new Date(Date.now() - daysAgo * 86400000)
+		const m: number = d.getMonth() + 1
+		const day: number = d.getDate()
+		return d.getFullYear().toString() + '-' + (m < 10 ? '0' : '') + m.toString() + '-' + (day < 10 ? '0' : '') + day.toString()
+	}
+	async function loadAll(): Promise<void> {
+		if (!isApi) return
+		try {
+			const q: any = {}
+			if (regionFilter.value.length > 0) q.region_id = regionFilter.value
+			apiOverview.value = await promotionApi.get('/coupon/stats/overview', q)
+			apiExpiry.value = await promotionApi.get('/coupon/stats/expiry', q)
+			const fq: any = { date_from: dateStr(daysOf() - 1), date_to: dateStr(0) }
+			if (regionFilter.value.length > 0) fq.region_id = regionFilter.value
+			apiFunnel.value = await promotionApi.get('/coupon/stats/funnel', fq)
+			const tq: any = { days: daysOf() }
+			if (regionFilter.value.length > 0) tq.region_id = regionFilter.value
+			apiTrend.value = await promotionApi.get('/coupon/stats/trend', tq)
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(async () => {
+		if (!isApi) return
+		regionOpts.value = await loadRegionOpts(regionOpts.value, '全部区域')
+		loadAll()
+	})
+	function onRegion(v: string): void { regionFilter.value = v; loadAll() }
+	function onDateTab(v: string): void { dateTab.value = v; loadAll() }
+	function exportData(): void {
+		const lines: string[] = ['指标,数值', '累计发放,' + issued.value.toString(), '累计核销,' + redeemed.value.toString(), '核销优惠额分,' + discountFen.value.toString(), '可用券实例,' + available.value.toString(), '曝光,' + impressions.value.toString(), '回滚次数,' + rollbackCount.value.toString()]
+		uni.setClipboardData({ data: lines.join('\n'), success: () => { uni.showToast({ title: '看板数据已复制为 CSV', icon: 'none' }) } })
+	}
 	function goFunnel(): void { uni.redirectTo({ url: '/pages/coupon/funnel-stats' }) }
 	function goCampaigns(): void { uni.redirectTo({ url: '/pages/coupon/campaign-list' }) }
 	function goMarketingOps(): void { uni.redirectTo({ url: '/pages/coupon/marketing-ops' }) }

@@ -1,10 +1,10 @@
 <template>
 	<!-- 补贴审批：复刻 lingmeng admin coupon/approval-list.uvue（模板/商家/申请出资方与预算/理由/状态列、
 	     状态页签默认待审批+区域筛选、通过/拒绝带审批备注），UI 用 Pro X 组件重构，
-	     全模拟数据，审批结果与备注真实回写列表，统计与区域补贴图随之重算 -->
+	     演示本地回写；接口走 /coupon/approval-requests 真实列表/审批/批量审批，统计与区域补贴图随之重算 -->
 	<lm-shell title="补贴审批" crumb="平台推广" active-module="promotion" active-page="/coupon/approval-list">
 		<view class="ct-page">
-			<lm-hero variant="content" title="补贴审批" :desc="'共 ' + approvals.length.toString() + ' 条审批 · 商家申请平台/区域补贴后将在此展示'">
+			<lm-hero variant="content" title="补贴审批" :desc="'共 ' + (isApi ? totalCount : approvals.length).toString() + ' 条审批 · 商家申请平台/区域补贴后将在此展示'">
 				<lm-btn text="刷新" @click="onRefresh"></lm-btn>
 			</lm-hero>
 
@@ -24,9 +24,11 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="补贴审批" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无审批申请" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					empty-text="暂无审批申请" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="coupon.approval:review" text="批量通过" @click="batchReview(true)"></lm-btn></view>
+					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="coupon.approval:review" text="批量拒绝" @click="batchReview(false)"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
@@ -35,22 +37,22 @@
 		<lm-form-dialog v-model="detailOpen" title="审批详情" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<view class="ct-form-row">
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">券模板</text><text class="lm-kv-v">{{ detailItem.templateName }}（编号 {{ detailItem.templateId }}）</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请商家</text><text class="lm-kv-v">{{ detailItem.merchantName }}（编号 {{ detailItem.merchantId }}）</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">所属区域</text><text class="lm-kv-v">{{ regionLabel(detailItem.regionId) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">券模板</text><text class="lm-kv-v">{{ detailItem.template_name }}（编号 {{ detailItem.template_id }}）</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请商家</text><text class="lm-kv-v">{{ detailItem.merchant_name }}（编号 {{ detailItem.merchant_id }}）</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">所属区域</text><text class="lm-kv-v">{{ regionLabel(detailItem.region_id) }}</text></view></view>
 					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请状态</text><text class="lm-kv-v">{{ statusLabel(detailItem.status) }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请出资方</text><text class="lm-kv-v">{{ costBearerLabel(detailItem.requestedCostBearer) }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请预算</text><text class="lm-kv-v">{{ money(detailItem.requestedBudgetFen / 100) }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请时间</text><text class="lm-kv-v">{{ detailItem.createdAt }}</text></view></view>
-					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">处理时间</text><text class="lm-kv-v">{{ detailItem.handledAt.length > 0 ? detailItem.handledAt : '—' }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请出资方</text><text class="lm-kv-v">{{ costBearerLabel(detailItem.requested_cost_bearer) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请预算</text><text class="lm-kv-v">{{ money(detailItem.requested_budget_fen / 100) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">申请时间</text><text class="lm-kv-v">{{ fmtTime(detailItem.created_at) }}</text></view></view>
+					<view class="ct-form-col ct-w50"><view class="lm-kv"><text class="lm-kv-k">处理时间</text><text class="lm-kv-v">{{ detailItem.reviewed_at > 0 ? fmtTime(detailItem.reviewed_at) : '—' }}</text></view></view>
 					<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">申请理由</text><text class="lm-kv-v">{{ detailItem.reason.length > 0 ? detailItem.reason : '—' }}</text></view></view>
-					<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">审批备注</text><text class="lm-kv-v">{{ detailItem.reviewRemark.length > 0 ? detailItem.reviewRemark : '—' }}</text></view></view>
+					<view class="ct-form-col ct-w100"><view class="lm-kv"><text class="lm-kv-k">审批备注</text><text class="lm-kv-v">{{ detailItem.review_remark.length > 0 ? detailItem.review_remark : '—' }}</text></view></view>
 				</view>
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
-				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn perm="lingmeng:coupon-approval:reject" text="拒绝" @click="openReview(detailItem.id, false)"></lm-btn></view>
-				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn perm="lingmeng:coupon-approval:approve" cls="primary" text="通过" @click="openReview(detailItem.id, true)"></lm-btn></view>
+				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn perm="coupon.approval:review" text="拒绝" @click="openReview(detailItem.id, false)"></lm-btn></view>
+				<view v-if="detailItem.status == 'pending'" class="lm-ml24"><lm-btn perm="coupon.approval:review" cls="primary" text="通过" @click="openReview(detailItem.id, true)"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -66,55 +68,63 @@
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="reviewOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn :perm="reviewApproved ? 'lingmeng:coupon-approval:approve' : 'lingmeng:coupon-approval:reject'" cls="primary" :text="reviewApproved ? '通过' : '拒绝'" @click="doReview"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="coupon.approval:review" cls="primary" :text="reviewApproved ? '通过' : '拒绝'" @click="doReview"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 	</lm-shell>
 </template>
 
 <script setup lang="uts">
-	import { ref, computed, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { FilterOption } from '../../utils/types.uts'
 	import { regionName, rowInScope } from '../../utils/scope.uts'
 	import { money } from '../../utils/format.uts'
 	import { toast } from '../../utils/feedback.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import promotionApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts } from '../../api/modules/promotion.uts'
+	const isApi = isApiMode()
+	const totalCount = ref(0)
+	const checkedIds = ref<string[]>([])
+	const apiCounts = ref<any>(null)
+	const regionOptions = ref<any[]>([])
 
 	// 字段对照源 approval-list.uvue + couponOptions.uts：template_id/merchant_id/
 	// requested_cost_bearer/requested_budget_fen/reason/status/region_id/review_remark
 	// 出资方：platform 平台出资/merchant 商家出资/region_leader 区域负责人出资/
 	// sponsor_user 用户出资（赠券/赞助）/split 混合分摊；状态：pending 待审批/approved 已通过/rejected 已拒绝
 	type Approval = {
-		id: number, templateId: string, templateName: string, templateCover: string,
-		merchantId: string, merchantName: string, merchantAvatar: string,
-		requestedCostBearer: string, requestedBudgetFen: number, reason: string,
-		status: string, regionId: number, createdAt: string, handledAt: string, reviewRemark: string
+		id: string, template_id: string, merchant_id: string, region_id: string,
+		requested_cost_bearer: string, requested_budget_fen: number, reason: string, status: string,
+		review_remark: string, template_name: string, template_cover: string,
+		merchant_name: string, merchant_avatar: string, reviewer_id: string,
+		created_at: number, updated_at: number, reviewed_at: number
 	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 
 	const approvals = ref<Approval[]>([
-		{ id: 201, templateId: '8803', templateName: '满 80 减 20', templateCover: '../../static/mock/evidence-3.png', merchantId: 'M1024', merchantName: '老街口湘菜馆', merchantAvatar: '../../static/mock/evidence-1.png', requestedCostBearer: 'platform', requestedBudgetFen: 600000, reason: '美食节期间希望平台补贴一半预算，带动新客到店', status: 'pending', regionId: 2, createdAt: '2027-01-01 09:12', handledAt: '', reviewRemark: '' },
-		{ id: 202, templateId: '8802', templateName: '新客立减 8 元', templateCover: '../../static/mock/evidence-2.png', merchantId: 'M2048', merchantName: '江汉路热干面', merchantAvatar: '../../static/mock/evidence-2.png', requestedCostBearer: 'region_leader', requestedBudgetFen: 300000, reason: '新店开业拉新，申请区域负责人出资补贴', status: 'pending', regionId: 1, createdAt: '2027-01-01 08:40', handledAt: '', reviewRemark: '' },
-		{ id: 203, templateId: '8809', templateName: '新店满 30 减 9', templateCover: '', merchantId: 'M3072', merchantName: '郑州烩面王', merchantAvatar: '', requestedCostBearer: 'split', requestedBudgetFen: 450000, reason: '新商家扶持期，申请平台与商家混合分摊', status: 'pending', regionId: 3, createdAt: '2026-12-31 21:05', handledAt: '', reviewRemark: '' },
-		{ id: 204, templateId: '8801', templateName: '满 50 减 12', templateCover: '../../static/mock/evidence-1.png', merchantId: 'M4096', merchantName: '平台优选超市', merchantAvatar: '../../static/mock/evidence-4.png', requestedCostBearer: 'platform', requestedBudgetFen: 1200000, reason: '元旦大促主会场商家，申请追加平台补贴预算', status: 'pending', regionId: 0, createdAt: '2026-12-31 18:22', handledAt: '', reviewRemark: '' },
-		{ id: 205, templateId: '8811', templateName: '周末免配送费', templateCover: '../../static/mock/evidence-3.png', merchantId: 'M5120', merchantName: '武昌鱼家常菜', merchantAvatar: '../../static/mock/evidence-5.png', requestedCostBearer: 'region_leader', requestedBudgetFen: 200000, reason: '周末外卖日配送费补贴，申请区域出资', status: 'pending', regionId: 1, createdAt: '2026-12-31 15:47', handledAt: '', reviewRemark: '' },
-		{ id: 206, templateId: '8808', templateName: '分享得 6 元券', templateCover: '../../static/mock/evidence-8.png', merchantId: 'M6144', merchantName: '长沙夜市小吃街', merchantAvatar: '../../static/mock/evidence-6.png', requestedCostBearer: 'platform', requestedBudgetFen: 250000, reason: '夜市分享裂变活动恢复投放，申请平台补贴', status: 'pending', regionId: 2, createdAt: '2026-12-31 11:30', handledAt: '', reviewRemark: '' },
-		{ id: 207, templateId: '8814', templateName: '评价返 3 元券', templateCover: '', merchantId: 'M7168', merchantName: '郑州胡辣汤老店', merchantAvatar: '', requestedCostBearer: 'merchant', requestedBudgetFen: 150000, reason: '评价激励二期，商家自愿出资申请开通', status: 'pending', regionId: 3, createdAt: '2026-12-30 20:14', handledAt: '', reviewRemark: '' },
-		{ id: 208, templateId: '8813', templateName: '会员专享 9 折', templateCover: '../../static/mock/evidence-4.png', merchantId: 'M8192', merchantName: '平台会员商城', merchantAvatar: '../../static/mock/evidence-7.png', requestedCostBearer: 'platform', requestedBudgetFen: 800000, reason: '会员日专享券扩量，申请平台补贴预算', status: 'pending', regionId: 0, createdAt: '2026-12-30 16:02', handledAt: '', reviewRemark: '' },
-		{ id: 209, templateId: '8806', templateName: '评价返 5 元券', templateCover: '../../static/mock/evidence-6.png', merchantId: 'M9216', merchantName: '汉口小龙虾', merchantAvatar: '../../static/mock/evidence-8.png', requestedCostBearer: 'split', requestedBudgetFen: 350000, reason: '评价有礼预算将耗尽，申请混合分摊续投', status: 'pending', regionId: 1, createdAt: '2026-12-30 10:38', handledAt: '', reviewRemark: '' },
-		{ id: 210, templateId: '8812', templateName: '复购满 60 减 15', templateCover: '', merchantId: 'M10240', merchantName: '岳麓山茶饮', merchantAvatar: '../../static/mock/evidence-1.png', requestedCostBearer: 'region_leader', requestedBudgetFen: 280000, reason: '老客复购周第二期，申请区域负责人补贴', status: 'pending', regionId: 2, createdAt: '2026-12-29 19:55', handledAt: '', reviewRemark: '' },
-		{ id: 211, templateId: '8804', templateName: '回归立减 10 元', templateCover: '../../static/mock/evidence-4.png', merchantId: 'M11264', merchantName: '二七塔百货', merchantAvatar: '../../static/mock/evidence-2.png', requestedCostBearer: 'platform', requestedBudgetFen: 500000, reason: '沉默召回效果超预期，申请追加平台补贴', status: 'pending', regionId: 3, createdAt: '2026-12-29 14:20', handledAt: '', reviewRemark: '' },
-		{ id: 212, templateId: '8807', templateName: '年货满 199 减 40', templateCover: '../../static/mock/evidence-7.png', merchantId: 'M12288', merchantName: '平台年货仓', merchantAvatar: '../../static/mock/evidence-3.png', requestedCostBearer: 'platform', requestedBudgetFen: 2000000, reason: '春节年货节预热，提前申请平台补贴额度', status: 'pending', regionId: 0, createdAt: '2026-12-29 09:41', handledAt: '', reviewRemark: '' },
-		{ id: 213, templateId: '8815', templateName: '邀请立减 7 元', templateCover: '../../static/mock/evidence-6.png', merchantId: 'M13312', merchantName: '武汉夜跑团周边店', merchantAvatar: '', requestedCostBearer: 'sponsor_user', requestedBudgetFen: 120000, reason: '圈子团长赞助发券，申请用户出资开通', status: 'pending', regionId: 1, createdAt: '2026-12-28 22:17', handledAt: '', reviewRemark: '' },
-		{ id: 214, templateId: '8805', templateName: '同款满 100 减 25', templateCover: '../../static/mock/evidence-5.png', merchantId: 'M14336', merchantName: '长沙文创集合店', merchantAvatar: '../../static/mock/evidence-4.png', requestedCostBearer: 'split', requestedBudgetFen: 420000, reason: '笔记种草同款券，申请平台商家混合分摊', status: 'pending', regionId: 2, createdAt: '2026-12-28 17:03', handledAt: '', reviewRemark: '' },
-		{ id: 215, templateId: '8816', templateName: '直播间满 99 减 22', templateCover: '../../static/mock/evidence-7.png', merchantId: 'M15360', merchantName: '郑州直播基地', merchantAvatar: '../../static/mock/evidence-5.png', requestedCostBearer: 'platform', requestedBudgetFen: 650000, reason: '跨年直播专场返场，申请平台补贴', status: 'pending', regionId: 3, createdAt: '2026-12-28 12:46', handledAt: '', reviewRemark: '' },
-		{ id: 216, templateId: '8810', templateName: '满 120 减 30', templateCover: '../../static/mock/evidence-2.png', merchantId: 'M16384', merchantName: '平台优选超市', merchantAvatar: '../../static/mock/evidence-4.png', requestedCostBearer: 'platform', requestedBudgetFen: 900000, reason: '双十二返场补贴申请', status: 'approved', regionId: 0, createdAt: '2026-12-11 10:00', handledAt: '2026-12-11 15:32', reviewRemark: '大促期间全额支持' },
-		{ id: 217, templateId: '8802', templateName: '新客立减 8 元', templateCover: '../../static/mock/evidence-2.png', merchantId: 'M17408', merchantName: '光谷咖啡', merchantAvatar: '../../static/mock/evidence-6.png', requestedCostBearer: 'region_leader', requestedBudgetFen: 180000, reason: '新客拉新区域补贴', status: 'approved', regionId: 1, createdAt: '2026-12-09 13:25', handledAt: '2026-12-10 09:08', reviewRemark: '区域预算内通过' },
-		{ id: 218, templateId: '8803', templateName: '满 80 减 20', templateCover: '../../static/mock/evidence-3.png', merchantId: 'M18432', merchantName: '坡子街火锅', merchantAvatar: '', requestedCostBearer: 'platform', requestedBudgetFen: 700000, reason: '申请平台全额补贴', status: 'rejected', regionId: 2, createdAt: '2026-12-08 20:41', handledAt: '2026-12-09 11:16', reviewRemark: '预算超区域上限，请改混合分摊后重新申请' },
-		{ id: 219, templateId: '8809', templateName: '新店满 30 减 9', templateCover: '', merchantId: 'M19456', merchantName: '金水区烘焙坊', merchantAvatar: '../../static/mock/evidence-7.png', requestedCostBearer: 'split', requestedBudgetFen: 260000, reason: '新店扶持混合分摊', status: 'approved', regionId: 3, createdAt: '2026-12-06 09:30', handledAt: '2026-12-07 10:44', reviewRemark: '' },
-		{ id: 220, templateId: '8813', templateName: '会员专享 9 折', templateCover: '../../static/mock/evidence-4.png', merchantId: 'M20480', merchantName: '平台会员商城', merchantAvatar: '../../static/mock/evidence-7.png', requestedCostBearer: 'merchant', requestedBudgetFen: 400000, reason: '商家自愿出资会员券', status: 'rejected', regionId: 0, createdAt: '2026-12-05 16:18', handledAt: '2026-12-06 09:02', reviewRemark: '与会员日活动重复，合并投放' }
+		{ id: '201', template_id: '8803', merchant_id: '1024', region_id: '2', requested_cost_bearer: 'platform', requested_budget_fen: 600000, reason: '美食节期间希望平台补贴一半预算，带动新客到店', status: 'pending', review_remark: '', template_name: '满 80 减 20', template_cover: '../../static/mock/evidence-3.png', merchant_name: '老街口湘菜馆', merchant_avatar: '../../static/mock/evidence-1.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '202', template_id: '8802', merchant_id: '2048', region_id: '1', requested_cost_bearer: 'region_leader', requested_budget_fen: 300000, reason: '新店开业拉新，申请区域负责人出资补贴', status: 'pending', review_remark: '', template_name: '新客立减 8 元', template_cover: '../../static/mock/evidence-2.png', merchant_name: '江汉路热干面', merchant_avatar: '../../static/mock/evidence-2.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '203', template_id: '8809', merchant_id: '3072', region_id: '3', requested_cost_bearer: 'split', requested_budget_fen: 450000, reason: '新商家扶持期，申请平台与商家混合分摊', status: 'pending', review_remark: '', template_name: '新店满 30 减 9', template_cover: '', merchant_name: '郑州烩面王', merchant_avatar: '', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '204', template_id: '8801', merchant_id: '4096', region_id: '0', requested_cost_bearer: 'platform', requested_budget_fen: 1200000, reason: '元旦大促主会场商家，申请追加平台补贴预算', status: 'pending', review_remark: '', template_name: '满 50 减 12', template_cover: '../../static/mock/evidence-1.png', merchant_name: '平台优选超市', merchant_avatar: '../../static/mock/evidence-4.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '205', template_id: '8811', merchant_id: '5120', region_id: '1', requested_cost_bearer: 'region_leader', requested_budget_fen: 200000, reason: '周末外卖日配送费补贴，申请区域出资', status: 'pending', review_remark: '', template_name: '周末免配送费', template_cover: '../../static/mock/evidence-3.png', merchant_name: '武昌鱼家常菜', merchant_avatar: '../../static/mock/evidence-5.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '206', template_id: '8808', merchant_id: '6144', region_id: '2', requested_cost_bearer: 'platform', requested_budget_fen: 250000, reason: '夜市分享裂变活动恢复投放，申请平台补贴', status: 'pending', review_remark: '', template_name: '分享得 6 元券', template_cover: '../../static/mock/evidence-8.png', merchant_name: '长沙夜市小吃街', merchant_avatar: '../../static/mock/evidence-6.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '207', template_id: '8814', merchant_id: '7168', region_id: '3', requested_cost_bearer: 'merchant', requested_budget_fen: 150000, reason: '评价激励二期，商家自愿出资申请开通', status: 'pending', review_remark: '', template_name: '评价返 3 元券', template_cover: '', merchant_name: '郑州胡辣汤老店', merchant_avatar: '', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '208', template_id: '8813', merchant_id: '8192', region_id: '0', requested_cost_bearer: 'platform', requested_budget_fen: 800000, reason: '会员日专享券扩量，申请平台补贴预算', status: 'pending', review_remark: '', template_name: '会员专享 9 折', template_cover: '../../static/mock/evidence-4.png', merchant_name: '平台会员商城', merchant_avatar: '../../static/mock/evidence-7.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '209', template_id: '8806', merchant_id: '9216', region_id: '1', requested_cost_bearer: 'split', requested_budget_fen: 350000, reason: '评价有礼预算将耗尽，申请混合分摊续投', status: 'pending', review_remark: '', template_name: '评价返 5 元券', template_cover: '../../static/mock/evidence-6.png', merchant_name: '汉口小龙虾', merchant_avatar: '../../static/mock/evidence-8.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '210', template_id: '8812', merchant_id: '10240', region_id: '2', requested_cost_bearer: 'region_leader', requested_budget_fen: 280000, reason: '老客复购周第二期，申请区域负责人补贴', status: 'pending', review_remark: '', template_name: '复购满 60 减 15', template_cover: '', merchant_name: '岳麓山茶饮', merchant_avatar: '../../static/mock/evidence-1.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '211', template_id: '8804', merchant_id: '11264', region_id: '3', requested_cost_bearer: 'platform', requested_budget_fen: 500000, reason: '沉默召回效果超预期，申请追加平台补贴', status: 'pending', review_remark: '', template_name: '回归立减 10 元', template_cover: '../../static/mock/evidence-4.png', merchant_name: '二七塔百货', merchant_avatar: '../../static/mock/evidence-2.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '212', template_id: '8807', merchant_id: '12288', region_id: '0', requested_cost_bearer: 'platform', requested_budget_fen: 2000000, reason: '春节年货节预热，提前申请平台补贴额度', status: 'pending', review_remark: '', template_name: '年货满 199 减 40', template_cover: '../../static/mock/evidence-7.png', merchant_name: '平台年货仓', merchant_avatar: '../../static/mock/evidence-3.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '213', template_id: '8815', merchant_id: '13312', region_id: '1', requested_cost_bearer: 'sponsor_user', requested_budget_fen: 120000, reason: '圈子团长赞助发券，申请用户出资开通', status: 'pending', review_remark: '', template_name: '邀请立减 7 元', template_cover: '../../static/mock/evidence-6.png', merchant_name: '武汉夜跑团周边店', merchant_avatar: '', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '214', template_id: '8805', merchant_id: '14336', region_id: '2', requested_cost_bearer: 'split', requested_budget_fen: 420000, reason: '笔记种草同款券，申请平台商家混合分摊', status: 'pending', review_remark: '', template_name: '同款满 100 减 25', template_cover: '../../static/mock/evidence-5.png', merchant_name: '长沙文创集合店', merchant_avatar: '../../static/mock/evidence-4.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '215', template_id: '8816', merchant_id: '15360', region_id: '3', requested_cost_bearer: 'platform', requested_budget_fen: 650000, reason: '跨年直播专场返场，申请平台补贴', status: 'pending', review_remark: '', template_name: '直播间满 99 减 22', template_cover: '../../static/mock/evidence-7.png', merchant_name: '郑州直播基地', merchant_avatar: '../../static/mock/evidence-5.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 0 },
+		{ id: '216', template_id: '8810', merchant_id: '16384', region_id: '0', requested_cost_bearer: 'platform', requested_budget_fen: 900000, reason: '双十二返场补贴申请', status: 'approved', review_remark: '大促期间全额支持', template_name: '满 120 减 30', template_cover: '../../static/mock/evidence-2.png', merchant_name: '平台优选超市', merchant_avatar: '../../static/mock/evidence-4.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 1798000000 },
+		{ id: '217', template_id: '8802', merchant_id: '17408', region_id: '1', requested_cost_bearer: 'region_leader', requested_budget_fen: 180000, reason: '新客拉新区域补贴', status: 'approved', review_remark: '区域预算内通过', template_name: '新客立减 8 元', template_cover: '../../static/mock/evidence-2.png', merchant_name: '光谷咖啡', merchant_avatar: '../../static/mock/evidence-6.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 1798000000 },
+		{ id: '218', template_id: '8803', merchant_id: '18432', region_id: '2', requested_cost_bearer: 'platform', requested_budget_fen: 700000, reason: '申请平台全额补贴', status: 'rejected', review_remark: '预算超区域上限，请改混合分摊后重新申请', template_name: '满 80 减 20', template_cover: '../../static/mock/evidence-3.png', merchant_name: '坡子街火锅', merchant_avatar: '', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 1798000000 },
+		{ id: '219', template_id: '8809', merchant_id: '19456', region_id: '3', requested_cost_bearer: 'split', requested_budget_fen: 260000, reason: '新店扶持混合分摊', status: 'approved', review_remark: '', template_name: '新店满 30 减 9', template_cover: '', merchant_name: '金水区烘焙坊', merchant_avatar: '../../static/mock/evidence-7.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 1798000000 },
+		{ id: '220', template_id: '8813', merchant_id: '20480', region_id: '0', requested_cost_bearer: 'merchant', requested_budget_fen: 400000, reason: '商家自愿出资会员券', status: 'rejected', review_remark: '与会员日活动重复，合并投放', template_name: '会员专享 9 折', template_cover: '../../static/mock/evidence-4.png', merchant_name: '平台会员商城', merchant_avatar: '../../static/mock/evidence-7.png', reviewer_id: '0', created_at: 1798700000, updated_at: 1798700000, reviewed_at: 1798000000 }
 	])
 
 	function costBearerLabel(v: string): string {
@@ -136,8 +146,20 @@
 		if (v == 'rejected') return 'red'
 		return 'orange'
 	}
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	function regionLabel(region_id: string): string {
+		if (region_id == '0') return '平台'
+		for (let i: number = 0; i < regionOptions.value.length; i++) if (String(regionOptions.value[i].value) == region_id) return String(regionOptions.value[i].label)
+		return regionName(parseInt(region_id))
+	}
+	function norm(o: any): Approval {
+		o.id = String(o.id); o.template_id = String(o.template_id); o.merchant_id = String(o.merchant_id); o.region_id = String(o.region_id); o.reviewer_id = String(o.reviewer_id)
+		if (o.review_remark == null) o.review_remark = ''
+		if (o.template_name == null) o.template_name = ''
+		if (o.template_cover == null) o.template_cover = ''
+		if (o.merchant_name == null) o.merchant_name = ''
+		if (o.merchant_avatar == null) o.merchant_avatar = ''
+		if (o.reviewed_at == null) o.reviewed_at = 0
+		return o as Approval
 	}
 	function countStatus(s: string): number {
 		let n: number = 0
@@ -149,11 +171,11 @@
 	function sumBudget(s: string): number {
 		let n: number = 0
 		for (let i: number = 0; i < approvals.value.length; i++) {
-			if (approvals.value[i].status == s) n += approvals.value[i].requestedBudgetFen
+			if (approvals.value[i].status == s) n += approvals.value[i].requested_budget_fen
 		}
 		return n
 	}
-	function findApproval(id: number): Approval | null {
+	function findApproval(id: string): Approval | null {
 		for (let i: number = 0; i < approvals.value.length; i++) {
 			if (approvals.value[i].id == id) return approvals.value[i]
 		}
@@ -193,47 +215,80 @@
 		regionFilter.value = ''
 		page.value = 1
 	}
-	function onQuery(): void {
-		page.value = 1
-		toast('查询完成，共 ' + filtered.value.length.toString() + ' 条审批')
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const q: any = { page: page.value, page_size: pageSize.value }
+			if (keyword.value.trim().length > 0) q.keyword = keyword.value.trim()
+			if (statusFilter.value.length > 0) q.status = statusFilter.value
+			if (regionFilter.value.length > 0) q.region_id = regionFilter.value
+			const data: any = await promotionApi.get('/coupon/approval-requests', q)
+			const rows: any[] = rowsOf(data); const out: Approval[] = []
+			for (let i: number = 0; i < rows.length; i++) out.push(norm(rows[i]))
+			approvals.value = out; totalCount.value = totalOf(data)
+			const cq: any = { scope: 'approval' }
+			if (regionFilter.value.length > 0) cq.region_id = regionFilter.value
+			apiCounts.value = (await promotionApi.get('/coupon/stats/counts', cq)).counts
+		} catch (e: any) { toastErr(e) }
 	}
-	function onRefresh(): void {
-		refreshList()
-		toast('已刷新补贴审批，待审批 ' + countStatus('pending').toString() + ' 条')
+	onMounted(async () => { if (!isApi) return; regionOptions.value = await loadRegionOpts([], '全部区域'); load() })
+	function onToggleRow(id: string): void {
+		const out: string[] = []; let found: boolean = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) { if (checkedIds.value[i] == id) found = true; else out.push(checkedIds.value[i]) }
+		if (!found) out.push(id)
+		checkedIds.value = out
 	}
+	async function batchReview(approved: boolean): Promise<void> {
+		if (isApi) { try { await promotionApi.post('/coupon/approval-requests/batch-review', { ids: checkedIds.value, approved: approved, review_remark: '' }); checkedIds.value = []; load() } catch (e: any) { toastErr(e) } return }
+		for (let i: number = 0; i < approvals.value.length; i++) if (checkedIds.value.indexOf(approvals.value[i].id) >= 0 && approvals.value[i].status == 'pending') { approvals.value[i].status = approved ? 'approved' : 'rejected'; approvals.value[i].reviewed_at = Math.floor(Date.now() / 1000) }
+		checkedIds.value = []; refreshList()
+	}
+	function onQuery(): void { page.value = 1; if (isApi) { load(); return } toast('查询完成，共 ' + filtered.value.length.toString() + ' 条审批') }
+	function onRefresh(): void { if (isApi) { load(); return } refreshList(); toast('已刷新补贴审批，待审批 ' + countStatus('pending').toString() + ' 条') }
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
-	function onPage(p: number): void { page.value = p }
-	function onSize(s: number): void { pageSize.value = s }
+	function onPage(p: number): void { page.value = p; load() }
+	function onSize(s: number): void { pageSize.value = s; page.value = 1; load() }
 
 	const filtered = computed<Approval[]>(() => {
+		if (isApi) return approvals.value
 		const out: Approval[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < approvals.value.length; i++) {
 			const r: Approval = approvals.value[i]
-			if (kw.length > 0 && r.merchantName.indexOf(kw) < 0 && r.templateName.indexOf(kw) < 0 && r.reason.indexOf(kw) < 0) continue
+			if (kw.length > 0 && r.merchant_name.indexOf(kw) < 0 && r.template_name.indexOf(kw) < 0 && r.reason.indexOf(kw) < 0) continue
 			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (!rowInScope(parseInt(r.region_id), regionFilter.value)) continue
 			out.push(r)
 		}
 		return out
 	})
 
 	const statCards = computed<StatCard[]>(() => [
-			{ key: 'total', label: '审批总数', value: approvals.value.length.toString(), sub: '平台与各区域合计', icon: 'layers', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
-			{ key: 'approved', label: '已通过', value: countStatus('approved').toString(), sub: '补贴已生效投放', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
-		{ key: 'pending', label: '待审批申请', value: countStatus('pending').toString(), sub: '默认页签优先处理', icon: 'clock', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' },
-		{ key: 'pendingBudget', label: '待审批补贴预算', value: money(sumBudget('pending') / 100), sub: '通过后计入活动预算', icon: 'wallet', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
-		{ key: 'approvedBudget', label: '已通过补贴预算', value: money(sumBudget('approved') / 100), sub: countStatus('approved').toString() + ' 条已通过', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
-		{ key: 'rejected', label: '已拒绝申请', value: countStatus('rejected').toString(), sub: '拒绝预算 ' + money(sumBudget('rejected') / 100), icon: 'alert', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.12)' }
+			{ key: 'total', label: '审批总数', value: (isApi && apiCounts.value != null ? Number(apiCounts.value.total) : approvals.value.length).toString(), sub: '平台与各区域合计', icon: 'layers', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'approved', label: '已通过', value: (isApi && apiCounts.value != null ? Number(apiCounts.value.approved) : countStatus('approved')).toString(), sub: '补贴已生效投放', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+		{ key: 'pending', label: '待审批申请', value: (isApi && apiCounts.value != null ? Number(apiCounts.value.pending) : countStatus('pending')).toString(), sub: '默认页签优先处理', icon: 'clock', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' },
+		{ key: 'pendingBudget', label: '待审批补贴预算', value: money((isApi && apiCounts.value != null ? Number(apiCounts.value.pending_budget_fen) : sumBudget('pending')) / 100), sub: '通过后计入活动预算', icon: 'wallet', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+		{ key: 'approvedBudget', label: '已通过补贴预算', value: money((isApi && apiCounts.value != null ? Number(apiCounts.value.approved_budget_fen) : sumBudget('approved')) / 100), sub: (isApi && apiCounts.value != null ? Number(apiCounts.value.approved) : countStatus('approved')).toString() + ' 条已通过', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+		{ key: 'rejected', label: '已拒绝申请', value: (isApi && apiCounts.value != null ? Number(apiCounts.value.rejected) : countStatus('rejected')).toString(), sub: '拒绝预算 ' + money((isApi && apiCounts.value != null ? Number(apiCounts.value.rejected_budget_fen) : sumBudget('rejected')) / 100), icon: 'alert', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.12)' }
 	] as StatCard[])
 
-	const chartLabels: string[] = ['平台', '武汉区域', '长沙区域', '郑州区域'] as string[]
+	const chartLabels = computed<string[]>(() => {
+		if (!isApi) return ['平台', '武汉区域', '长沙区域', '郑州区域'] as string[]
+		const out: string[] = ['平台']
+		for (let i: number = 0; i < regionOptions.value.length; i++) if (String(regionOptions.value[i].value) != '0') out.push(String(regionOptions.value[i].label))
+		return out
+	})
 	const chartData = computed<number[]>(() => {
-		const out: number[] = [0, 0, 0, 0] as number[]
+		const ids: string[] = ['0']
+		if (isApi) { for (let i: number = 0; i < regionOptions.value.length; i++) if (String(regionOptions.value[i].value) != '0') ids.push(String(regionOptions.value[i].value)) }
+		else { ids.push('1'); ids.push('2'); ids.push('3') }
+		const out: number[] = []
+		for (let i: number = 0; i < ids.length; i++) out.push(0)
 		for (let i: number = 0; i < approvals.value.length; i++) {
 			const r: Approval = approvals.value[i]
 			if (r.status != 'pending') continue
-			if (r.regionId >= 0 && r.regionId <= 3) out[r.regionId] += Math.round(r.requestedBudgetFen / 100)
+			const idx: number = ids.indexOf(r.region_id)
+			if (idx >= 0) out[idx] += Math.round(r.requested_budget_fen / 100)
 		}
 		return out
 	})
@@ -250,72 +305,77 @@
 	}
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: Approval = filtered.value[i]
-			const reqCell: PtCell = ptCell('request', 'text', costBearerLabel(r.requestedCostBearer))
-			reqCell.sub = money(r.requestedBudgetFen / 100)
+			const reqCell: PtCell = ptCell('request', 'text', costBearerLabel(r.requested_cost_bearer))
+			reqCell.sub = money(r.requested_budget_fen / 100)
 			const reasonCell: PtCell = ptCell('reason', 'text', r.reason.length > 0 ? r.reason : '—')
-			reasonCell.sub = r.reviewRemark.length > 0 ? '审批备注：' + r.reviewRemark : ''
+			reasonCell.sub = r.review_remark.length > 0 ? '审批备注：' + r.review_remark : ''
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			const acts: PtAct[] = [ptLabelAct('detail', '详情', '#606266')]
 			if (r.status == 'pending') {
-				acts.push(labelAct('approve', '通过', '#377DFF', 'lingmeng:coupon-approval:approve'))
-				acts.push(labelAct('reject', '拒绝', '#E5484D', 'lingmeng:coupon-approval:reject'))
+				acts.push(labelAct('approve', '通过', '#377DFF', 'coupon.approval:review'))
+				acts.push(labelAct('reject', '拒绝', '#E5484D', 'coupon.approval:review'))
 			}
 			ops.acts = acts
-			out.push(ptRow(r.id, [
-				ptMedia('template', r.templateName, '模板编号 ' + r.templateId, r.templateCover),
-				ptPerson('merchant', r.merchantName, '商家编号 ' + r.merchantId, r.merchantAvatar),
-				ptPill('region', regionLabel(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+			const row: PtRow = ptRow(r.id, [
+				ptMedia('template', r.template_name, '模板编号 ' + r.templateId, r.templateCover),
+				ptPerson('merchant', r.merchant_name, '商家编号 ' + r.merchantId, r.merchantAvatar),
+				ptPill('region', regionLabel(r.region_id), r.region_id == '0' ? 'blue' : 'green'),
 				reqCell, reasonCell,
-				ptCell('time', 'text', r.createdAt),
+				ptCell('time', 'text', fmtTime(r.created_at)),
 				ptPill('status', statusLabel(r.status), statusColor(r.status)),
 				ops
-			]))
+			])
+			row.checked = checkedIds.value.indexOf(r.id) >= 0
+			out.push(row)
 		}
 		return out
 	})
 
 	// 详情与审批（对照源 review(row, approved)：确认弹窗填审批备注后提交）
 	const detailOpen = ref(false)
-	const detailId = ref(0)
+	const detailId = ref('0')
 	const detailItem = computed<Approval>(() => {
 		const r: Approval | null = findApproval(detailId.value)
 		if (r != null) return r
 		return approvals.value[0]
 	})
 	const reviewOpen = ref(false)
-	const reviewId = ref(0)
+	const reviewId = ref('0')
 	const reviewApproved = ref(true)
 	const reviewRemark = ref('')
 	const reviewSummary = computed<string>(() => {
 		const r: Approval | null = findApproval(reviewId.value)
 		if (r == null) return ''
-		return (reviewApproved.value ? '通过' : '拒绝') + '「' + r.merchantName + '」的补贴申请：' +
-			r.templateName + ' · ' + costBearerLabel(r.requestedCostBearer) + ' · ' + money(r.requestedBudgetFen / 100)
+		return (reviewApproved.value ? '通过' : '拒绝') + '「' + r.merchant_name + '」的补贴申请：' +
+			r.template_name + ' · ' + costBearerLabel(r.requested_cost_bearer) + ' · ' + money(r.requested_budget_fen / 100)
 	})
-	function openReview(id: number, approved: boolean): void {
+	function openReview(id: string, approved: boolean): void {
 		reviewId.value = id
 		reviewApproved.value = approved
 		reviewRemark.value = ''
 		detailOpen.value = false
 		reviewOpen.value = true
 	}
-	function doReview(): void {
+	async function doReview(): Promise<void> {
 		const r: Approval | null = findApproval(reviewId.value)
-		if (r == null || r.status != 'pending') {
-			reviewOpen.value = false
+		if (r == null || r.status != 'pending') { reviewOpen.value = false; return }
+		if (isApi) {
+			try {
+				await promotionApi.post('/coupon/approval-requests/' + r.id + '/review', { approved: reviewApproved.value, review_remark: reviewRemark.value.trim() })
+				reviewOpen.value = false; toast(reviewApproved.value ? '已通过补贴申请' : '已拒绝补贴申请'); load()
+			} catch (e: any) { toastErr(e) }
 			return
 		}
 		r.status = reviewApproved.value ? 'approved' : 'rejected'
-		r.reviewRemark = reviewRemark.value.trim()
-		r.handledAt = '2027-01-01 20:05'
-		refreshList()
-		reviewOpen.value = false
+		r.review_remark = reviewRemark.value.trim()
+		r.reviewed_at = Math.floor(Date.now() / 1000)
+		refreshList(); reviewOpen.value = false
 		toast(reviewApproved.value ? '已通过补贴申请' : '已拒绝补贴申请')
 	}
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		if (key == 'detail') {
 			detailId.value = id
 			detailOpen.value = true

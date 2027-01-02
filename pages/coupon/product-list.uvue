@@ -1,13 +1,12 @@
 <template>
 	<!-- 券包商品：复刻 lingmeng admin coupon/product-list.uvue（状态/区域筛选、商品/售价/已售库存/
-	     状态列、上架操作、新建券包表单含单券与组合项），UI 用 Pro X 组件重构，模拟数据不对接接口，
-	     新建/编辑/上架/下架本地生效。区域照源：商品带 region_id，创建在当前筛选区域。 -->
+	     状态列、上架操作、新建券包表单含单券与组合项），UI 用 Pro X 组件重构，演示本地生效；接口走 /coupon/products 真实列表/新建/编辑/上下架/删除/批量。区域照源：商品带 region_id，创建在当前筛选区域。 -->
 	<lm-shell title="券包商品" crumb="平台推广" active-module="promotion" active-page="/coupon/product-list">
 		<view class="ct-page">
 			<lm-hero variant="content" title="券包商品" desc="可售卖单券或组合券包，可按状态与区域筛选">
 				<view class="lm-btn-row lm-btn-row--rg20">
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-					<view class="lm-ml16"><lm-btn perm="lingmeng:coupon-product:create" cls="primary" text="新建券包" @click="openCreate"></lm-btn></view>
+					<view class="lm-ml16"><lm-btn perm="coupon.product:create" cls="primary" text="新建券包" @click="openCreate"></lm-btn></view>
 				</view>
 			</lm-hero>
 
@@ -25,73 +24,85 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="券包商品" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无券包商品" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn perm="lingmeng:coupon-product:create" cls="primary" text="新建券包" @click="openCreate"></lm-btn>
+					empty-text="暂无券包商品" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn perm="coupon.product:create" cls="primary" text="新建券包" @click="openCreate"></lm-btn>
+					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="coupon.product:update" text="批量上架" @click="batchStatus('active')"></lm-btn></view>
+					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="coupon.product:update" text="批量下架" @click="batchStatus('ended')"></lm-btn></view>
+					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="coupon.product:update" text="批量删除" @click="batchDelete"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 新建/编辑弹窗：字段照源 modalForm（源只有新建，编辑为本地演示补齐） -->
-		<lm-form-dialog v-model="modalOpen" :title="editingId > 0 ? '编辑券包' : '新建券包'" variant="legacy" :wide="true">
+		<lm-form-dialog v-model="modalOpen" :title="editingId != '0' ? '编辑券包' : '新建券包'" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<view class="ct-form-row">
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield"><text class="ct-ffield-label">商品名称 *</text><view class="lm-flex-1"><lm-input v-model="form.name" placeholder="如：新人三券包"></lm-input></view></view>
 					</view>
 					<view class="ct-form-col ct-w50">
-						<view class="ct-ffield"><text class="ct-ffield-label">单券模板编号</text><view class="lm-flex-1"><lm-input v-model="form.templateId" placeholder="单券包填写；组合包可留空"></lm-input></view></view>
+						<view class="ct-ffield"><text class="ct-ffield-label">单券模板编号</text><view class="lm-flex-1"><lm-input v-model="form.template_id" placeholder="单券包填写；组合包可留空"></lm-input></view></view>
 					</view>
 					<view class="ct-form-col ct-w50">
-						<view class="ct-ffield"><text class="ct-ffield-label">券数量</text><view class="lm-flex-1"><lm-input v-model="form.couponCount" type="number" placeholder="单券包数量，默认 1"></lm-input></view></view>
+						<view class="ct-ffield"><text class="ct-ffield-label">券数量</text><view class="lm-flex-1"><lm-input v-model="form.coupon_count" type="number" placeholder="单券包数量，默认 1"></lm-input></view></view>
 					</view>
 					<view class="ct-form-col ct-w50">
-						<view class="ct-ffield"><text class="ct-ffield-label">组合项</text><view class="lm-flex-1"><lm-input v-model="form.itemsText" placeholder="模板编号:数量，逗号分隔，如 2001:2,2002:1"></lm-input></view></view>
+						<view class="ct-ffield"><text class="ct-ffield-label">组合项</text><view class="lm-flex-1"><lm-input v-model="form.items_text" placeholder="模板编号:数量，逗号分隔，如 2001:2,2002:1"></lm-input></view></view>
 						<text class="lm-hint">填写后将创建组合券包，忽略上方单券字段</text>
 					</view>
 					<view class="ct-form-col ct-w50">
-						<view class="ct-ffield"><text class="ct-ffield-label">售价（分）*</text><view class="lm-flex-1"><lm-input v-model="form.priceFen" type="number"></lm-input></view></view>
+						<view class="ct-ffield"><text class="ct-ffield-label">售价（分）*</text><view class="lm-flex-1"><lm-input v-model="form.price_fen" type="number"></lm-input></view></view>
 					</view>
 					<view class="ct-form-col ct-w50">
-						<view class="ct-ffield"><text class="ct-ffield-label">原价（分）</text><view class="lm-flex-1"><lm-input v-model="form.originalPriceFen" type="number"></lm-input></view></view>
+						<view class="ct-ffield"><text class="ct-ffield-label">原价（分）</text><view class="lm-flex-1"><lm-input v-model="form.original_price_fen" type="number"></lm-input></view></view>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield"><text class="ct-ffield-label">库存</text><view class="lm-flex-1"><lm-input v-model="form.stock" type="number" placeholder="0 不限"></lm-input></view></view>
 					</view>
 					<view class="ct-form-col ct-w50">
-						<view class="ct-ffield"><text class="ct-ffield-label">单用户限购</text><view class="lm-flex-1"><lm-input v-model="form.limitPerUser" type="number"></lm-input></view></view>
+						<view class="ct-ffield"><text class="ct-ffield-label">单用户限购</text><view class="lm-flex-1"><lm-input v-model="form.limit_per_user" type="number"></lm-input></view></view>
 					</view>
 				</view>
 				<text class="lm-hint">将创建在当前筛选区域；新建券包为草稿，上架后可售卖。</text>
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="modalOpen = false"></lm-btn>
-				<view class="lm-ml16"><lm-btn :perm="editingId > 0 ? 'lingmeng:coupon-product:edit' : 'lingmeng:coupon-product:create'" cls="primary" text="保存" @click="saveModal"></lm-btn></view>
+				<view class="lm-ml16"><lm-btn :perm="editingId != '0' ? 'coupon.product:update' : 'coupon.product:create'" cls="primary" text="保存" @click="saveModal"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 	</lm-shell>
 </template>
 
 <script setup lang="uts">
-	import { ref, computed, watch } from 'vue'
+	import { ref, computed, watch, onMounted } from 'vue'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptPill, ptCol, ptRow, ptLabelAct, ptMedia } from '../../components/lm-table/types.uts'
 	import type { FilterOption } from '../../utils/types.uts'
 	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import promotionApi, { rowsOf, totalOf, toastErr, loadRegionOpts } from '../../api/modules/promotion.uts'
+	const isApi = isApiMode()
+	const totalCount = ref(0)
+	const checkedIds = ref<string[]>([])
+	const apiCounts = ref<any>(null)
+	const regionOptions = ref<any[]>([])
 
 	// 字段对照源 product-list.uvue：name/template_id/template_name/coupon_count/items/
 	// price_fen/original_price_fen/stock/sold_count/limit_per_user/status/region_id
+	type ProductItem = { template_id: string, count: number, sort_order: number }
 	type Product = {
-		id: number, name: string, regionId: number, cover: string,
-		templateId: string, templateName: string, couponCount: number, itemsText: string,
-		priceFen: number, originalPriceFen: number, stock: number, sold: number,
-		limitPerUser: number, status: string
+		id: string, name: string, cover: string, description: string, region_id: string, merchant_id: string,
+		product_type: string, display_tag: string, template_id: string, template_name: string,
+		coupon_count: number, original_price_fen: number, price_fen: number, limit_per_user: number,
+		stock: number, sold_count: number, status: string, sort_order: number,
+		valid_from: number, valid_to: number, created_at: number, updated_at: number, items: ProductItem[]
 	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type SelOpt = { label: string, value: string }
 	type FormState = {
-		name: string, templateId: string, couponCount: string, itemsText: string,
-		priceFen: string, originalPriceFen: string, stock: string, limitPerUser: string
+		name: string, template_id: string, coupon_count: string, items_text: string,
+		price_fen: string, original_price_fen: string, stock: string, limit_per_user: string
 	}
 
 	const statusOptions: SelOpt[] = [
@@ -99,51 +110,38 @@
 		{ label: '上架', value: 'active' }, { label: '暂停', value: 'paused' }, { label: '下架', value: 'ended' }
 	] as SelOpt[]
 
-	function regionLabel(rid: number): string { return rid == 0 ? '平台' : regionName(rid) }
-	function regionColor(rid: number): string {
-		if (rid == 0) return 'blue'
-		if (rid == 1) return 'green'
-		if (rid == 2) return 'orange'
-		return 'purple'
+	function regionLabel(region_id: string): string {
+		if (region_id == '0') return '平台'
+		for (let i: number = 0; i < regionOptions.value.length; i++) if (String(regionOptions.value[i].value) == region_id) return String(regionOptions.value[i].label)
+		return regionName(parseInt(region_id))
 	}
-	function statusLabel(s: string): string {
-		if (s == 'draft') return '草稿'
-		if (s == 'active') return '上架'
-		if (s == 'paused') return '暂停'
-		if (s == 'ended') return '下架'
-		return s
+	function regionColor(region_id: string): string { return region_id == '0' ? 'blue' : 'green' }
+	function itemsText(r: Product): string {
+		const parts: string[] = []
+		if (r.items != null) for (let i: number = 0; i < r.items.length; i++) parts.push(r.items[i].template_id + ':' + r.items[i].count.toString())
+		return parts.join(',')
 	}
-	function statusColor(s: string): string {
-		if (s == 'active') return 'green'
-		if (s == 'paused') return 'orange'
-		if (s == 'ended') return 'red'
-		return 'gray'
-	}
-	function fenYuan(fen: number): string { return (fen / 100).toFixed(2) }
-
-	const products = ref<Product[]>(buildProducts())
-	function buildProducts(): Product[] {
-		const names: string[] = ['新人三券包', '外卖畅吃包', '免配送费月包', '商城年货券包', '夜宵双人包', '会员专享券包', '团购省钱包', '武汉美食包', '长沙小吃包', '郑州出行包', '周末出游包', '上班族午餐包', '宝妈精选包', '学生省钱包', '跨年大促包', '商家联合包'] as string[]
-		const statuses: string[] = ['active', 'active', 'active', 'paused', 'active', 'active', 'ended', 'active', 'active', 'draft', 'active', 'paused', 'active', 'draft', 'active', 'ended'] as string[]
-		const out: Product[] = []
-		for (let i: number = 0; i < names.length; i++) {
-			const combo: boolean = i % 3 == 0
-			const stock: number = i % 5 == 4 ? 0 : 500 + i * 200
+	function parseItems(text: string): ProductItem[] {
+		const out: ProductItem[] = []
+		const parts: string[] = text.trim().split(',')
+		for (let i: number = 0; i < parts.length; i++) {
+			const kv: string[] = parts[i].trim().split(':')
+			if (kv[0].trim().length == 0) continue
+			const cnt: number = kv.length > 1 ? parseInt(kv[1]) : 1
+			if (isNaN(cnt) || cnt <= 0) continue
 			out.push({
-				id: 3001 + i, name: names[i], regionId: i % 4,
-				cover: '../../static/mock/evidence-' + ((i % 8) + 1).toString() + '.png',
-				templateId: combo ? '' : (2001 + i).toString(),
-				templateName: combo ? '组合包' : '模板' + (2001 + i).toString(),
-				couponCount: combo ? 3 : 1 + (i % 2),
-				itemsText: combo ? '2001:2,2002:1' : '',
-				priceFen: 990 + i * 200, originalPriceFen: 1990 + i * 300,
-				stock: stock, sold: statuses[i] == 'draft' ? 0 : 80 + i * 45,
-				limitPerUser: 1 + (i % 3), status: statuses[i]
+				id: (3001 + i).toString(), name: names[i], cover: '../../static/mock/evidence-' + ((i % 8) + 1).toString() + '.png',
+				description: '', region_id: (i % 4).toString(), merchant_id: '0', product_type: combo ? 'bundle' : 'single', display_tag: '',
+				template_id: combo ? '0' : (2001 + i).toString(), template_name: combo ? '组合包' : '模板' + (2001 + i).toString(),
+				coupon_count: combo ? 3 : 1 + (i % 2), original_price_fen: 1990 + i * 300, price_fen: 990 + i * 200,
+				limit_per_user: 1 + (i % 3), stock: stock, sold_count: statuses[i] == 'draft' ? 0 : 80 + i * 45,
+				status: statuses[i], sort_order: i, valid_from: 0, valid_to: 0, created_at: 1798675200, updated_at: 1798675200,
+				items: combo ? [{ template_id: '2001', count: 2, sort_order: 0 }, { template_id: '2002', count: 1, sort_order: 1 }] as ProductItem[] : [] as ProductItem[]
 			})
 		}
 		return out
 	}
-	function findProduct(id: number): Product | null {
+	function findProduct(id: string): Product | null {
 		for (let i: number = 0; i < products.value.length; i++) if (products.value[i].id == id) return products.value[i]
 		return null
 	}
@@ -176,22 +174,58 @@
 		regionFilter.value = ''
 		page.value = 1
 	}
-	function onQuery(): void {
-		page.value = 1
-		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个券包商品', icon: 'none' })
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const q: any = { page: page.value, page_size: pageSize.value }
+			if (statusFilter.value.length > 0) q.status = statusFilter.value
+			if (regionFilter.value.length > 0) q.region_id = regionFilter.value
+			const data: any = await promotionApi.get('/coupon/products', q)
+			const rows: any[] = rowsOf(data); const out: Product[] = []
+			for (let i: number = 0; i < rows.length; i++) out.push(norm(rows[i]))
+			products.value = out; totalCount.value = totalOf(data)
+			const cq: any = { scope: 'product' }
+			if (regionFilter.value.length > 0) cq.region_id = regionFilter.value
+			apiCounts.value = (await promotionApi.get('/coupon/stats/counts', cq)).counts
+		} catch (e: any) { toastErr(e) }
 	}
-	function onRefresh(): void { uni.showToast({ title: '已刷新券包商品，共 ' + products.value.length.toString() + ' 个', icon: 'none' }) }
-	function onPage(p: number): void { page.value = p }
-	function onSize(s: number): void { pageSize.value = s }
+	onMounted(async () => { if (!isApi) return; regionOptions.value = await loadRegionOpts([], '全部区域'); load() })
+	function onToggleRow(id: string): void {
+		const out: string[] = []; let found: boolean = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) { if (checkedIds.value[i] == id) found = true; else out.push(checkedIds.value[i]) }
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	async function batchStatus(status: string): Promise<void> {
+		if (isApi) { try { await promotionApi.post('/coupon/products/batch-update', { ids: checkedIds.value, status: status }); checkedIds.value = []; load() } catch (e: any) { toastErr(e) } return }
+		for (let i: number = 0; i < products.value.length; i++) if (checkedIds.value.indexOf(products.value[i].id) >= 0) products.value[i].status = status
+		checkedIds.value = []; refreshList()
+	}
+	async function batchDelete(): Promise<void> {
+		if (isApi) { try { await promotionApi.post('/coupon/products/batch-delete', { ids: checkedIds.value }); checkedIds.value = []; load() } catch (e: any) { toastErr(e) } return }
+		const out: Product[] = []
+		for (let i: number = 0; i < products.value.length; i++) if (checkedIds.value.indexOf(products.value[i].id) < 0) out.push(products.value[i])
+		products.value = out; checkedIds.value = []
+	}
+	function onQuery(): void { page.value = 1; if (isApi) { load(); return } uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个券包商品', icon: 'none' }) }
+	function onRefresh(): void { if (isApi) { load(); return } uni.showToast({ title: '已刷新券包商品，共 ' + products.value.length.toString() + ' 个', icon: 'none' }) }
+	function onPage(p: number): void { page.value = p; load() }
+	function onSize(s: number): void { pageSize.value = s; page.value = 1; load() }
 
 	const filtered = computed<Product[]>(() => {
+		if (isApi) {
+			if (keyword.value.trim().length == 0) return products.value
+			const kw0: string = keyword.value.trim(); const out0: Product[] = []
+			for (let i: number = 0; i < products.value.length; i++) if (products.value[i].name.indexOf(kw0) >= 0) out0.push(products.value[i])
+			return out0
+		}
 		const out: Product[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < products.value.length; i++) {
 			const r: Product = products.value[i]
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (!rowInScope(parseInt(r.region_id), regionFilter.value)) continue
 			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
-			if (kw.length > 0 && r.name.indexOf(kw) < 0 && r.templateName.indexOf(kw) < 0) continue
+			if (kw.length > 0 && r.name.indexOf(kw) < 0 && r.template_name.indexOf(kw) < 0) continue
 			out.push(r)
 		}
 		return out
@@ -204,14 +238,14 @@
 		for (let i: number = 0; i < filtered.value.length; i++) {
 			const r: Product = filtered.value[i]
 			if (r.status == 'active') active++
-			sold += r.sold
-			revenueFen += r.sold * r.priceFen
-			if (r.stock > 0) stockLeft += r.stock - r.sold
+			sold += r.sold_count
+			revenueFen += r.sold_count * r.price_fen
+			if (r.stock > 0) stockLeft += r.stock - r.sold_count
 		}
 		return [
-			{ key: 'total', label: '券包商品', value: filtered.value.length.toString(), sub: '筛选后', icon: 'package', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
-			{ key: 'active', label: '上架中', value: active.toString(), sub: '可售卖', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
-			{ key: 'sold', label: '累计已售', value: sold.toString(), sub: '剩余库存 ' + stockLeft.toString() + ' 份', icon: 'cart', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+			{ key: 'total', label: '券包商品', value: (isApi && apiCounts.value != null ? Number(apiCounts.value.total) : filtered.value.length).toString(), sub: '筛选后', icon: 'package', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'active', label: '上架中', value: (isApi && apiCounts.value != null ? Number(apiCounts.value.active) : active).toString(), sub: '可售卖', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+			{ key: 'sold', label: '累计已售', value: (isApi && apiCounts.value != null ? Number(apiCounts.value.sold_count) : sold).toString(), sub: '剩余库存 ' + stockLeft.toString() + ' 份', icon: 'cart', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
 			{ key: 'rev', label: '销售额', value: '¥' + fenYuan(revenueFen), sub: '按售价累计', icon: 'wallet', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' }
 		] as StatCard[]
 	})
@@ -219,14 +253,14 @@
 		const sorted: Product[] = filtered.value.slice()
 		for (let a: number = 0; a < sorted.length; a++) {
 			for (let b: number = a + 1; b < sorted.length; b++) {
-				if (sorted[b].sold > sorted[a].sold) { const tmp: Product = sorted[a]; sorted[a] = sorted[b]; sorted[b] = tmp }
+				if (sorted[b].sold_count > sorted[a].sold_count) { const tmp: Product = sorted[a]; sorted[a] = sorted[b]; sorted[b] = tmp }
 			}
 		}
 		return sorted.slice(0, 8)
 	})
 	const chartData = computed<number[]>(() => {
 		const out: number[] = []
-		for (let i: number = 0; i < chartTop.value.length; i++) out.push(chartTop.value[i].sold)
+		for (let i: number = 0; i < chartTop.value.length; i++) out.push(chartTop.value[i].sold_count)
 		return out
 	})
 	const chartLabels = computed<string[]>(() => {
@@ -247,47 +281,50 @@
 	}
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: Product = filtered.value[i]
-			const price: PtCell = ptCell('price', 'main', fenYuan(r.priceFen) + ' 元')
-			price.sub = r.originalPriceFen > 0 ? '原价 ' + fenYuan(r.originalPriceFen) + ' 元' : ''
-			const count: PtCell = ptCell('count', 'main', r.couponCount.toString() + ' 张券')
-			count.sub = r.itemsText.length > 0 ? '组合 ' + r.itemsText : '单券包'
+			const price: PtCell = ptCell('price', 'main', fenYuan(r.price_fen) + ' 元')
+			price.sub = r.original_price_fen > 0 ? '原价 ' + fenYuan(r.original_price_fen) + ' 元' : ''
+			const count: PtCell = ptCell('count', 'main', r.coupon_count.toString() + ' 张券')
+			count.sub = itemsText(r).length > 0 ? '组合 ' + itemsText(r) : '单券包'
 			const ops: PtCell = ptCell('ops', 'actions', '')
-			const acts: PtAct[] = [labelAct('edit', '编辑', '#377DFF', 'lingmeng:coupon-product:edit')] as PtAct[]
-			if (r.status != 'active') acts.push(labelAct('activate', '上架', '#0E9F6E', 'lingmeng:coupon-product:activate'))
-			if (r.status == 'active') acts.push(labelAct('deactivate', '下架', '#E5484D', 'lingmeng:coupon-product:deactivate'))
+			const acts: PtAct[] = [labelAct('edit', '编辑', '#377DFF', 'coupon.product:update')] as PtAct[]
+			if (r.status != 'active') acts.push(labelAct('activate', '上架', '#0E9F6E', 'coupon.product:update'))
+			if (r.status == 'active') acts.push(labelAct('deactivate', '下架', '#E5484D', 'coupon.product:update'))
+			acts.push(labelAct('delete', '删除', '#E5484D', 'coupon.product:update'))
 			ops.acts = acts
-			out.push(ptRow(r.id, [
-				ptMedia('name', r.name, r.templateName.length > 0 ? r.templateName : (r.templateId.length > 0 ? r.templateId : '组合包'), r.cover),
-				ptPill('region', regionLabel(r.regionId), regionColor(r.regionId)),
+			const row: PtRow = ptRow(r.id, [
+				ptMedia('name', r.name, r.template_name.length > 0 ? r.template_name : (r.template_id != '0' ? r.template_id : '组合包'), r.cover),
+				ptPill('region', regionLabel(r.region_id), regionColor(r.region_id)),
 				price, count,
-				ptCell('stock', 'bold', r.sold.toString() + '/' + (r.stock > 0 ? r.stock.toString() : '∞')),
-				ptCell('limit', 'text', r.limitPerUser.toString() + ' 份'),
+				ptCell('stock', 'bold', r.sold_count.toString() + '/' + (r.stock > 0 ? r.stock.toString() : '∞')),
+				ptCell('limit', 'text', r.limit_per_user.toString() + ' 份'),
 				ptPill('status', statusLabel(r.status), statusColor(r.status)),
 				ops
-			]))
+			])
+			row.checked = checkedIds.value.indexOf(r.id) >= 0
+			out.push(row)
 		}
 		return out
 	})
-	function onRowAction(id: number, key: string): void {
+	async function onRowAction(id: string, key: string): Promise<void> {
 		const r: Product | null = findProduct(id)
 		if (r == null) return
 		if (key == 'edit') openEdit(r)
 		else if (key == 'activate') {
-			r.status = 'active'
-			refreshList()
-			uni.showToast({ title: '已上架', icon: 'none' })
-		} else if (key == 'deactivate') {
+			if (isApi) { try { await promotionApi.put('/coupon/products/' + r.id, { status: 'active' }); uni.showToast({ title: '已上架', icon: 'none' }); load() } catch (e: any) { toastErr(e) } return }
+			r.status = 'active'; refreshList(); uni.showToast({ title: '已上架', icon: 'none' })
+		} else if (key == 'deactivate' || key == 'delete') {
 			uni.showModal({
-				title: '确认下架',
-				content: '下架后「' + r.name + '」将不可售卖，已售出的券不受影响。确定继续？',
-				success: (res) => {
+				title: key == 'delete' ? '确认删除' : '确认下架',
+				content: key == 'delete' ? '确定删除券包「' + r.name + '」？上架中商品不可删除' : '下架后「' + r.name + '」将不可售卖，已售出的券不受影响。确定继续？',
+				success: async (res) => {
 					if (!res.confirm) return
-					r.status = 'ended'
-					refreshList()
-					uni.showToast({ title: '已下架', icon: 'none' })
+					if (isApi) { try { if (key == 'delete') await promotionApi.del('/coupon/products/' + r.id); else await promotionApi.put('/coupon/products/' + r.id, { status: 'ended' }); uni.showToast({ title: key == 'delete' ? '已删除' : '已下架', icon: 'none' }); load() } catch (e: any) { toastErr(e) } return }
+					if (key == 'delete') { const out: Product[] = []; for (let i: number = 0; i < products.value.length; i++) if (products.value[i].id != r.id) out.push(products.value[i]); products.value = out }
+					else { r.status = 'ended'; refreshList() }
+					uni.showToast({ title: key == 'delete' ? '已删除' : '已下架', icon: 'none' })
 				}
 			})
 		}
@@ -295,22 +332,22 @@
 
 	// 新建/编辑
 	const modalOpen = ref<boolean>(false)
-	const editingId = ref<number>(0)
+	const editingId = ref<string>('0')
 	function blankForm(): FormState {
-		return { name: '', templateId: '', couponCount: '1', itemsText: '', priceFen: '990', originalPriceFen: '0', stock: '0', limitPerUser: '1' }
+		return { name: '', template_id: '', coupon_count: '1', items_text: '', price_fen: '990', original_price_fen: '0', stock: '0', limit_per_user: '1' }
 	}
 	const form = ref<FormState>(blankForm())
 	function openCreate(): void {
-		editingId.value = 0
+		editingId.value = '0'
 		form.value = blankForm()
 		modalOpen.value = true
 	}
 	function openEdit(r: Product): void {
 		editingId.value = r.id
 		form.value = {
-			name: r.name, templateId: r.templateId, couponCount: r.couponCount.toString(), itemsText: r.itemsText,
-			priceFen: r.priceFen.toString(), originalPriceFen: r.originalPriceFen.toString(),
-			stock: r.stock.toString(), limitPerUser: r.limitPerUser.toString()
+			name: r.name, template_id: r.template_id == '0' ? '' : r.template_id, coupon_count: r.coupon_count.toString(), items_text: itemsText(r),
+			price_fen: r.price_fen.toString(), original_price_fen: r.original_price_fen.toString(),
+			stock: r.stock.toString(), limit_per_user: r.limit_per_user.toString()
 		}
 		modalOpen.value = true
 	}
@@ -330,39 +367,49 @@
 		}
 		return total
 	}
-	function saveModal(): void {
+	async function saveModal(): Promise<void> {
 		const f: FormState = form.value
 		if (f.name.trim().length == 0) { uni.showToast({ title: '请填写名称', icon: 'none' }); return }
-		const price: number = parseInt(f.priceFen) || 0
+		const price: number = parseInt(f.price_fen) || 0
 		if (price <= 0) { uni.showToast({ title: '售价须大于 0', icon: 'none' }); return }
-		const itemsCount: number = parseItemsCount(f.itemsText)
+		const items: ProductItem[] = parseItems(f.items_text)
+		const itemsCount: number = parseItemsCount(f.items_text)
 		const isCombo: boolean = itemsCount > 0
-		if (editingId.value > 0) {
+		if (isApi) {
+			try {
+				if (editingId.value != '0') {
+					await promotionApi.put('/coupon/products/' + editingId.value, { name: f.name.trim(), coupon_count: isCombo ? itemsCount : (parseInt(f.coupon_count) || 1), price_fen: price.toString(), original_price_fen: (parseInt(f.original_price_fen) || 0).toString(), stock: parseInt(f.stock) || 0, limit_per_user: parseInt(f.limit_per_user) || 0, items: items })
+				} else {
+					const rid: string = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
+					await promotionApi.post('/coupon/products', { name: f.name.trim(), region_id: rid, template_id: isCombo ? '0' : (f.template_id.trim().length > 0 ? f.template_id.trim() : '0'), coupon_count: isCombo ? itemsCount : (parseInt(f.coupon_count) || 1), price_fen: price.toString(), original_price_fen: (parseInt(f.original_price_fen) || 0).toString(), stock: parseInt(f.stock) || 0, limit_per_user: parseInt(f.limit_per_user) || 0, product_type: isCombo ? 'bundle' : 'single', items: items })
+				}
+				modalOpen.value = false; uni.showToast({ title: '券包已保存', icon: 'none' }); load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editingId.value != '0') {
 			const r: Product | null = findProduct(editingId.value)
 			if (r == null) return
-			r.name = f.name.trim()
-			r.itemsText = isCombo ? f.itemsText.trim() : ''
-			r.templateId = isCombo ? '' : f.templateId.trim()
-			r.templateName = isCombo ? '组合包' : (f.templateId.trim().length > 0 ? '模板' + f.templateId.trim() : '组合包')
-			r.couponCount = isCombo ? itemsCount : (parseInt(f.couponCount) || 1)
-			r.priceFen = price
-			r.originalPriceFen = parseInt(f.originalPriceFen) || 0
-			r.stock = parseInt(f.stock) || 0
-			r.limitPerUser = parseInt(f.limitPerUser) || 1
+			r.name = f.name.trim(); r.items = items
+			r.template_id = isCombo ? '0' : (f.template_id.trim().length > 0 ? f.template_id.trim() : '0')
+			r.template_name = isCombo ? '组合包' : (f.template_id.trim().length > 0 ? '模板' + f.template_id.trim() : '组合包')
+			r.coupon_count = isCombo ? itemsCount : (parseInt(f.coupon_count) || 1)
+			r.price_fen = price; r.original_price_fen = parseInt(f.original_price_fen) || 0
+			r.stock = parseInt(f.stock) || 0; r.limit_per_user = parseInt(f.limit_per_user) || 1
 			refreshList()
 		} else {
 			let maxId: number = 3000
-			for (let i: number = 0; i < products.value.length; i++) if (products.value[i].id > maxId) maxId = products.value[i].id
-			const rid: number = regionFilter.value.length > 0 ? parseInt(regionFilter.value) : defaultRegionIdForNew()
+			for (let i: number = 0; i < products.value.length; i++) if (parseInt(products.value[i].id) > maxId) maxId = parseInt(products.value[i].id)
+			const rid: string = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
 			const p: Product = {
-				id: maxId + 1, name: f.name.trim(), regionId: rid, cover: '../../static/mock/evidence-2.png',
-				templateId: isCombo ? '' : f.templateId.trim(),
-				templateName: isCombo ? '组合包' : (f.templateId.trim().length > 0 ? '模板' + f.templateId.trim() : '组合包'),
-				couponCount: isCombo ? itemsCount : (parseInt(f.couponCount) || 1),
-				itemsText: isCombo ? f.itemsText.trim() : '',
-				priceFen: price, originalPriceFen: parseInt(f.originalPriceFen) || 0,
-				stock: parseInt(f.stock) || 0, sold: 0,
-				limitPerUser: parseInt(f.limitPerUser) || 1, status: 'draft'
+				id: (maxId + 1).toString(), name: f.name.trim(), cover: '../../static/mock/evidence-2.png', description: '', region_id: rid, merchant_id: '0',
+				product_type: isCombo ? 'bundle' : 'single', display_tag: '',
+				template_id: isCombo ? '0' : (f.template_id.trim().length > 0 ? f.template_id.trim() : '0'),
+				template_name: isCombo ? '组合包' : (f.template_id.trim().length > 0 ? '模板' + f.template_id.trim() : '组合包'),
+				coupon_count: isCombo ? itemsCount : (parseInt(f.coupon_count) || 1),
+				original_price_fen: parseInt(f.original_price_fen) || 0, price_fen: price, limit_per_user: parseInt(f.limit_per_user) || 1,
+				stock: parseInt(f.stock) || 0, sold_count: 0, status: 'draft', sort_order: 0, valid_from: 0, valid_to: 0,
+				created_at: 1798816800, updated_at: 1798816800, items: items
 			}
 			products.value = [p].concat(products.value)
 		}

@@ -2,7 +2,7 @@
 	<!-- 抽奖管理：复刻 lingmeng admin lottery/list.uvue 业务（统计五卡活动数/参与记录/中奖记录/草稿/已发布、
 	     状态与范围页签、汇总区域与范围实体筛选、关键词、新建抽奖、活动/费用/参与数/状态/开奖时间/说明/更新时间列、
 	     草稿编辑·发布·删除、已发布开奖·取消、详情只读、参与者列表、中奖履约核销·发货、奖品新增编辑删除），
-	     UI 用 Pro X 组件重构，模拟数据不对接接口，发布/开奖/取消/删除/核销/发货真实回写本地数据。
+	     UI 用 Pro X 组件重构，演示与接口同结构双模式，接口走 /lotteries 全套管理端点。
 	     源有 scope_type 平台/区域/话题/圈子 与 stats_region_id 汇总区域，保留范围与汇总区域筛选；
 	     区域身份只看平台活动与本区域活动 -->
 	<lm-shell title="抽奖管理" crumb="平台推广" active-module="promotion" active-page="/promotion/lottery">
@@ -19,10 +19,12 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="抽奖活动" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无抽奖活动" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					empty-text="暂无抽奖活动" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="lottery:write" text="批量发布" @click="batchAction('batch-publish')"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="lottery:write" text="批量删除" @click="batchAction('batch-delete')"></lm-btn>
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-					<view class="lm-ml16"><lm-btn perm="lingmeng:lottery:add" cls="primary" text="+ 新建抽奖" @click="openCreate"></lm-btn></view>
+					<view class="lm-ml16"><lm-btn perm="lottery:write" cls="primary" text="+ 新建抽奖" @click="openCreate"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
@@ -35,20 +37,20 @@
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">范围类型</text>
-							<view class="lm-flex-1"><lm-select v-model="form.scopeType" :options="scopeTypeOptions" :disabled="formReadonly || modalMode != 'create'" placeholder="平台" @update:model-value="onFormScopeTypeChange"></lm-select></view>
+							<view class="lm-flex-1"><lm-select v-model="form.scope_type" :options="scopeTypeOptions" :disabled="formReadonly || modalMode != 'create'" placeholder="平台" @update:model-value="onFormScopeTypeChange"></lm-select></view>
 						</view>
 						<text v-if="modalMode != 'create'" class="lm-hint">范围类型创建后不可修改</text>
 					</view>
-					<view v-if="form.scopeType != 'platform'" class="ct-form-col ct-w50">
+					<view v-if="form.scope_type != 'platform'" class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">{{ formScopeLabel }} *</text>
-							<view class="lm-flex-1"><lm-select v-model="form.scopeId" :options="formScopeOptions" :disabled="formReadonly || modalMode != 'create'" placeholder="请选择"></lm-select></view>
+							<view class="lm-flex-1"><lm-select v-model="form.scope_id" :options="formScopeOptions" :disabled="formReadonly || modalMode != 'create'" placeholder="请选择"></lm-select></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">费用承担</text>
-							<view class="lm-flex-1"><lm-select v-model="form.sponsorType" :options="sponsorOptions" :disabled="formReadonly || modalMode != 'create'" placeholder="按系统默认"></lm-select></view>
+							<view class="lm-flex-1"><lm-select v-model="form.sponsor_type" :options="sponsorOptions" :disabled="formReadonly || modalMode != 'create'" placeholder="按系统默认"></lm-select></view>
 						</view>
 						<text class="lm-hint">{{ sponsorHint }}</text>
 					</view>
@@ -63,7 +65,7 @@
 								<view class="lm-row-center">
 									<view class="lm-flex-1"><lm-input v-model="form.cover" :disabled="formReadonly" placeholder="图片 URL，未选择封面"></lm-input></view>
 									<view v-if="!formReadonly" class="lm-ml16"><lm-btn :text="form.cover.length > 0 ? '更换封面' : '选择图片'" @click="openCoverPicker('cover')"></lm-btn></view>
-									<view v-if="!formReadonly && form.cover.length > 0" class="lm-ml16"><lm-btn perm="lingmeng:lottery:clear" text="清除" @click="form.cover = ''"></lm-btn></view>
+									<view v-if="!formReadonly && form.cover.length > 0" class="lm-ml16"><lm-btn perm="lottery:write" text="清除" @click="form.cover = ''"></lm-btn></view>
 								</view>
 							</view>
 						</view>
@@ -78,49 +80,49 @@
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">开奖方式</text>
-							<view class="lm-flex-1"><lm-select v-model="form.drawMethod" :options="drawMethodOptions" :disabled="formReadonly" placeholder="手动开奖"></lm-select></view>
+							<view class="lm-flex-1"><lm-select v-model="form.draw_method" :options="drawMethodOptions" :disabled="formReadonly" placeholder="手动开奖"></lm-select></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">开奖时间</text>
-							<view class="lm-flex-1"><lm-input v-model="form.drawTime" :disabled="formReadonly" placeholder="如 2027-01-02 20:00:00"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="form.draw_time" :disabled="formReadonly" placeholder="如 2027-01-02 20:00:00"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">费用类型</text>
-							<view class="lm-flex-1"><lm-select v-model="form.feeType" :options="feeTypeOptions" :disabled="formReadonly" placeholder="积分"></lm-select></view>
+							<view class="lm-flex-1"><lm-select v-model="form.entry_fee_type" :options="feeTypeOptions" :disabled="formReadonly" placeholder="积分"></lm-select></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">入场费</text>
-							<view class="lm-flex-1"><lm-input v-model="form.entryFee" :disabled="formReadonly" placeholder="0"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="form.entry_fee" :disabled="formReadonly" placeholder="0"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">最少参与人数</text>
-							<view class="lm-flex-1"><lm-input v-model="form.minParticipants" :disabled="formReadonly" placeholder="0"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="form.min_participants" :disabled="formReadonly" placeholder="0"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">最多参与人数</text>
-							<view class="lm-flex-1"><lm-input v-model="form.maxParticipants" :disabled="formReadonly" placeholder="0"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="form.max_participants" :disabled="formReadonly" placeholder="0"></lm-input></view>
 						</view>
 						<text class="lm-hint">0 表示不限制</text>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">单人最多中奖次数</text>
-							<view class="lm-flex-1"><lm-input v-model="form.maxWins" :disabled="formReadonly" placeholder="1"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="form.max_wins_per_user" :disabled="formReadonly" placeholder="1"></lm-input></view>
 						</view>
 					</view>
 					<view v-if="modalMode != 'create'" class="ct-form-col ct-w50">
 						<view class="ct-prev-kv-row"><text class="ct-prev-k">当前状态</text><text class="ct-prev-v">{{ statusLabel(form.status) }}</text></view>
-						<view class="ct-prev-kv-row"><text class="ct-prev-k">当前参与数</text><text class="ct-prev-v">{{ form.participantCount }}</text></view>
+						<view class="ct-prev-kv-row"><text class="ct-prev-k">当前参与数</text><text class="ct-prev-v">{{ form.participant_count }}</text></view>
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
@@ -138,32 +140,32 @@
 
 				<view class="lm-row-between lm-row-between--mb16">
 					<text class="lm-sec-title">奖品设置</text>
-					<lm-btn perm="lingmeng:lottery:add" v-if="!formReadonly" text="+ 新增奖品" @click="openPrizeCreate"></lm-btn>
+					<lm-btn perm="lottery:write" v-if="!formReadonly" text="+ 新增奖品" @click="openPrizeCreate"></lm-btn>
 				</view>
 				<text v-if="form.prizes.length == 0" class="lm-desc">暂无奖品，创建时可一起提交，编辑时也可单独维护</text>
 				<view v-for="prize in form.prizes" :key="prize.id" class="lt-prize">
 					<image v-if="prize.image.length > 0" class="lt-prize-img" :src="prize.image" mode="aspectFill"></image>
 					<view class="lm-flex-1">
 						<text class="lm-person-name">{{ prize.name.length > 0 ? prize.name : '未命名奖品' }}</text>
-						<text class="lm-meta">{{ prizeTypeLabel(prize.prizeType) }} · 数量 {{ prize.quantity }} · 排序 {{ prize.sortOrder }}</text>
-						<text class="lm-meta">{{ prize.description.length > 0 ? prize.description : '价值 ' + prize.prizeValue }}</text>
+						<text class="lm-meta">{{ prizeTypeLabel(prize.prize_type) }} · 数量 {{ prize.quantity }} · 排序 {{ prize.sort_order }}</text>
+						<text class="lm-meta">{{ prize.description.length > 0 ? prize.description : '价值 ' + prize.prize_value }}</text>
 					</view>
 					<view v-if="!formReadonly" class="lm-btn-row lm-btn-row--rg20">
-						<lm-btn perm="lingmeng:lottery:edit" text="编辑" @click="openPrizeEdit(prize)"></lm-btn>
-						<lm-btn perm="lingmeng:lottery:delete" text="删除" @click="deletePrize(prize)"></lm-btn>
+						<lm-btn perm="lottery:write" text="编辑" @click="openPrizeEdit(prize)"></lm-btn>
+						<lm-btn perm="lottery:write" text="删除" @click="deletePrize(prize)"></lm-btn>
 					</view>
 				</view>
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="editOpen = false"></lm-btn>
 				<view v-if="!formReadonly" class="lm-ml16">
-					<lm-btn :perm="modalMode == 'create' ? 'lingmeng:lottery:add' : 'lingmeng:lottery:edit'" cls="primary" :text="modalMode == 'create' ? '创建' : '保存'" @click="saveForm"></lm-btn>
+					<lm-btn :perm="modalMode == 'create' ? 'lottery:write' : 'lottery:write'" cls="primary" :text="modalMode == 'create' ? '创建' : '保存'" @click="saveForm"></lm-btn>
 				</view>
 			</template>
 		</lm-form-dialog>
 
 		<!-- 新增 / 编辑奖品 -->
-		<lm-form-dialog v-model="prizeOpen" :title="prizeEditingId > 0 ? '编辑奖品' : '新增奖品'" variant="legacy">
+		<lm-form-dialog v-model="prizeOpen" :title="prizeEditingId != '0' ? '编辑奖品' : '新增奖品'" variant="legacy">
 			<view class="ct-form">
 				<view class="ct-form-row">
 					<view class="ct-form-col ct-w100">
@@ -173,7 +175,7 @@
 								<view class="lm-row-center">
 									<view class="lm-flex-1"><lm-input v-model="prizeForm.image" placeholder="图片 URL，未选择图片"></lm-input></view>
 									<view class="lm-ml16"><lm-btn :text="prizeForm.image.length > 0 ? '更换图片' : '选择图片'" @click="openCoverPicker('prize')"></lm-btn></view>
-									<view v-if="prizeForm.image.length > 0" class="lm-ml16"><lm-btn perm="lingmeng:lottery:clear" text="清除" @click="prizeForm.image = ''"></lm-btn></view>
+									<view v-if="prizeForm.image.length > 0" class="lm-ml16"><lm-btn perm="lottery:write" text="清除" @click="prizeForm.image = ''"></lm-btn></view>
 								</view>
 							</view>
 						</view>
@@ -188,13 +190,13 @@
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">奖品类型</text>
-							<view class="lm-flex-1"><lm-select v-model="prizeForm.prizeType" :options="prizeTypeOptions" placeholder="积分"></lm-select></view>
+							<view class="lm-flex-1"><lm-select v-model="prizeForm.prize_type" :options="prizeTypeOptions" placeholder="积分"></lm-select></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">奖品数值</text>
-							<view class="lm-flex-1"><lm-input v-model="prizeForm.prizeValue" placeholder="0"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="prizeForm.prize_value" placeholder="0"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w50">
@@ -206,7 +208,7 @@
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">排序</text>
-							<view class="lm-flex-1"><lm-input v-model="prizeForm.sortOrder" placeholder="0"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="prizeForm.sort_order" placeholder="0"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
@@ -219,7 +221,7 @@
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="prizeOpen = false"></lm-btn>
-				<view class="lm-ml16"><lm-btn :perm="prizeEditingId > 0 ? 'lingmeng:lottery:edit' : 'lingmeng:lottery:add'" cls="primary" text="保存奖品" @click="savePrize"></lm-btn></view>
+				<view class="lm-ml16"><lm-btn :perm="prizeEditingId != '0' ? 'lottery:write' : 'lottery:write'" cls="primary" text="保存奖品" @click="savePrize"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -234,9 +236,9 @@
 					<image class="lm-avatar lm-avatar--round" :src="p.avatar" mode="aspectFill"></image>
 					<view class="lm-person-body lm-person-body--ml24">
 						<text class="lm-person-name">{{ p.nickname }}</text>
-						<text class="lm-meta">UID: {{ p.userId }}</text>
+						<text class="lm-meta">UID: {{ p.user_id }}</text>
 					</view>
-					<text class="lm-time">{{ p.createdAt }}</text>
+					<text class="lm-time">{{ fmtTime(p.created_at) }}</text>
 				</view>
 			</view>
 			<template v-slot:footer>
@@ -254,17 +256,17 @@
 						<image class="lm-avatar lm-avatar--round" :src="w.avatar" mode="aspectFill"></image>
 						<view class="lm-person-body lm-person-body--ml24">
 							<text class="lm-person-name">{{ w.nickname }}</text>
-							<text class="lm-meta">{{ w.prizeName }} · {{ w.statusText }}</text>
+							<text class="lm-meta">{{ w.prize_name }} · {{ w.status_text }}</text>
 						</view>
-						<text class="lm-time">{{ w.claimedAt }}</text>
+						<text class="lm-time">{{ w.claimed_at != null ? fmtTime(w.claimed_at) : '' }}</text>
 					</view>
 					<text class="lm-sec-title lm-sec-title--mb12 lt-mt">收货信息（已脱敏）</text>
-					<text class="lm-meta">{{ w.contact }}</text>
-					<text class="lm-meta">{{ w.address }}</text>
-					<text class="lm-meta">{{ w.delivery }}</text>
+					<text class="lm-meta">{{ w.address_snapshot != null ? w.address_snapshot.contact_name + ' · ' + w.address_snapshot.contact_phone : '无收货信息' }}</text>
+					<text class="lm-meta">{{ w.address_snapshot != null ? w.address_snapshot.full_address : '' }}</text>
+					<text class="lm-meta">{{ w.delivery_status_text }}</text>
 					<view class="lm-btn-row lm-btn-row--rg20 lt-mt">
-						<lm-btn perm="lingmeng:lottery:execute" v-if="w.canVerify" text="核销" @click="openVerify(w)"></lm-btn>
-						<lm-btn perm="lingmeng:lottery:execute" v-if="w.canShip" text="发货" @click="openShip(w)"></lm-btn>
+						<lm-btn perm="lottery:draw" v-if="w.can_verify" text="核销" @click="openVerify(w)"></lm-btn>
+						<lm-btn perm="lottery:draw" v-if="w.can_ship" text="发货" @click="openShip(w)"></lm-btn>
 					</view>
 				</view>
 				<view class="lm-row-between lt-mt">
@@ -285,11 +287,11 @@
 					<text class="ct-ffield-label"><text class="lm-status-danger">*</text>核销码</text>
 					<view class="lm-flex-1"><lm-input v-model="verifyClaimCode" placeholder="请输入用户出示的核销码"></lm-input></view>
 				</view>
-				<text class="lm-hint">演示核销码见中奖记录生成规则，填任意非空码也可核销</text>
+				<text class="lm-hint">请输入用户出示的核销码，接口模式由后端校验</text>
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="verifyOpen = false"></lm-btn>
-				<view class="lm-ml16"><lm-btn perm="lingmeng:lottery:execute" cls="primary" text="确认核销" @click="confirmVerify"></lm-btn></view>
+				<view class="lm-ml16"><lm-btn perm="lottery:draw" cls="primary" text="确认核销" @click="confirmVerify"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -308,17 +310,25 @@
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="shipOpen = false"></lm-btn>
-				<view class="lm-ml16"><lm-btn perm="lingmeng:lottery:execute" cls="primary" text="确认发货" @click="confirmShip"></lm-btn></view>
+				<view class="lm-ml16"><lm-btn perm="lottery:draw" cls="primary" text="确认发货" @click="confirmShip"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 	</lm-shell>
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import { assetUrl } from '../../utils/asset.uts'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelActPerm, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import promotionApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts } from '../../api/modules/promotion.uts'
+
+	const isApi = isApiMode()
+	const checkedIds = ref<string[]>([])
+	const totalCount = ref(0)
+	const counts = ref<any>(null)
+	const regionOpts = ref<FilterOption[]>([])
 	import type { FilterOption } from '../../utils/types.uts'
 	import { canSeeRegionId, regionName } from '../../utils/scope.uts'
 
@@ -326,80 +336,125 @@
 	// entry_fee_type/entry_fee/min_participants/max_participants/max_wins_per_user/description/rules/
 	// status draft·published·drawing·completed·cancelled/participant_count、奖品 name/prize_type
 	// points·balance·goods/prize_value/quantity/sort_order/description/image、参与者与中奖履约字段
-	type Prize = { id: number, name: string, prizeType: string, prizeValue: string, quantity: string, sortOrder: string, description: string, image: string }
+	type Prize = { id: string, lottery_id: string, name: string, description: string, image: string, prize_type: string, prize_type_text: string, prize_value: string, prize_value_text: string, quantity: string, won_count: number, stock_text: string, sort_order: string }
+	type ScopeSummary = { type: string, id: string, name: string, cover: string, deep_link: string }
 	type Lottery = {
-		id: number, title: string, cover: string, scopeType: string, scopeId: string, sponsorType: string,
-		drawMethod: string, drawTime: string, feeType: string, entryFee: string, minParticipants: string,
-		maxParticipants: string, maxWins: string, description: string, rules: string, status: string,
-		participantCount: number, updatedAt: string, prizes: Prize[]
+		id: string, title: string, description: string, cover: string, scope_type: string, scope_id: string,
+		sponsor_type: string, sponsor_id: string, status: string, status_text: string, entry_fee_text: string,
+		draw_time: string, draw_method: string, min_participants: string, max_participants: string,
+		max_wins_per_user: string, entry_fee_type: string, entry_fee: string, rules: string,
+		participant_count: number, created_by: string, created_at: number, updated_at: number,
+		scope_summary: ScopeSummary | null, prizes: Prize[]
 	}
-	type Participant = { id: number, nickname: string, userId: string, avatar: string, createdAt: string }
+	type Participant = { id: string, lottery_id: string, user_id: string, nickname: string, avatar: string, created_at: number }
+	type AddressSnapshot = { contact_name: string, contact_phone: string, full_address: string }
 	type Winner = {
-		id: number, lotteryId: number, nickname: string, avatar: string, prizeName: string, prizeType: string,
-		statusText: string, claimedAt: string, contact: string, address: string, delivery: string,
-		canVerify: boolean, canShip: boolean, claimCode: string
+		id: string, lottery_id: string, prize_id: string, user_id: string, nickname: string, avatar: string,
+		prize_name: string, prize_type: string, prize_type_text: string, status: string, status_text: string,
+		claim_method: string, can_claim: boolean, can_verify: boolean, can_ship: boolean, claim_code: string,
+		delivery_status: string, delivery_status_text: string, tracking_no: string, shipping_company: string,
+		address_snapshot: AddressSnapshot | null, claimed_at: number | null, created_at: number
 	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	type SelOpt = { label: string, value: string }
 
 	function prize(id: number, name: string, type: string, value: string, qty: string, sort: string, desc: string): Prize {
-		return { id: id, name: name, prizeType: type, prizeValue: value, quantity: qty, sortOrder: sort, description: desc, image: '../../static/mock/evidence-' + ((id - 1) % 8 + 1).toString() + '.png' }
+		return { id: id.toString(), lottery_id: '0', name: name, description: desc, image: '../../static/mock/evidence-' + ((id - 1) % 8 + 1).toString() + '.png', prize_type: type, prize_type_text: '', prize_value: value, prize_value_text: '', quantity: qty, won_count: 0, stock_text: '', sort_order: sort }
 	}
-	function mk(id: number, title: string, scopeType: string, scopeId: string, status: string, participants: number, drawTime: string, feeType: string, fee: string, desc: string): Lottery {
+	function mk(id: number, title: string, scope_type: string, scope_id: string, status: string, participants: number, draw_time: string, entry_fee_type: string, fee: string, desc: string): Lottery {
 		return {
-			id: id, title: title, cover: '../../static/mock/evidence-' + ((id - 1) % 8 + 1).toString() + '.png',
-			scopeType: scopeType, scopeId: scopeId, sponsorType: '', drawMethod: id % 2 == 0 ? 'auto' : 'manual',
-			drawTime: drawTime, feeType: feeType, entryFee: fee, minParticipants: '10', maxParticipants: '0',
-			maxWins: '1', description: desc, rules: '每人每天可参与一次，开奖后 7 天内领取，逾期视为放弃。',
-			status: status, participantCount: participants, updatedAt: '2027-01-01 18:30',
+			id: id.toString(), title: title, description: desc, cover: '../../static/mock/evidence-' + ((id - 1) % 8 + 1).toString() + '.png',
+			scope_type: scope_type, scope_id: scope_id, sponsor_type: '', sponsor_id: '0', status: status, status_text: '',
+			entry_fee_text: '', draw_method: id % 2 == 0 ? 'auto' : 'manual', draw_time: draw_time,
+			entry_fee_type: entry_fee_type, entry_fee: fee, min_participants: '10', max_participants: '0',
+			max_wins_per_user: '1', rules: '每人每天可参与一次，开奖后 7 天内领取，逾期视为放弃。',
+			participant_count: participants, created_by: '0', created_at: 1798737240, updated_at: 1798737240,
+			scope_summary: null,
 			prizes: [
 				prize(id * 10 + 1, '一等奖 · 500 积分', 'points', '500', '3', '1', '积分直接发放到账户'),
-				prize(id * 10 + 2, '二等奖 · 10 元余额', 'balance', '10', '20', '2', '余额发放到钱包'),
-				prize(id * 10 + 3, '三等奖 · 限定周边礼包', 'goods', '99', '5', '3', '实物邮寄或到店核销')
+				prize(id * 10 + 2, '二等奖 · 10 元余额', 'balance', '1000', '20', '2', '余额发放到钱包'),
+				prize(id * 10 + 3, '三等奖 · 限定周边礼包', 'physical', '99', '5', '3', '实物邮寄或到店核销')
 			] as Prize[]
 		}
+	}
+	function normPrize(r: any): Prize {
+		const o: any = r
+		o.id = String(o.id); o.lottery_id = String(o.lottery_id)
+		o.prize_value = String(o.prize_value); o.quantity = String(o.quantity); o.sort_order = String(o.sort_order)
+		if (o.description == null) o.description = ''
+		if (o.image == null) o.image = ''
+		return o as Prize
+	}
+	function norm(r: any): Lottery {
+		const o: any = r
+		o.id = String(o.id); o.scope_id = String(o.scope_id); o.sponsor_id = String(o.sponsor_id); o.created_by = String(o.created_by)
+		o.draw_time = o.draw_time != null ? fmtTime(Number(o.draw_time)) : ''
+		o.entry_fee = String(o.entry_fee); o.min_participants = String(o.min_participants)
+		o.max_participants = String(o.max_participants); o.max_wins_per_user = String(o.max_wins_per_user)
+		if (o.scope_summary != null) o.scope_summary.id = String(o.scope_summary.id)
+		const ps: Prize[] = []
+		const raw: any[] = o.prizes != null ? o.prizes as any[] : [] as any[]
+		for (let i: number = 0; i < raw.length; i++) ps.push(normPrize(raw[i]))
+		o.prizes = ps
+		if (o.cover == null) o.cover = ''
+		if (o.description == null) o.description = ''
+		if (o.rules == null) o.rules = ''
+		return o as Lottery
+	}
+	function normWinner(r: any): Winner {
+		const o: any = r
+		o.id = String(o.id); o.lottery_id = String(o.lottery_id); o.prize_id = String(o.prize_id); o.user_id = String(o.user_id)
+		if (o.claim_code == null) o.claim_code = ''
+		if (o.delivery_status == null) o.delivery_status = ''
+		if (o.delivery_status_text == null) o.delivery_status_text = ''
+		if (o.tracking_no == null) o.tracking_no = ''
+		if (o.shipping_company == null) o.shipping_company = ''
+		if (o.address_snapshot === undefined) o.address_snapshot = null
+		return o as Winner
 	}
 	const list = ref<Lottery[]>([
 		mk(16, '元旦全站幸运大抽奖', 'platform', '', 'published', 3286, '2027-01-02 20:00:00', 'points', '10', '全站用户参与，积分抽大奖'),
 		mk(15, '武汉江滩跨年抽奖', 'region', '1', 'drawing', 1542, '2027-01-01 21:00:00', 'points', '5', '武汉区域专属，江滩活动联动'),
 		mk(14, '长沙美食探店抽奖', 'region', '2', 'published', 987, '2027-01-03 19:30:00', 'balance', '1', '探店笔记互动抽霸王餐'),
 		mk(13, '郑州商都文创抽奖', 'region', '3', 'draft', 0, '2027-01-05 20:00:00', 'points', '20', '文创周边礼包抽奖，待发布'),
-		mk(12, '夜跑圈子新年抽奖', 'circle', 'c1', 'published', 456, '2027-01-02 22:00:00', 'points', '0', '圈子成员专属运动装备抽奖'),
-		mk(11, '冬日暖心话题抽奖', 'topic', 't1', 'completed', 2103, '2026-12-28 20:00:00', 'points', '10', '话题互动抽奖，已开奖'),
+		mk(12, '夜跑圈子新年抽奖', 'circle', '101', 'published', 456, '2027-01-02 22:00:00', 'points', '0', '圈子成员专属运动装备抽奖'),
+		mk(11, '冬日暖心话题抽奖', 'topic', '201', 'completed', 2103, '2026-12-28 20:00:00', 'points', '10', '话题互动抽奖，已开奖'),
 		mk(10, '平台新人见面礼抽奖', 'platform', '', 'completed', 5620, '2026-12-25 20:00:00', 'points', '0', '新用户注册后可参与一次'),
 		mk(9, '武汉大学城迎新抽奖', 'region', '1', 'completed', 876, '2026-12-24 19:00:00', 'balance', '2', '大学城商家联合赞助'),
 		mk(8, '长沙五一商圈抽奖', 'region', '2', 'cancelled', 234, '2026-12-23 20:00:00', 'points', '15', '商家档期冲突已取消'),
-		mk(7, '摄影圈子年度抽奖', 'circle', 'c2', 'draft', 0, '2027-01-10 20:00:00', 'points', '50', '年度作品评选联动抽奖'),
+		mk(7, '摄影圈子年度抽奖', 'circle', '102', 'draft', 0, '2027-01-10 20:00:00', 'points', '50', '年度作品评选联动抽奖'),
 		mk(6, '郑州夜市吃货抽奖', 'region', '3', 'published', 654, '2027-01-04 21:30:00', 'points', '5', '夜市摊主联合赞助小吃券'),
 		mk(5, '全站周年庆抽奖', 'platform', '', 'draft', 0, '2027-01-15 20:00:00', 'balance', '5', '周年庆大奖筹备中'),
 		mk(4, '武汉樱花季预热抽奖', 'region', '1', 'published', 1120, '2027-01-06 20:00:00', 'points', '10', '樱花季门票与周边抽奖'),
-		mk(3, '长沙橘子洲摄影抽奖', 'topic', 't2', 'drawing', 789, '2027-01-01 22:30:00', 'points', '10', '摄影话题投稿抽奖'),
+		mk(3, '长沙橘子洲摄影抽奖', 'topic', '202', 'drawing', 789, '2027-01-01 22:30:00', 'points', '10', '摄影话题投稿抽奖'),
 		mk(2, '郑州地铁沿线抽奖', 'region', '3', 'completed', 1432, '2026-12-20 20:00:00', 'points', '5', '地铁沿线商家优惠抽奖'),
 		mk(1, '平台双十二返场抽奖', 'platform', '', 'completed', 8934, '2026-12-12 20:00:00', 'balance', '3', '双十二返场福利抽奖')
 	])
-	function winner(id: number, lotteryId: number, name: string, prizeName: string, prizeType: string, statusText: string, canVerify: boolean, canShip: boolean): Winner {
+	function winner(id: number, lottery_id: number, name: string, prize_name: string, prize_type: string, status_text: string, can_verify: boolean, can_ship: boolean): Winner {
 		return {
-			id: id, lotteryId: lotteryId, nickname: name,
+			id: id.toString(), lottery_id: lottery_id.toString(), prize_id: '0', user_id: (22000 + id).toString(), nickname: name,
 			avatar: '../../static/mock/photo-' + ((id - 1) % 8 + 1).toString() + '.png',
-			prizeName: prizeName, prizeType: prizeType, statusText: statusText,
-			claimedAt: '2026-12-28 21:05', contact: '收件人 ' + name + ' · 138****' + (2000 + id * 13).toString(),
-			address: '湖北省武汉市武昌区****路**号', delivery: canShip ? '待发货' : (canVerify ? '待到店核销' : '已发放到账户'),
-			canVerify: canVerify, canShip: canShip, claimCode: 'HX' + (100000 + id).toString()
+			prize_name: prize_name, prize_type: prize_type, prize_type_text: '', status: '', status_text: status_text,
+			claim_method: '', can_claim: false, can_verify: can_verify, can_ship: can_ship, claim_code: 'HX' + (100000 + id).toString(),
+			delivery_status: '', delivery_status_text: can_ship ? '待发货' : (can_verify ? '待到店核销' : '已发放到账户'),
+			tracking_no: '', shipping_company: '',
+			address_snapshot: { contact_name: name, contact_phone: '138****' + (2000 + id * 13).toString(), full_address: '湖北省武汉市武昌区****路**号' },
+			claimed_at: 1798646520, created_at: 1798646520
 		}
 	}
 	const winners = ref<Winner[]>([
 		winner(1, 11, '冬日暖阳', '一等奖 · 500 积分', 'points', '已发放', false, false),
-		winner(2, 11, '江边散步的人', '三等奖 · 限定周边礼包', 'goods', '待核销', true, false),
-		winner(3, 11, '热干面加蛋', '三等奖 · 限定周边礼包', 'goods', '待发货', false, true),
+		winner(2, 11, '江边散步的人', '三等奖 · 限定周边礼包', 'physical', '待核销', true, false),
+		winner(3, 11, '热干面加蛋', '三等奖 · 限定周边礼包', 'physical', '待发货', false, true),
 		winner(4, 11, '茶颜爱好者', '二等奖 · 10 元余额', 'balance', '已发放', false, false),
-		winner(5, 11, '夜市小王子', '三等奖 · 限定周边礼包', 'goods', '待发货', false, true),
+		winner(5, 11, '夜市小王子', '三等奖 · 限定周边礼包', 'physical', '待发货', false, true),
 		winner(6, 11, '东湖骑行者', '一等奖 · 500 积分', 'points', '已发放', false, false),
 		winner(7, 10, '刚注册的新人', '二等奖 · 10 元余额', 'balance', '已发放', false, false),
-		winner(8, 10, '幸运锦鲤本鲤', '三等奖 · 限定周边礼包', 'goods', '待核销', true, false),
-		winner(9, 9, '湖大研一新生', '三等奖 · 限定周边礼包', 'goods', '待发货', false, true),
+		winner(8, 10, '幸运锦鲤本鲤', '三等奖 · 限定周边礼包', 'physical', '待核销', true, false),
+		winner(9, 9, '湖大研一新生', '三等奖 · 限定周边礼包', 'physical', '待发货', false, true),
 		winner(10, 2, '地铁通勤族', '一等奖 · 500 积分', 'points', '已发放', false, false),
-		winner(11, 1, '双十二剁手党', '三等奖 · 限定周边礼包', 'goods', '已发货 · 顺丰 SF123456789', false, false),
+		winner(11, 1, '双十二剁手党', '三等奖 · 限定周边礼包', 'physical', '已发货 · 顺丰 SF123456789', false, false),
 		winner(12, 1, '尾款人小李', '二等奖 · 10 元余额', 'balance', '已发放', false, false)
 	])
 	function refresh(): void {
@@ -410,7 +465,7 @@
 		for (let i: number = 0; i < winners.value.length; i++) ws.push(winners.value[i])
 		winners.value = ws
 	}
-	function findItem(id: number): Lottery | null {
+	function findItem(id: string): Lottery | null {
 		for (let i: number = 0; i < list.value.length; i++) {
 			if (list.value[i].id == id) return list.value[i]
 		}
@@ -439,31 +494,38 @@
 		if (t == 'circle') return '圈子'
 		return t
 	}
-	function scopeEntityLabel(scopeType: string, scopeId: string): string {
-		if (scopeType == 'region') return regionName(parseInt(scopeId))
-		if (scopeType == 'topic') return scopeId == 't2' ? '橘子洲摄影' : '冬日暖心'
-		if (scopeType == 'circle') return scopeId == 'c2' ? '江滩摄影社' : '武汉夜跑团'
+	function scopeEntityLabel(scope_type: string, scope_id: string): string {
+		if (scope_type == 'region') {
+			for (let i: number = 0; i < regionOpts.value.length; i++) {
+				if (regionOpts.value[i].value == scope_id) return regionOpts.value[i].label
+			}
+			return regionName(parseInt(scope_id))
+		}
+		if (scope_type == 'topic') return scope_id == '202' ? '橘子洲摄影' : '冬日暖心'
+		if (scope_type == 'circle') return scope_id == '102' ? '江滩摄影社' : '武汉夜跑团'
 		return '平台'
 	}
 	function scopeSummary(r: Lottery): string {
-		if (r.scopeType == 'platform') return '平台活动'
-		return scopeTypeLabel(r.scopeType) + ' · ' + scopeEntityLabel(r.scopeType, r.scopeId)
+		if (r.scope_summary != null && r.scope_summary.name.length > 0) return scopeTypeLabel(r.scope_type) + ' · ' + r.scope_summary.name
+		if (r.scope_type == 'platform') return '平台活动'
+		return scopeTypeLabel(r.scope_type) + ' · ' + scopeEntityLabel(r.scope_type, r.scope_id)
 	}
 	function feeLabel(r: Lottery): string {
-		const n: number = parseFloat(r.entryFee)
+		const n: number = parseFloat(r.entry_fee)
 		if (isNaN(n) || n == 0) return '免费'
-		return r.entryFee + (r.feeType == 'balance' ? ' 元余额' : ' 积分')
+		if (r.entry_fee_text.length > 0) return r.entry_fee_text
+		return r.entry_fee_type == 'balance' ? (n / 100).toString() + ' 元余额' : r.entry_fee + ' 积分'
 	}
 	function prizeTypeLabel(t: string): string {
 		if (t == 'points') return '积分'
 		if (t == 'balance') return '余额'
-		if (t == 'goods') return '实物'
+		if (t == 'physical') return '实物'
 		return t
 	}
 	// 区域身份收敛：平台/话题/圈子活动可见，区域活动只看本区（对照源 scope 语义的演示收敛）
 	function inView(r: Lottery): boolean {
-		if (r.scopeType != 'region') return true
-		return canSeeRegionId(parseInt(r.scopeId))
+		if (r.scope_type != 'region') return true
+		return canSeeRegionId(parseInt(r.scope_id))
 	}
 
 	const searchBarOn = ref(true)
@@ -479,6 +541,7 @@
 	const filterState = ref<UTSJSONObject>({})
 	function scopeEntityOptions(scopeType: string): FilterOption[] {
 		if (scopeType == 'region') {
+			if (isApi && regionOpts.value.length > 0) return regionOpts.value
 			return [
 				{ label: '全部区域', value: '' }, { label: '武汉区域', value: '1' },
 				{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
@@ -486,14 +549,14 @@
 		}
 		if (scopeType == 'topic') {
 			return [
-				{ label: '全部话题', value: '' }, { label: '冬日暖心', value: 't1' },
-				{ label: '橘子洲摄影', value: 't2' }
+				{ label: '全部话题', value: '' }, { label: '冬日暖心', value: '201' },
+				{ label: '橘子洲摄影', value: '202' }
 			] as FilterOption[]
 		}
 		if (scopeType == 'circle') {
 			return [
-				{ label: '全部圈子', value: '' }, { label: '武汉夜跑团', value: 'c1' },
-				{ label: '江滩摄影社', value: 'c2' }
+				{ label: '全部圈子', value: '' }, { label: '武汉夜跑团', value: '101' },
+				{ label: '江滩摄影社', value: '102' }
 			] as FilterOption[]
 		}
 		return [] as FilterOption[]
@@ -508,7 +571,7 @@
 				{ label: '全部', value: '' }, { label: '平台', value: 'platform' }, { label: '区域', value: 'region' },
 				{ label: '话题', value: 'topic' }, { label: '圈子', value: 'circle' }
 			] as FilterOption[] },
-			{ label: '汇总区域', key: 'statsRegion', type: 'select', placeholder: '全部区域', value: statsRegionFilter.value, options: [
+			{ label: '汇总区域', key: 'statsRegion', type: 'select', placeholder: '全部区域', value: statsRegionFilter.value, options: isApi && regionOpts.value.length > 0 ? regionOpts.value : [
 				{ label: '全部区域', value: '' }, { label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 				{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
 			] as FilterOption[] },
@@ -542,23 +605,97 @@
 		scopeIdFilter.value = ''
 		page.value = 1
 	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value }
+			if (keyword.value.trim().length > 0) params.keyword = keyword.value.trim()
+			if (statusFilter.value.length > 0) params.status = statusFilter.value
+			if (scopeTypeFilter.value.length > 0) params.scope_type = scopeTypeFilter.value
+			if (scopeIdFilter.value.length > 0) params.scope_id = scopeIdFilter.value
+			else if (statsRegionFilter.value == '0') params.scope_type = 'platform'
+			else if (statsRegionFilter.value.length > 0) { params.scope_type = 'region'; params.scope_id = statsRegionFilter.value }
+			const data: any = await promotionApi.get('/lotteries', params)
+			const rows: any[] = rowsOf(data)
+			const out: Lottery[] = []
+			for (let i: number = 0; i < rows.length; i++) out.push(norm(rows[i]))
+			list.value = out
+			totalCount.value = totalOf(data)
+		} catch (e: any) { toastErr(e) }
+	}
+	async function loadCounts(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = {}
+			if (statsRegionFilter.value == '0') params.scope_type = 'platform'
+			else if (statsRegionFilter.value.length > 0) { params.scope_type = 'region'; params.scope_id = statsRegionFilter.value }
+			counts.value = await promotionApi.get('/lotteries/counts', params)
+		} catch (e: any) { toastErr(e) }
+	}
+	async function loadAll(): Promise<void> {
+		if (!isApi) return
+		regionOpts.value = await loadRegionOpts([{ label: '全部区域', value: '' }, { label: '平台', value: '0' }] as FilterOption[], '平台')
+		await load()
+		await loadCounts()
+	}
+	onMounted(() => { loadAll() })
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found: boolean = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	async function batchAction(path: string): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await promotionApi.post('/lotteries/' + path, { ids: checkedIds.value })
+				checkedIds.value = []
+				uni.showToast({ title: '批量操作完成', icon: 'none' })
+				loadAll()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			const r: Lottery | null = findItem(checkedIds.value[i])
+			if (r == null) continue
+			if (path == 'batch-publish' && r.status == 'draft') r.status = 'published'
+		}
+		if (path == 'batch-delete') {
+			const next: Lottery[] = []
+			for (let i: number = 0; i < list.value.length; i++) {
+				if (checkedIds.value.indexOf(list.value[i].id) < 0 || list.value[i].status != 'draft') next.push(list.value[i])
+			}
+			list.value = next
+		}
+		checkedIds.value = []
+		refresh()
+		uni.showToast({ title: '批量操作完成', icon: 'none' })
+	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) { load(); loadCounts(); return }
 		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 个抽奖活动', icon: 'none' })
 	}
 	function onRefresh(): void {
+		if (isApi) { loadAll(); return }
 		refresh()
 		uni.showToast({ title: '已刷新抽奖活动，共 ' + list.value.length.toString() + ' 个', icon: 'none' })
 	}
-	function onPage(p: number): void { page.value = p }
-	function onSize(s: number): void { pageSize.value = s }
+	function onPage(p: number): void { page.value = p; if (isApi) load() }
+	function onSize(s: number): void { pageSize.value = s; page.value = 1; if (isApi) load() }
 
 	function hitStatsRegion(r: Lottery): boolean {
 		if (statsRegionFilter.value.length == 0) return true
-		if (statsRegionFilter.value == '0') return r.scopeType == 'platform'
-		return r.scopeType == 'region' && r.scopeId == statsRegionFilter.value
+		if (statsRegionFilter.value == '0') return r.scope_type == 'platform'
+		return r.scope_type == 'region' && r.scope_id == statsRegionFilter.value
 	}
 	const filtered = computed<Lottery[]>(() => {
+		if (isApi) return list.value
 		const out: Lottery[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < list.value.length; i++) {
@@ -567,30 +704,41 @@
 			if (!hitStatsRegion(r)) continue
 			if (kw.length > 0 && r.title.indexOf(kw) < 0) continue
 			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
-			if (scopeTypeFilter.value.length > 0 && r.scopeType != scopeTypeFilter.value) continue
-			if (scopeIdFilter.value.length > 0 && r.scopeId != scopeIdFilter.value) continue
+			if (scopeTypeFilter.value.length > 0 && r.scope_type != scopeTypeFilter.value) continue
+			if (scopeIdFilter.value.length > 0 && r.scope_id != scopeIdFilter.value) continue
 			out.push(r)
 		}
 		return out
 	})
 	const statCards = computed<StatCard[]>(() => {
+		if (isApi && counts.value != null) {
+			const c: any = counts.value
+			const by: any = c.by_status != null ? c.by_status : {}
+			return [
+				{ key: 'total', label: '活动数', value: String(c.total), sub: '当前汇总范围', icon: 'layers', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+				{ key: 'part', label: '参与记录', value: String(c.participants), sub: '累计参与人次', icon: 'users', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+				{ key: 'win', label: '中奖记录', value: String(c.winners), sub: '含待履约', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+				{ key: 'draft', label: '草稿', value: String(by.draft != null ? by.draft : 0), sub: '待发布', icon: 'file', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.12)' },
+				{ key: 'pub', label: '已发布', value: String(by.published != null ? by.published : 0), sub: '进行中可开奖', icon: 'send', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.12)' }
+			]
+		}
 		let total: number = 0
 		let participants: number = 0
 		let draft: number = 0
 		let published: number = 0
-		const ids: number[] = []
+		const ids: string[] = []
 		for (let i: number = 0; i < list.value.length; i++) {
 			const r: Lottery = list.value[i]
 			if (!inView(r) || !hitStatsRegion(r)) continue
 			total = total + 1
-			participants = participants + r.participantCount
+			participants = participants + r.participant_count
 			if (r.status == 'draft') draft = draft + 1
 			if (r.status == 'published') published = published + 1
 			ids.push(r.id)
 		}
 		let winCount: number = 0
 		for (let i: number = 0; i < winners.value.length; i++) {
-			if (ids.indexOf(winners.value[i].lotteryId) >= 0) winCount = winCount + 1
+			if (ids.indexOf(winners.value[i].lottery_id) >= 0) winCount = winCount + 1
 		}
 		return [
 			{ key: 'total', label: '活动数', value: total.toString(), sub: '当前汇总范围', icon: 'layers', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
@@ -606,41 +754,40 @@
 		ptCol('updated', '更新时间', 200), ptCol('ops', '操作', 380)
 	]
 	function labelAct(key: string, label: string, color: string, perm: string): PtAct {
-		const a: PtAct = ptLabelAct(key, label, color)
-		a.perm = perm
-		return a
+		return ptLabelActPerm(key, label, color, perm)
 	}
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: Lottery = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			const acts: PtAct[] = []
 			if (r.status == 'draft') {
-				acts.push(labelAct('edit', '编辑', '#377DFF', 'lingmeng:lottery:edit'))
-				acts.push(labelAct('publish', '发布', '#0E9F6E', 'lingmeng:lottery:status'))
-				acts.push(labelAct('delete', '删除', '#E5484D', 'lingmeng:lottery:delete'))
+				acts.push(labelAct('edit', '编辑', '#377DFF', 'lottery:write'))
+				acts.push(labelAct('publish', '发布', '#0E9F6E', 'lottery:write'))
+				acts.push(labelAct('delete', '删除', '#E5484D', 'lottery:write'))
 			} else {
-				acts.push(labelAct('view', '详情', '#377DFF', 'lingmeng:lottery:view'))
-				acts.push(labelAct('participants', '参与者', '#606266', 'lingmeng:lottery:view'))
-				acts.push(labelAct('winners', '中奖者', '#606266', 'lingmeng:lottery:view'))
+				acts.push(labelAct('view', '详情', '#377DFF', 'lottery:read'))
+				acts.push(labelAct('participants', '参与者', '#606266', 'lottery:read'))
+				acts.push(labelAct('winners', '中奖者', '#606266', 'lottery:read'))
 				if (r.status == 'published' || r.status == 'drawing') {
-					acts.push(labelAct('draw', '开奖', '#F59E0B', 'lingmeng:lottery:execute'))
-					acts.push(labelAct('cancel', '取消', '#E5484D', 'lingmeng:lottery:status'))
+					acts.push(labelAct('draw', '开奖', '#F59E0B', 'lottery:draw'))
+					acts.push(labelAct('cancel', '取消', '#E5484D', 'lottery:write'))
 				}
 			}
 			ops.acts = acts
 			out.push(ptRow(r.id, [
 				ptMedia('title', r.title, scopeSummary(r), r.cover),
 				ptCell('fee', 'text', feeLabel(r)),
-				ptCell('participants', 'bold', r.participantCount.toString()),
-				ptPill('status', statusLabel(r.status), statusColor(r.status)),
-				ptCell('drawTime', 'text', r.drawTime),
+				ptCell('participants', 'bold', r.participant_count.toString()),
+				ptPill('status', r.status_text.length > 0 ? r.status_text : statusLabel(r.status), statusColor(r.status)),
+				ptCell('drawTime', 'text', r.draw_time),
 				ptCell('desc', 'text', r.description),
-				ptCell('updated', 'text', r.updatedAt),
+				ptCell('updated', 'text', fmtTime(r.updated_at)),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(r.id) >= 0
 		}
 		return out
 	})
@@ -648,43 +795,33 @@
 	// 新建 / 编辑 / 详情表单
 	const editOpen = ref(false)
 	const modalMode = ref('create')
-	const editingId = ref(0)
+	const editingId = ref('0')
 	const formReadonly = computed<boolean>(() => modalMode.value == 'view')
 	const editTitle = computed<string>(() => modalMode.value == 'create' ? '新建抽奖' : (modalMode.value == 'view' ? '抽奖详情' : '编辑抽奖'))
 	function blankForm(): Lottery {
 		return {
-			id: 0, title: '', cover: '', scopeType: 'platform', scopeId: '', sponsorType: '',
-			drawMethod: 'manual', drawTime: '', feeType: 'points', entryFee: '0', minParticipants: '0',
-			maxParticipants: '0', maxWins: '1', description: '', rules: '', status: 'draft',
-			participantCount: 0, updatedAt: '', prizes: [] as Prize[]
+			id: '0', title: '', description: '', cover: '', scope_type: 'platform', scope_id: '0',
+			sponsor_type: '', sponsor_id: '0', status: 'draft', status_text: '草稿', entry_fee_text: '',
+			draw_time: '', draw_method: 'manual', min_participants: '0', max_participants: '0',
+			max_wins_per_user: '1', entry_fee_type: 'points', entry_fee: '0', rules: '',
+			participant_count: 0, created_by: '0', created_at: 0, updated_at: 0, scope_summary: null, prizes: [] as Prize[]
 		}
 	}
 	function cloneLottery(r: Lottery): Lottery {
 		const ps: Prize[] = []
 		for (let i: number = 0; i < r.prizes.length; i++) {
 			const p: Prize = r.prizes[i]
-			ps.push({ id: p.id, name: p.name, prizeType: p.prizeType, prizeValue: p.prizeValue, quantity: p.quantity, sortOrder: p.sortOrder, description: p.description, image: p.image })
+			ps.push({ id: p.id, lottery_id: p.lottery_id, name: p.name, description: p.description, image: p.image, prize_type: p.prize_type, prize_type_text: p.prize_type_text, prize_value: p.prize_value, prize_value_text: p.prize_value_text, quantity: p.quantity, won_count: p.won_count, stock_text: p.stock_text, sort_order: p.sort_order })
 		}
 		const out: Lottery = blankForm()
-		out.id = r.id
-		out.title = r.title
-		out.cover = r.cover
-		out.scopeType = r.scopeType
-		out.scopeId = r.scopeId
-		out.sponsorType = r.sponsorType
-		out.drawMethod = r.drawMethod
-		out.drawTime = r.drawTime
-		out.feeType = r.feeType
-		out.entryFee = r.entryFee
-		out.minParticipants = r.minParticipants
-		out.maxParticipants = r.maxParticipants
-		out.maxWins = r.maxWins
-		out.description = r.description
-		out.rules = r.rules
-		out.status = r.status
-		out.participantCount = r.participantCount
-		out.updatedAt = r.updatedAt
-		out.prizes = ps
+		out.id = r.id; out.title = r.title; out.description = r.description; out.cover = r.cover
+		out.scope_type = r.scope_type; out.scope_id = r.scope_id; out.sponsor_type = r.sponsor_type; out.sponsor_id = r.sponsor_id
+		out.status = r.status; out.status_text = r.status_text; out.entry_fee_text = r.entry_fee_text
+		out.draw_time = r.draw_time; out.draw_method = r.draw_method
+		out.min_participants = r.min_participants; out.max_participants = r.max_participants; out.max_wins_per_user = r.max_wins_per_user
+		out.entry_fee_type = r.entry_fee_type; out.entry_fee = r.entry_fee; out.rules = r.rules
+		out.participant_count = r.participant_count; out.created_by = r.created_by
+		out.created_at = r.created_at; out.updated_at = r.updated_at; out.scope_summary = r.scope_summary; out.prizes = ps
 		return out
 	}
 	const form = ref<Lottery>(blankForm())
@@ -700,15 +837,15 @@
 		{ label: '手动开奖', value: 'manual' }, { label: '自动开奖', value: 'auto' }
 	] as SelOpt[]
 	const feeTypeOptions: SelOpt[] = [
-		{ label: '积分', value: 'points' }, { label: '余额', value: 'balance' }
+		{ label: '免费', value: 'none' }, { label: '积分', value: 'points' }, { label: '余额(分)', value: 'balance' }, { label: '外部支付(分)', value: 'external' }
 	] as SelOpt[]
 	const prizeTypeOptions: SelOpt[] = [
 		{ label: '积分', value: 'points' }, { label: '余额', value: 'balance' },
-		{ label: '实物', value: 'goods' }
+		{ label: '实物', value: 'physical' }, { label: '自定义', value: 'custom' }
 	] as SelOpt[]
-	const formScopeLabel = computed<string>(() => scopeTypeLabel(form.value.scopeType))
+	const formScopeLabel = computed<string>(() => scopeTypeLabel(form.value.scope_type))
 	const formScopeOptions = computed<SelOpt[]>(() => {
-		const src: FilterOption[] = scopeEntityOptions(form.value.scopeType)
+		const src: FilterOption[] = scopeEntityOptions(form.value.scope_type)
 		const out: SelOpt[] = []
 		for (let i: number = 0; i < src.length; i++) {
 			if (src[i].value.length > 0) out.push({ label: src[i].label, value: src[i].value })
@@ -716,31 +853,43 @@
 		return out
 	})
 	const sponsorHint = computed<string>(() => {
-		if (form.value.sponsorType == 'system') return '奖品费用由平台账户承担'
-		if (form.value.sponsorType == 'user') return '奖品费用由范围方（区域负责人/圈主等）承担'
+		if (form.value.sponsor_type == 'system') return '奖品费用由平台账户承担'
+		if (form.value.sponsor_type == 'user') return '奖品费用由范围方（区域负责人/圈主等）承担'
 		return '按系统默认规则决定费用承担方'
 	})
 	function onFormScopeTypeChange(value: string): void {
-		form.value.scopeType = value
-		form.value.scopeId = ''
+		form.value.scope_type = value
+		form.value.scope_id = ''
 	}
 	function openCreate(): void {
 		modalMode.value = 'create'
-		editingId.value = 0
+		editingId.value = '0'
 		form.value = blankForm()
 		editOpen.value = true
 	}
-	function openEdit(r: Lottery): void {
+	async function openEdit(r: Lottery): Promise<void> {
 		modalMode.value = 'edit'
 		editingId.value = r.id
 		form.value = cloneLottery(r)
 		editOpen.value = true
+		if (isApi) {
+			try {
+				const data: any = await promotionApi.get('/lotteries/' + r.id, {})
+				if (data != null) form.value = norm(data)
+			} catch (e: any) { toastErr(e) }
+		}
 	}
-	function openView(r: Lottery): void {
+	async function openView(r: Lottery): Promise<void> {
 		modalMode.value = 'view'
 		editingId.value = r.id
 		form.value = cloneLottery(r)
 		editOpen.value = true
+		if (isApi) {
+			try {
+				const data: any = await promotionApi.get('/lotteries/' + r.id, {})
+				if (data != null) form.value = norm(data)
+			} catch (e: any) { toastErr(e) }
+		}
 	}
 	function numOk(s: string): boolean {
 		const t: string = s.trim()
@@ -748,30 +897,60 @@
 		const n: number = parseFloat(t)
 		return !isNaN(n) && n >= 0
 	}
-	function saveForm(): void {
+	async function saveForm(): Promise<void> {
 		if (form.value.title.trim().length == 0) {
 			uni.showToast({ title: '请填写抽奖标题', icon: 'none' })
 			return
 		}
-		if (form.value.scopeType != 'platform' && form.value.scopeId.length == 0) {
+		if (form.value.scope_type != 'platform' && (form.value.scope_id.length == 0 || form.value.scope_id == '0')) {
 			uni.showToast({ title: '请选择' + formScopeLabel.value, icon: 'none' })
 			return
 		}
-		const nums: string[] = [form.value.entryFee, form.value.minParticipants, form.value.maxParticipants, form.value.maxWins] as string[]
+		const nums: string[] = [form.value.entry_fee, form.value.min_participants, form.value.max_participants, form.value.max_wins_per_user] as string[]
 		for (let i: number = 0; i < nums.length; i++) {
 			if (!numOk(nums[i])) {
 				uni.showToast({ title: '入场费与人数须为不小于 0 的数字', icon: 'none' })
 				return
 			}
 		}
+		if (isApi) {
+			try {
+				const f: Lottery = form.value
+				const body: any = {
+					title: f.title.trim(), description: f.description, cover: f.cover,
+					scope_type: f.scope_type, sponsor_type: f.sponsor_type,
+					draw_method: f.draw_method, min_participants: parseInt(f.min_participants),
+					max_participants: parseInt(f.max_participants), max_wins_per_user: parseInt(f.max_wins_per_user),
+					entry_fee_type: f.entry_fee_type, entry_fee: parseInt(f.entry_fee), rules: f.rules
+				}
+				if (f.scope_type != 'platform') body.scope_id = f.scope_id
+				if (f.draw_time.trim().length > 0) body.draw_time = f.draw_time.trim().replace(' ', 'T') + '+08:00'
+				if (modalMode.value == 'create') {
+					const prizes: any[] = []
+					for (let i: number = 0; i < f.prizes.length; i++) {
+						const p: Prize = f.prizes[i]
+						prizes.push({ name: p.name, description: p.description, image: p.image, prize_type: p.prize_type, prize_value: parseInt(p.prize_value), quantity: parseInt(p.quantity), sort_order: parseInt(p.sort_order) })
+					}
+					body.prizes = prizes
+					await promotionApi.post('/lotteries', body)
+					uni.showToast({ title: '抽奖已创建为草稿，可发布后开始参与', icon: 'none' })
+				} else {
+					await promotionApi.put('/lotteries/' + f.id, body)
+					uni.showToast({ title: '保存成功', icon: 'none' })
+				}
+				editOpen.value = false
+				loadAll()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const saved: Lottery = cloneLottery(form.value)
-		saved.updatedAt = '2027-01-01 20:05'
+		saved.updated_at = Math.floor(Date.now() / 1000)
 		if (modalMode.value == 'create') {
 			let maxId: number = 0
 			for (let i: number = 0; i < list.value.length; i++) {
-				if (list.value[i].id > maxId) maxId = list.value[i].id
+				if (parseInt(list.value[i].id) > maxId) maxId = parseInt(list.value[i].id)
 			}
-			saved.id = maxId + 1
+			saved.id = (maxId + 1).toString()
 			saved.status = 'draft'
 			const next: Lottery[] = [saved]
 			for (let i: number = 0; i < list.value.length; i++) next.push(list.value[i])
@@ -790,29 +969,41 @@
 
 	// 奖品维护（表单内本地维护，保存活动时一起提交，对照源）
 	const prizeOpen = ref(false)
-	const prizeEditingId = ref(0)
-	const prizeForm = ref<Prize>({ id: 0, name: '', prizeType: 'points', prizeValue: '0', quantity: '1', sortOrder: '0', description: '', image: '' })
+	const prizeEditingId = ref('0')
+	const prizeForm = ref<Prize>({ id: '0', lottery_id: '0', name: '', description: '', image: '', prize_type: 'points', prize_type_text: '', prize_value: '0', prize_value_text: '', quantity: '1', won_count: 0, stock_text: '', sort_order: '0' })
 	function openPrizeCreate(): void {
-		prizeEditingId.value = 0
-		prizeForm.value = { id: 0, name: '', prizeType: 'points', prizeValue: '0', quantity: '1', sortOrder: '0', description: '', image: '' }
+		prizeEditingId.value = '0'
+		prizeForm.value = { id: '0', lottery_id: form.value.id, name: '', description: '', image: '', prize_type: 'points', prize_type_text: '', prize_value: '0', prize_value_text: '', quantity: '1', won_count: 0, stock_text: '', sort_order: '0' }
 		prizeOpen.value = true
 	}
 	function openPrizeEdit(p: Prize): void {
 		prizeEditingId.value = p.id
-		prizeForm.value = { id: p.id, name: p.name, prizeType: p.prizeType, prizeValue: p.prizeValue, quantity: p.quantity, sortOrder: p.sortOrder, description: p.description, image: p.image }
+		prizeForm.value = { id: p.id, lottery_id: p.lottery_id, name: p.name, description: p.description, image: p.image, prize_type: p.prize_type, prize_type_text: p.prize_type_text, prize_value: p.prize_value, prize_value_text: p.prize_value_text, quantity: p.quantity, won_count: p.won_count, stock_text: p.stock_text, sort_order: p.sort_order }
 		prizeOpen.value = true
 	}
-	function savePrize(): void {
+	async function savePrize(): Promise<void> {
 		if (prizeForm.value.name.trim().length == 0) {
 			uni.showToast({ title: '请填写奖品名称', icon: 'none' })
 			return
 		}
-		if (!numOk(prizeForm.value.prizeValue) || !numOk(prizeForm.value.quantity) || !numOk(prizeForm.value.sortOrder)) {
+		if (!numOk(prizeForm.value.prize_value) || !numOk(prizeForm.value.quantity) || !numOk(prizeForm.value.sort_order)) {
 			uni.showToast({ title: '奖品数值、数量与排序须为不小于 0 的数字', icon: 'none' })
 			return
 		}
 		const p: Prize = prizeForm.value
-		if (prizeEditingId.value > 0) {
+		if (isApi && modalMode.value != 'create' && form.value.id != '0') {
+			try {
+				const body: any = { name: p.name.trim(), description: p.description, image: p.image, prize_type: p.prize_type, prize_value: parseInt(p.prize_value), quantity: parseInt(p.quantity), sort_order: parseInt(p.sort_order) }
+				if (prizeEditingId.value != '0') await promotionApi.put('/lotteries/' + form.value.id + '/prizes/' + p.id, body)
+				else await promotionApi.post('/lotteries/' + form.value.id + '/prizes', body)
+				const data: any = await promotionApi.get('/lotteries/' + form.value.id, {})
+				if (data != null) form.value = norm(data)
+				prizeOpen.value = false
+				uni.showToast({ title: '奖品已保存', icon: 'none' })
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (prizeEditingId.value != '0') {
 			const next: Prize[] = []
 			for (let i: number = 0; i < form.value.prizes.length; i++) {
 				next.push(form.value.prizes[i].id == p.id ? p : form.value.prizes[i])
@@ -821,9 +1012,9 @@
 		} else {
 			let maxId: number = 0
 			for (let i: number = 0; i < form.value.prizes.length; i++) {
-				if (form.value.prizes[i].id > maxId) maxId = form.value.prizes[i].id
+				if (parseInt(form.value.prizes[i].id) > maxId) maxId = parseInt(form.value.prizes[i].id)
 			}
-			p.id = maxId + 1
+			p.id = (maxId + 1).toString()
 			form.value.prizes.push(p)
 		}
 		prizeOpen.value = false
@@ -834,8 +1025,17 @@
 			title: '确认删除',
 			content: '确定删除奖品「' + p.name + '」？',
 			confirmText: '删除',
-			success: (res) => {
+			success: async (res) => {
 				if (!res.confirm) return
+				if (isApi && modalMode.value != 'create' && form.value.id != '0' && p.id != '0') {
+					try {
+						await promotionApi.del('/lotteries/' + form.value.id + '/prizes/' + p.id)
+						const data: any = await promotionApi.get('/lotteries/' + form.value.id, {})
+						if (data != null) form.value = norm(data)
+						uni.showToast({ title: '奖品已删除', icon: 'none' })
+					} catch (e: any) { toastErr(e) }
+					return
+				}
 				const next: Prize[] = []
 				for (let i: number = 0; i < form.value.prizes.length; i++) {
 					if (form.value.prizes[i].id != p.id) next.push(form.value.prizes[i])
@@ -869,10 +1069,14 @@
 			title: '发布抽奖',
 			content: '确定发布「' + r.title + '」？发布后用户即可参与。',
 			confirmText: '发布',
-			success: (res) => {
+			success: async (res) => {
 				if (!res.confirm) return
+				if (isApi) {
+					try { await promotionApi.post('/lotteries/' + r.id + '/publish', {}); uni.showToast({ title: '已发布', icon: 'none' }); loadAll() } catch (e: any) { toastErr(e) }
+					return
+				}
 				r.status = 'published'
-				r.updatedAt = '2027-01-01 20:05'
+				r.updated_at = Math.floor(Date.now() / 1000)
 				refresh()
 				uni.showToast({ title: '已发布', icon: 'none' })
 			}
@@ -883,10 +1087,14 @@
 			title: '取消抽奖',
 			content: '确定取消「' + r.title + '」？已参与用户的入场费将退回。',
 			confirmText: '取消活动',
-			success: (res) => {
+			success: async (res) => {
 				if (!res.confirm) return
+				if (isApi) {
+					try { await promotionApi.post('/lotteries/' + r.id + '/cancel', {}); uni.showToast({ title: '已取消活动', icon: 'none' }); loadAll() } catch (e: any) { toastErr(e) }
+					return
+				}
 				r.status = 'cancelled'
-				r.updatedAt = '2027-01-01 20:05'
+				r.updated_at = Math.floor(Date.now() / 1000)
 				refresh()
 				uni.showToast({ title: '已取消活动', icon: 'none' })
 			}
@@ -897,8 +1105,12 @@
 			title: '确认删除',
 			content: '确定删除草稿「' + r.title + '」？删除后不可恢复。',
 			confirmText: '删除',
-			success: (res) => {
+			success: async (res) => {
 				if (!res.confirm) return
+				if (isApi) {
+					try { await promotionApi.del('/lotteries/' + r.id); uni.showToast({ title: '已删除', icon: 'none' }); loadAll() } catch (e: any) { toastErr(e) }
+					return
+				}
 				const next: Lottery[] = []
 				for (let i: number = 0; i < list.value.length; i++) {
 					if (list.value[i].id != r.id) next.push(list.value[i])
@@ -914,8 +1126,8 @@
 		'昙华林文创店', '商都遗址讲解员', '五一广场人从众', '汉口江滩放风筝', '二七广场花店'
 	] as string[]
 	function handleDraw(r: Lottery): void {
-		const minP: number = parseInt(r.minParticipants)
-		if (!isNaN(minP) && r.participantCount < minP) {
+		const minP: number = parseInt(r.min_participants)
+		if (!isNaN(minP) && r.participant_count < minP) {
 			uni.showToast({ title: '参与人数未达到最少 ' + minP.toString() + ' 人，暂不能开奖', icon: 'none' })
 			return
 		}
@@ -927,13 +1139,17 @@
 			title: '立即开奖',
 			content: '确定对「' + r.title + '」开奖？将按奖品数量抽取中奖者。',
 			confirmText: '开奖',
-			success: (res) => {
+			success: async (res) => {
 				if (!res.confirm) return
+				if (isApi) {
+					try { await promotionApi.post('/lotteries/' + r.id + '/draw', {}); uni.showToast({ title: '开奖完成', icon: 'none' }); loadAll() } catch (e: any) { toastErr(e) }
+					return
+				}
 				r.status = 'drawing'
 				refresh()
 				let maxWid: number = 0
 				for (let i: number = 0; i < winners.value.length; i++) {
-					if (winners.value[i].id > maxWid) maxWid = winners.value[i].id
+					if (parseInt(winners.value[i].id) > maxWid) maxWid = parseInt(winners.value[i].id)
 				}
 				const next: Winner[] = []
 				for (let i: number = 0; i < winners.value.length; i++) next.push(winners.value[i])
@@ -945,15 +1161,15 @@
 					if (qty > 3) qty = 3
 					for (let q: number = 0; q < qty; q++) {
 						maxWid = maxWid + 1
-						const name: string = participantNames[(r.id + made * 3) % participantNames.length]
-						const goods: boolean = p.prizeType == 'goods'
-						next.push(winner(maxWid, r.id, name, p.name, p.prizeType, goods ? '待发货' : '已发放', false, goods))
+						const name: string = participantNames[(parseInt(r.id) + made * 3) % participantNames.length]
+						const goods: boolean = p.prize_type == 'physical'
+						next.push(winner(maxWid, parseInt(r.id), name, p.name, p.prize_type, goods ? '待发货' : '已发放', false, goods))
 						made = made + 1
 					}
 				}
 				winners.value = next
 				r.status = 'completed'
-				r.updatedAt = '2027-01-01 20:05'
+				r.updated_at = Math.floor(Date.now() / 1000)
 				refresh()
 				uni.showToast({ title: '开奖完成，共产生 ' + made.toString() + ' 条中奖记录', icon: 'none' })
 			}
@@ -961,34 +1177,60 @@
 	}
 
 	// 参与者 / 中奖履约
-	const memberLotteryId = ref(0)
+	const memberLotteryId = ref('0')
+	const apiParticipants = ref<Participant[]>([])
 	const participantsOpen = ref(false)
 	const winnersOpen = ref(false)
 	const winnerShown = ref(5)
 	const currentMemberTitle = computed<string>(() => {
 		const r: Lottery | null = findItem(memberLotteryId.value)
-		return r == null ? '' : r.title + '（参与 ' + r.participantCount.toString() + ' 人）'
+		return r == null ? '' : r.title + '（参与 ' + r.participant_count.toString() + ' 人）'
 	})
 	const participants = computed<Participant[]>(() => {
+		if (isApi) return apiParticipants.value
 		const r: Lottery | null = findItem(memberLotteryId.value)
-		if (r == null || r.participantCount == 0) return [] as Participant[]
+		if (r == null || r.participant_count == 0) return [] as Participant[]
 		const out: Participant[] = []
-		const show: number = r.participantCount < 12 ? r.participantCount : 12
+		const show: number = r.participant_count < 12 ? r.participant_count : 12
 		for (let i: number = 0; i < show; i++) {
 			out.push({
-				id: i + 1,
-				nickname: participantNames[(r.id + i) % participantNames.length],
-				userId: (22000 + r.id * 100 + i * 7).toString(),
+				id: (i + 1).toString(), lottery_id: r.id,
+				nickname: participantNames[(parseInt(r.id) + i) % participantNames.length],
+				user_id: (22000 + parseInt(r.id) * 100 + i * 7).toString(),
 				avatar: '../../static/mock/photo-' + (i % 8 + 1).toString() + '.png',
-				createdAt: '2027-01-01 ' + (10 + i).toString() + ':0' + (i % 10).toString()
+				created_at: 1798737240 + i * 3600
 			})
 		}
 		return out
 	})
+	async function loadParticipants(id: string): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await promotionApi.get('/lotteries/' + id + '/participants', { page: 1, page_size: 50 })
+			const rows: any[] = rowsOf(data)
+			const out: Participant[] = []
+			for (let i: number = 0; i < rows.length; i++) {
+				const o: any = rows[i]
+				o.id = String(o.id); o.lottery_id = String(o.lottery_id); o.user_id = String(o.user_id)
+				out.push(o as Participant)
+			}
+			apiParticipants.value = out
+		} catch (e: any) { toastErr(e) }
+	}
+	async function loadWinners(id: string): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await promotionApi.get('/lotteries/' + id + '/winners', { page: 1, page_size: 50 })
+			const rows: any[] = rowsOf(data)
+			const out: Winner[] = []
+			for (let i: number = 0; i < rows.length; i++) out.push(normWinner(rows[i]))
+			winners.value = out
+		} catch (e: any) { toastErr(e) }
+	}
 	const currentWinners = computed<Winner[]>(() => {
 		const out: Winner[] = []
 		for (let i: number = 0; i < winners.value.length; i++) {
-			if (winners.value[i].lotteryId == memberLotteryId.value) out.push(winners.value[i])
+			if (winners.value[i].lottery_id == memberLotteryId.value) out.push(winners.value[i])
 		}
 		return out
 	})
@@ -999,7 +1241,7 @@
 		}
 		return out
 	})
-	function findWinner(id: number): Winner | null {
+	function findWinner(id: string): Winner | null {
 		for (let i: number = 0; i < winners.value.length; i++) {
 			if (winners.value[i].id == id) return winners.value[i]
 		}
@@ -1007,33 +1249,33 @@
 	}
 
 	const verifyOpen = ref(false)
-	const verifyTargetId = ref(0)
+	const verifyTargetId = ref('0')
 	const verifyClaimCode = ref('')
 	const verifyTargetText = computed<string>(() => {
 		const w: Winner | null = findWinner(verifyTargetId.value)
-		return w == null ? '' : '中奖者：' + w.nickname + ' · ' + w.prizeName
+		return w == null ? '' : '中奖者：' + w.nickname + ' · ' + w.prize_name
 	})
 	function openVerify(w: Winner): void {
 		verifyTargetId.value = w.id
 		verifyClaimCode.value = ''
 		verifyOpen.value = true
 	}
-	function confirmVerify(): void {
+	async function confirmVerify(): Promise<void> {
 		const w: Winner | null = findWinner(verifyTargetId.value)
 		if (w == null) return
 		if (verifyClaimCode.value.trim().length == 0) {
 			uni.showToast({ title: '请填写核销码', icon: 'none' })
 			return
 		}
-		w.statusText = '已核销'
+		w.status_text = '已核销'
 		w.delivery = '已到店核销领取'
-		w.canVerify = false
+		w.can_verify = false
 		verifyOpen.value = false
 		refresh()
 		uni.showToast({ title: '核销成功', icon: 'none' })
 	}
 	const shipOpen = ref(false)
-	const shipTargetId = ref(0)
+	const shipTargetId = ref('0')
 	const shipExpress = ref('')
 	const shipTrackingNo = ref('')
 	const expressOptions: SelOpt[] = [
@@ -1043,7 +1285,7 @@
 	] as SelOpt[]
 	const shipTargetText = computed<string>(() => {
 		const w: Winner | null = findWinner(shipTargetId.value)
-		return w == null ? '' : '中奖者：' + w.nickname + ' · ' + w.prizeName + ' · ' + w.address
+		return w == null ? '' : '中奖者：' + w.nickname + ' · ' + w.prize_name + ' · ' + w.address
 	})
 	function openShip(w: Winner): void {
 		shipTargetId.value = w.id
@@ -1051,7 +1293,7 @@
 		shipTrackingNo.value = ''
 		shipOpen.value = true
 	}
-	function confirmShip(): void {
+	async function confirmShip(): Promise<void> {
 		const w: Winner | null = findWinner(shipTargetId.value)
 		if (w == null) return
 		if (shipExpress.value.length == 0) {
@@ -1062,15 +1304,15 @@
 			uni.showToast({ title: '请填写运单号', icon: 'none' })
 			return
 		}
-		w.statusText = '已发货'
+		w.status_text = '已发货'
 		w.delivery = '已发货 · ' + shipExpress.value + ' ' + shipTrackingNo.value.trim()
-		w.canShip = false
+		w.can_ship = false
 		shipOpen.value = false
 		refresh()
 		uni.showToast({ title: '发货成功', icon: 'none' })
 	}
 
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		const r: Lottery | null = findItem(id)
 		if (r == null) return
 		if (key == 'edit') openEdit(r)

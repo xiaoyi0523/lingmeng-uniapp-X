@@ -1,6 +1,6 @@
 # LmDesk 定时任务移植到 lingmeng 详细方案
 
-> 状态：方案文档，未开工。本文基于三边代码实核：LmDesk（`~/workspace/lmdesk/`）、lingmeng 后端（`~/workspace/lingmeng-repo/`）、前端（本工程）。结论先行：**能移植，且不推翻现有调度器**。做法是给现有 111 个代码任务补一层「任务中心治理」（执行记录落库、cron、在线改配置、历史/日志/健康、通知、审批），再新增「可配置流水线任务」承接 LmDesk 的编排能力。分五批，每批可独立上线。
+> 状态：方案文档，未开工。本文基于三边代码实核：LmDesk（`~/workspace/lmdesk/`）、lingmeng 后端（`~/workspace/lingmeng-repo/`）、前端（本工程）。结论先行（2027-01-02 用户定版推翻版）：**推翻旧间隔调度器，新调度器全量接管**。111 个代码任务逐个迁移进新调度器（任务定义落库、occurrence 防重、执行记录、cron、在线配置、重试、通知、健康），旧 `src/pkg/infra/task` 间隔调度器退役删除；再新增「可配置流水线任务」承接 LmDesk 的编排能力。asynq 保留做执行通道（见 4.3）。分批迁移、双跑防重、每批可回滚。
 
 ---
 
@@ -121,7 +121,7 @@ LmDesk 的定时任务是它最强的模块之一，分两层：旧单动作任�
 
 ### 4.1 总体原则
 
-1. **不推翻现有调度器**：111 个代码任务继续跑，新治理层包在外面（记录、配置覆盖、cron、重试、通知）；流水线是新增任务类型，与代码任务同表同中心管理。
+1. **推翻旧调度器，新调度器全量接管**（用户定版）：111 个代码任务的执行函数保留，调度全部改由新调度器驱动（定义落库、occurrence 原子登记派发）；旧间隔调度器在迁移完成后删除，不留双调度。流水线是新增任务类型，与代码任务同表同中心管理。
 2. **字段直接真实名不映射**（用户定版）：后端表字段与接口字段同名 snake_case，前端页面字段直接改成后端原名，演示数据同形，双模式共用一份类型；缺字段后端补返回，不写映射层。
 3. **缺接口改后端**：本文接口清单即后端要新增/扩展的清单，前端缺交互前端补，不删功能。
 4. 权限沿用平台级：读 `monitor.task:read`、写 `monitor.task:write`，新增审批码 `monitor.task:approve`；区域负责人不可见（与现登记一致，菜单口径同步修正）。
@@ -160,15 +160,27 @@ task_schedule_versions  版本历史（留 20 版）
 
 审计走现有操作审计，不新建表；密钥类变量走现有配置加密，不进 spec_json 明文（只留引用）。
 
-### 4.3 后端调度器改造
+### 4.3 新调度器（推翻旧间隔调度器）与 asynq 定位
 
-- 现 Manager 增加：cron 触发（robfig/cron 解析，下次时间计算）、任务定义从 `task_schedules` 读配置覆盖（周期/启停/超时/锁/重试/错过策略），代码任务启动时 upsert 登记进表（name 为键，配置以表为准、YAML 作首次默认值）。
-- 每次派发：occurrence 原子登记 → 写 task_runs(queued) → 执行 → 回写状态/耗时/错误/日志；崩溃恢复时已派发未完成落 unknown 不重跑（借 LmDesk 口径）。
-- 重试：整任务级 retry_count+指数退避（封顶 300s），只对失败且未确认生效的重试；代码任务默认 retry_count=0 保持现行为，逐个任务评估开启（对账/分账类幂等性逐个确认，见风险）。
-- 错过策略：启动/长停后按 missed_policy 处理，默认 skip（现行为），自动更新类保持墙钟。
-- 通知：失败/连续失败 N 次走现有通知中心（站内+推送+邮件按现有渠道），不自研 SMTP。
-- 手动触发改异步：立即返回 run_id，前端轮询/看记录，不再 HTTP 阻塞 30 分钟；保留同步等待可选参数兼容旧调用。
-- 流水线执行器（新）：步骤串行/parallel_group 并发、condition、变量渲染与 extract、回滚、审批步暂停续跑；动作集按 lingmeng 业务裁剪（见 4.5），不搬 SSH/Docker/本地命令（服务器端无此场景且危险）。
+**新调度器**（借 LmDesk 治理模型，Go 实现）：
+
+- 每 5 秒 tick 枚举到期 slot，保留 scheduled_at 身份；occurrence 原子登记（主键 schedule_id+scheduled_at）防多实例重跑，崩溃恢复未派发重派、已派发落 unknown 不重跑。
+- 触发表达：interval（锚点网格不漂移）/ cron（robfig/cron 解析）/ daily/weekly/once；timezone 墙钟求解，默认 Asia/Shanghai。
+- 任务定义全落 `task_schedules`：代码任务启动时登记执行函数到注册表（name→Run 函数），周期/启停/超时/锁/重试/错过策略以表为准，YAML 只作首次种入默认值，迁移完成后 YAML task 段删除。
+- 派发：occurrence 登记 → 写 task_runs(queued) → 执行（同进程 goroutine 或投 asynq，见下）→ 回写状态/耗时/错误/日志。
+- 防重入 overlap_policy：skip_if_running（现行为默认）/ queue（持久化队列租约领取）/ allow_parallel；Redis 锁保留作执行期互斥，occurrence 管派发防重，两层分工。
+- 重试：整任务级 retry_count+指数退避封顶 300s，默认 0 保持现行为，资金类逐个核对幂等后开启；unknown 不自动重试。
+- 错过策略 missed_policy：skip（默认）/ run_once / run_all（上限 100）。
+- 通知：失败/连续失败 N 次走现有通知中心；手动触发异步返回 run_id。
+- 流水线执行器：步骤串行/parallel_group 并发、condition、变量渲染与 extract、回滚、审批步暂停续跑；动作集按 4.5 裁剪。
+
+**asynq 定位结论：保留做执行通道，不融合进调度器。** 理由：asynq 是事件驱动队列（通知/外卖/派单/AI 等 8 类消费者、延迟投递、死信），与周期调度是两种语义；新调度器负责「什么时候跑」，长耗时/需削峰的任务执行可投递 asynq 由消费者跑，task_runs 关联 asynq job id 回写结果。融合会把事件队列的重试/死信语义与调度 occurrence 语义搅在一起，收益为零。流水线动作同样可投 asynq。
+
+**旧调度器退役步骤**：
+
+1. 新调度器与旧 Manager 并存一版，任务按批从旧注册表摘除、改新调度器登记（同一任务任一时刻只归一边，见第五章双跑防重）。
+2. 111 个全迁移后，删除 `src/pkg/infra/task` 旧 Manager/ticker、YAML task 段、Redis 计数器写入；admin 旧接口路径保留兼容（内部改读新表）。
+3. 回滚方案：每批迁移保留旧注册代码开关（配置 `task.legacy_scheduler` 任务名白名单），回滚=把该批任务名加回白名单重启，旧调度器接管、新调度器停派该批；全量退役后回滚靠 git revert 到退役前版本+表数据保留（task_schedules 不删），执行记录不丢。
 
 ### 4.4 接口清单（后端新增/扩展）
 
@@ -208,30 +220,157 @@ POST   /api/system/tasks/heartbeat/:name 心跳上报
 
 ---
 
-## 五、分批计划
+## 五、迁移与分批计划（推翻版）
+
+### 5.1 111 个任务逐个迁移清单
+
+现间隔与执行函数逐个核自后端代码（`src/tasks/register.go` 注册表 + 各 Job 的 Name/Interval），3 个已定义未注册的死代码任务（comment 2、groupbuy 1）不迁移、随旧调度器一并删除。迁移批按风险分：批1 低风险（清理/巡检/聚合/同步）、批2 业务状态流转、批3 资金类（逐个核幂等）、批4 高频（≤30 秒，量大最后切）。
+
+| 迁移批 | 任务名 | 现间隔 | 新调度表达 | 执行函数（Job 类） | 幂等性 |
+|---|---|---|---|---|---|
+| 批1 低风险 | ai.deepseek_balance_alert | 30分钟 | interval 1800s | DeepSeekBalanceAlertJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | ai.provider_channel_probe | 30分钟 | interval 1800s | ProviderChannelProbeJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | ai.provider_upstream_model_check | 30分钟 | interval 1800s | ProviderUpstreamModelCheckJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | ai.usage_daily_reconcile | 1小时 | interval 3600s | UsageDailyReconcileJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | circle.discovery_warmup | 5分钟 | interval 300s | DiscoveryWarmupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | circle.member_count_drift | 6小时 | interval 21600s | MemberCountDriftJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | coupon.claim_scope_sync | 1天 | interval 86400s | ClaimScopeSyncJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | link.content_link_inspect | 1天 | interval 86400s | ContentLinkInspectJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | note.calibrate_counts | 3小时 | interval 10800s | CalibrateJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | note.popularity_algorithm_report | 6小时 | interval 21600s | PopularityAlgorithmReportJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | notification.cleanup | 6小时 | interval 21600s | NotifCleanupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | notification.device_token_cleanup | 1天 | interval 86400s | DeviceTokenCleanupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | notification.web_push_subscription_cleanup | 1天 | interval 86400s | WebPushSubscriptionCleanupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | openstream.outbox_cleanup | 6小时 | interval 21600s | OutboxCleanupJob | 状态机消费，天然幂等 |
+| 批1 低风险 | openstream.slo_alert | 6小时 | interval 21600s | SLOAlertJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | recommend.aitag_index_reconcile | 1天 | interval 86400s | AITagIndexReconcileJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | recommend.cooccurrence | 配置项 | interval（配置项，迁移时读现配置定值） | CooccurrenceJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | recommend.embedding_vector_sync | 10分钟 | interval 600s | EmbeddingVectorSyncJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | recommend.gorse_sync | 配置项 | interval（配置项，迁移时读现配置定值） | GorseSyncJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | recommend.ltr_sample | 6小时 | interval 21600s | LTRSampleJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | recommend.ltr_train | 1天 | interval 86400s | LTRTrainJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | recommend.metrics_baseline | 配置项 | interval（配置项，迁移时读现配置定值） | MetricsBaselineJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | recommend.nebula_sync | 配置项 | interval（配置项，迁移时读现配置定值） | NebulaSyncJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | recommend.note_embedding | 5分钟 | interval 300s | EmbeddingJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | recommend.portrait_refresh | 配置项 | interval（配置项，迁移时读现配置定值） | PortraitRefreshJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | review.sla_alert | 10分钟 | interval 600s | SLAAlertJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | search.inspect | 1天 | interval 86400s | InspectJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | store.completion_reconcile | 30分钟 | interval 1800s | CompletionReconcileJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | store.sync_logistics | 10分钟 | interval 600s | SyncLogisticsJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.activity_cleanup | 1天 | interval 86400s | ActivityCleanupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.cache_prefix_reclaim | 6小时 | interval 21600s | CachePrefixReclaimJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.cache_warmup | 1小时 | interval 3600s | CacheWarmupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.data_retention_cleanup | 6小时 | interval 21600s | DataRetentionCleanupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.export_job_cleanup | 30分钟 | interval 1800s | ExportJobCleanupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.file_delete_cleanup | 1分钟 | interval 60s | FileDeleteCleanupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.health_center | 配置项 | interval（配置项，迁移时读现配置定值） | HealthCenterJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.health_check | 5分钟 | interval 300s | HealthCheckJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.local_update_check | 12小时 | interval 43200s | LocalUpdateCheckJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.log_cleanup | 1小时 | interval 3600s | LogCleanupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.query_explain_audit | 1天 | interval 86400s | QueryExplainAuditJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.table_size_monitor | 1天 | interval 86400s | TableSizeMonitorJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | system.tmp_cleanup | 30分钟 | interval 1800s | TmpCleanupJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | user.follow_stats_reconcile | 6小时 | interval 21600s | FollowStatsReconcileJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批1 低风险 | user.social_graph_reconcile | 6小时 | interval 21600s | SocialGraphReconcileJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | ai.codex_credential_refresh | 10分钟 | interval 600s | CodexCredentialRefreshJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | aiapp.ab_experiment_expire | 5分钟 | interval 300s | ABExperimentExpireJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | aiapp.stale_job_reaper | 5分钟 | interval 300s | StaleJobReaperJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | aiapp.webhook_outbox_drain | 1分钟 | interval 60s | WebhookOutboxDrainJob | 状态机消费，天然幂等 |
+| 批2 业务状态 | circle.note_aggregate_seed | 7天 | interval 604800s | NoteAggregateSeedJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | circle.topic_pk_status | 1分钟 | interval 60s | TopicPKStatusJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | coupon.audience_refresh | 1天 | interval 86400s | AudienceRefreshJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | coupon.expire | 5分钟 | interval 300s | ExpireJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | coupon.orphan_store_lock | 5分钟 | interval 300s | OrphanStoreLockJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | event.delivery_repair | 5分钟 | interval 300s | DeliveryRepairJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | event.order_lifecycle_repair | 5分钟 | interval 300s | OrderLifecycleEventRepairJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | flow.wake | 1分钟 | interval 60s | WakeJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | gathering.start_remind | 1分钟 | interval 60s | StartRemindJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | gathering.waitlist_expire | 1分钟 | interval 60s | WaitlistExpireJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | idle.counter_offer_expire | 5分钟 | interval 300s | CounterOfferExpireJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | lottery.auto_draw | 1分钟 | interval 60s | AutoDrawJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | lottery.draw_remind | 1分钟 | interval 60s | DrawRemindJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | lottery.expire_claims | 5分钟 | interval 300s | ExpireClaimsJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | membership.expire_benefits | 10分钟 | interval 600s | ExpireBenefitsJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | message.archive | 1天 | interval 86400s | ArchiveJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | note.badge_eval | 1小时 | interval 3600s | BadgeEvalJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | note.hot_refresh | 1小时 | interval 3600s | HotRefreshJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | note.popularity_bucket_prune | 1天 | interval 86400s | PopularityBucketPruneJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | notification.expire | 1小时 | interval 3600s | NotificationExpireJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | notification.outbox_recovery | 2分钟 | interval 120s | NotifyOutboxRecoveryJob | 状态机消费，天然幂等 |
+| 批2 业务状态 | openstream.callback_dlq_purge | 6小时 | interval 21600s | CallbackDLQPurgeJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | openstream.callback_dlq_retry | 1分钟 | interval 60s | CallbackDLQRetryJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | search.rebuild | 30天 | interval 2592000s | RebuildJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | selection.activity_status | 1分钟 | interval 60s | ActivityStatusJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | smartheat.plan_schedule | 1分钟 | interval 60s | PlanScheduleJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | store.after_sale_escalate | 1小时 | interval 3600s | AfterSaleEscalateJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | store.auto_confirm_receive | 1小时 | interval 3600s | AutoConfirmJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | store.expire_group_buy_teams | 2分钟 | interval 120s | ExpireGroupBuyTeamsJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | store.expire_note_pin_subscriptions | 2分钟 | interval 120s | ExpireNotePinSubscriptionsJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | store.expire_pending_payment | 2分钟 | interval 120s | ExpirePendingPaymentJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | system.automatic_update | 1天 | cron `0 2 * * *`（现墙钟2点） | AutomaticUpdateJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | system.media_compress | 2分钟 | interval 120s | MediaCompressJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | system.partition_maintenance | 1天 | interval 86400s | PartitionMaintenanceJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | system.weixin.mini_program_access_token | 1.9小时 | interval 7000s | MiniProgramAccessTokenJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | system.weixin.official_account_access_token | 1.9小时 | interval 7000s | OfficialAccountAccessTokenJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | timetable.remind | 1分钟 | interval 60s | RemindJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | user.follow_group_migration | 10分钟 | interval 600s | FollowGroupMigrationJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批2 业务状态 | user.sign_in_reminder | 1小时 | interval 3600s | SignInReminderJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批2 业务状态 | user.status_expiry | 1分钟 | interval 60s | UserStatusExpiryJob | 状态流转，重复执行应无副作用，迁移时核对 |
+| 批3 资金 | admin_transfer.payout_sync | 5分钟 | interval 300s | AdminTransferPayoutSyncJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | fund.reconcile | 10分钟 | interval 600s | FundReconcileJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | fund.transaction_repair | 30分钟 | interval 1800s | FundTransactionRepairJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | message.wallet_expire | 5分钟 | interval 300s | WalletExpireJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | order.reconcile | 10分钟 | interval 600s | OrderReconcileJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | payment.paid_notify_reconcile | 10分钟 | interval 600s | PaymentPaidNotifyReconcileJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | payment.profit_sharing_settlement | 2分钟 | interval 120s | ProfitSharingSettlementJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | payment.refund_settlement | 3分钟 | interval 180s | RefundSettlementJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | promotion.commission_settlement | 5分钟 | interval 300s | PromotionCommissionSettlementJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | promotion.payout_sync | 5分钟 | interval 300s | PromotionPayoutSyncJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | purchase.payment_timeout | 2分钟 | interval 120s | PurchasePaymentTimeoutJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | store.commission_settle | 5分钟 | interval 300s | CommissionSettleJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | store.settle_pending | 5分钟 | interval 300s | SettleJob | 资金类，逐个核对后才开重试 |
+| 批3 资金 | withdraw.payout_sync | 5分钟 | interval 300s | WithdrawPayoutSyncJob | 资金类，逐个核对后才开重试 |
+| 批4 高频 | circle.pk_vote_flush | 30秒 | interval 30s | PKVoteFlushJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批4 高频 | event.business_event_outbox | 5秒 | interval 5s | BusinessEventOutboxJob | 状态机消费，天然幂等 |
+| 批4 高频 | note.counter_flush | 30秒 | interval 30s | CounterFlushJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批4 高频 | note.popularity_refresh_queue | 15秒 | interval 15s | PopularityRefreshQueueJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批4 高频 | notification.outbox_drain | 5秒 | interval 5s | NotifyOutboxDrainJob | 状态机消费，天然幂等 |
+| 批4 高频 | openstream.dispatch | 5秒 | interval 5s | DispatchJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批4 高频 | smartheat.job_reconcile | 30秒 | interval 30s | JobReconcileJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批4 高频 | store.sync_flash_sales | 30秒 | interval 30s | SyncFlashSalesJob | 扫描/清理/聚合类，重复执行无副作用 |
+| 批4 高频 | user.task_event_outbox | 30秒 | interval 30s | TaskEventOutboxJob | 状态机消费，天然幂等 |
+
+### 5.2 迁移期双跑防重与切换窗口
+
+- **单归属原则**：同一任务任一时刻只归旧调度器或新调度器一边，迁移开关按任务名白名单控制，禁止两边同时派发。
+- **双跑验证期**：每批先新调度器影子模式跑一个完整周期（只登记 occurrence+写记录、不真执行），与旧调度器实际执行次数/时刻对账一致后，切换窗口内摘旧注册、启用新派发。
+- **切换窗口**：选低峰（凌晨）逐批切换；高频批（5 秒级 outbox）切换瞬间允许漏一个周期（outbox 状态机下周期自愈），资金批切换前确认无在途执行（查旧监控 running 状态）再切。
+- **验证清单**（每任务迁移后逐项核）：① task_schedules 定义与现间隔/YAML 覆盖一致；② 首个周期 occurrence 登记与 task_runs 记录生成；③ 执行结果与迁移前同口径（计数/状态流转抽查）；④ 手动触发、暂停/恢复可用；⑤ 失败记录与通知通路；⑥ 连续 3 个周期无重复执行（occurrence 唯一键+记录核对）。
+
+### 5.3 分批计划
 
 | 批 | 内容 | 后端 | 前端 | 验收 |
 |---|---|---|---|---|
-| 1 治理底座 | 执行记录落库、任务定义表+代码任务登记、列表/详情/历史接口、手动触发异步 | 5 表中前 3 表、Manager 改造 | 页字段改真实名、接列表/历史、双模式 | 真实账号看 111 任务真实计数与历史 |
-| 2 配置在线化 | cron、在线改周期/启停/超时/锁、错过策略、重试退避、失败通知 | cron 解析、配置覆盖、通知接通知中心 | 编辑弹窗、cron 校验与下次预览 | 改周期不重启生效、失败收到通知 |
-| 3 健康与运维 | 健康分、日历、下次 N 次、批量操作、导入导出、回收站/版本 | 健康派生、导入导出 | 健康卡、日历视图、批量栏 | 健康分与历史对得上 |
-| 4 流水线 | spec 定义、执行器（串/并行/条件/变量/回滚/审批）、动作集首批 | 执行器+审批续跑 | 步骤编辑器、dry-run、审批卡 | 一条真实流水线跑通含审批 |
-| 5 事件触发 | webhook/heartbeat/依赖触发、dead-letter 查看 | 触发器运行时 | 触发器配置、队列查看 | 外部 webhook 触发成功 |
+| 0 新调度器底座 | 5 表、新调度器 tick/occurrence/派发/记录、影子模式、任务定义登记 | 新调度器与旧并存 | 页字段改真实名、接列表/历史、双模式 | 影子对账一致 |
+| 1 低风险任务迁移 | 清理/巡检/聚合/同步类切新调度器 | 逐个摘旧注册 | 任务中心列表真实数据 | 验证清单全过 |
+| 2 业务状态任务迁移 | 到期/状态流转/提醒类 | 同上 | 编辑弹窗、cron 与下次预览 | 改周期不重启生效 |
+| 3 资金任务迁移 | 对账/分账/提现/关单类，幂等逐个核对、重试逐个评估开启 | 同上+失败通知 | 健康卡、失败通知配置 | 资金任务记录与对账一致 |
+| 4 高频任务迁移+旧调度器退役 | ≤30 秒 outbox 类切换；删旧 Manager/YAML task 段/Redis 计数 | 退役删除 | 批量操作、导入导出 | 全量 111 任务新调度器运行 |
+| 5 流水线 | spec 定义、执行器（串/并行/条件/变量/回滚/审批）、动作集首批 | 执行器+审批续跑 | 步骤编辑器、dry-run、审批卡 | 一条真实流水线跑通含审批 |
+| 6 事件触发 | webhook/heartbeat/依赖触发、dead-letter 查看 | 触发器运行时 | 触发器配置、队列查看 | 外部 webhook 触发成功 |
 
-每批：后端先行（改 lingmeng 仓库、同步测试服验证接口真实返回、8080 不动、不打包），前端随后只推 Git；演示模式全程可用。
-
----
+每批：后端先行（改 lingmeng 仓库、同步测试服验证、8080 不动、不打包），前端随后只推 Git；演示模式全程可用；每批保留白名单回滚。
 
 ## 六、风险与兼容
 
-1. **多实例防重**：现靠 Redis 锁，occurrence 表再加一层原子登记；两层并存，锁获取失败跳过本轮的现行为保留并在记录里落 skipped 原因（现注释与实现不符处一并修正）。
+1. **迁移期重复执行**：单归属白名单+影子对账+切换窗口三重防（见 5.2）；多实例靠 occurrence 原子登记派发防重、Redis 锁执行互斥，锁失败落 skipped 记录。
 2. **重试风暴/重复写**：对账、分账、提现、关单类任务重试前逐个确认幂等性，默认 retry_count=0；退避封顶+连续失败熔断通知；unknown 状态不自动重试。
 3. **长任务**：手动触发异步化后前端轮询；超时默认 600s 不变，流水线步超时单独配；取消只在步间/目标间拦截，已派发写落 unknown 供核对（借 LmDesk 口径）。
 4. **时区**：cron 按任务 timezone 墙钟求解，默认 Asia/Shanghai；间隔任务保持锚点不漂移；next_run_at 统一存 UTC、展示转本地。
-5. **现有任务兼容迁移**：代码任务首次启动 upsert 登记，YAML 配置作默认值种入表，之后以表为准；YAML 保留作兜底一版，下一版再议移除。暂停状态落库，重启不再失效（行为变化需知会：以前重启自动恢复的任务将保持暂停）。
+5. **推翻迁移风险**：111 任务分四批切，资金批最后且逐个核幂等；暂停状态落库重启保持暂停（行为变化知会）；旧调度器退役删除后回滚靠 git revert+表保留。
 6. **记录量**：高频任务（5 秒级）一天 1.7 万条记录，需保留期清理（默认成功记录留 30 天、失败留 90 天，清理本身做成代码任务）+ 按 schedule_id+started_at 索引；列表计数走聚合缓存不全表扫。
 7. **安全**：流水线不开放任意命令/SQL 写；spec 里密钥只留引用；导入落 disabled 草稿剥授权；webhook token 校验+去重；审批码独立授权。
-8. **asynq 不动**：事件队列与定时中心分工不变，流水线动作可投递 asynq 任务，记录里关联 job id。
+8. **asynq 保留做执行通道**（结论见 4.3）：事件队列语义与调度语义分离，新调度器管何时跑、asynq 管削峰执行，记录关联 job id。
 
 ---
 

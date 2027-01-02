@@ -1,27 +1,30 @@
 <template>
-	<!-- 表情包：复刻 lingmeng pages_admin/emoji/list.uvue 业务（模拟数据，不对接接口）。
+	<!-- 表情包：复刻 lingmeng pages_admin/emoji/list.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。
 	     平台统一维护、全站共用；筛选 关键字 + 区域（scope-filter，平台表情 regionId=0）+
 	     表格（表情图/名称/短码/排序/使用次数）+ 添加编辑弹窗
 	     （表情名称/图片地址/从文件库选择/排序号/预览效果）+ 导入灵萌表情 + 删除，
-	     操作改本地数据。 -->
+	     演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="表情包" crumb="社交圈子" active-module="social" active-page="/content/emoji">
 		<view class="ct-page">
-			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			<lm-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="表情列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无表情" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @switch="onSwitch" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					empty-text="暂无表情" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @switch="onSwitch" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:emoji:status" text="批量启用" @click="onBatchStatus(1)"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:emoji:status" text="批量停用" @click="onBatchStatus(0)"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:emoji:delete" text="批量删除" @click="askBatchDelete"></lm-btn>
 					<lm-btn perm="lingmeng:emoji:import" text="导入灵萌表情" @click="onImport"></lm-btn>
 					<lm-btn perm="lingmeng:emoji:add" cls="primary" text="添加表情" @click="openNew"></lm-btn>
 				</lm-table>
 			</lm-card>
 		</view>
 
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑表情' : '添加表情'" variant="legacy">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑表情' : '添加表情'" variant="legacy">
 			<view class="ct-form">
 				<view class="lm-head-row">
-					<image v-if="mImage.length > 0" class="lm-avatar" :src="mImage" mode="aspectFill"></image>
+					<image v-if="mImageUrl.length > 0" class="lm-avatar" :src="mImageUrl" mode="aspectFill"></image>
 					<image v-else class="lm-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="lm-flex-body">
 						<text class="lm-person-name lm-person-name--w500">预览效果</text>
@@ -39,19 +42,19 @@
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>图片地址</text>
-							<view class="lm-flex-1"><lm-input v-model="mImage" placeholder="请输入或粘贴图片地址"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="mImageUrl" placeholder="请输入或粘贴图片地址"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">排序号</text>
-							<view class="lm-flex-1"><lm-input v-model="mSort" placeholder="数字越小越靠前"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="mSortNo" placeholder="数字越小越靠前"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">状态</text>
-							<view class="lm-flex-1"><lm-switch v-model="mEnabled" label="启用"></lm-switch></view>
+							<view class="lm-flex-1"><lm-switch v-model="mStatusOn" label="启用"></lm-switch></view>
 						</view>
 					</view>
 				</view>
@@ -64,24 +67,30 @@
 		</lm-form-dialog>
 
 		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
-		<lm-asset-picker v-model="assetPickerOn" kind="image" title="选择表情图片" :selected="mImage.length > 0 ? [mImage] : []" @confirm="onAssetConfirm"></lm-asset-picker>
+		<lm-asset-picker v-model="assetPickerOn" kind="image" title="选择表情图片" :selected="mImageUrl.length > 0 ? [mImageUrl] : []" @confirm="onAssetConfirm"></lm-asset-picker>
 	</lm-shell>
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import { assetUrl } from '../../utils/asset.uts'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
-	import { rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import contentApi, { rowsOf, totalOf, toastErr } from '../../api/modules/content.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
+	const checkedIds = ref<string[]>([])
 
 	type Opt = { label: string, value: string }
 	// 字段对照源 emoji/list：name（短码 [名称]）/image 图片地址/sort 排序号，
 	// 平台统一维护全站共用（regionId=0）
+	// 后端真实字段（status 1 启用 0 停用，平台统一无区域维度）
 	type EmojiItem = {
-		id: number, name: string, image: string, sort: number,
-		enabled: boolean, uses: number, regionId: number
+		id: string, name: string, image_url: string, sort_no: number,
+		status: number, use_count: number, created_at: number, updated_at: number
 	}
 
 	const statusOpts: Opt[] = [
@@ -90,28 +99,27 @@
 	]
 
 	const store = ref<EmojiItem[]>([
-		{ id: 1, name: '微笑', image: '../../static/mock/logo-circle-1.png', sort: 1, enabled: true, uses: 128460, regionId: 0 },
-		{ id: 2, name: '苦笑', image: '../../static/mock/logo-circle-2.png', sort: 2, enabled: true, uses: 96420, regionId: 0 },
-		{ id: 3, name: '大笑', image: '../../static/mock/logo-circle-3.png', sort: 3, enabled: true, uses: 88210, regionId: 0 },
-		{ id: 4, name: '点赞', image: '../../static/mock/logo-circle-4.png', sort: 4, enabled: true, uses: 76340, regionId: 0 },
-		{ id: 5, name: '爱心', image: '../../static/mock/logo-circle-5.png', sort: 5, enabled: true, uses: 69850, regionId: 0 },
-		{ id: 6, name: '吃瓜', image: '../../static/mock/logo-circle-6.png', sort: 6, enabled: true, uses: 54210, regionId: 0 },
-		{ id: 7, name: '捂脸', image: '../../static/mock/logo-circle-7.png', sort: 7, enabled: true, uses: 48760, regionId: 0 },
-		{ id: 8, name: '加油', image: '../../static/mock/logo-circle-8.png', sort: 8, enabled: true, uses: 41230, regionId: 0 },
-		{ id: 9, name: '晚安', image: '../../static/mock/logo-circle-9.png', sort: 9, enabled: true, uses: 36840, regionId: 0 },
-		{ id: 10, name: '热干面', image: '../../static/mock/logo-circle-10.png', sort: 10, enabled: true, uses: 21460, regionId: 1 },
-		{ id: 11, name: '小龙虾', image: '../../static/mock/logo-circle-11.png', sort: 11, enabled: true, uses: 18320, regionId: 2 },
-		{ id: 12, name: '旧版笑脸', image: '', sort: 99, enabled: false, uses: 120, regionId: 0 }
+		{ id: '1', name: '微笑', image_url: '../../static/mock/logo-circle-1.png', sort_no: 1, status: 1, use_count: 128460, created_at: 0, updated_at: 0 },
+		{ id: '2', name: '苦笑', image_url: '../../static/mock/logo-circle-2.png', sort_no: 2, status: 1, use_count: 96420, created_at: 0, updated_at: 0 },
+		{ id: '3', name: '大笑', image_url: '../../static/mock/logo-circle-3.png', sort_no: 3, status: 1, use_count: 88210, created_at: 0, updated_at: 0 },
+		{ id: '4', name: '点赞', image_url: '../../static/mock/logo-circle-4.png', sort_no: 4, status: 1, use_count: 76340, created_at: 0, updated_at: 0 },
+		{ id: '5', name: '爱心', image_url: '../../static/mock/logo-circle-5.png', sort_no: 5, status: 1, use_count: 69850, created_at: 0, updated_at: 0 },
+		{ id: '6', name: '吃瓜', image_url: '../../static/mock/logo-circle-6.png', sort_no: 6, status: 1, use_count: 54210, created_at: 0, updated_at: 0 },
+		{ id: '7', name: '捂脸', image_url: '../../static/mock/logo-circle-7.png', sort_no: 7, status: 1, use_count: 48760, created_at: 0, updated_at: 0 },
+		{ id: '8', name: '加油', image_url: '../../static/mock/logo-circle-8.png', sort_no: 8, status: 1, use_count: 41230, created_at: 0, updated_at: 0 },
+		{ id: '9', name: '晚安', image_url: '../../static/mock/logo-circle-9.png', sort_no: 9, status: 1, use_count: 36840, created_at: 0, updated_at: 0 },
+		{ id: '10', name: '热干面', image_url: '../../static/mock/logo-circle-10.png', sort_no: 10, status: 1, use_count: 21460, created_at: 0, updated_at: 0 },
+		{ id: '11', name: '小龙虾', image_url: '../../static/mock/logo-circle-11.png', sort_no: 11, status: 1, use_count: 18320, created_at: 0, updated_at: 0 },
+		{ id: '12', name: '旧版笑脸', image_url: '', sort_no: 99, status: 0, use_count: 120, created_at: 0, updated_at: 0 }
 	])
 
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
 	const keyword = ref('')
-	const region = ref('')
 	const status = ref('')
 	const page = ref(1)
 	const pageSize = ref(20)
-	watch([keyword, region, status], () => { page.value = 1 })
+	watch([keyword, status], () => { page.value = 1 })
 
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
@@ -121,13 +129,11 @@
 	])
 	function onFilterChange(key: string, value: string): void {
 		if (key == 'kw') keyword.value = value
-		else if (key == 'region') region.value = value
 		else if (key == 'status') status.value = value
 	}
 	function onReset(): void {
 		filterState.value = {}
 		keyword.value = ''
-		region.value = ''
 		status.value = ''
 		page.value = 1
 	}
@@ -137,7 +143,15 @@
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
-	function onImport(): void {
+	async function onImport(): Promise<void> {
+		if (isApi) {
+			try {
+				await contentApi.post('/admin/emoji/import-builtin', {})
+				uni.showToast({ title: '导入完成', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const presets: string[] = ['灵萌微笑', '灵萌比心', '灵萌加油']
 		const list: EmojiItem[] = []
 		let added: number = 0
@@ -149,9 +163,9 @@
 			}
 			if (!exists) {
 				list.push({
-					id: Date.now() % 100000 + i, name: presets[i],
-					image: '../../static/logo.png', sort: 20 + i,
-					enabled: true, uses: 0, regionId: 0
+					id: (Date.now() % 100000 + i).toString(), name: presets[i],
+					image_url: '../../static/logo.png', sort_no: 20 + i,
+					status: 1, use_count: 0, created_at: 0, updated_at: 0
 				})
 				added += 1
 			}
@@ -161,19 +175,19 @@
 	}
 
 	const filtered = computed<EmojiItem[]>(() => {
+		if (isApi) return store.value
 		const out: EmojiItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < store.value.length; i++) {
 			const e: EmojiItem = store.value[i]
 			if (kw.length > 0 && e.name.indexOf(kw) < 0) continue
-			if (!rowInScope(e.regionId, region.value)) continue
-			if (status.value == 'on' && !e.enabled) continue
-			if (status.value == 'off' && e.enabled) continue
+			if (status.value == 'on' && e.status != 1) continue
+			if (status.value == 'off' && e.status == 1) continue
 			out.push(e)
 		}
 		for (let i: number = 0; i < out.length; i++) {
 			for (let j: number = 0; j + 1 < out.length - i; j++) {
-				if (out[j].sort > out[j + 1].sort) {
+				if (out[j].sort_no > out[j + 1].sort_no) {
 					const tmp: EmojiItem = out[j]
 					out[j] = out[j + 1]
 					out[j + 1] = tmp
@@ -184,36 +198,88 @@
 	})
 	const cols: PtCol[] = [
 		ptCol('idx', '序号', 60), ptCol('name', '表情', 280), ptCol('code', '短码', 140),
-		ptCol('sort', '排序号', 90), ptCol('uses', '使用次数', 110),
+		ptCol('sort_no', '排序号', 90), ptCol('use_count', '使用次数', 110),
 		ptCol('status', '状态', 110), ptCol('ops', '操作', 220)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
-		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
+		const end: number = isApi ? filtered.value.length : Math.min(filtered.value.length, start + pageSize.value)
+		for (let i: number = start; i < end; i++) {
 			const e: EmojiItem = filtered.value[i]
 			const acts: PtAct[] = [
 				ptLabelAct('edit', '编辑', '#377DFF'),
-				ptLabelAct(e.enabled ? 'disable' : 'enable', e.enabled ? '停用' : '启用', e.enabled ? '#D97706' : '#0E9F6E'),
+				ptLabelAct(e.status == 1 ? 'disable' : 'enable', e.status == 1 ? '停用' : '启用', e.status == 1 ? '#D97706' : '#0E9F6E'),
 				ptLabelAct('delete', '删除', '#E5484D')
 			]
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
-			const sw: PtCell = ptCell('status', 'switch', e.enabled ? '启用' : '停用')
-			sw.on = e.enabled
+			const sw: PtCell = ptCell('status', 'switch', e.status == 1 ? '启用' : '停用')
+			sw.on = e.status == 1
 			out.push(ptRow(e.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
-				ptMedia('name', e.name, '发笔记插入 [' + e.name + ']', e.image),
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
+				ptMedia('name', e.name, '发笔记插入 [' + e.name + ']', e.image_url),
 				ptCell('code', 'mono', '[' + e.name + ']'),
-				ptCell('sort', 'text', e.sort.toString()),
-				ptCell('uses', 'text', e.uses.toString()),
+				ptCell('sort_no', 'text', e.sort_no.toString()),
+				ptCell('use_count', 'text', e.use_count.toString()),
 				sw,
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(e.id) >= 0
 		}
 		return out
 	})
-	function findItem(id: number): EmojiItem | null {
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value, keyword: keyword.value.trim() }
+			if (status.value == 'on') params.status = 1
+			else if (status.value == 'off') params.status = 0
+			const data: any = await contentApi.get('/admin/emoji', params)
+			store.value = rowsOf(data) as EmojiItem[]
+			total.value = totalOf(data)
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([keyword, status, page, pageSize], queueLoad)
+	onMounted(() => { load() })
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	async function onBatchStatus(st: number): Promise<void> {
+		if (isApi) {
+			try {
+				await contentApi.post('/admin/emoji/batch-update', { ids: checkedIds.value, status: st })
+				uni.showToast({ title: st == 1 ? '已批量启用' : '已批量停用', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (checkedIds.value.indexOf(store.value[i].id) >= 0) store.value[i].status = st
+		}
+		store.value = store.value.slice()
+		checkedIds.value = []
+		uni.showToast({ title: st == 1 ? '已批量启用' : '已批量停用', icon: 'none' })
+	}
+	function askBatchDelete(): void {
+		confirmKind.value = 'batch'
+		confirmOpen.value = true
+	}
+	function findItem(id: string): EmojiItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -227,78 +293,98 @@
 		store.value = list
 	}
 	function cloneItem(e: EmojiItem): EmojiItem {
-		return { id: e.id, name: e.name, image: e.image, sort: e.sort, enabled: e.enabled, uses: e.uses, regionId: e.regionId }
+		return { id: e.id, name: e.name, image_url: e.image_url, sort_no: e.sort_no, status: e.status, use_count: e.use_count, created_at: e.created_at, updated_at: e.updated_at }
 	}
-	function onSwitch(id: number, colKey: string): void {
+	async function onSwitch(id: string, colKey: string): Promise<void> {
 		if (colKey != 'status') return
 		const e: EmojiItem | null = findItem(id)
 		if (e == null) return
+		const nextStatus: number = e.status == 1 ? 0 : 1
+		if (isApi) {
+			try {
+				await contentApi.put('/admin/emoji/' + e.id, { name: e.name, image_url: e.image_url, sort_no: e.sort_no, status: nextStatus })
+				uni.showToast({ title: (nextStatus == 1 ? '已启用 · [' : '已停用 · [') + e.name + ']', icon: 'none' })
+				load()
+			} catch (err: any) { toastErr(err) }
+			return
+		}
 		const next: EmojiItem = cloneItem(e)
-		next.enabled = !e.enabled
+		next.status = nextStatus
 		replaceItem(next)
-		uni.showToast({ title: (next.enabled ? '已启用 · [' : '已停用 · [') + e.name + ']', icon: 'none' })
+		uni.showToast({ title: (next.status == 1 ? '已启用 · [' : '已停用 · [') + e.name + ']', icon: 'none' })
 	}
 
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
 	const mName = ref('')
-	const mImage = ref('')
-	const mSort = ref('0')
-	const mEnabled = ref(true)
+	const mImageUrl = ref('')
+	const mSortNo = ref('0')
+	const mStatusOn = ref(true)
 	const previewText = computed<string>(() => {
 		const name: string = mName.value.trim()
 		return name.length > 0 ? '发笔记插入 [' + name + '] 的效果' : '填写名称后预览短码效果'
 	})
 	function openNew(): void {
-		editId.value = 0
+		editId.value = ''
 		mName.value = ''
-		mImage.value = ''
-		mSort.value = '0'
-		mEnabled.value = true
+		mImageUrl.value = ''
+		mSortNo.value = '0'
+		mStatusOn.value = true
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const e: EmojiItem | null = findItem(id)
 		if (e == null) return
 		editId.value = id
 		mName.value = e.name
-		mImage.value = e.image
-		mSort.value = e.sort.toString()
-		mEnabled.value = e.enabled
+		mImageUrl.value = e.image_url
+		mSortNo.value = e.sort_no.toString()
+		mStatusOn.value = e.status == 1
 		dialogOpen.value = true
 	}
 	const assetPickerOn = ref(false)
 	function onPickImage(): void { assetPickerOn.value = true }
 	function onAssetConfirm(items: any[]): void {
 		const url: string = assetUrl(items)
-		if (url.length > 0) { mImage.value = url; uni.showToast({ title: '已选择图片', icon: 'none' }) }
+		if (url.length > 0) { mImageUrl.value = url; uni.showToast({ title: '已选择图片', icon: 'none' }) }
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		const name: string = mName.value.trim()
 		if (name.length == 0) {
 			uni.showToast({ title: '请输入表情名称', icon: 'none' })
 			return
 		}
-		if (mImage.value.trim().length == 0) {
+		if (mImageUrl.value.trim().length == 0) {
 			uni.showToast({ title: '请输入图片地址或从文件库选择', icon: 'none' })
 			return
 		}
-		let sort: number = parseInt(mSort.value)
-		if (isNaN(sort)) sort = 0
-		if (editId.value > 0) {
+		let sortNo: number = parseInt(mSortNo.value)
+		if (isNaN(sortNo)) sortNo = 0
+		if (isApi) {
+			try {
+				const body: any = { name: name, image_url: mImageUrl.value.trim(), sort_no: sortNo, status: mStatusOn.value ? 1 : 0 }
+				if (editId.value.length > 0) await contentApi.put('/admin/emoji/' + editId.value, body)
+				else await contentApi.post('/admin/emoji', body)
+				dialogOpen.value = false
+				uni.showToast({ title: '保存成功 · [' + name + ']', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const e: EmojiItem | null = findItem(editId.value)
 			if (e == null) return
 			const next: EmojiItem = cloneItem(e)
 			next.name = name
-			next.image = mImage.value.trim()
-			next.sort = sort
-			next.enabled = mEnabled.value
+			next.image_url = mImageUrl.value.trim()
+			next.sort_no = sortNo
+			next.status = mStatusOn.value ? 1 : 0
 			replaceItem(next)
 			uni.showToast({ title: '保存成功 · [' + name + ']', icon: 'none' })
 		} else {
 			const item: EmojiItem = {
-				id: Date.now() % 100000, name: name, image: mImage.value.trim(),
-				sort: sort, enabled: mEnabled.value, uses: 0, regionId: 0
+				id: (Date.now() % 100000).toString(), name: name, image_url: mImageUrl.value.trim(),
+				sort_no: sortNo, status: mStatusOn.value ? 1 : 0, use_count: 0, created_at: 0, updated_at: 0
 			}
 			const list: EmojiItem[] = [item]
 			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
@@ -309,30 +395,70 @@
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
+	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'batch') {
+			return { title: '批量删除确认', desc: '确认批量删除已选的 ' + checkedIds.value.length.toString() + ' 个表情吗？', okText: '确定删除', primary: false }
+		}
 		const e: EmojiItem | null = findItem(confirmId.value)
 		const name: string = e != null ? e.name : ''
 		return { title: '删除确认', desc: '确认删除表情“[' + name + ']”吗？已发布笔记中的该短码将显示为纯文本。', okText: '确定删除', primary: false }
 	})
-	function onRowAction(id: number, key: string): void {
+	async function onRowAction(id: string, key: string): Promise<void> {
 		const e: EmojiItem | null = findItem(id)
 		if (e == null) return
 		if (key == 'edit') { openEdit(id); return }
 		if (key == 'enable' || key == 'disable') {
+			const st: number = key == 'enable' ? 1 : 0
+			if (isApi) {
+				try {
+					await contentApi.put('/admin/emoji/' + e.id, { name: e.name, image_url: e.image_url, sort_no: e.sort_no, status: st })
+					uni.showToast({ title: (st == 1 ? '已启用 · [' : '已停用 · [') + e.name + ']', icon: 'none' })
+					load()
+				} catch (err: any) { toastErr(err) }
+				return
+			}
 			const next: EmojiItem = cloneItem(e)
-			next.enabled = key == 'enable'
+			next.status = st
 			replaceItem(next)
-			uni.showToast({ title: (next.enabled ? '已启用 · [' : '已停用 · [') + e.name + ']', icon: 'none' })
+			uni.showToast({ title: (next.status == 1 ? '已启用 · [' : '已停用 · [') + e.name + ']', icon: 'none' })
 			return
 		}
 		confirmId.value = id
+		confirmKind.value = 'delete'
 		confirmOpen.value = true
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
+		if (confirmKind.value == 'batch') {
+			if (isApi) {
+				try {
+					await contentApi.post('/admin/emoji/batch-delete', { ids: checkedIds.value })
+					uni.showToast({ title: '批量删除成功', icon: 'none' })
+					load()
+				} catch (err: any) { toastErr(err) }
+				return
+			}
+			const kept: EmojiItem[] = []
+			for (let i: number = 0; i < store.value.length; i++) {
+				if (checkedIds.value.indexOf(store.value[i].id) < 0) kept.push(store.value[i])
+			}
+			store.value = kept
+			checkedIds.value = []
+			uni.showToast({ title: '批量删除成功', icon: 'none' })
+			return
+		}
 		const e: EmojiItem | null = findItem(confirmId.value)
 		if (e == null) return
+		if (isApi) {
+			try {
+				await contentApi.del('/admin/emoji/' + e.id)
+				uni.showToast({ title: '删除成功 · [' + e.name + ']', icon: 'none' })
+				load()
+			} catch (err: any) { toastErr(err) }
+			return
+		}
 		const list: EmojiItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id != confirmId.value) list.push(store.value[i])

@@ -1,25 +1,25 @@
 <template>
-	<!-- 话题管理：复刻 lingmeng pages_admin/topic/list.uvue 业务（模拟数据，不对接接口）。
+	<!-- 话题管理：复刻 lingmeng pages_admin/topic/list.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。
 	     筛选 关键字/状态/来源/排序 + 区域（scope-filter）+ 表格（话题/描述/状态/来源/
 	     笔记数/热度/创建时间）+ 新建编辑弹窗（名称/描述/封面/官方配置/所属圈子/状态）+
-	     批量封禁解封删除，操作改本地数据。 -->
+	     批量封禁解封删除，演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="话题管理" crumb="社交圈子" active-module="social" active-page="/content/topic">
 		<view class="ct-page">
 			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="话题列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无话题" :total="filtered.length" :page="page" :size="pageSize"
+					empty-text="暂无话题" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn v-if="checkedIds.length > 0" text="批量封禁" @click="onBatch('ban')"></lm-btn>
-					<lm-btn v-if="checkedIds.length > 0" text="批量解封" @click="onBatch('unban')"></lm-btn>
-					<lm-btn v-if="checkedIds.length > 0" text="批量删除" @click="askBatchDelete"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:topic:status" text="批量封禁" @click="onBatch('ban')"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:topic:status" text="批量解封" @click="onBatch('unban')"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:topic:delete" text="批量删除" @click="askBatchDelete"></lm-btn>
 					<lm-btn perm="lingmeng:topic:add" cls="primary" text="新建话题" @click="openNew"></lm-btn>
 				</lm-table>
 			</lm-card>
 		</view>
 
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑话题 - ' + mName : '新建话题'" variant="legacy">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑话题 - ' + mName : '新建话题'" variant="legacy">
 			<view class="ct-form">
 				<view class="lm-head-row">
 					<image v-if="mCover.length > 0" class="lm-avatar" :src="mCover" mode="aspectFill"></image>
@@ -41,20 +41,20 @@
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">话题描述</text>
-							<view class="lm-flex-1"><lm-textarea v-model="mDesc" placeholder="输入话题简介" :rows="3"></lm-textarea></view>
+							<view class="lm-flex-1"><lm-textarea v-model="mDescription" placeholder="输入话题简介" :rows="3"></lm-textarea></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">所属圈子</text>
-							<view class="lm-flex-1"><lm-select v-model="mCircle" :options="circleOpts" placeholder="不选择则为全平台公共话题"></lm-select></view>
+							<view class="lm-flex-1"><lm-select v-model="mCircleId" :options="circleOpts" placeholder="不选择则为全平台公共话题"></lm-select></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">官方配置</text>
 							<view class="lm-flex-1 tp-gov">
-								<view class="tp-gov-item"><lm-switch v-model="mOfficial" label="官方话题"></lm-switch></view>
+								<view class="tp-gov-item"><lm-switch v-model="mIsOfficial" label="官方话题"></lm-switch></view>
 								<view class="tp-gov-item"><lm-switch v-model="mOnlyOfficialPost" label="仅官方可发笔记"></lm-switch></view>
 								<view class="tp-gov-item"><lm-switch v-model="mPreviewRestricted" label="非官方限制预览"></lm-switch></view>
 							</view>
@@ -86,21 +86,32 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import { assetUrl } from '../../utils/asset.uts'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import contentApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts, loadCircleOpts } from '../../api/modules/content.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
+	const regionOpts = ref<Opt[]>([
+		{ label: '全部区域', value: '' }, { label: '平台', value: '0' },
+		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	])
 
 	type Opt = { label: string, value: string }
 	// 字段对照源 topic/list：name/description/cover、status 0正常/1封禁、来源
 	// global 全平台公共 / circle 圈子专属、note_count/heat、官方配置三开关、创建者
+	// 后端真实字段（status 0 正常 1 封禁，circle_id 空=全平台公共话题）
 	type TopicItem = {
-		id: number, name: string, desc: string, cover: string, status: string,
-		circle: string, regionId: number, official: boolean,
-		onlyOfficialPost: boolean, previewRestricted: boolean,
-		notes: number, heat: number, creator: string, time: string
+		id: string, circle_id: string | null, name: string, description: string, cover: string,
+		note_count: number, popularity: number, status: number, is_official: boolean,
+		only_official_post: boolean, preview_restricted: boolean, region_id: string,
+		circle_name: string, created_by: string, creator_nickname: string,
+		creator_avatar: string, created_at: number
 	}
 
 	const statusOpts: Opt[] = [
@@ -117,30 +128,30 @@
 	const sortOpts: Opt[] = [
 		{ label: '笔记最多', value: 'default' }, { label: '最新创建', value: 'created_at' }
 	]
-	const circleOpts: Opt[] = [
-		{ label: '全平台公共话题', value: '' }, { label: '武汉校园生活圈', value: '武汉校园生活圈' },
-		{ label: '武大二手闲置', value: '武大二手闲置' }, { label: '长沙美食探店', value: '长沙美食探店' },
-		{ label: '考研互助联盟', value: '考研互助联盟' }, { label: '郑州夜跑团', value: '郑州夜跑团' },
-		{ label: '萌宠日常', value: '萌宠日常' }
-	]
-	const regionFormOpts: Opt[] = [
+	const circleOpts = ref<Opt[]>([
+		{ label: '全平台公共话题', value: '' }, { label: '武汉校园生活圈', value: '1' },
+		{ label: '武大二手闲置', value: '2' }, { label: '长沙美食探店', value: '3' },
+		{ label: '考研互助联盟', value: '4' }, { label: '郑州夜跑团', value: '5' },
+		{ label: '萌宠日常', value: '6' }
+	])
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
+	])
 
 	const store = ref<TopicItem[]>([
-		{ id: 1, name: '校园日常', desc: '高校学生日常分享、活动记录', cover: '../../static/mock/photo-1.png', status: '0', circle: '', regionId: 0, official: true, onlyOfficialPost: false, previewRestricted: false, notes: 18420, heat: 96400, creator: '平台管理员', time: '2026-11-02 10:00' },
-		{ id: 2, name: '美食打卡', desc: '本地探店、夜市小吃真实测评', cover: '../../static/mock/photo-4.png', status: '0', circle: '', regionId: 0, official: true, onlyOfficialPost: false, previewRestricted: false, notes: 15230, heat: 84200, creator: '平台管理员', time: '2026-11-02 10:05' },
-		{ id: 3, name: '考研上岸', desc: '考研资料、打卡监督、经验分享', cover: '../../static/mock/photo-2.png', status: '0', circle: '考研互助联盟', regionId: 0, official: false, onlyOfficialPost: false, previewRestricted: true, notes: 9860, heat: 62300, creator: '上岸学姐', time: '2026-11-15 14:20' },
-		{ id: 4, name: '萌宠日记', desc: '猫狗日常、领养救助', cover: '../../static/mock/photo-6.png', status: '0', circle: '萌宠日常', regionId: 0, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 12480, heat: 71800, creator: '铲屎官阿橘', time: '2026-11-18 09:30' },
-		{ id: 5, name: '夜跑打卡', desc: '夜跑约跑、配速记录', cover: '../../static/mock/photo-8.png', status: '0', circle: '郑州夜跑团', regionId: 3, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 3240, heat: 18600, creator: '黄河风', time: '2026-12-01 20:00' },
-		{ id: 6, name: '二手闲置', desc: '闲置转让、毕业清仓', cover: '../../static/mock/photo-3.png', status: '0', circle: '武大二手闲置', regionId: 1, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 8640, heat: 42900, creator: '珞珈山下', time: '2026-11-20 11:11' },
-		{ id: 7, name: '长沙夜宵', desc: '长沙夜市、烧烤、小龙虾', cover: '../../static/mock/photo-5.png', status: '0', circle: '长沙美食探店', regionId: 2, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 5120, heat: 31700, creator: '星城吃货', time: '2026-12-05 22:15' },
-		{ id: 8, name: '官方公告', desc: '平台官方通知与活动公告', cover: '', status: '0', circle: '', regionId: 0, official: true, onlyOfficialPost: true, previewRestricted: false, notes: 186, heat: 52400, creator: '平台管理员', time: '2026-11-01 09:00' },
-		{ id: 9, name: '武汉过早', desc: '热干面、豆皮、面窝，过早文化', cover: '../../static/mock/photo-1.png', status: '0', circle: '武汉校园生活圈', regionId: 1, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 4210, heat: 26800, creator: '过早达人', time: '2026-12-10 07:30' },
-		{ id: 10, name: '刷单兼职', desc: '违规引流话题，已封禁', cover: '', status: '1', circle: '', regionId: 0, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 342, heat: 1200, creator: '夜猫子', time: '2026-12-28 03:12' },
-		{ id: 11, name: '跨年打卡', desc: '跨年夜打卡、灯光秀、烟花', cover: '../../static/mock/photo-7.png', status: '0', circle: '', regionId: 0, official: true, onlyOfficialPost: false, previewRestricted: false, notes: 6890, heat: 58300, creator: '平台管理员', time: '2026-12-25 12:00' },
-		{ id: 12, name: '郑州校园墙投稿', desc: '表白墙、失物招领投稿', cover: '../../static/mock/photo-2.png', status: '0', circle: '', regionId: 3, official: false, onlyOfficialPost: false, previewRestricted: false, notes: 5230, heat: 29400, creator: '嵩山路少年', time: '2026-12-12 16:40' }
+		{ id: '1', circle_id: null, name: '校园日常', description: '高校学生日常分享、活动记录', cover: '../../static/mock/photo-1.png', note_count: 18420, popularity: 96400, status: 0, is_official: true, only_official_post: false, preview_restricted: false, region_id: '0', circle_name: '', created_by: '0', creator_nickname: '平台管理员', creator_avatar: '', created_at: 1793584800 },
+		{ id: '2', circle_id: null, name: '美食打卡', description: '本地探店、夜市小吃真实测评', cover: '../../static/mock/photo-4.png', note_count: 15230, popularity: 84200, status: 0, is_official: true, only_official_post: false, preview_restricted: false, region_id: '0', circle_name: '', created_by: '0', creator_nickname: '平台管理员', creator_avatar: '', created_at: 1793585100 },
+		{ id: '3', circle_id: '4', name: '考研上岸', description: '考研资料、打卡监督、经验分享', cover: '../../static/mock/photo-2.png', note_count: 9860, popularity: 62300, status: 0, is_official: false, only_official_post: false, preview_restricted: true, region_id: '0', circle_name: '考研互助联盟', created_by: '0', creator_nickname: '上岸学姐', creator_avatar: '', created_at: 1794723600 },
+		{ id: '4', circle_id: '6', name: '萌宠日记', description: '猫狗日常、领养救助', cover: '../../static/mock/photo-6.png', note_count: 12480, popularity: 71800, status: 0, is_official: false, only_official_post: false, preview_restricted: false, region_id: '0', circle_name: '萌宠日常', created_by: '0', creator_nickname: '铲屎官阿橘', creator_avatar: '', created_at: 1794965400 },
+		{ id: '5', circle_id: '5', name: '夜跑打卡', description: '夜跑约跑、配速记录', cover: '../../static/mock/photo-8.png', note_count: 3240, popularity: 18600, status: 0, is_official: false, only_official_post: false, preview_restricted: false, region_id: '3', circle_name: '郑州夜跑团', created_by: '0', creator_nickname: '黄河风', creator_avatar: '', created_at: 1796126400 },
+		{ id: '6', circle_id: '2', name: '二手闲置', description: '闲置转让、毕业清仓', cover: '../../static/mock/photo-3.png', note_count: 8640, popularity: 42900, status: 0, is_official: false, only_official_post: false, preview_restricted: false, region_id: '1', circle_name: '武大二手闲置', created_by: '0', creator_nickname: '珞珈山下', creator_avatar: '', created_at: 1795144260 },
+		{ id: '7', circle_id: '3', name: '长沙夜宵', description: '长沙夜市、烧烤、小龙虾', cover: '../../static/mock/photo-5.png', note_count: 5120, popularity: 31700, status: 0, is_official: false, only_official_post: false, preview_restricted: false, region_id: '2', circle_name: '长沙美食探店', created_by: '0', creator_nickname: '星城吃货', creator_avatar: '', created_at: 1796480100 },
+		{ id: '8', circle_id: null, name: '官方公告', description: '平台官方通知与活动公告', cover: '', note_count: 186, popularity: 52400, status: 0, is_official: true, only_official_post: true, preview_restricted: false, region_id: '0', circle_name: '', created_by: '0', creator_nickname: '平台管理员', creator_avatar: '', created_at: 1793494800 },
+		{ id: '9', circle_id: '1', name: '武汉过早', description: '热干面、豆皮、面窝，过早文化', cover: '../../static/mock/photo-1.png', note_count: 4210, popularity: 26800, status: 0, is_official: false, only_official_post: false, preview_restricted: false, region_id: '1', circle_name: '武汉校园生活圈', created_by: '0', creator_nickname: '过早达人', creator_avatar: '', created_at: 1796859000 },
+		{ id: '10', circle_id: null, name: '刷单兼职', description: '违规引流话题，已封禁', cover: '', note_count: 342, popularity: 1200, status: 1, is_official: false, only_official_post: false, preview_restricted: false, region_id: '0', circle_name: '', created_by: '0', creator_nickname: '夜猫子', creator_avatar: '', created_at: 1798398720 },
+		{ id: '11', circle_id: null, name: '跨年打卡', description: '跨年夜打卡、灯光秀、烟花', cover: '../../static/mock/photo-7.png', note_count: 6890, popularity: 58300, status: 0, is_official: true, only_official_post: false, preview_restricted: false, region_id: '0', circle_name: '', created_by: '0', creator_nickname: '平台管理员', creator_avatar: '', created_at: 1798171200 },
+		{ id: '12', circle_id: null, name: '郑州校园墙投稿', description: '表白墙、失物招领投稿', cover: '../../static/mock/photo-2.png', note_count: 5230, popularity: 29400, status: 0, is_official: false, only_official_post: false, preview_restricted: false, region_id: '3', circle_name: '', created_by: '0', creator_nickname: '嵩山路少年', creator_avatar: '', created_at: 1797064800 }
 	])
 
 	const searchBarOn = ref(true)
@@ -152,12 +163,13 @@
 	const sortBy = ref('default')
 	const page = ref(1)
 	const pageSize = ref(20)
-	const checkedIds = ref<number[]>([])
+	const checkedIds = ref<string[]>([])
 	watch([keyword, region, status, source, sortBy], () => { page.value = 1 })
 
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: region.value, options: regionOpts.value as FilterOption[] },
 		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索话题名称 / 描述 / 创建者', value: keyword.value, options: [] as FilterOption[] },
 		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: status.value, options: statusOpts as FilterOption[] },
 		{ label: '来源', key: 'source', type: 'select', placeholder: '全部来源', value: source.value, options: sourceOpts as FilterOption[] },
@@ -185,8 +197,8 @@
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
-	function onToggleRow(id: number): void {
-		const out: number[] = []
+	function onToggleRow(id: string): void {
+		const out: string[] = []
 		let found: boolean = false
 		for (let i: number = 0; i < checkedIds.value.length; i++) {
 			if (checkedIds.value[i] == id) found = true
@@ -197,24 +209,25 @@
 	}
 
 	function sourceLabel(t: TopicItem): string {
-		return t.circle.length > 0 ? '圈子专属 · ' + t.circle : '全平台公共'
+		return t.circle_id != null && t.circle_id.length > 0 ? '圈子专属 · ' + t.circle_name : '全平台公共'
 	}
 
 	const filtered = computed<TopicItem[]>(() => {
+		if (isApi) return store.value
 		const out: TopicItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < store.value.length; i++) {
 			const t: TopicItem = store.value[i]
-			if (kw.length > 0 && t.name.indexOf(kw) < 0 && t.desc.indexOf(kw) < 0 && t.creator.indexOf(kw) < 0) continue
-			if (!rowInScope(t.regionId, region.value)) continue
-			if (status.value.length > 0 && t.status != status.value) continue
-			if (source.value == 'global' && t.circle.length > 0) continue
-			if (source.value == 'circle' && t.circle.length == 0) continue
+			if (kw.length > 0 && t.name.indexOf(kw) < 0 && t.description.indexOf(kw) < 0 && t.creator_nickname.indexOf(kw) < 0) continue
+			if (!rowInScope(parseInt(t.region_id), region.value)) continue
+			if (status.value.length > 0 && t.status.toString() != status.value) continue
+			if (source.value == 'global' && t.circle_id != null && t.circle_id.length > 0) continue
+			if (source.value == 'circle' && (t.circle_id == null || t.circle_id.length == 0)) continue
 			out.push(t)
 		}
 		for (let i: number = 0; i < out.length; i++) {
 			for (let j: number = 0; j + 1 < out.length - i; j++) {
-				const swap: boolean = sortBy.value == 'created_at' ? out[j].id < out[j + 1].id : out[j].notes < out[j + 1].notes
+				const swap: boolean = sortBy.value == 'created_at' ? out[j].created_at < out[j + 1].created_at : out[j].note_count < out[j + 1].note_count
 				if (swap) {
 					const tmp: TopicItem = out[j]
 					out[j] = out[j + 1]
@@ -225,32 +238,33 @@
 		return out
 	})
 	const cols: PtCol[] = [
-		ptCol('topic', '话题', 300), ptCol('desc', '描述', 280), ptCol('status', '状态', 100),
+		ptCol('topic', '话题', 300), ptCol('description', '描述', 280), ptCol('status', '状态', 100),
 		ptCol('source', '来源', 220), ptCol('region', '区域', 100),
-		ptCol('notes', '笔记数', 90), ptCol('heat', '热度', 90),
-		ptCol('time', '创建时间', 170), ptCol('ops', '操作', 240)
+		ptCol('note_count', '笔记数', 90), ptCol('popularity', '热度', 90),
+		ptCol('created_at', '创建时间', 170), ptCol('ops', '操作', 240)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
-		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
+		const end: number = isApi ? filtered.value.length : Math.min(filtered.value.length, start + pageSize.value)
+		for (let i: number = start; i < end; i++) {
 			const t: TopicItem = filtered.value[i]
 			const acts: PtAct[] = [
 				ptLabelAct('edit', '编辑', '#377DFF'),
-				ptLabelAct(t.status == '1' ? 'unban' : 'ban', t.status == '1' ? '解封' : '封禁', '#D97706'),
+				ptLabelAct(t.status == 1 ? 'unban' : 'ban', t.status == 1 ? '解封' : '封禁', '#D97706'),
 				ptLabelAct('delete', '删除', '#E5484D')
 			]
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			const r: PtRow = ptRow(t.id, [
-				ptMedia('topic', '#' + t.name + (t.official ? ' · 官方' : ''), '创建者 ' + t.creator, t.cover),
-				ptCell('desc', 'text', t.desc),
-				ptPill('status', t.status == '1' ? '已封禁' : '正常', t.status == '1' ? 'red' : 'green'),
+				ptMedia('topic', '#' + t.name + (t.is_official ? ' · 官方' : ''), '创建者 ' + t.creator_nickname, t.cover),
+				ptCell('description', 'text', t.description),
+				ptPill('status', t.status == 1 ? '已封禁' : '正常', t.status == 1 ? 'red' : 'green'),
 				ptCell('source', 'text', sourceLabel(t)),
-				ptCell('region', 'text', regionName(t.regionId)),
-				ptCell('notes', 'text', t.notes.toString()),
-				ptCell('heat', 'text', t.heat.toString()),
-				ptCell('time', 'text', t.time),
+				ptCell('region', 'text', regionLabel(t)),
+				ptCell('note_count', 'text', t.note_count.toString()),
+				ptCell('popularity', 'text', t.popularity.toString()),
+				ptCell('created_at', 'text', fmtTime(t.created_at)),
 				ops
 			])
 			r.checked = checkedIds.value.indexOf(t.id) >= 0
@@ -258,7 +272,43 @@
 		}
 		return out
 	})
-	function findItem(id: number): TopicItem | null {
+	function regionLabel(t: TopicItem): string {
+		if (!isApi) return regionName(parseInt(t.region_id))
+		for (let i: number = 0; i < regionOpts.value.length; i++) {
+			if (regionOpts.value[i].value == t.region_id) return regionOpts.value[i].label
+		}
+		return t.region_id == '0' ? '平台' : '区域 ' + t.region_id
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value, keyword: keyword.value.trim(), order_by: sortBy.value == 'created_at' ? 'created_at' : 'note_count' }
+			if (region.value.length > 0) params.region_id = region.value
+			if (status.value.length > 0) params.status = parseInt(status.value)
+			if (source.value == 'global') params.only_global = true
+			const data: any = await contentApi.get('/topics', params)
+			let list: TopicItem[] = rowsOf(data) as TopicItem[]
+			if (source.value == 'circle') list = list.filter((t: TopicItem): boolean => t.circle_id != null && t.circle_id.length > 0)
+			store.value = list
+			total.value = totalOf(data)
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([keyword, region, status, source, sortBy, page, pageSize], queueLoad)
+	onMounted(async () => {
+		const opts: Opt[] = await loadRegionOpts(regionOpts.value.slice(1), '平台')
+		regionOpts.value = [{ label: '全部区域', value: '' } as Opt].concat(opts)
+		regionFormOpts.value = opts
+		circleOpts.value = await loadCircleOpts(circleOpts.value, '全平台公共话题')
+		load()
+	})
+	function findItem(id: string): TopicItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -273,19 +323,29 @@
 	}
 	function cloneItem(t: TopicItem): TopicItem {
 		return {
-			id: t.id, name: t.name, desc: t.desc, cover: t.cover, status: t.status,
-			circle: t.circle, regionId: t.regionId, official: t.official,
-			onlyOfficialPost: t.onlyOfficialPost, previewRestricted: t.previewRestricted,
-			notes: t.notes, heat: t.heat, creator: t.creator, time: t.time
+			id: t.id, circle_id: t.circle_id, name: t.name, description: t.description, cover: t.cover,
+			note_count: t.note_count, popularity: t.popularity, status: t.status, is_official: t.is_official,
+			only_official_post: t.only_official_post, preview_restricted: t.preview_restricted,
+			region_id: t.region_id, circle_name: t.circle_name, created_by: t.created_by,
+			creator_nickname: t.creator_nickname, creator_avatar: t.creator_avatar, created_at: t.created_at
 		}
 	}
-	function onBatch(kind: string): void {
+	async function onBatch(kind: string): Promise<void> {
+		const st: number = kind == 'ban' ? 1 : 0
+		if (isApi) {
+			try {
+				await contentApi.post('/topics/batch-update', { ids: checkedIds.value, status: st })
+				uni.showToast({ title: '已批量' + (kind == 'ban' ? '封禁 ' : '解封 ') + checkedIds.value.length.toString() + ' 个话题', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const list: TopicItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			const t: TopicItem = store.value[i]
 			if (checkedIds.value.indexOf(t.id) >= 0) {
 				const next: TopicItem = cloneItem(t)
-				next.status = kind == 'ban' ? '1' : '0'
+				next.status = st
 				list.push(next)
 			} else {
 				list.push(t)
@@ -297,42 +357,42 @@
 	}
 
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
 	const mName = ref('')
-	const mDesc = ref('')
+	const mDescription = ref('')
 	const mCover = ref('')
-	const mCircle = ref('')
-	const mOfficial = ref(false)
+	const mCircleId = ref('')
+	const mIsOfficial = ref(false)
 	const mOnlyOfficialPost = ref(false)
 	const mPreviewRestricted = ref(false)
 	const mStatus = ref('0')
 	const mRegion = ref('0')
 	function openNew(): void {
-		editId.value = 0
+		editId.value = ''
 		mName.value = ''
-		mDesc.value = ''
+		mDescription.value = ''
 		mCover.value = ''
-		mCircle.value = ''
-		mOfficial.value = false
+		mCircleId.value = ''
+		mIsOfficial.value = false
 		mOnlyOfficialPost.value = false
 		mPreviewRestricted.value = false
 		mStatus.value = '0'
 		mRegion.value = '0'
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const t: TopicItem | null = findItem(id)
 		if (t == null) return
 		editId.value = id
 		mName.value = t.name
-		mDesc.value = t.desc
+		mDescription.value = t.description
 		mCover.value = t.cover
-		mCircle.value = t.circle
-		mOfficial.value = t.official
-		mOnlyOfficialPost.value = t.onlyOfficialPost
-		mPreviewRestricted.value = t.previewRestricted
-		mStatus.value = t.status
-		mRegion.value = t.regionId.toString()
+		mCircleId.value = t.circle_id != null ? t.circle_id : ''
+		mIsOfficial.value = t.is_official
+		mOnlyOfficialPost.value = t.only_official_post
+		mPreviewRestricted.value = t.preview_restricted
+		mStatus.value = t.status.toString()
+		mRegion.value = t.region_id
 		dialogOpen.value = true
 	}
 	const assetPickerOn = ref(false)
@@ -341,36 +401,52 @@
 		const url: string = assetUrl(items)
 		if (url.length > 0) { mCover.value = url; uni.showToast({ title: '已选择图片', icon: 'none' }) }
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		const name: string = mName.value.trim()
 		if (name.length == 0) {
 			uni.showToast({ title: '请输入话题名称', icon: 'none' })
 			return
 		}
-		let regionId: number = parseInt(mRegion.value)
-		if (isNaN(regionId)) regionId = 0
-		if (editId.value > 0) {
+		if (isApi) {
+			// 所属区域无后端入参（随圈子派生），接口模式不发送 mRegion
+			try {
+				const body: any = { name: name, description: mDescription.value.trim(), cover: mCover.value, is_official: mIsOfficial.value, only_official_post: mOnlyOfficialPost.value, preview_restricted: mPreviewRestricted.value }
+				if (editId.value.length > 0) {
+					body.status = parseInt(mStatus.value)
+					await contentApi.put('/topics/' + editId.value, body)
+				} else {
+					if (mCircleId.value.length > 0) body.circle_id = mCircleId.value
+					await contentApi.post('/topics', body)
+				}
+				dialogOpen.value = false
+				uni.showToast({ title: '保存成功 · #' + name, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const t: TopicItem | null = findItem(editId.value)
 			if (t == null) return
 			const next: TopicItem = cloneItem(t)
 			next.name = name
-			next.desc = mDesc.value.trim()
+			next.description = mDescription.value.trim()
 			next.cover = mCover.value
-			next.circle = mCircle.value
-			next.regionId = regionId
-			next.official = mOfficial.value
-			next.onlyOfficialPost = mOnlyOfficialPost.value
-			next.previewRestricted = mPreviewRestricted.value
-			next.status = mStatus.value
+			next.circle_id = mCircleId.value.length > 0 ? mCircleId.value : null
+			next.region_id = mRegion.value
+			next.is_official = mIsOfficial.value
+			next.only_official_post = mOnlyOfficialPost.value
+			next.preview_restricted = mPreviewRestricted.value
+			next.status = parseInt(mStatus.value)
 			replaceItem(next)
 			uni.showToast({ title: '保存成功 · #' + name, icon: 'none' })
 		} else {
 			const item: TopicItem = {
-				id: Date.now() % 100000, name: name, desc: mDesc.value.trim(), cover: mCover.value,
-				status: mStatus.value, circle: mCircle.value, regionId: regionId,
-				official: mOfficial.value, onlyOfficialPost: mOnlyOfficialPost.value,
-				previewRestricted: mPreviewRestricted.value,
-				notes: 0, heat: 0, creator: '平台管理员', time: '刚刚'
+				id: (Date.now() % 100000).toString(), circle_id: mCircleId.value.length > 0 ? mCircleId.value : null,
+				name: name, description: mDescription.value.trim(), cover: mCover.value,
+				note_count: 0, popularity: 0, status: parseInt(mStatus.value), is_official: mIsOfficial.value,
+				only_official_post: mOnlyOfficialPost.value, preview_restricted: mPreviewRestricted.value,
+				region_id: mRegion.value, circle_name: '', created_by: '0',
+				creator_nickname: '平台管理员', creator_avatar: '', created_at: Math.floor(Date.now() / 1000)
 			}
 			const list: TopicItem[] = [item]
 			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
@@ -381,7 +457,7 @@
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		if (confirmKind.value == 'batch') {
@@ -395,13 +471,21 @@
 		confirmKind.value = 'batch'
 		confirmOpen.value = true
 	}
-	function onRowAction(id: number, key: string): void {
+	async function onRowAction(id: string, key: string): Promise<void> {
 		const t: TopicItem | null = findItem(id)
 		if (t == null) return
 		if (key == 'edit') { openEdit(id); return }
 		if (key == 'ban' || key == 'unban') {
+			if (isApi) {
+				try {
+					await contentApi.put('/topics/' + t.id, { status: key == 'ban' ? 1 : 0 })
+					uni.showToast({ title: (key == 'ban' ? '已封禁 · #' : '已解封 · #') + t.name, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
 			const next: TopicItem = cloneItem(t)
-			next.status = key == 'ban' ? '1' : '0'
+			next.status = key == 'ban' ? 1 : 0
 			replaceItem(next)
 			uni.showToast({ title: (key == 'ban' ? '已封禁 · #' : '已解封 · #') + t.name, icon: 'none' })
 			return
@@ -410,9 +494,17 @@
 		confirmKind.value = key
 		confirmOpen.value = true
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		if (confirmKind.value == 'batch') {
+			if (isApi) {
+				try {
+					await contentApi.post('/topics/batch-delete', { ids: checkedIds.value })
+					uni.showToast({ title: '已批量删除 ' + checkedIds.value.length.toString() + ' 个话题', icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
 			const list: TopicItem[] = []
 			for (let i: number = 0; i < store.value.length; i++) {
 				if (checkedIds.value.indexOf(store.value[i].id) < 0) list.push(store.value[i])
@@ -425,6 +517,14 @@
 		}
 		const t: TopicItem | null = findItem(confirmId.value)
 		if (t == null) return
+		if (isApi) {
+			try {
+				await contentApi.del('/topics/' + t.id)
+				uni.showToast({ title: '删除成功 · #' + t.name, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const list: TopicItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id != confirmId.value) list.push(store.value[i])

@@ -1,23 +1,24 @@
 <template>
 	<!-- 话题活动：复刻 lingmeng pages_admin/topic-activity/list.uvue + edit.uvue 业务
-	     （模拟数据，不对接接口）。筛选 关键字/话题/状态/类型 + 区域（scope-filter）+
+	     （双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。筛选 关键字/话题/状态/类型 + 区域（scope-filter）+
 	     表格（活动/话题/类型/状态/时间/主办方）+ 新建编辑弹窗（所属话题/标题/类型/
 	     关联抽奖/封面/奖励文案/简介/起止时间/连续打卡天数/主办方，存草稿与发布）+
-	     发布/结束/取消，操作改本地数据。 -->
+	     发布/结束/取消，演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="话题活动" crumb="社交圈子" active-module="social" active-page="/content/topic-activity">
 		<view class="ct-page">
 			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="活动列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无话题活动" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					empty-text="暂无话题活动" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:topic-activity:delete" text="批量删除" @click="askBatchDelete"></lm-btn>
 					<lm-btn perm="lingmeng:topic-activity:add" cls="primary" text="新建活动" @click="openNew"></lm-btn>
 				</lm-table>
 			</lm-card>
 		</view>
 
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑活动 - ' + mTitle : '新建活动'" variant="legacy" :wide="true">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑活动 - ' + mTitle : '新建活动'" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<text v-if="readonly" class="ta-warn">活动已结束或已取消，仅可查看</text>
 				<view class="lm-head-row">
@@ -33,7 +34,7 @@
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>所属话题</text>
-							<view class="lm-flex-1"><lm-select v-model="mTopic" :options="topicOpts" placeholder="请选择活动挂载的话题"></lm-select></view>
+							<view class="lm-flex-1"><lm-select v-model="mTopicId" :options="topicOpts" placeholder="请选择活动挂载的话题"></lm-select></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
@@ -51,43 +52,43 @@
 					<view v-if="mType == 'lottery'" class="ct-form-col">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>关联抽奖</text>
-							<view class="lm-flex-1"><lm-select v-model="mLottery" :options="lotteryOpts" placeholder="请选择挂载在当前话题下的抽奖活动"></lm-select></view>
+							<view class="lm-flex-1"><lm-select v-model="mLinkId" :options="lotteryOpts" placeholder="请选择挂载在当前话题下的抽奖活动"></lm-select></view>
 						</view>
 					</view>
 					<view v-if="mType == 'check_in'" class="ct-form-col">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>连续打卡天数</text>
-							<view class="lm-flex-1"><lm-input v-model="mCheckDays" placeholder="7"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="mRequiredStreakDays" placeholder="7"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">奖励文案</text>
-							<view class="lm-flex-1"><lm-input v-model="mReward" placeholder="完成打卡可得…"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="mRewardText" placeholder="完成打卡可得…"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">活动简介</text>
-							<view class="lm-flex-1"><lm-textarea v-model="mDesc" placeholder="可选" :rows="3"></lm-textarea></view>
+							<view class="lm-flex-1"><lm-textarea v-model="mDescription" placeholder="可选" :rows="3"></lm-textarea></view>
 						</view>
 					</view>
 					<view class="ct-form-col">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>开始时间</text>
-							<view class="lm-flex-1"><lm-input v-model="mStart" placeholder="选择活动开始时间"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="mStartTime" placeholder="选择活动开始时间"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>结束时间</text>
-							<view class="lm-flex-1"><lm-input v-model="mEnd" placeholder="选择活动结束时间"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="mEndTime" placeholder="选择活动结束时间"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">主办方</text>
-							<view class="lm-flex-1"><lm-input v-model="mOrganizer" placeholder="官方 / 圈子名"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="mOrganizerName" placeholder="官方 / 圈子名"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col">
@@ -111,22 +112,37 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import { assetUrl } from '../../utils/asset.uts'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import contentApi, { rowsOf, totalOf, toastErr, fmtTime, toEpoch, toIso, loadRegionOpts, loadTopicOpts } from '../../api/modules/content.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
+	const checkedIds = ref<string[]>([])
+	const regionOpts = ref<Opt[]>([
+		{ label: '全部区域', value: '' }, { label: '平台', value: '0' },
+		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	])
 
 	type Opt = { label: string, value: string }
 	// 字段对照源 topic-activity/list+edit：topic（所属话题）、title、type check_in 打卡 /
 	// lottery 抽奖、status 0草稿/1已发布/2已结束/3已取消、起止时间、主办方、
 	// 关联抽奖、封面、奖励文案、简介、连续打卡天数、参与人数
+	// 后端真实字段（status 0草稿/1已发布/2已结束/3已取消；写入主办方为 organizer_name，
+	// 响应为 organizer；打卡天数在 config.required_streak_days，响应冗余 required_streak_days）
 	type ActivityItem = {
-		id: number, title: string, topic: string, type: string, status: string,
-		cover: string, reward: string, desc: string, lottery: string,
-		checkDays: number, start: string, end: string, organizer: string,
-		regionId: number, participants: number
+		id: string, topic_id: string, type: string, title: string, cover: string,
+		reward_text: string, description: string, start_time: number, end_time: number,
+		status: number, status_text: string, organizer: string,
+		link_type: string, link_id: string, topic_name: string,
+		circle_id: string | null, circle_name: string, region_id: string,
+		participant_count: number, check_in_count: number, required_streak_days: number,
+		created_by: string, creator_nickname: string, created_at: number
 	}
 
 	const statusOpts: Opt[] = [
@@ -141,36 +157,36 @@
 	const typeFormOpts: Opt[] = [
 		{ label: '打卡', value: 'check_in' }, { label: '抽奖', value: 'lottery' }
 	]
-	const topicFilterOpts: Opt[] = [
-		{ label: '全部话题', value: '' }, { label: '#校园日常', value: '校园日常' },
-		{ label: '#美食打卡', value: '美食打卡' }, { label: '#考研上岸', value: '考研上岸' },
-		{ label: '#萌宠日记', value: '萌宠日记' }, { label: '#夜跑打卡', value: '夜跑打卡' },
-		{ label: '#跨年打卡', value: '跨年打卡' }
-	]
-	const topicOpts: Opt[] = [
-		{ label: '#校园日常', value: '校园日常' }, { label: '#美食打卡', value: '美食打卡' },
-		{ label: '#考研上岸', value: '考研上岸' }, { label: '#萌宠日记', value: '萌宠日记' },
-		{ label: '#夜跑打卡', value: '夜跑打卡' }, { label: '#跨年打卡', value: '跨年打卡' }
-	]
+	const topicFilterOpts = ref<Opt[]>([
+		{ label: '全部话题', value: '' }, { label: '#校园日常', value: '1' },
+		{ label: '#美食打卡', value: '2' }, { label: '#考研上岸', value: '3' },
+		{ label: '#萌宠日记', value: '4' }, { label: '#夜跑打卡', value: '5' },
+		{ label: '#跨年打卡', value: '8' }
+	])
+	const topicOpts = ref<Opt[]>([
+		{ label: '#校园日常', value: '1' }, { label: '#美食打卡', value: '2' },
+		{ label: '#考研上岸', value: '3' }, { label: '#萌宠日记', value: '4' },
+		{ label: '#夜跑打卡', value: '5' }, { label: '#跨年打卡', value: '8' }
+	])
 	const lotteryOpts: Opt[] = [
-		{ label: '新年幸运大抽奖', value: '新年幸运大抽奖' },
-		{ label: '美食探店免单抽奖', value: '美食探店免单抽奖' },
-		{ label: '萌宠用品福袋抽奖', value: '萌宠用品福袋抽奖' }
+		{ label: '新年幸运大抽奖', value: '1' },
+		{ label: '美食探店免单抽奖', value: '2' },
+		{ label: '萌宠用品福袋抽奖', value: '3' }
 	]
-	const regionFormOpts: Opt[] = [
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
+	])
 
 	const store = ref<ActivityItem[]>([
-		{ id: 1, title: '连续打卡7天赢考研资料包', topic: '考研上岸', type: 'check_in', status: '1', cover: '../../static/mock/photo-2.png', reward: '完成打卡可得考研资料包 + 专属徽章', desc: '每天发布一条学习打卡笔记，连续7天不断签', lottery: '', checkDays: 7, start: '2026-12-28 00:00', end: '2027-01-10 23:59', organizer: '考研互助联盟', regionId: 0, participants: 3420 },
-		{ id: 2, title: '新年幸运大抽奖', topic: '跨年打卡', type: 'lottery', status: '1', cover: '../../static/mock/photo-7.png', reward: '一等奖免单券，二等奖周边福袋', desc: '发布跨年打卡笔记即可参与抽奖', lottery: '新年幸运大抽奖', checkDays: 0, start: '2026-12-31 12:00', end: '2027-01-03 23:59', organizer: '官方', regionId: 0, participants: 12840 },
-		{ id: 3, title: '夜跑21天挑战', topic: '夜跑打卡', type: 'check_in', status: '1', cover: '../../static/mock/photo-8.png', reward: '完成挑战得夜跑团纪念T恤', desc: '21天内累计打卡15次，每次不少于3公里', lottery: '', checkDays: 21, start: '2026-12-20 00:00', end: '2027-01-15 23:59', organizer: '郑州夜跑团', regionId: 3, participants: 864 },
-		{ id: 4, title: '美食探店免单抽奖', topic: '美食打卡', type: 'lottery', status: '0', cover: '../../static/mock/photo-4.png', reward: '每周抽3名免单探店', desc: '草稿，待确认商家名单后发布', lottery: '美食探店免单抽奖', checkDays: 0, start: '2027-01-05 10:00', end: '2027-01-31 23:59', organizer: '长沙美食探店', regionId: 2, participants: 0 },
-		{ id: 5, title: '萌宠日常打卡14天', topic: '萌宠日记', type: 'check_in', status: '2', cover: '../../static/mock/photo-6.png', reward: '宠物用品福袋', desc: '连续14天发布萌宠日常', lottery: '', checkDays: 14, start: '2026-12-01 00:00', end: '2026-12-20 23:59', organizer: '萌宠日常', regionId: 0, participants: 5210 },
-		{ id: 6, title: '校园日常随手拍打卡', topic: '校园日常', type: 'check_in', status: '1', cover: '../../static/mock/photo-1.png', reward: '打卡满5天得校园徽章', desc: '记录校园里的小美好', lottery: '', checkDays: 5, start: '2026-12-25 00:00', end: '2027-01-08 23:59', organizer: '武汉校园生活圈', regionId: 1, participants: 6890 },
-		{ id: 7, title: '萌宠用品福袋抽奖', topic: '萌宠日记', type: 'lottery', status: '3', cover: '../../static/mock/photo-6.png', reward: '福袋含猫粮试吃装', desc: '因供应商延期取消', lottery: '萌宠用品福袋抽奖', checkDays: 0, start: '2026-12-15 10:00', end: '2026-12-25 23:59', organizer: '萌宠日常', regionId: 0, participants: 1280 },
-		{ id: 8, title: '武汉过早地图打卡', topic: '美食打卡', type: 'check_in', status: '1', cover: '../../static/mock/photo-1.png', reward: '集齐10家得过早达人称号', desc: '打卡武汉十家过早名店', lottery: '', checkDays: 10, start: '2026-12-26 00:00', end: '2027-01-20 23:59', organizer: '武汉校园生活圈', regionId: 1, participants: 2140 }
+		{ id: '1', topic_id: '3', type: 'check_in', title: '连续打卡7天赢考研资料包', cover: '../../static/mock/photo-2.png', reward_text: '完成打卡可得考研资料包 + 专属徽章', description: '每天发布一条学习打卡笔记，连续7天不断签', start_time: 1798387200, end_time: 1799596740, status: 1, status_text: '', organizer: '考研互助联盟', link_type: '', link_id: '0', topic_name: '考研上岸', circle_id: null, circle_name: '', region_id: '0', participant_count: 3420, check_in_count: 0, required_streak_days: 7, created_by: '0', creator_nickname: '', created_at: 1798387200 },
+		{ id: '2', topic_id: '8', type: 'lottery', title: '新年幸运大抽奖', cover: '../../static/mock/photo-7.png', reward_text: '一等奖免单券，二等奖周边福袋', description: '发布跨年打卡笔记即可参与抽奖', start_time: 1798689600, end_time: 1798991940, status: 1, status_text: '', organizer: '官方', link_type: 'lottery', link_id: '1', topic_name: '跨年打卡', circle_id: null, circle_name: '', region_id: '0', participant_count: 12840, check_in_count: 0, required_streak_days: 0, created_by: '0', creator_nickname: '', created_at: 1798689600 },
+		{ id: '3', topic_id: '5', type: 'check_in', title: '夜跑21天挑战', cover: '../../static/mock/photo-8.png', reward_text: '完成挑战得夜跑团纪念T恤', description: '21天内累计打卡15次，每次不少于3公里', start_time: 1797696000, end_time: 1800028740, status: 1, status_text: '', organizer: '郑州夜跑团', link_type: '', link_id: '0', topic_name: '夜跑打卡', circle_id: null, circle_name: '', region_id: '3', participant_count: 864, check_in_count: 0, required_streak_days: 21, created_by: '0', creator_nickname: '', created_at: 1797696000 },
+		{ id: '4', topic_id: '2', type: 'lottery', title: '美食探店免单抽奖', cover: '../../static/mock/photo-4.png', reward_text: '每周抽3名免单探店', description: '草稿，待确认商家名单后发布', start_time: 1799114400, end_time: 1801411140, status: 0, status_text: '', organizer: '长沙美食探店', link_type: 'lottery', link_id: '2', topic_name: '美食打卡', circle_id: null, circle_name: '', region_id: '2', participant_count: 0, check_in_count: 0, required_streak_days: 0, created_by: '0', creator_nickname: '', created_at: 1799114400 },
+		{ id: '5', topic_id: '4', type: 'check_in', title: '萌宠日常打卡14天', cover: '../../static/mock/photo-6.png', reward_text: '宠物用品福袋', description: '连续14天发布萌宠日常', start_time: 1796054400, end_time: 1797782340, status: 2, status_text: '', organizer: '萌宠日常', link_type: '', link_id: '0', topic_name: '萌宠日记', circle_id: null, circle_name: '', region_id: '0', participant_count: 5210, check_in_count: 0, required_streak_days: 14, created_by: '0', creator_nickname: '', created_at: 1796054400 },
+		{ id: '6', topic_id: '1', type: 'check_in', title: '校园日常随手拍打卡', cover: '../../static/mock/photo-1.png', reward_text: '打卡满5天得校园徽章', description: '记录校园里的小美好', start_time: 1798128000, end_time: 1799423940, status: 1, status_text: '', organizer: '武汉校园生活圈', link_type: '', link_id: '0', topic_name: '校园日常', circle_id: null, circle_name: '', region_id: '1', participant_count: 6890, check_in_count: 0, required_streak_days: 5, created_by: '0', creator_nickname: '', created_at: 1798128000 },
+		{ id: '7', topic_id: '4', type: 'lottery', title: '萌宠用品福袋抽奖', cover: '../../static/mock/photo-6.png', reward_text: '福袋含猫粮试吃装', description: '因供应商延期取消', start_time: 1797300000, end_time: 1798214340, status: 3, status_text: '', organizer: '萌宠日常', link_type: 'lottery', link_id: '3', topic_name: '萌宠日记', circle_id: null, circle_name: '', region_id: '0', participant_count: 1280, check_in_count: 0, required_streak_days: 0, created_by: '0', creator_nickname: '', created_at: 1797300000 },
+		{ id: '8', topic_id: '2', type: 'check_in', title: '武汉过早地图打卡', cover: '../../static/mock/photo-1.png', reward_text: '集齐10家得过早达人称号', description: '打卡武汉十家过早名店', start_time: 1798214400, end_time: 1800460740, status: 1, status_text: '', organizer: '武汉校园生活圈', link_type: '', link_id: '0', topic_name: '美食打卡', circle_id: null, circle_name: '', region_id: '1', participant_count: 2140, check_in_count: 0, required_streak_days: 10, created_by: '0', creator_nickname: '', created_at: 1798214400 }
 	])
 
 	const searchBarOn = ref(true)
@@ -187,8 +203,9 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: region.value, options: regionOpts.value as FilterOption[] },
 		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索活动标题 / 主办方', value: keyword.value, options: [] as FilterOption[] },
-		{ label: '话题', key: 'topic', type: 'select', placeholder: '全部话题', value: topicFilter.value, options: topicFilterOpts as FilterOption[] },
+		{ label: '话题', key: 'topic', type: 'select', placeholder: '全部话题', value: topicFilter.value, options: topicFilterOpts.value as FilterOption[] },
 		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: status.value, options: statusOpts as FilterOption[] },
 		{ label: '类型', key: 'type', type: 'select', placeholder: '全部类型', value: typeFilter.value, options: typeOpts as FilterOption[] }
 	])
@@ -232,24 +249,25 @@
 	}
 
 	const filtered = computed<ActivityItem[]>(() => {
+		if (isApi) return store.value
 		const out: ActivityItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < store.value.length; i++) {
 			const a: ActivityItem = store.value[i]
 			if (kw.length > 0 && a.title.indexOf(kw) < 0 && a.organizer.indexOf(kw) < 0) continue
-			if (!rowInScope(a.regionId, region.value)) continue
-			if (topicFilter.value.length > 0 && a.topic != topicFilter.value) continue
-			if (status.value.length > 0 && a.status != status.value) continue
+			if (!rowInScope(parseInt(a.region_id), region.value)) continue
+			if (topicFilter.value.length > 0 && a.topic_id != topicFilter.value) continue
+			if (status.value.length > 0 && a.status.toString() != status.value) continue
 			if (typeFilter.value.length > 0 && a.type != typeFilter.value) continue
 			out.push(a)
 		}
 		return out
 	})
 	const cols: PtCol[] = [
-		ptCol('title', '活动', 320), ptCol('topic', '话题', 140), ptCol('type', '类型', 90),
+		ptCol('title', '活动', 320), ptCol('topic_name', '话题', 140), ptCol('type', '类型', 90),
 		ptCol('status', '状态', 100), ptCol('time', '时间', 300),
 		ptCol('organizer', '主办方', 160), ptCol('region', '区域', 100),
-		ptCol('participants', '参与人数', 100), ptCol('ops', '操作', 280)
+		ptCol('participant_count', '参与人数', 100), ptCol('ops', '操作', 280)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
@@ -257,26 +275,80 @@
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const a: ActivityItem = filtered.value[i]
 			const acts: PtAct[] = [ptLabelAct('edit', '编辑', '#377DFF')]
-			if (a.status == '0') acts.push(ptLabelAct('publish', '发布', '#0E9F6E'))
-			if (a.status == '1') acts.push(ptLabelAct('end', '结束', '#D97706'))
-			if (a.status == '0' || a.status == '1') acts.push(ptLabelAct('cancel', '取消', '#E5484D'))
+			if (a.status == 0) acts.push(ptLabelAct('publish', '发布', '#0E9F6E'))
+			if (a.status == 1) acts.push(ptLabelAct('end', '结束', '#D97706'))
+			if (a.status == 0 || a.status == 1) acts.push(ptLabelAct('cancel', '取消', '#E5484D'))
+			acts.push(ptLabelAct('delete', '删除', '#E5484D'))
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			out.push(ptRow(a.id, [
-				ptMedia('title', a.title, a.reward.length > 0 ? a.reward : a.desc, a.cover),
-				ptCell('topic', 'text', '#' + a.topic),
+				ptMedia('title', a.title, a.reward_text.length > 0 ? a.reward_text : a.description, a.cover),
+				ptCell('topic_name', 'text', '#' + a.topic_name),
 				ptPill('type', typeLabel(a.type), a.type == 'lottery' ? 'purple' : 'blue'),
-				ptPill('status', statusLabel(a.status), statusKind(a.status)),
-				ptCell('time', 'text', a.start + ' 至 ' + a.end),
+				ptPill('status', a.status_text.length > 0 ? a.status_text : statusLabel(a.status.toString()), statusKind(a.status.toString())),
+				ptCell('time', 'text', fmtTime(a.start_time) + ' 至 ' + fmtTime(a.end_time)),
 				ptCell('organizer', 'text', a.organizer),
-				ptCell('region', 'text', regionName(a.regionId)),
-				ptCell('participants', 'text', a.participants.toString()),
+				ptCell('region', 'text', regionLabel(a)),
+				ptCell('participant_count', 'text', a.participant_count.toString()),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(a.id) >= 0
 		}
 		return out
 	})
-	function findItem(id: number): ActivityItem | null {
+	function regionLabel(a: ActivityItem): string {
+		if (!isApi) return regionName(parseInt(a.region_id))
+		for (let i: number = 0; i < regionOpts.value.length; i++) {
+			if (regionOpts.value[i].value == a.region_id) return regionOpts.value[i].label
+		}
+		return a.region_id == '0' ? '平台' : '区域 ' + a.region_id
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			// admin 列表为裸数组无分页，页面本地切片分页
+			const params: any = { keyword: keyword.value.trim() }
+			if (topicFilter.value.length > 0) params.topic_id = topicFilter.value
+			if (status.value.length > 0) params.status = parseInt(status.value)
+			if (typeFilter.value.length > 0) params.type = typeFilter.value
+			if (region.value.length > 0) params.region_id = region.value
+			const data: any = await contentApi.get('/admin/topic-activities', params)
+			store.value = rowsOf(data) as ActivityItem[]
+			total.value = totalOf(data)
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([keyword, region, topicFilter, status, typeFilter], queueLoad)
+	onMounted(async () => {
+		const opts: Opt[] = await loadRegionOpts(regionOpts.value.slice(1), '平台')
+		regionOpts.value = [{ label: '全部区域', value: '' } as Opt].concat(opts)
+		regionFormOpts.value = opts
+		const topics: Opt[] = await loadTopicOpts(topicOpts.value)
+		topicOpts.value = topics
+		topicFilterOpts.value = [{ label: '全部话题', value: '' } as Opt].concat(topics)
+		load()
+	})
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	function askBatchDelete(): void {
+		confirmKind.value = 'batch'
+		confirmOpen.value = true
+	}
+	function findItem(id: string): ActivityItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -291,62 +363,66 @@
 	}
 	function cloneItem(a: ActivityItem): ActivityItem {
 		return {
-			id: a.id, title: a.title, topic: a.topic, type: a.type, status: a.status,
-			cover: a.cover, reward: a.reward, desc: a.desc, lottery: a.lottery,
-			checkDays: a.checkDays, start: a.start, end: a.end, organizer: a.organizer,
-			regionId: a.regionId, participants: a.participants
+			id: a.id, topic_id: a.topic_id, type: a.type, title: a.title, cover: a.cover,
+			reward_text: a.reward_text, description: a.description,
+			start_time: a.start_time, end_time: a.end_time, status: a.status, status_text: a.status_text,
+			organizer: a.organizer, link_type: a.link_type, link_id: a.link_id, topic_name: a.topic_name,
+			circle_id: a.circle_id, circle_name: a.circle_name, region_id: a.region_id,
+			participant_count: a.participant_count, check_in_count: a.check_in_count,
+			required_streak_days: a.required_streak_days, created_by: a.created_by,
+			creator_nickname: a.creator_nickname, created_at: a.created_at
 		}
 	}
 
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
 	const readonly = ref(false)
-	const mTopic = ref('')
+	const mTopicId = ref('')
 	const mTitle = ref('')
 	const mType = ref('check_in')
-	const mLottery = ref('')
+	const mLinkId = ref('')
 	const mCover = ref('')
-	const mReward = ref('')
-	const mDesc = ref('')
-	const mStart = ref('')
-	const mEnd = ref('')
-	const mCheckDays = ref('7')
-	const mOrganizer = ref('')
+	const mRewardText = ref('')
+	const mDescription = ref('')
+	const mStartTime = ref('')
+	const mEndTime = ref('')
+	const mRequiredStreakDays = ref('7')
+	const mOrganizerName = ref('')
 	const mRegion = ref('0')
 	function openNew(): void {
-		editId.value = 0
+		editId.value = ''
 		readonly.value = false
-		mTopic.value = ''
+		mTopicId.value = ''
 		mTitle.value = ''
 		mType.value = 'check_in'
-		mLottery.value = ''
+		mLinkId.value = ''
 		mCover.value = ''
-		mReward.value = ''
-		mDesc.value = ''
-		mStart.value = ''
-		mEnd.value = ''
-		mCheckDays.value = '7'
-		mOrganizer.value = ''
+		mRewardText.value = ''
+		mDescription.value = ''
+		mStartTime.value = ''
+		mEndTime.value = ''
+		mRequiredStreakDays.value = '7'
+		mOrganizerName.value = ''
 		mRegion.value = '0'
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const a: ActivityItem | null = findItem(id)
 		if (a == null) return
 		editId.value = id
-		readonly.value = a.status == '2' || a.status == '3'
-		mTopic.value = a.topic
+		readonly.value = a.status == 2 || a.status == 3
+		mTopicId.value = a.topic_id
 		mTitle.value = a.title
 		mType.value = a.type
-		mLottery.value = a.lottery
+		mLinkId.value = a.link_id == '0' ? '' : a.link_id
 		mCover.value = a.cover
-		mReward.value = a.reward
-		mDesc.value = a.desc
-		mStart.value = a.start
-		mEnd.value = a.end
-		mCheckDays.value = a.checkDays > 0 ? a.checkDays.toString() : '7'
-		mOrganizer.value = a.organizer
-		mRegion.value = a.regionId.toString()
+		mRewardText.value = a.reward_text
+		mDescription.value = a.description
+		mStartTime.value = fmtTime(a.start_time)
+		mEndTime.value = fmtTime(a.end_time)
+		mRequiredStreakDays.value = a.required_streak_days > 0 ? a.required_streak_days.toString() : '7'
+		mOrganizerName.value = a.organizer
+		mRegion.value = a.region_id
 		dialogOpen.value = true
 	}
 	const assetPickerOn = ref(false)
@@ -355,8 +431,8 @@
 		const url: string = assetUrl(items)
 		if (url.length > 0) { mCover.value = url; uni.showToast({ title: '已选择图片', icon: 'none' }) }
 	}
-	function onSave(targetStatus: string): void {
-		if (mTopic.value.length == 0) {
+	async function onSave(targetStatus: string): Promise<void> {
+		if (mTopicId.value.length == 0) {
 			uni.showToast({ title: '请选择活动挂载的话题', icon: 'none' })
 			return
 		}
@@ -365,50 +441,79 @@
 			uni.showToast({ title: '请输入活动标题', icon: 'none' })
 			return
 		}
-		if (mType.value == 'lottery' && mLottery.value.length == 0) {
+		if (mType.value == 'lottery' && mLinkId.value.length == 0) {
 			uni.showToast({ title: '请选择关联抽奖活动', icon: 'none' })
 			return
 		}
-		let days: number = parseInt(mCheckDays.value)
+		let days: number = parseInt(mRequiredStreakDays.value)
 		if (mType.value == 'check_in' && (isNaN(days) || days <= 0)) {
 			uni.showToast({ title: '请填写连续打卡天数', icon: 'none' })
 			return
 		}
 		if (isNaN(days)) days = 0
-		if (mStart.value.trim().length == 0 || mEnd.value.trim().length == 0) {
+		if (mStartTime.value.trim().length == 0 || mEndTime.value.trim().length == 0) {
 			uni.showToast({ title: '请填写开始与结束时间', icon: 'none' })
 			return
 		}
-		let regionId: number = parseInt(mRegion.value)
-		if (isNaN(regionId)) regionId = 0
-		if (editId.value > 0) {
+		if (isApi) {
+			// 所属区域无后端入参（随话题/圈子派生）；存草稿 publish=false，发布 publish=true
+			try {
+				const body: any = {
+					type: mType.value, title: title, cover: mCover.value,
+					reward_text: mRewardText.value.trim(), description: mDescription.value.trim(),
+					start_time: toIso(toEpoch(mStartTime.value.trim())), end_time: toIso(toEpoch(mEndTime.value.trim())),
+					organizer_name: mOrganizerName.value.trim(),
+					link_type: mType.value == 'lottery' ? 'lottery' : '',
+					link_id: mType.value == 'lottery' ? mLinkId.value : '0',
+					config: mType.value == 'check_in' ? { required_streak_days: days } : {}
+				}
+				if (editId.value.length > 0) {
+					await contentApi.put('/topics/' + mTopicId.value + '/activities/' + editId.value, body)
+					if (targetStatus == '1') await contentApi.post('/topics/' + mTopicId.value + '/activities/' + editId.value + '/publish', {})
+				} else {
+					body.publish = targetStatus == '1'
+					await contentApi.post('/topics/' + mTopicId.value + '/activities', body)
+				}
+				dialogOpen.value = false
+				uni.showToast({ title: (targetStatus == '1' ? '已发布 · ' : '草稿已保存 · ') + title, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const a: ActivityItem | null = findItem(editId.value)
 			if (a == null) return
 			const next: ActivityItem = cloneItem(a)
-			next.topic = mTopic.value
+			next.topic_id = mTopicId.value
 			next.title = title
 			next.type = mType.value
-			next.lottery = mType.value == 'lottery' ? mLottery.value : ''
+			next.link_type = mType.value == 'lottery' ? 'lottery' : ''
+			next.link_id = mType.value == 'lottery' ? mLinkId.value : '0'
 			next.cover = mCover.value
-			next.reward = mReward.value.trim()
-			next.desc = mDesc.value.trim()
-			next.start = mStart.value.trim()
-			next.end = mEnd.value.trim()
-			next.checkDays = mType.value == 'check_in' ? days : 0
-			next.organizer = mOrganizer.value.trim().length > 0 ? mOrganizer.value.trim() : '官方'
-			next.regionId = regionId
-			next.status = targetStatus
+			next.reward_text = mRewardText.value.trim()
+			next.description = mDescription.value.trim()
+			next.start_time = toEpoch(mStartTime.value.trim())
+			next.end_time = toEpoch(mEndTime.value.trim())
+			next.required_streak_days = mType.value == 'check_in' ? days : 0
+			next.organizer = mOrganizerName.value.trim().length > 0 ? mOrganizerName.value.trim() : '官方'
+			next.region_id = mRegion.value
+			next.status = parseInt(targetStatus)
 			replaceItem(next)
 			uni.showToast({ title: (targetStatus == '1' ? '已发布 · ' : '草稿已保存 · ') + title, icon: 'none' })
 		} else {
 			const item: ActivityItem = {
-				id: Date.now() % 100000, title: title, topic: mTopic.value, type: mType.value,
-				status: targetStatus, cover: mCover.value, reward: mReward.value.trim(),
-				desc: mDesc.value.trim(), lottery: mType.value == 'lottery' ? mLottery.value : '',
-				checkDays: mType.value == 'check_in' ? days : 0,
-				start: mStart.value.trim(), end: mEnd.value.trim(),
-				organizer: mOrganizer.value.trim().length > 0 ? mOrganizer.value.trim() : '官方',
-				regionId: regionId, participants: 0
+				id: (Date.now() % 100000).toString(), topic_id: mTopicId.value, type: mType.value,
+				title: title, cover: mCover.value, reward_text: mRewardText.value.trim(),
+				description: mDescription.value.trim(),
+				start_time: toEpoch(mStartTime.value.trim()), end_time: toEpoch(mEndTime.value.trim()),
+				status: parseInt(targetStatus), status_text: '',
+				organizer: mOrganizerName.value.trim().length > 0 ? mOrganizerName.value.trim() : '官方',
+				link_type: mType.value == 'lottery' ? 'lottery' : '',
+				link_id: mType.value == 'lottery' ? mLinkId.value : '0', topic_name: '',
+				circle_id: null, circle_name: '', region_id: mRegion.value,
+				participant_count: 0, check_in_count: 0,
+				required_streak_days: mType.value == 'check_in' ? days : 0,
+				created_by: '0', creator_nickname: '', created_at: Math.floor(Date.now() / 1000)
 			}
 			const list: ActivityItem[] = [item]
 			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
@@ -419,9 +524,12 @@
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'batch') {
+			return { title: '批量删除确认', desc: '确认批量删除已选的 ' + checkedIds.value.length.toString() + ' 个话题活动吗？', okText: '确定删除', primary: false }
+		}
 		const a: ActivityItem | null = findItem(confirmId.value)
 		const name: string = a != null ? a.title : ''
 		if (confirmKind.value == 'publish') {
@@ -430,24 +538,55 @@
 		if (confirmKind.value == 'end') {
 			return { title: '结束确认', desc: '确认提前结束活动“' + name + '”吗？结束后不可再参与。', okText: '确定结束', primary: false }
 		}
+		if (confirmKind.value == 'delete') {
+			return { title: '确认删除', desc: '确认删除活动“' + name + '”吗？', okText: '确定删除', primary: false }
+		}
 		return { title: '取消确认', desc: '确认取消活动“' + name + '”吗？取消后仅可查看。', okText: '确定取消', primary: false }
 	})
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		if (key == 'edit') { openEdit(id); return }
 		confirmId.value = id
 		confirmKind.value = key
 		confirmOpen.value = true
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
+		if (confirmKind.value == 'batch') {
+			if (isApi) {
+				try {
+					await contentApi.post('/admin/topic-activities/batch-delete', { ids: checkedIds.value })
+					uni.showToast({ title: '已批量删除', icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			store.value = store.value.filter((a: ActivityItem): boolean => checkedIds.value.indexOf(a.id) < 0)
+			checkedIds.value = []
+			uni.showToast({ title: '已批量删除', icon: 'none' })
+			return
+		}
 		const a: ActivityItem | null = findItem(confirmId.value)
 		if (a == null) return
+		if (isApi) {
+			try {
+				if (confirmKind.value == 'delete') await contentApi.del('/admin/topic-activities/' + a.id)
+				else await contentApi.post('/topics/' + a.topic_id + '/activities/' + a.id + '/' + confirmKind.value, {})
+				uni.showToast({ title: (confirmKind.value == 'delete' ? '删除成功' : statusLabel(confirmKind.value == 'publish' ? '1' : confirmKind.value == 'end' ? '2' : '3')) + ' · ' + a.title, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (confirmKind.value == 'delete') {
+			store.value = store.value.filter((x: ActivityItem): boolean => x.id != a.id)
+			uni.showToast({ title: '删除成功 · ' + a.title, icon: 'none' })
+			return
+		}
 		const next: ActivityItem = cloneItem(a)
-		if (confirmKind.value == 'publish') next.status = '1'
-		else if (confirmKind.value == 'end') next.status = '2'
-		else next.status = '3'
+		if (confirmKind.value == 'publish') next.status = 1
+		else if (confirmKind.value == 'end') next.status = 2
+		else next.status = 3
 		replaceItem(next)
-		uni.showToast({ title: statusLabel(next.status) + ' · ' + a.title, icon: 'none' })
+		uni.showToast({ title: statusLabel(next.status.toString()) + ' · ' + a.title, icon: 'none' })
 	}
 </script>
 

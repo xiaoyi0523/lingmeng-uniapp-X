@@ -1,23 +1,25 @@
 <template>
 	<!-- 评选活动：复刻 lingmeng pages_admin/selection-activity/list.uvue + edit.uvue 业务
-	     （模拟数据，不对接接口）。筛选 关键字/状态 + 区域（scope-filter）+ 表格
+	     （双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。筛选 关键字/状态 + 区域（scope-filter）+ 表格
 	     （活动/区域/数据/投票期/状态）+ 新建编辑弹窗（挂载圈子/封面/角标/标题/简介/
 	     详情/作品排序/投票起止，存草稿与发布）+ 参选作品弹窗（状态筛选/通过拒绝/
-	     隐藏恢复/排序权重保存）+ 活动审核通过拒绝/结束/取消，操作改本地数据。 -->
+	     隐藏恢复/排序权重保存）+ 活动审核通过拒绝/结束/取消，演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="评选活动" crumb="社交圈子" active-module="social" active-page="/content/selection-activity">
 		<view class="ct-page">
 			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="评选活动列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无评选活动" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					empty-text="暂无评选活动" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:selection-activity:status" text="批量取消" @click="onBatchStatus('cancelled')"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:selection-activity:delete" text="批量删除" @click="askBatchDelete"></lm-btn>
 					<lm-btn perm="lingmeng:selection-activity:add" cls="primary" text="新建活动" @click="openNew"></lm-btn>
 				</lm-table>
 			</lm-card>
 		</view>
 
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑活动 - ' + mTitle : '新建活动'" variant="legacy" :wide="true">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑活动 - ' + mTitle : '新建活动'" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<text v-if="readonly" class="sa-warn">活动已结束、已取消或已拒绝，仅可查看</text>
 				<view class="lm-head-row">
@@ -34,8 +36,8 @@
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">挂载圈子</text>
 							<view class="lm-flex-1">
-								<lm-select v-if="editId == 0" v-model="mCircle" :options="circleOpts" placeholder="请选择圈子"></lm-select>
-								<text v-else class="sa-readonly">{{ mCircle.length > 0 ? mCircle : '未挂载圈子' }}（编辑模式下不可更换圈子）</text>
+								<lm-select v-if="editId.length == 0" v-model="mCircleId" :options="circleOpts" placeholder="请选择圈子"></lm-select>
+								<text v-else class="sa-readonly">{{ mCircleName.length > 0 ? mCircleName : '未挂载圈子' }}（编辑模式下不可更换圈子）</text>
 							</view>
 						</view>
 					</view>
@@ -54,31 +56,31 @@
 					<view class="ct-form-col">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">作品排序</text>
-							<view class="lm-flex-1"><lm-select v-model="mWorkSort" :options="workSortOpts" placeholder="请选择排序方式"></lm-select></view>
+							<view class="lm-flex-1"><lm-select v-model="mSortMode" :options="workSortOpts" placeholder="请选择排序方式"></lm-select></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">活动简介</text>
-							<view class="lm-flex-1"><lm-textarea v-model="mDesc" placeholder="简要介绍活动规则与亮点" :rows="3"></lm-textarea></view>
+							<view class="lm-flex-1"><lm-textarea v-model="mIntroSummary" placeholder="简要介绍活动规则与亮点" :rows="3"></lm-textarea></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">活动详情</text>
-							<view class="lm-flex-1"><lm-textarea v-model="mDetail" placeholder="可填写更详细的图文说明（支持 HTML）" :rows="4"></lm-textarea></view>
+							<view class="lm-flex-1"><lm-textarea v-model="mIntroHtml" placeholder="可填写更详细的图文说明（支持 HTML）" :rows="4"></lm-textarea></view>
 						</view>
 					</view>
 					<view class="ct-form-col">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">投票开始</text>
-							<view class="lm-flex-1"><lm-input v-model="mVoteStart" placeholder="可选，不填则立即开放"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="mVoteStartAt" placeholder="可选，不填则立即开放"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">投票截止</text>
-							<view class="lm-flex-1"><lm-input v-model="mVoteEnd" placeholder="建议设置截止时间"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="mVoteEndAt" placeholder="建议设置截止时间"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col">
@@ -107,10 +109,10 @@
 				</view>
 				<text v-if="visibleWorks.length == 0" class="lm-meta">暂无参选作品</text>
 				<view v-for="(w, wi) in visibleWorks" :key="w.id" class="sa-work-row">
-					<image class="lm-avatar" :src="w.cover" mode="aspectFill"></image>
+					<image class="lm-avatar"  :src="w.media.length > 0 ? (w.media[0].cover.length > 0 ? w.media[0].cover : w.media[0].url) : ''" mode="aspectFill"></image>
 					<view class="lm-flex-body">
 						<text class="sa-work-t">{{ w.title }}</text>
-						<text class="lm-meta">{{ w.author }} · {{ w.votes }} 票 · {{ workStatusLabel(w.status) }}</text>
+						<text class="lm-meta">{{ w.author != null ? w.author.nickname : '' }} · {{ w.vote_count }} 票 · {{ workStatusLabel(w.status) }}</text>
 					</view>
 					<view class="sa-work-weight">
 						<text class="lm-meta">排序权重</text>
@@ -136,28 +138,49 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import { assetUrl } from '../../utils/asset.uts'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import contentApi, { rowsOf, totalOf, toastErr, fmtTime, toEpoch, loadRegionOpts, loadCircleOpts } from '../../api/modules/content.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
+	const checkedIds = ref<string[]>([])
+	const regionOpts = ref<Opt[]>([
+		{ label: '全部区域', value: '' }, { label: '平台', value: '0' },
+		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	])
 
 	type Opt = { label: string, value: string }
 	// 字段对照源 selection-activity/list+edit：title/cover/badge（角标）/circle（挂载圈子）、
 	// status draft 草稿/pending_review 待审核/published 进行中/ended 已结束/
 	// cancelled 已取消/rejected 已拒绝、投票起止、作品数/总票数、作品排序方式
+	// 后端真实字段（status draft/pending_review/published/ended/cancelled/rejected；
+	// sort_mode vote_desc/manual/latest；新建 circle_id 必填、publish_now 直接发布）
 	type SelectionItem = {
-		id: number, title: string, cover: string, badge: string, circle: string,
-		regionId: number, desc: string, detail: string, workSort: string,
-		voteStart: string, voteEnd: string, status: string,
-		works: number, votes: number
+		id: string, region_id: string, circle_id: string, creator_id: string,
+		title: string, logo: string, cover: string, intro_html: string, intro_summary: string,
+		status: string, status_text: string, region_name: string, badge: string,
+		circle_name: string, creator_nickname: string,
+		vote_start_at: number, vote_end_at: number, view_count: number,
+		work_count: number, total_vote_count: number, note_id: string, sort_mode: string,
+		created_at: number, updated_at: number
 	}
 	// 参选作品：title/cover/author/votes、status pending_review/published/rejected/hidden、
 	// sort_weight 排序权重
+	// 参选作品后端真实字段；weightText 为排序权重输入框的本地编辑态（初值 sort_order）
+	type WorkAuthor = { nickname: string, avatar: string }
+	type WorkMedia = { type: string, url: string, cover: string }
 	type WorkItem = {
-		id: number, activityId: number, title: string, cover: string, author: string,
-		votes: number, status: string, weight: number, weightText: string
+		id: string, activity_id: string, circle_id: string, region_id: string, user_id: string,
+		title: string, description: string, media: WorkMedia[], status: string, status_text: string,
+		vote_count: number, rank: number, comment_count: number, sort_order: number,
+		reject_reason: string, author: WorkAuthor | null,
+		created_at: number, weightText: string
 	}
 
 	const statusOpts: Opt[] = [
@@ -172,38 +195,38 @@
 		{ label: '已隐藏', value: 'hidden' }
 	]
 	const workSortOpts: Opt[] = [
-		{ label: '按票数排序', value: 'votes' }, { label: '按权重排序', value: 'weight' },
-		{ label: '按投稿时间', value: 'time' }
+		{ label: '按票数排序', value: 'vote_desc' }, { label: '按权重排序', value: 'manual' },
+		{ label: '按投稿时间', value: 'latest' }
 	]
-	const circleOpts: Opt[] = [
-		{ label: '不挂载圈子', value: '' }, { label: '武汉校园生活圈', value: '武汉校园生活圈' },
-		{ label: '长沙美食探店', value: '长沙美食探店' }, { label: '萌宠日常', value: '萌宠日常' },
-		{ label: '郑州校园墙', value: '郑州校园墙' }, { label: '考研互助联盟', value: '考研互助联盟' }
-	]
-	const regionFormOpts: Opt[] = [
+	const circleOpts = ref<Opt[]>([
+		{ label: '武汉校园生活圈', value: '1' }, { label: '长沙美食探店', value: '3' },
+		{ label: '萌宠日常', value: '6' }, { label: '郑州校园墙', value: '7' },
+		{ label: '考研互助联盟', value: '4' }
+	])
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
+	])
 
 	const store = ref<SelectionItem[]>([
-		{ id: 1, title: '武汉校园摄影大赛', cover: '../../static/mock/photo-7.png', badge: '热门', circle: '武汉校园生活圈', regionId: 1, desc: '拍下你眼中的校园，赢取摄影周边', detail: '投稿需原创，投票期每人每天3票', workSort: 'votes', voteStart: '2026-12-28 10:00', voteEnd: '2027-01-08 23:59', status: 'published', works: 486, votes: 28460 },
-		{ id: 2, title: '最萌宠物评选', cover: '../../static/mock/photo-6.png', badge: '新活动', circle: '萌宠日常', regionId: 0, desc: '晒出你家毛孩子，角逐最萌称号', detail: '照片需清晰，禁止盗图', workSort: 'votes', voteStart: '2026-12-30 10:00', voteEnd: '2027-01-10 23:59', status: 'published', works: 862, votes: 45210 },
-		{ id: 3, title: '长沙美食探店达人评选', cover: '../../static/mock/photo-4.png', badge: '', circle: '长沙美食探店', regionId: 2, desc: '评选年度探店达人', detail: '以探店笔记质量与票数综合评定', workSort: 'weight', voteStart: '2027-01-05 10:00', voteEnd: '2027-01-20 23:59', status: 'pending_review', works: 128, votes: 0 },
-		{ id: 4, title: '郑州校园墙年度表白墙', cover: '../../static/mock/photo-2.png', badge: '', circle: '郑州校园墙', regionId: 3, desc: '年度最受欢迎表白投稿评选', detail: '投稿自动脱敏后展示', workSort: 'time', voteStart: '2026-12-20 10:00', voteEnd: '2026-12-31 23:59', status: 'ended', works: 354, votes: 19840 },
-		{ id: 5, title: '考研笔记分享评选', cover: '../../static/mock/photo-3.png', badge: '', circle: '考研互助联盟', regionId: 0, desc: '分享你的考研笔记，赢资料包', detail: '草稿，待补充奖品说明', workSort: 'votes', voteStart: '', voteEnd: '2027-01-25 23:59', status: 'draft', works: 0, votes: 0 },
-		{ id: 6, title: '跨年烟花摄影评选', cover: '../../static/mock/photo-8.png', badge: '限时', circle: '', regionId: 0, desc: '跨年夜烟花与灯光秀摄影评选', detail: '全平台活动，不挂载圈子', workSort: 'votes', voteStart: '2027-01-01 00:00', voteEnd: '2027-01-05 23:59', status: 'published', works: 693, votes: 32180 },
-		{ id: 7, title: '刷票测试活动', cover: '', badge: '', circle: '', regionId: 1, desc: '违规刷票测试，已拒绝', detail: '', workSort: 'votes', voteStart: '', voteEnd: '', status: 'rejected', works: 12, votes: 340 }
+		{ id: '1', region_id: '1', circle_id: '1', creator_id: '0', title: '武汉校园摄影大赛', logo: '', cover: '../../static/mock/photo-7.png', intro_html: '投稿需原创，投票期每人每天3票', intro_summary: '拍下你眼中的校园，赢取摄影周边', status: 'published', status_text: '', region_name: '', badge: '热门', circle_name: '武汉校园生活圈', creator_nickname: '', vote_start_at: 1798423200, vote_end_at: 1799423940, view_count: 0, work_count: 486, total_vote_count: 28460, note_id: '0', sort_mode: 'vote_desc', created_at: 1798423200, updated_at: 1798423200 },
+		{ id: '2', region_id: '0', circle_id: '6', creator_id: '0', title: '最萌宠物评选', logo: '', cover: '../../static/mock/photo-6.png', intro_html: '照片需清晰，禁止盗图', intro_summary: '晒出你家毛孩子，角逐最萌称号', status: 'published', status_text: '', region_name: '', badge: '新活动', circle_name: '萌宠日常', creator_nickname: '', vote_start_at: 1798596000, vote_end_at: 1799596740, view_count: 0, work_count: 862, total_vote_count: 45210, note_id: '0', sort_mode: 'vote_desc', created_at: 1798596000, updated_at: 1798596000 },
+		{ id: '3', region_id: '2', circle_id: '3', creator_id: '0', title: '长沙美食探店达人评选', logo: '', cover: '../../static/mock/photo-4.png', intro_html: '以探店笔记质量与票数综合评定', intro_summary: '评选年度探店达人', status: 'pending_review', status_text: '', region_name: '', badge: '', circle_name: '长沙美食探店', creator_nickname: '', vote_start_at: 1799114400, vote_end_at: 1800460740, view_count: 0, work_count: 128, total_vote_count: 0, note_id: '0', sort_mode: 'manual', created_at: 1799114400, updated_at: 1799114400 },
+		{ id: '4', region_id: '3', circle_id: '7', creator_id: '0', title: '郑州校园墙年度表白墙', logo: '', cover: '../../static/mock/photo-2.png', intro_html: '投稿自动脱敏后展示', intro_summary: '年度最受欢迎表白投稿评选', status: 'ended', status_text: '', region_name: '', badge: '', circle_name: '郑州校园墙', creator_nickname: '', vote_start_at: 1797732000, vote_end_at: 1798732740, view_count: 0, work_count: 354, total_vote_count: 19840, note_id: '0', sort_mode: 'latest', created_at: 1797732000, updated_at: 1797732000 },
+		{ id: '5', region_id: '0', circle_id: '4', creator_id: '0', title: '考研笔记分享评选', logo: '', cover: '../../static/mock/photo-3.png', intro_html: '草稿，待补充奖品说明', intro_summary: '分享你的考研笔记，赢资料包', status: 'draft', status_text: '', region_name: '', badge: '', circle_name: '考研互助联盟', creator_nickname: '', vote_start_at: 0, vote_end_at: 1800892740, view_count: 0, work_count: 0, total_vote_count: 0, note_id: '0', sort_mode: 'vote_desc', created_at: 0, updated_at: 0 },
+		{ id: '6', region_id: '0', circle_id: '0', creator_id: '0', title: '跨年烟花摄影评选', logo: '', cover: '../../static/mock/photo-8.png', intro_html: '全平台活动，不挂载圈子', intro_summary: '跨年夜烟花与灯光秀摄影评选', status: 'published', status_text: '', region_name: '', badge: '限时', circle_name: '', creator_nickname: '', vote_start_at: 1798732800, vote_end_at: 1799164740, view_count: 0, work_count: 693, total_vote_count: 32180, note_id: '0', sort_mode: 'vote_desc', created_at: 1798732800, updated_at: 1798732800 },
+		{ id: '7', region_id: '1', circle_id: '0', creator_id: '0', title: '刷票测试活动', logo: '', cover: '', intro_html: '', intro_summary: '违规刷票测试，已拒绝', status: 'rejected', status_text: '', region_name: '', badge: '', circle_name: '', creator_nickname: '', vote_start_at: 0, vote_end_at: 0, view_count: 0, work_count: 12, total_vote_count: 340, note_id: '0', sort_mode: 'vote_desc', created_at: 0, updated_at: 0 }
 	])
 	const worksStore = ref<WorkItem[]>([
-		{ id: 11, activityId: 1, title: '珞珈山樱花大道', cover: '../../static/mock/photo-1.png', author: '江城小亦', votes: 3420, status: 'published', weight: 100, weightText: '100' },
-		{ id: 12, activityId: 1, title: '江滩落日与长江大桥', cover: '../../static/mock/photo-7.png', author: '武汉伢', votes: 3180, status: 'published', weight: 90, weightText: '90' },
-		{ id: 13, activityId: 1, title: '图书馆窗边的光', cover: '../../static/mock/photo-2.png', author: '嵩山路少年', votes: 1260, status: 'pending_review', weight: 0, weightText: '0' },
-		{ id: 14, activityId: 1, title: '盗图参赛作品', cover: '../../static/mock/evidence-2.png', author: '夜猫子', votes: 86, status: 'hidden', weight: 0, weightText: '0' },
-		{ id: 21, activityId: 2, title: '橘猫推杯现场', cover: '../../static/mock/photo-6.png', author: '铲屎官阿橘', votes: 5210, status: 'published', weight: 100, weightText: '100' },
-		{ id: 22, activityId: 2, title: '布偶的蓝眼睛', cover: '../../static/mock/photo-4.png', author: '布偶家长', votes: 4860, status: 'published', weight: 95, weightText: '95' },
-		{ id: 23, activityId: 2, title: '柯基的蜜桃臀', cover: '../../static/mock/photo-5.png', author: '星城吃货', votes: 210, status: 'pending_review', weight: 0, weightText: '0' },
-		{ id: 61, activityId: 6, title: '橘子洲烟花全程', cover: '../../static/mock/photo-7.png', author: '橘子洲头', votes: 6230, status: 'published', weight: 100, weightText: '100' },
-		{ id: 62, activityId: 6, title: '江滩灯光秀倒影', cover: '../../static/mock/photo-8.png', author: '武汉伢', votes: 5840, status: 'published', weight: 90, weightText: '90' }
+		{ id: '11', activity_id: '1', circle_id: '0', region_id: '0', user_id: '0', title: '珞珈山樱花大道', description: '', media: [{ type: 'image', url: '../../static/mock/photo-1.png', cover: '../../static/mock/photo-1.png' }], status: 'published', status_text: '', vote_count: 3420, rank: 0, comment_count: 0, sort_order: 100, reject_reason: '', author: { nickname: '江城小亦', avatar: '' }, created_at: 0, weightText: '100' },
+		{ id: '12', activity_id: '1', circle_id: '0', region_id: '0', user_id: '0', title: '江滩落日与长江大桥', description: '', media: [{ type: 'image', url: '../../static/mock/photo-7.png', cover: '../../static/mock/photo-7.png' }], status: 'published', status_text: '', vote_count: 3180, rank: 0, comment_count: 0, sort_order: 90, reject_reason: '', author: { nickname: '武汉伢', avatar: '' }, created_at: 0, weightText: '90' },
+		{ id: '13', activity_id: '1', circle_id: '0', region_id: '0', user_id: '0', title: '图书馆窗边的光', description: '', media: [{ type: 'image', url: '../../static/mock/photo-2.png', cover: '../../static/mock/photo-2.png' }], status: 'pending_review', status_text: '', vote_count: 1260, rank: 0, comment_count: 0, sort_order: 0, reject_reason: '', author: { nickname: '嵩山路少年', avatar: '' }, created_at: 0, weightText: '0' },
+		{ id: '14', activity_id: '1', circle_id: '0', region_id: '0', user_id: '0', title: '盗图参赛作品', description: '', media: [{ type: 'image', url: '../../static/mock/evidence-2.png', cover: '../../static/mock/evidence-2.png' }], status: 'hidden', status_text: '', vote_count: 86, rank: 0, comment_count: 0, sort_order: 0, reject_reason: '', author: { nickname: '夜猫子', avatar: '' }, created_at: 0, weightText: '0' },
+		{ id: '21', activity_id: '2', circle_id: '0', region_id: '0', user_id: '0', title: '橘猫推杯现场', description: '', media: [{ type: 'image', url: '../../static/mock/photo-6.png', cover: '../../static/mock/photo-6.png' }], status: 'published', status_text: '', vote_count: 5210, rank: 0, comment_count: 0, sort_order: 100, reject_reason: '', author: { nickname: '铲屎官阿橘', avatar: '' }, created_at: 0, weightText: '100' },
+		{ id: '22', activity_id: '2', circle_id: '0', region_id: '0', user_id: '0', title: '布偶的蓝眼睛', description: '', media: [{ type: 'image', url: '../../static/mock/photo-4.png', cover: '../../static/mock/photo-4.png' }], status: 'published', status_text: '', vote_count: 4860, rank: 0, comment_count: 0, sort_order: 95, reject_reason: '', author: { nickname: '布偶家长', avatar: '' }, created_at: 0, weightText: '95' },
+		{ id: '23', activity_id: '2', circle_id: '0', region_id: '0', user_id: '0', title: '柯基的蜜桃臀', description: '', media: [{ type: 'image', url: '../../static/mock/photo-5.png', cover: '../../static/mock/photo-5.png' }], status: 'pending_review', status_text: '', vote_count: 210, rank: 0, comment_count: 0, sort_order: 0, reject_reason: '', author: { nickname: '星城吃货', avatar: '' }, created_at: 0, weightText: '0' },
+		{ id: '61', activity_id: '6', circle_id: '0', region_id: '0', user_id: '0', title: '橘子洲烟花全程', description: '', media: [{ type: 'image', url: '../../static/mock/photo-7.png', cover: '../../static/mock/photo-7.png' }], status: 'published', status_text: '', vote_count: 6230, rank: 0, comment_count: 0, sort_order: 100, reject_reason: '', author: { nickname: '橘子洲头', avatar: '' }, created_at: 0, weightText: '100' },
+		{ id: '62', activity_id: '6', circle_id: '0', region_id: '0', user_id: '0', title: '江滩灯光秀倒影', description: '', media: [{ type: 'image', url: '../../static/mock/photo-8.png', cover: '../../static/mock/photo-8.png' }], status: 'published', status_text: '', vote_count: 5840, rank: 0, comment_count: 0, sort_order: 90, reject_reason: '', author: { nickname: '武汉伢', avatar: '' }, created_at: 0, weightText: '90' }
 	])
 
 	const searchBarOn = ref(true)
@@ -218,6 +241,7 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: region.value, options: regionOpts.value as FilterOption[] },
 		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索活动标题 / 圈子', value: keyword.value, options: [] as FilterOption[] },
 		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: status.value, options: statusOpts as FilterOption[] }
 	])
@@ -262,12 +286,18 @@
 	}
 
 	const filtered = computed<SelectionItem[]>(() => {
+		if (isApi) {
+			// 后端列表无 keyword 参数，关键字对当前页过滤（总数为服务端 total）
+			const kw2: string = keyword.value.trim()
+			if (kw2.length == 0) return store.value
+			return store.value.filter((a: SelectionItem): boolean => a.title.indexOf(kw2) >= 0 || a.circle_name.indexOf(kw2) >= 0)
+		}
 		const out: SelectionItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < store.value.length; i++) {
 			const a: SelectionItem = store.value[i]
-			if (kw.length > 0 && a.title.indexOf(kw) < 0 && a.circle.indexOf(kw) < 0) continue
-			if (!rowInScope(a.regionId, region.value)) continue
+			if (kw.length > 0 && a.title.indexOf(kw) < 0 && a.circle_name.indexOf(kw) < 0) continue
+			if (!rowInScope(parseInt(a.region_id), region.value)) continue
 			if (status.value.length > 0 && a.status != status.value) continue
 			out.push(a)
 		}
@@ -280,8 +310,9 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
-		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
+		const end: number = isApi ? filtered.value.length : Math.min(filtered.value.length, start + pageSize.value)
+		for (let i: number = start; i < end; i++) {
 			const a: SelectionItem = filtered.value[i]
 			const acts: PtAct[] = [ptLabelAct('edit', '编辑', '#377DFF'), ptLabelAct('works', '作品', '#7C5CD6')]
 			if (a.status == 'pending_review') {
@@ -292,21 +323,87 @@
 			if (a.status == 'draft' || a.status == 'published' || a.status == 'pending_review') {
 				acts.push(ptLabelAct('cancel', '取消', '#E5484D'))
 			}
+			acts.push(ptLabelAct('delete', '删除', '#E5484D'))
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
-			const voteText: string = (a.voteStart.length > 0 ? a.voteStart : '立即开放') + ' 至 ' + (a.voteEnd.length > 0 ? a.voteEnd : '未设置')
+			const voteText: string = (a.vote_start_at > 0 ? fmtTime(a.vote_start_at) : '立即开放') + ' 至 ' + (a.vote_end_at > 0 ? fmtTime(a.vote_end_at) : '未设置')
 			out.push(ptRow(a.id, [
-				ptMedia('title', a.title + (a.badge.length > 0 ? ' · ' + a.badge : ''), a.circle.length > 0 ? a.circle : '全平台活动', a.cover),
-				ptCell('region', 'text', regionName(a.regionId)),
-				ptCell('stats', 'text', '作品 ' + a.works.toString() + ' · 总票数 ' + a.votes.toString()),
+				ptMedia('title', a.title + (a.badge.length > 0 ? ' · ' + a.badge : ''), a.circle_name.length > 0 ? a.circle_name : '全平台活动', a.cover),
+				ptCell('region', 'text', regionLabel(a)),
+				ptCell('stats', 'text', '作品 ' + a.work_count.toString() + ' · 总票数 ' + a.total_vote_count.toString()),
 				ptCell('vote', 'text', voteText),
-				ptPill('status', statusLabel(a.status), statusKind(a.status)),
+				ptPill('status', a.status_text.length > 0 ? a.status_text : statusLabel(a.status), statusKind(a.status)),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(a.id) >= 0
 		}
 		return out
 	})
-	function findItem(id: number): SelectionItem | null {
+	function regionLabel(a: SelectionItem): string {
+		if (a.region_name != null && a.region_name.length > 0) return a.region_name
+		if (!isApi) return regionName(parseInt(a.region_id))
+		for (let i: number = 0; i < regionOpts.value.length; i++) {
+			if (regionOpts.value[i].value == a.region_id) return regionOpts.value[i].label
+		}
+		return a.region_id == '0' ? '平台' : '区域 ' + a.region_id
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value }
+			if (region.value.length > 0) params.region_id = region.value
+			if (status.value.length > 0) params.status = status.value
+			const data: any = await contentApi.get('/admin/selection-activities', params)
+			store.value = rowsOf(data) as SelectionItem[]
+			total.value = totalOf(data)
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([region, status, page, pageSize], queueLoad)
+	onMounted(async () => {
+		const opts: Opt[] = await loadRegionOpts(regionOpts.value.slice(1), '平台')
+		regionOpts.value = [{ label: '全部区域', value: '' } as Opt].concat(opts)
+		regionFormOpts.value = opts
+		circleOpts.value = await loadCircleOpts(circleOpts.value, '')
+		load()
+	})
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	async function onBatchStatus(status: string): Promise<void> {
+		if (isApi) {
+			try {
+				await contentApi.post('/admin/selection-activities/batch-update', { ids: checkedIds.value, status: status })
+				uni.showToast({ title: '已批量更新状态', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (checkedIds.value.indexOf(store.value[i].id) >= 0) store.value[i].status = status
+		}
+		store.value = store.value.slice()
+		checkedIds.value = []
+		uni.showToast({ title: '已批量更新状态', icon: 'none' })
+	}
+	function askBatchDelete(): void {
+		confirmKind.value = 'batch'
+		confirmOpen.value = true
+	}
+	function findItem(id: string): SelectionItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -321,56 +418,63 @@
 	}
 	function cloneItem(a: SelectionItem): SelectionItem {
 		return {
-			id: a.id, title: a.title, cover: a.cover, badge: a.badge, circle: a.circle,
-			regionId: a.regionId, desc: a.desc, detail: a.detail, workSort: a.workSort,
-			voteStart: a.voteStart, voteEnd: a.voteEnd, status: a.status,
-			works: a.works, votes: a.votes
+			id: a.id, region_id: a.region_id, circle_id: a.circle_id, creator_id: a.creator_id,
+			title: a.title, logo: a.logo, cover: a.cover, intro_html: a.intro_html,
+			intro_summary: a.intro_summary, status: a.status, status_text: a.status_text,
+			region_name: a.region_name, badge: a.badge, circle_name: a.circle_name,
+			creator_nickname: a.creator_nickname, vote_start_at: a.vote_start_at,
+			vote_end_at: a.vote_end_at, view_count: a.view_count, work_count: a.work_count,
+			total_vote_count: a.total_vote_count, note_id: a.note_id, sort_mode: a.sort_mode,
+			created_at: a.created_at, updated_at: a.updated_at
 		}
 	}
 
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
+	const mCircleName = ref('')
 	const readonly = ref(false)
-	const mCircle = ref('')
+	const mCircleId = ref('')
 	const mCover = ref('')
 	const mBadge = ref('')
 	const mTitle = ref('')
-	const mDesc = ref('')
-	const mDetail = ref('')
-	const mWorkSort = ref('votes')
-	const mVoteStart = ref('')
-	const mVoteEnd = ref('')
+	const mIntroSummary = ref('')
+	const mIntroHtml = ref('')
+	const mSortMode = ref('votes')
+	const mVoteStartAt = ref('')
+	const mVoteEndAt = ref('')
 	const mRegion = ref('0')
 	function openNew(): void {
-		editId.value = 0
+		editId.value = ''
 		readonly.value = false
-		mCircle.value = ''
+		mCircleId.value = ''
+		mCircleName.value = ''
 		mCover.value = ''
 		mBadge.value = ''
 		mTitle.value = ''
-		mDesc.value = ''
-		mDetail.value = ''
-		mWorkSort.value = 'votes'
-		mVoteStart.value = ''
-		mVoteEnd.value = ''
+		mIntroSummary.value = ''
+		mIntroHtml.value = ''
+		mSortMode.value = 'vote_desc'
+		mVoteStartAt.value = ''
+		mVoteEndAt.value = ''
 		mRegion.value = '0'
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const a: SelectionItem | null = findItem(id)
 		if (a == null) return
 		editId.value = id
 		readonly.value = a.status == 'ended' || a.status == 'cancelled' || a.status == 'rejected'
-		mCircle.value = a.circle
+		mCircleId.value = a.circle_id
+		mCircleName.value = a.circle_name
 		mCover.value = a.cover
 		mBadge.value = a.badge
 		mTitle.value = a.title
-		mDesc.value = a.desc
-		mDetail.value = a.detail
-		mWorkSort.value = a.workSort
-		mVoteStart.value = a.voteStart
-		mVoteEnd.value = a.voteEnd
-		mRegion.value = a.regionId.toString()
+		mIntroSummary.value = a.intro_summary
+		mIntroHtml.value = a.intro_html
+		mSortMode.value = a.sort_mode
+		mVoteStartAt.value = a.vote_start_at > 0 ? fmtTime(a.vote_start_at) : ''
+		mVoteEndAt.value = a.vote_end_at > 0 ? fmtTime(a.vote_end_at) : ''
+		mRegion.value = a.region_id
 		dialogOpen.value = true
 	}
 	const assetPickerOn = ref(false)
@@ -379,37 +483,66 @@
 		const url: string = assetUrl(items)
 		if (url.length > 0) { mCover.value = url; uni.showToast({ title: '已选择图片', icon: 'none' }) }
 	}
-	function onSave(targetStatus: string): void {
+	async function onSave(targetStatus: string): Promise<void> {
 		const title: string = mTitle.value.trim()
 		if (title.length == 0) {
 			uni.showToast({ title: '请输入活动标题', icon: 'none' })
 			return
 		}
-		let regionId: number = parseInt(mRegion.value)
-		if (isNaN(regionId)) regionId = 0
-		if (editId.value > 0) {
+		if (isApi) {
+			// 所属区域无后端入参（随圈子派生）；新建 circle_id 必填
+			if (editId.value.length == 0 && mCircleId.value.length == 0) {
+				uni.showToast({ title: '请选择挂载圈子', icon: 'none' })
+				return
+			}
+			try {
+				const body: any = {
+					title: title, cover: mCover.value, badge: mBadge.value.trim(),
+					intro_summary: mIntroSummary.value.trim(), intro_html: mIntroHtml.value.trim(),
+					sort_mode: mSortMode.value,
+					vote_start_at: toEpoch(mVoteStartAt.value.trim()), vote_end_at: toEpoch(mVoteEndAt.value.trim())
+				}
+				if (editId.value.length > 0) {
+					await contentApi.put('/admin/selection-activities/' + editId.value, body)
+					await contentApi.patch('/admin/selection-activities/' + editId.value + '/status', { status: targetStatus })
+				} else {
+					body.circle_id = mCircleId.value
+					body.publish_now = targetStatus == 'published'
+					await contentApi.post('/admin/selection-activities', body)
+				}
+				dialogOpen.value = false
+				uni.showToast({ title: (targetStatus == 'published' ? '已发布 · ' : '草稿已保存 · ') + title, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const a: SelectionItem | null = findItem(editId.value)
 			if (a == null) return
 			const next: SelectionItem = cloneItem(a)
 			next.cover = mCover.value
 			next.badge = mBadge.value.trim()
 			next.title = title
-			next.desc = mDesc.value.trim()
-			next.detail = mDetail.value.trim()
-			next.workSort = mWorkSort.value
-			next.voteStart = mVoteStart.value.trim()
-			next.voteEnd = mVoteEnd.value.trim()
-			next.regionId = regionId
+			next.intro_summary = mIntroSummary.value.trim()
+			next.intro_html = mIntroHtml.value.trim()
+			next.sort_mode = mSortMode.value
+			next.vote_start_at = toEpoch(mVoteStartAt.value.trim())
+			next.vote_end_at = toEpoch(mVoteEndAt.value.trim())
+			next.region_id = mRegion.value
 			next.status = targetStatus
 			replaceItem(next)
 			uni.showToast({ title: (targetStatus == 'published' ? '已发布 · ' : '草稿已保存 · ') + title, icon: 'none' })
 		} else {
 			const item: SelectionItem = {
-				id: Date.now() % 100000, title: title, cover: mCover.value,
-				badge: mBadge.value.trim(), circle: mCircle.value, regionId: regionId,
-				desc: mDesc.value.trim(), detail: mDetail.value.trim(),
-				workSort: mWorkSort.value, voteStart: mVoteStart.value.trim(),
-				voteEnd: mVoteEnd.value.trim(), status: targetStatus, works: 0, votes: 0
+				id: (Date.now() % 100000).toString(), region_id: mRegion.value,
+				circle_id: mCircleId.value, creator_id: '0', title: title, logo: '',
+				cover: mCover.value, intro_html: mIntroHtml.value.trim(),
+				intro_summary: mIntroSummary.value.trim(), status: targetStatus, status_text: '',
+				region_name: '', badge: mBadge.value.trim(), circle_name: '',
+				creator_nickname: '', vote_start_at: toEpoch(mVoteStartAt.value.trim()),
+				vote_end_at: toEpoch(mVoteEndAt.value.trim()), view_count: 0,
+				work_count: 0, total_vote_count: 0, note_id: '0', sort_mode: mSortMode.value,
+				created_at: Math.floor(Date.now() / 1000), updated_at: Math.floor(Date.now() / 1000)
 			}
 			const list: SelectionItem[] = [item]
 			for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
@@ -421,7 +554,7 @@
 
 	// 参选作品
 	const worksOpen = ref(false)
-	const worksActivityId = ref(1)
+	const worksActivityId = ref('1')
 	const workStatusFilter = ref('')
 	const worksTitle = computed<string>(() => {
 		const a: SelectionItem | null = findItem(worksActivityId.value)
@@ -430,19 +563,19 @@
 	const worksSummary = computed<string>(() => {
 		const a: SelectionItem | null = findItem(worksActivityId.value)
 		if (a == null) return ''
-		return '共 ' + a.works.toString() + ' 件作品 · 总票数 ' + a.votes.toString() + ' · ' + statusLabel(a.status)
+		return '共 ' + a.work_count.toString() + ' 件作品 · 总票数 ' + a.total_vote_count.toString() + ' · ' + statusLabel(a.status)
 	})
 	const visibleWorks = computed<WorkItem[]>(() => {
 		const out: WorkItem[] = []
 		for (let i: number = 0; i < worksStore.value.length; i++) {
 			const w: WorkItem = worksStore.value[i]
-			if (w.activityId != worksActivityId.value) continue
+			if (w.activity_id != worksActivityId.value) continue
 			if (workStatusFilter.value.length > 0 && w.status != workStatusFilter.value) continue
 			out.push(w)
 		}
 		for (let i: number = 0; i < out.length; i++) {
 			for (let j: number = 0; j + 1 < out.length - i; j++) {
-				if (out[j].weight < out[j + 1].weight) {
+				if (out[j].sort_order < out[j + 1].sort_order) {
 					const tmp: WorkItem = out[j]
 					out[j] = out[j + 1]
 					out[j + 1] = tmp
@@ -451,7 +584,25 @@
 		}
 		return out
 	})
-	function onWorkAction(id: number, key: string): void {
+	async function loadWorks(): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await contentApi.get('/admin/selection-activities/' + worksActivityId.value + '/works', { page: 1, page_size: 100 })
+			const list: WorkItem[] = rowsOf(data) as WorkItem[]
+			for (let i: number = 0; i < list.length; i++) list[i].weightText = list[i].sort_order.toString()
+			worksStore.value = list
+		} catch (e: any) { toastErr(e) }
+	}
+	async function onWorkAction(id: string, key: string): Promise<void> {
+		const target: string = key == 'approve' || key == 'restore' ? 'published' : key == 'reject' ? 'rejected' : 'hidden'
+		if (isApi) {
+			try {
+				await contentApi.patch('/admin/selection-works/' + id + '/status', { status: target })
+				uni.showToast({ title: '作品已' + (key == 'approve' ? '通过' : key == 'reject' ? '拒绝' : key == 'hide' ? '隐藏' : '恢复'), icon: 'none' })
+				loadWorks()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const list: WorkItem[] = []
 		let name: string = ''
 		for (let i: number = 0; i < worksStore.value.length; i++) {
@@ -459,9 +610,12 @@
 			if (w.id == id) {
 				name = w.title
 				const next: WorkItem = {
-					id: w.id, activityId: w.activityId, title: w.title, cover: w.cover,
-					author: w.author, votes: w.votes, status: w.status,
-					weight: w.weight, weightText: w.weightText
+					id: w.id, activity_id: w.activity_id, circle_id: w.circle_id, region_id: w.region_id,
+					user_id: w.user_id, title: w.title, description: w.description, media: w.media,
+					status: w.status, status_text: w.status_text, vote_count: w.vote_count,
+					rank: w.rank, comment_count: w.comment_count, sort_order: w.sort_order,
+					reject_reason: w.reject_reason, author: w.author, created_at: w.created_at,
+					weightText: w.weightText
 				}
 				if (key == 'approve') next.status = 'published'
 				else if (key == 'reject') next.status = 'rejected'
@@ -475,16 +629,34 @@
 		worksStore.value = list
 		uni.showToast({ title: '作品「' + name + '」已' + (key == 'approve' ? '通过' : key == 'reject' ? '拒绝' : key == 'hide' ? '隐藏' : '恢复'), icon: 'none' })
 	}
-	function onSaveWeights(): void {
+	async function onSaveWeights(): Promise<void> {
+		if (isApi) {
+			try {
+				for (let i: number = 0; i < worksStore.value.length; i++) {
+					const w: WorkItem = worksStore.value[i]
+					let weight: number = parseInt(w.weightText)
+					if (isNaN(weight)) weight = 0
+					if (weight != w.sort_order) {
+						await contentApi.patch('/admin/selection-works/' + w.id, { sort_order: weight })
+					}
+				}
+				uni.showToast({ title: '排序权重已保存', icon: 'none' })
+				loadWorks()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const list: WorkItem[] = []
 		for (let i: number = 0; i < worksStore.value.length; i++) {
 			const w: WorkItem = worksStore.value[i]
 			let weight: number = parseInt(w.weightText)
 			if (isNaN(weight)) weight = 0
 			list.push({
-				id: w.id, activityId: w.activityId, title: w.title, cover: w.cover,
-				author: w.author, votes: w.votes, status: w.status,
-				weight: weight, weightText: weight.toString()
+				id: w.id, activity_id: w.activity_id, circle_id: w.circle_id, region_id: w.region_id,
+				user_id: w.user_id, title: w.title, description: w.description, media: w.media,
+				status: w.status, status_text: w.status_text, vote_count: w.vote_count,
+				rank: w.rank, comment_count: w.comment_count, sort_order: weight,
+				reject_reason: w.reject_reason, author: w.author, created_at: w.created_at,
+				weightText: weight.toString()
 			})
 		}
 		worksStore.value = list
@@ -492,9 +664,12 @@
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'batch') {
+			return { title: '批量删除确认', desc: '确认批量删除已选的 ' + checkedIds.value.length.toString() + ' 个评选活动吗？', okText: '确定删除', primary: false }
+		}
 		const a: SelectionItem | null = findItem(confirmId.value)
 		const name: string = a != null ? a.title : ''
 		if (confirmKind.value == 'approve') {
@@ -506,29 +681,59 @@
 		if (confirmKind.value == 'end') {
 			return { title: '结束确认', desc: '确认提前结束活动“' + name + '”吗？结束后停止投票。', okText: '确定结束', primary: false }
 		}
+		if (confirmKind.value == 'delete') {
+			return { title: '确认删除', desc: '确认删除活动“' + name + '”吗？', okText: '确定删除', primary: false }
+		}
 		return { title: '取消确认', desc: '确认取消活动“' + name + '”吗？取消后仅可查看。', okText: '确定取消', primary: false }
 	})
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		if (key == 'edit') { openEdit(id); return }
 		if (key == 'works') {
 			worksActivityId.value = id
 			workStatusFilter.value = ''
 			worksOpen.value = true
+			loadWorks()
 			return
 		}
 		confirmId.value = id
 		confirmKind.value = key
 		confirmOpen.value = true
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
+		if (confirmKind.value == 'batch') {
+			if (isApi) {
+				try {
+					await contentApi.post('/admin/selection-activities/batch-delete', { ids: checkedIds.value })
+					uni.showToast({ title: '已批量删除', icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			store.value = store.value.filter((a: SelectionItem): boolean => checkedIds.value.indexOf(a.id) < 0)
+			checkedIds.value = []
+			uni.showToast({ title: '已批量删除', icon: 'none' })
+			return
+		}
 		const a: SelectionItem | null = findItem(confirmId.value)
 		if (a == null) return
+		const target: string = confirmKind.value == 'approve' ? 'published' : confirmKind.value == 'reject' ? 'rejected' : confirmKind.value == 'end' ? 'ended' : 'cancelled'
+		if (isApi) {
+			try {
+				if (confirmKind.value == 'delete') await contentApi.del('/admin/selection-activities/' + a.id)
+				else await contentApi.patch('/admin/selection-activities/' + a.id + '/status', { status: target })
+				uni.showToast({ title: (confirmKind.value == 'delete' ? '删除成功' : statusLabel(target)) + ' · ' + a.title, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (confirmKind.value == 'delete') {
+			store.value = store.value.filter((x: SelectionItem): boolean => x.id != a.id)
+			uni.showToast({ title: '删除成功 · ' + a.title, icon: 'none' })
+			return
+		}
 		const next: SelectionItem = cloneItem(a)
-		if (confirmKind.value == 'approve') next.status = 'published'
-		else if (confirmKind.value == 'reject') next.status = 'rejected'
-		else if (confirmKind.value == 'end') next.status = 'ended'
-		else next.status = 'cancelled'
+		next.status = target
 		replaceItem(next)
 		uni.showToast({ title: statusLabel(next.status) + ' · ' + a.title, icon: 'none' })
 	}

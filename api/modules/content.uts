@@ -1,5 +1,161 @@
-// 内容接口（待对接）：笔记/评论/圈子/举报
-// 对照来源：灵萌 uniapp/pages_admin/utils/api/ 下 note.uts、comment.uts、circle.uts、governance.uts
-// 本批只建结构占位，不写假数据；逐页对接时按页面实际调用移植。
-const contentApi = {}
-export default contentApi
+// 社交圈子接口（批次B）：笔记/热度日志/圈子分类/入圈申请/话题/话题PK/话题活动/
+// 评选活动/匿名身份/表情包/虚拟权益/评分分类/评分管理。
+// 口径：页面字段直接用后端真实字段名，无字段映射层；本文件只做真实请求转发与
+// 通用小工具（分页解包、epoch 时间格式化、下拉选项加载）。业务路径不带 /api/v1
+// 前缀（client 自动补）。演示模式请求层硬拦截零请求，页面按 isApiMode() 分流，
+// 演示数据与接口返回同结构。雪花 ID 全程字符串。
+//
+// 各页真实端点（联调核实，详见 docs/社交圈子与用户体系接口适配盘点.md）：
+// 笔记 GET/POST /notes、PUT/DELETE /notes/:id、PATCH /notes/:id/status、
+//   POST /notes/:id/pin|circle-pin|hot|featured、POST /notes/batch-delete|batch-update、
+//   GET /notes/:id/lifecycle-logs
+// 热度日志 GET /note-popularity-logs、GET /note-popularity-engine/explain/:note_id
+// 圈子分类 GET/POST /circle-categories、PUT/DELETE /circle-categories/:id、
+//   POST /circle-categories/batch-update|batch-delete
+// 入圈申请 GET /admin/circle-member-applies、POST /circles/:id/members/:uid/audit、
+//   POST /admin/circle-member-applies/batch-audit
+// 话题 GET/POST /topics、PUT/DELETE /topics/:id、POST /topics/batch-update|batch-delete
+// 话题PK GET/POST /topic-pks、PUT/DELETE /topic-pks/:id、POST /topic-pks/:id/cancel、
+//   POST /topic-pks/batch-delete|batch-cancel
+// 话题活动 GET /admin/topic-activities、POST /topics/:id/activities、
+//   PUT /topics/:id/activities/:aid、POST .../publish|cancel|end、
+//   DELETE /admin/topic-activities/:id、POST /admin/topic-activities/batch-delete
+// 评选活动 GET/POST /admin/selection-activities、PUT/DELETE /admin/selection-activities/:id、
+//   PATCH /admin/selection-activities/:id/status、POST .../batch-update|batch-delete、
+//   GET /admin/selection-activities/:id/works、PATCH /admin/selection-works/:id[/status]
+// 匿名 GET/POST /anonymous-identities/admin、PUT /anonymous-identities/admin/:id、
+//   PUT /anonymous-identities/admin/:id/status、POST /anonymous-identities/admin/batch-update
+// 表情 GET/POST /admin/emoji、PUT/DELETE /admin/emoji/:id、POST /admin/emoji/import-builtin、
+//   POST /admin/emoji/batch-update|batch-delete
+// 虚拟权益 GET/POST /admin/entitlements/emoji-packs|decorations、PUT .../:id、
+//   POST .../batch-update|batch-delete
+// 评分 GET/POST /rating/categories、PUT/DELETE /rating/categories/:id、
+//   POST /rating/categories/batch-update|batch-delete、GET /rating/items、
+//   POST /rating/categories/:id/items、PUT/DELETE /rating/items/:id、
+//   POST /rating/items/batch-delete、GET/PUT /rating/platform-settings
+
+import api from '../client.uts'
+import { isApiMode } from '../config.uts'
+
+export type Opt = { label: string, value: string }
+
+// 通用真实调用：showError:false 由页面统一弹一处（见 api/README 约定）
+const contentApi: any = {
+	get(path: string, params: any): Promise<any> {
+		return api.get(path, params, { showError: false }) as Promise<any>
+	},
+	post(path: string, body: any): Promise<any> {
+		return api.post(path, body, { showError: false }) as Promise<any>
+	},
+	put(path: string, body: any): Promise<any> {
+		return api.put(path, body, { showError: false }) as Promise<any>
+	},
+	patch(path: string, body: any): Promise<any> {
+		return api.patch(path, body, { showError: false }) as Promise<any>
+	},
+	del(path: string): Promise<any> {
+		return api.del(path, null, { showError: false }) as Promise<any>
+	}
+}
+export default contentApi as any
+
+// 列表解包：后端分页 {list,total,...} 与个别裸数组（话题活动 admin 列表）都收
+export function rowsOf(data: any): any[] {
+	if (data == null) return [] as any[]
+	if (Array.isArray(data)) return data as any[]
+	if (data.list != null && Array.isArray(data.list)) return data.list as any[]
+	return [] as any[]
+}
+export function totalOf(data: any): number {
+	if (data != null && data.total != null) return Number(data.total)
+	return rowsOf(data).length
+}
+
+// 错误文案统一承接（页面 catch 后 toast 一处）
+export function errText(e: any): string {
+	if (e != null && e.message != null && String(e.message).length > 0) return String(e.message)
+	return '请求失败'
+}
+export function toastErr(e: any): void {
+	uni.showToast({ title: errText(e), icon: 'none' })
+}
+
+// epoch 秒 -> 'YYYY-MM-DD HH:mm'；0/空留 —
+export function fmtTime(sec: any): string {
+	const n = Number(sec)
+	if (isNaN(n) || n <= 0) return '—'
+	const d = new Date(n * 1000)
+	return d.getFullYear().toString() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+		' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+}
+export function fmtDate(sec: any): string {
+	const n = Number(sec)
+	if (isNaN(n) || n <= 0) return '—'
+	const d = new Date(n * 1000)
+	return d.getFullYear().toString() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
+}
+function pad2(n: number): string { return n < 10 ? '0' + n.toString() : n.toString() }
+
+// 表单时间字符串（'YYYY-MM-DD' 或 'YYYY-MM-DD HH:mm'）-> epoch 秒，解析失败 0
+export function toEpoch(s: string): number {
+	const t = s != null ? s.trim() : ''
+	if (t.length == 0) return 0
+	const d = new Date(t.replace(' ', 'T'))
+	const ms = d.getTime()
+	return isNaN(ms) ? 0 : Math.floor(ms / 1000)
+}
+// epoch 秒 -> 后端 time.Time 字段接受的 RFC3339（话题PK/话题活动 start_time 等）
+export function toIso(sec: number): string {
+	return new Date(sec * 1000).toISOString()
+}
+
+// 区域下拉：演示模式用页面给的演示选项零请求；接口模式拉真实区域（缓存一份）
+let regionCache: Opt[] | null = null
+export async function loadRegionOpts(demoOpts: Opt[], platformLabel: string): Promise<Opt[]> {
+	if (!isApiMode()) return demoOpts
+	if (regionCache != null) return withPlatform(regionCache, platformLabel)
+	try {
+		const data: any = await contentApi.get('/system/regions', { admin: true })
+		const list = rowsOf(data)
+		const out: Opt[] = []
+		for (let i = 0; i < list.length; i++) {
+			out.push({ label: String(list[i].name), value: String(list[i].region_id) } as Opt)
+		}
+		regionCache = out
+		return withPlatform(out, platformLabel)
+	} catch (_e: any) {
+		return withPlatform([] as Opt[], platformLabel)
+	}
+}
+function withPlatform(regions: Opt[], platformLabel: string): Opt[] {
+	if (platformLabel.length == 0) return regions
+	return [{ label: platformLabel, value: '0' } as Opt].concat(regions)
+}
+
+// 圈子下拉（话题/评选/评分等表单选所属圈子）：接口模式拉真实圈子，演示用页面选项
+export async function loadCircleOpts(demoOpts: Opt[], emptyLabel: string): Promise<Opt[]> {
+	if (!isApiMode()) return demoOpts
+	try {
+		const data: any = await contentApi.get('/circles', { page: 1, page_size: 100 })
+		const list = rowsOf(data)
+		const out: Opt[] = emptyLabel.length > 0 ? [{ label: emptyLabel, value: '' } as Opt] : [] as Opt[]
+		for (let i = 0; i < list.length; i++) {
+			out.push({ label: String(list[i].name), value: String(list[i].id) } as Opt)
+		}
+		return out
+	} catch (_e: any) { return demoOpts }
+}
+
+// 话题下拉（话题PK 双方/话题活动所属话题）
+export async function loadTopicOpts(demoOpts: Opt[]): Promise<Opt[]> {
+	if (!isApiMode()) return demoOpts
+	try {
+		const data: any = await contentApi.get('/topics', { page: 1, page_size: 100 })
+		const list = rowsOf(data)
+		const out: Opt[] = []
+		for (let i = 0; i < list.length; i++) {
+			out.push({ label: String(list[i].name), value: String(list[i].id) } as Opt)
+		}
+		return out
+	} catch (_e: any) { return demoOpts }
+}

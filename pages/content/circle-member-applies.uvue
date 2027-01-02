@@ -1,16 +1,17 @@
 <template>
-	<!-- 入圈申请：复刻 lingmeng pages_admin/circle/member-applies.uvue 业务（模拟数据，
-	     不对接接口）。筛选 关键字/圈子/状态 + 区域（scope-filter）+ 表格
+	<!-- 入圈申请：复刻 lingmeng pages_admin/circle/member-applies.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。筛选 关键字/圈子/状态 + 区域（scope-filter）+ 表格
 	     （圈子/申请人/申请说明/申请时间/状态）+ 通过 + 拒绝弹窗（原因必填），
-	     操作改本地数据。 -->
+	     演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="入圈申请" crumb="社交圈子" active-module="social" active-page="/content/circle-member-applies">
 		<view class="ct-page">
 			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="申请列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无待审核申请" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					empty-text="暂无待审核申请" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:circle-member-applies:approve" text="批量通过" @click="onBatchApprove"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="lingmeng:circle-member-applies:reject" text="批量拒绝" @click="openBatchReject"></lm-btn>
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
 				</lm-table>
 			</lm-card>
@@ -22,8 +23,8 @@
 				<view class="lm-head-row">
 					<image class="ma-hero-img" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="ma-hero-body">
-						<text class="ma-hero-t">{{ rejectItem.applicant }} 申请加入「{{ rejectItem.circle }}」</text>
-						<text class="lm-hint">{{ rejectItem.message }}</text>
+						<text class="ma-hero-t">{{ rejectId.length > 0 ? rejectItem.nickname + ' 申请加入「' + rejectItem.circle_name + '」' : '批量拒绝已选 ' + checkedIds.length + ' 条申请' }}</text>
+						<text class="lm-hint">{{ rejectItem.apply_message }}</text>
 					</view>
 				</view>
 				<view class="ct-form-row">
@@ -46,45 +47,56 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import contentApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts, loadCircleOpts } from '../../api/modules/content.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
+	const checkedIds = ref<string[]>([])
+	const regionOpts = ref<Opt[]>([
+		{ label: '全部区域', value: '' }, { label: '平台', value: '0' },
+		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
+	])
 
 	type Opt = { label: string, value: string }
 	// 字段对照源 circle/member-applies：circle（圈子名/Logo）、applicant（申请人昵称/头像）、
 	// message 申请说明、申请时间、status pending/approved/rejected、拒绝原因
+	// 后端真实字段（status pending 待审核 / active 已通过 / rejected 已拒绝）
 	type ApplyItem = {
-		id: number, circle: string, circleLogo: string, regionId: number,
-		applicant: string, uid: string, message: string, time: string,
-		status: string, rejectReason: string
+		id: string, circle_id: string, user_id: string, nickname: string, avatar: string,
+		role: string, status: string, apply_message: string, apply_time: number,
+		circle_name: string, circle_logo: string, region_id: string, audit_reason: string
 	}
 
 	const statusOpts: Opt[] = [
 		{ label: '全部状态', value: '' }, { label: '待审核', value: 'pending' },
-		{ label: '已通过', value: 'approved' }, { label: '已拒绝', value: 'rejected' }
+		{ label: '已通过', value: 'active' }, { label: '已拒绝', value: 'rejected' }
 	]
-	const circleFilterOpts: Opt[] = [
-		{ label: '全部圈子', value: '' }, { label: '武汉校园生活圈', value: '武汉校园生活圈' },
-		{ label: '武大二手闲置', value: '武大二手闲置' }, { label: '长沙美食探店', value: '长沙美食探店' },
-		{ label: '考研互助联盟', value: '考研互助联盟' }, { label: '郑州夜跑团', value: '郑州夜跑团' },
-		{ label: '萌宠日常', value: '萌宠日常' }, { label: '长沙同城交友', value: '长沙同城交友' }
-	]
+	const circleFilterOpts = ref<Opt[]>([
+		{ label: '全部圈子', value: '' }, { label: '武汉校园生活圈', value: '1' },
+		{ label: '武大二手闲置', value: '2' }, { label: '长沙美食探店', value: '3' },
+		{ label: '考研互助联盟', value: '4' }, { label: '郑州夜跑团', value: '5' },
+		{ label: '萌宠日常', value: '6' }, { label: '长沙同城交友', value: '8' }
+	])
 
 	const store = ref<ApplyItem[]>([
-		{ id: 1, circle: '武大二手闲置', circleLogo: '../../static/mock/logo-circle-2.png', regionId: 1, applicant: '珞珈小新', uid: '100812', message: '武大在读，想出教材和台灯，已完成学生认证', time: '2027-01-01 06:42', status: 'pending', rejectReason: '' },
-		{ id: 2, circle: '考研互助联盟', circleLogo: '../../static/mock/logo-circle-4.png', regionId: 0, applicant: '二战考生', uid: '100655', message: '今年二战武大新传，想找研友一起打卡监督', time: '2027-01-01 05:18', status: 'pending', rejectReason: '' },
-		{ id: 3, circle: '长沙同城交友', circleLogo: '../../static/mock/logo-circle-8.png', regionId: 2, applicant: '橘子汽水', uid: '100429', message: '刚来长沙工作，想找周末探店和羽毛球搭子', time: '2027-01-01 01:36', status: 'pending', rejectReason: '' },
-		{ id: 4, circle: '武汉校园生活圈', circleLogo: '../../static/mock/logo-circle-1.png', regionId: 1, applicant: '江城新生', uid: '100977', message: '大一新生，想了解选课和社团招新', time: '2026-12-31 23:54', status: 'pending', rejectReason: '' },
-		{ id: 5, circle: '郑州夜跑团', circleLogo: '../../static/mock/logo-circle-5.png', regionId: 3, applicant: '晨跑小白', uid: '100733', message: '配速六分半，想跟团跑周六的长距离', time: '2026-12-31 22:21', status: 'pending', rejectReason: '' },
-		{ id: 6, circle: '萌宠日常', circleLogo: '../../static/mock/logo-circle-6.png', regionId: 0, applicant: '布偶家长', uid: '100518', message: '家里两只布偶，想交流猫粮和绝育经验', time: '2026-12-31 21:09', status: 'pending', rejectReason: '' },
-		{ id: 7, circle: '长沙美食探店', circleLogo: '../../static/mock/logo-circle-3.png', regionId: 2, applicant: '湘菜爱好者', uid: '100664', message: '本地人，私藏十几家苍蝇馆子可以分享', time: '2026-12-31 19:47', status: 'approved', rejectReason: '' },
-		{ id: 8, circle: '武大二手闲置', circleLogo: '../../static/mock/logo-circle-2.png', regionId: 1, applicant: '数码老白', uid: '101102', message: '想批量收二手手机，量大价优', time: '2026-12-31 18:30', status: 'rejected', rejectReason: '疑似商家批量收货，不符合个人闲置定位' },
-		{ id: 9, circle: '考研互助联盟', circleLogo: '../../static/mock/logo-circle-4.png', regionId: 0, applicant: '上岸学姐', uid: '100077', message: '已上岸，想回来分享复试经验', time: '2026-12-31 16:12', status: 'approved', rejectReason: '' },
-		{ id: 10, circle: '武汉校园生活圈', circleLogo: '../../static/mock/logo-circle-1.png', regionId: 1, applicant: '夜猫子', uid: '101204', message: '进来看看', time: '2026-12-31 15:03', status: 'pending', rejectReason: '' },
-		{ id: 11, circle: '长沙同城交友', circleLogo: '../../static/mock/logo-circle-8.png', regionId: 2, applicant: '星城夜归人', uid: '100891', message: '想参加周末的桌游局，已实名认证', time: '2026-12-31 13:26', status: 'pending', rejectReason: '' },
-		{ id: 12, circle: '郑州夜跑团', circleLogo: '../../static/mock/logo-circle-5.png', regionId: 3, applicant: '黄河风', uid: '100689', message: '老成员换号重新申请', time: '2026-12-31 11:40', status: 'approved', rejectReason: '' }
+		{ id: '1', circle_id: '2', user_id: '100812', nickname: '珞珈小新', avatar: '', role: 'member', status: 'pending', apply_message: '武大在读，想出教材和台灯，已完成学生认证', apply_time: 1798756920, circle_name: '武大二手闲置', circle_logo: '../../static/mock/logo-circle-2.png', region_id: '1', audit_reason: '' },
+		{ id: '2', circle_id: '4', user_id: '100655', nickname: '二战考生', avatar: '', role: 'member', status: 'pending', apply_message: '今年二战武大新传，想找研友一起打卡监督', apply_time: 1798751880, circle_name: '考研互助联盟', circle_logo: '../../static/mock/logo-circle-4.png', region_id: '0', audit_reason: '' },
+		{ id: '3', circle_id: '8', user_id: '100429', nickname: '橘子汽水', avatar: '', role: 'member', status: 'pending', apply_message: '刚来长沙工作，想找周末探店和羽毛球搭子', apply_time: 1798738560, circle_name: '长沙同城交友', circle_logo: '../../static/mock/logo-circle-8.png', region_id: '2', audit_reason: '' },
+		{ id: '4', circle_id: '1', user_id: '100977', nickname: '江城新生', avatar: '', role: 'member', status: 'pending', apply_message: '大一新生，想了解选课和社团招新', apply_time: 1798732440, circle_name: '武汉校园生活圈', circle_logo: '../../static/mock/logo-circle-1.png', region_id: '1', audit_reason: '' },
+		{ id: '5', circle_id: '5', user_id: '100733', nickname: '晨跑小白', avatar: '', role: 'member', status: 'pending', apply_message: '配速六分半，想跟团跑周六的长距离', apply_time: 1798726860, circle_name: '郑州夜跑团', circle_logo: '../../static/mock/logo-circle-5.png', region_id: '3', audit_reason: '' },
+		{ id: '6', circle_id: '6', user_id: '100518', nickname: '布偶家长', avatar: '', role: 'member', status: 'pending', apply_message: '家里两只布偶，想交流猫粮和绝育经验', apply_time: 1798722540, circle_name: '萌宠日常', circle_logo: '../../static/mock/logo-circle-6.png', region_id: '0', audit_reason: '' },
+		{ id: '7', circle_id: '3', user_id: '100664', nickname: '湘菜爱好者', avatar: '', role: 'member', status: 'active', apply_message: '本地人，私藏十几家苍蝇馆子可以分享', apply_time: 1798717620, circle_name: '长沙美食探店', circle_logo: '../../static/mock/logo-circle-3.png', region_id: '2', audit_reason: '' },
+		{ id: '8', circle_id: '2', user_id: '101102', nickname: '数码老白', avatar: '', role: 'member', status: 'rejected', apply_message: '想批量收二手手机，量大价优', apply_time: 1798713000, circle_name: '武大二手闲置', circle_logo: '../../static/mock/logo-circle-2.png', region_id: '1', audit_reason: '疑似商家批量收货，不符合个人闲置定位' },
+		{ id: '9', circle_id: '4', user_id: '100077', nickname: '上岸学姐', avatar: '', role: 'member', status: 'active', apply_message: '已上岸，想回来分享复试经验', apply_time: 1798704720, circle_name: '考研互助联盟', circle_logo: '../../static/mock/logo-circle-4.png', region_id: '0', audit_reason: '' },
+		{ id: '10', circle_id: '1', user_id: '101204', nickname: '夜猫子', avatar: '', role: 'member', status: 'pending', apply_message: '进来看看', apply_time: 1798700580, circle_name: '武汉校园生活圈', circle_logo: '../../static/mock/logo-circle-1.png', region_id: '1', audit_reason: '' },
+		{ id: '11', circle_id: '8', user_id: '100891', nickname: '星城夜归人', avatar: '', role: 'member', status: 'pending', apply_message: '想参加周末的桌游局，已实名认证', apply_time: 1798694760, circle_name: '长沙同城交友', circle_logo: '../../static/mock/logo-circle-8.png', region_id: '2', audit_reason: '' },
+		{ id: '12', circle_id: '5', user_id: '100689', nickname: '黄河风', avatar: '', role: 'member', status: 'active', apply_message: '老成员换号重新申请', apply_time: 1798688400, circle_name: '郑州夜跑团', circle_logo: '../../static/mock/logo-circle-5.png', region_id: '3', audit_reason: '' }
 	])
 
 	const searchBarOn = ref(true)
@@ -100,8 +112,9 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: region.value, options: regionOpts.value as FilterOption[] },
 		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索申请人 / 申请说明', value: keyword.value, options: [] as FilterOption[] },
-		{ label: '圈子', key: 'circle', type: 'select', placeholder: '全部圈子', value: circleFilter.value, options: circleFilterOpts as FilterOption[] },
+		{ label: '圈子', key: 'circle', type: 'select', placeholder: '全部圈子', value: circleFilter.value, options: circleFilterOpts.value as FilterOption[] },
 		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: status.value, options: statusOpts as FilterOption[] }
 	])
 	function onFilterChange(key: string, value: string): void {
@@ -123,44 +136,47 @@
 		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
 	}
 	function onRefresh(): void {
+		if (isApi) load()
 		uni.showToast({ title: '已刷新入圈申请', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
 
 	function statusLabel(s: string): string {
-		if (s == 'approved') return '已通过'
+		if (s == 'active') return '已通过'
 		if (s == 'rejected') return '已拒绝'
 		return '待审核'
 	}
 	function statusKind(s: string): string {
-		if (s == 'approved') return 'green'
+		if (s == 'active') return 'green'
 		if (s == 'rejected') return 'red'
 		return 'orange'
 	}
 
 	const filtered = computed<ApplyItem[]>(() => {
+		if (isApi) return store.value
 		const out: ApplyItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < store.value.length; i++) {
 			const a: ApplyItem = store.value[i]
-			if (kw.length > 0 && a.applicant.indexOf(kw) < 0 && a.message.indexOf(kw) < 0 && a.circle.indexOf(kw) < 0) continue
-			if (!rowInScope(a.regionId, region.value)) continue
-			if (circleFilter.value.length > 0 && a.circle != circleFilter.value) continue
+			if (kw.length > 0 && a.nickname.indexOf(kw) < 0 && a.apply_message.indexOf(kw) < 0 && a.circle_name.indexOf(kw) < 0) continue
+			if (!rowInScope(parseInt(a.region_id), region.value)) continue
+			if (circleFilter.value.length > 0 && a.circle_id != circleFilter.value) continue
 			if (status.value.length > 0 && a.status != status.value) continue
 			out.push(a)
 		}
 		return out
 	})
 	const cols: PtCol[] = [
-		ptCol('circle', '圈子', 280), ptCol('applicant', '申请人', 200),
-		ptCol('message', '申请说明', 360), ptCol('region', '区域', 100),
-		ptCol('time', '申请时间', 170), ptCol('status', '状态', 120), ptCol('ops', '操作', 200)
+		ptCol('circle_name', '圈子', 280), ptCol('nickname', '申请人', 200),
+		ptCol('apply_message', '申请说明', 360), ptCol('region', '区域', 100),
+		ptCol('apply_time', '申请时间', 170), ptCol('status', '状态', 120), ptCol('ops', '操作', 200)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
-		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
+		const end: number = isApi ? filtered.value.length : Math.min(filtered.value.length, start + pageSize.value)
+		for (let i: number = start; i < end; i++) {
 			const a: ApplyItem = filtered.value[i]
 			const acts: PtAct[] = []
 			if (a.status == 'pending') {
@@ -171,20 +187,97 @@
 			}
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
-			const msg: string = a.status == 'rejected' && a.rejectReason.length > 0 ? a.message + '（拒绝原因：' + a.rejectReason + '）' : a.message
+			const msg: string = a.status == 'rejected' && a.audit_reason.length > 0 ? a.apply_message + '（拒绝原因：' + a.audit_reason + '）' : a.apply_message
 			out.push(ptRow(a.id, [
-				ptMedia('circle', a.circle, regionName(a.regionId), a.circleLogo),
-				ptPerson('applicant', a.applicant, 'UID ' + a.uid, ''),
-				ptCell('message', 'text', msg),
-				ptCell('region', 'text', regionName(a.regionId)),
-				ptCell('time', 'text', a.time),
+				ptMedia('circle_name', a.circle_name, regionLabel(a), a.circle_logo),
+				ptPerson('nickname', a.nickname, 'UID ' + a.user_id, a.avatar),
+				ptCell('apply_message', 'text', msg),
+				ptCell('region', 'text', regionLabel(a)),
+				ptCell('apply_time', 'text', fmtTime(a.apply_time)),
 				ptPill('status', statusLabel(a.status), statusKind(a.status)),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(a.id) >= 0
 		}
 		return out
 	})
-	function findItem(id: number): ApplyItem | null {
+	function regionLabel(a: ApplyItem): string {
+		if (!isApi) return regionName(parseInt(a.region_id))
+		for (let i: number = 0; i < regionOpts.value.length; i++) {
+			if (regionOpts.value[i].value == a.region_id) return regionOpts.value[i].label
+		}
+		return '区域 ' + a.region_id
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value, keyword: keyword.value.trim() }
+			if (region.value.length > 0) params.region_id = region.value
+			if (circleFilter.value.length > 0) params.circle_id = circleFilter.value
+			if (status.value.length > 0) params.status = status.value
+			const data: any = await contentApi.get('/admin/circle-member-applies', params)
+			store.value = rowsOf(data) as ApplyItem[]
+			total.value = totalOf(data)
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([keyword, region, circleFilter, status, page, pageSize], queueLoad)
+	onMounted(async () => {
+		const opts: Opt[] = await loadRegionOpts(regionOpts.value.slice(1), '平台')
+		regionOpts.value = [{ label: '全部区域', value: '' } as Opt].concat(opts)
+		circleFilterOpts.value = await loadCircleOpts(circleFilterOpts.value, '全部圈子')
+		load()
+	})
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	function checkedItems(): ApplyItem[] {
+		const out: ApplyItem[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (checkedIds.value.indexOf(store.value[i].id) >= 0) out.push(store.value[i])
+		}
+		return out
+	}
+	async function batchAudit(action: string, reason: string): Promise<void> {
+		const items: ApplyItem[] = checkedItems()
+		if (isApi) {
+			const payload: any[] = []
+			for (let i: number = 0; i < items.length; i++) payload.push({ circle_id: items[i].circle_id, user_id: items[i].user_id })
+			try {
+				await contentApi.post('/admin/circle-member-applies/batch-audit', { items: payload, action: action, audit_reason: reason })
+				uni.showToast({ title: action == 'approve' ? '已批量通过' : '已批量拒绝', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < items.length; i++) {
+			items[i].status = action == 'approve' ? 'active' : 'rejected'
+			items[i].audit_reason = reason
+		}
+		store.value = store.value.slice()
+		checkedIds.value = []
+		uni.showToast({ title: action == 'approve' ? '已批量通过' : '已批量拒绝', icon: 'none' })
+	}
+	function onBatchApprove(): void { batchAudit('approve', '') }
+	function openBatchReject(): void {
+		rejectId.value = ''
+		rejectReason.value = ''
+		rejectOpen.value = true
+	}
+	function findItem(id: string): ApplyItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -199,42 +292,56 @@
 	}
 	function cloneItem(a: ApplyItem): ApplyItem {
 		return {
-			id: a.id, circle: a.circle, circleLogo: a.circleLogo, regionId: a.regionId,
-			applicant: a.applicant, uid: a.uid, message: a.message, time: a.time,
-			status: a.status, rejectReason: a.rejectReason
+			id: a.id, circle_id: a.circle_id, user_id: a.user_id, nickname: a.nickname, avatar: a.avatar,
+			role: a.role, status: a.status, apply_message: a.apply_message, apply_time: a.apply_time,
+			circle_name: a.circle_name, circle_logo: a.circle_logo, region_id: a.region_id, audit_reason: a.audit_reason
 		}
 	}
 
 	const rejectOpen = ref(false)
-	const rejectId = ref(1)
+	const rejectId = ref('1')
 	const rejectReason = ref('')
 	const rejectItem = computed<ApplyItem>(() => {
 		const a: ApplyItem | null = findItem(rejectId.value)
 		return a != null ? a : store.value[0]
 	})
-	function onReject(): void {
+	async function onReject(): Promise<void> {
 		if (rejectReason.value.trim().length == 0) {
 			uni.showToast({ title: '请填写拒绝原因', icon: 'none' })
 			return
 		}
+		if (rejectId.value.length == 0) {
+			rejectOpen.value = false
+			await batchAudit('reject', rejectReason.value.trim())
+			return
+		}
 		const a: ApplyItem | null = findItem(rejectId.value)
 		if (a == null) return
+		if (isApi) {
+			try {
+				await contentApi.post('/circles/' + a.circle_id + '/members/' + a.user_id + '/audit', { action: 'reject', audit_reason: rejectReason.value.trim() })
+				rejectOpen.value = false
+				uni.showToast({ title: '已拒绝 ' + a.nickname + ' 的入圈申请', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const next: ApplyItem = cloneItem(a)
 		next.status = 'rejected'
-		next.rejectReason = rejectReason.value.trim()
+		next.audit_reason = rejectReason.value.trim()
 		replaceItem(next)
 		rejectOpen.value = false
-		uni.showToast({ title: '已拒绝 ' + a.applicant + ' 的入圈申请', icon: 'none' })
+		uni.showToast({ title: '已拒绝 ' + a.nickname + ' 的入圈申请', icon: 'none' })
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const a: ApplyItem | null = findItem(confirmId.value)
-		const name: string = a != null ? a.applicant + ' 加入「' + a.circle + '」' : ''
+		const name: string = a != null ? a.nickname + ' 加入「' + a.circle_name + '」' : ''
 		return { title: '通过确认', desc: '确认通过 ' + name + ' 的入圈申请吗？通过后该用户即成为圈子成员。', okText: '确定通过', primary: true }
 	})
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		const a: ApplyItem | null = findItem(id)
 		if (a == null) return
 		if (key == 'approve') {
@@ -248,16 +355,24 @@
 			rejectOpen.value = true
 			return
 		}
-		uni.showToast({ title: a.applicant + ' · ' + statusLabel(a.status) + (a.rejectReason.length > 0 ? ' · ' + a.rejectReason : ''), icon: 'none' })
+		uni.showToast({ title: a.nickname + ' · ' + statusLabel(a.status) + (a.audit_reason.length > 0 ? ' · ' + a.audit_reason : ''), icon: 'none' })
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		const a: ApplyItem | null = findItem(confirmId.value)
 		if (a == null) return
+		if (isApi) {
+			try {
+				await contentApi.post('/circles/' + a.circle_id + '/members/' + a.user_id + '/audit', { action: 'approve', audit_reason: '' })
+				uni.showToast({ title: '已通过 ' + a.nickname + ' 的入圈申请', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const next: ApplyItem = cloneItem(a)
-		next.status = 'approved'
+		next.status = 'active'
 		replaceItem(next)
-		uni.showToast({ title: '已通过 ' + a.applicant + ' 的入圈申请', icon: 'none' })
+		uni.showToast({ title: '已通过 ' + a.nickname + ' 的入圈申请', icon: 'none' })
 	}
 </script>
 

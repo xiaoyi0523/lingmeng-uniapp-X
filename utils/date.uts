@@ -20,6 +20,85 @@ export function addDays(day: string, delta: number): string {
 	return fmtDay(d.getFullYear(), d.getMonth(), d.getDate())
 }
 
+// 解析后端时间值到毫秒时间戳：epoch 秒/毫秒、数字字符串、
+// 'yyyy-MM-dd HH:mm:ss'、ISO8601（带 T / Z / ±HH:mm 时区）都认；无法解析返回 0。
+export function parseDateValue(v: any): number {
+	if (v == null) return 0
+	if (typeof v == 'number') {
+		const n: number = v as number
+		if (n <= 0) return 0
+		return n > 100000000000 ? n : n * 1000
+	}
+	const s: string = (v as string).trim()
+	if (s.length == 0) return 0
+	let allDigit: boolean = true
+	for (let i: number = 0; i < s.length; i++) {
+		const c: string = s.charAt(i)
+		if (c < '0' || c > '9') { allDigit = false; break }
+	}
+	if (allDigit && s.length >= 10) {
+		const n: number = parseInt(s)
+		return n > 100000000000 ? n : n * 1000
+	}
+	const norm: string = s.replace('T', ' ')
+	const y: number = parseInt(norm.substring(0, 4))
+	const mo: number = parseInt(norm.substring(5, 7))
+	const d: number = parseInt(norm.substring(8, 10))
+	if (isNaN(y) || isNaN(mo) || isNaN(d)) return 0
+	let hh: number = 0
+	let mm: number = 0
+	let ss: number = 0
+	if (norm.length >= 16) {
+		hh = parseInt(norm.substring(11, 13))
+		mm = parseInt(norm.substring(14, 16))
+		if (isNaN(hh)) hh = 0
+		if (isNaN(mm)) mm = 0
+	}
+	if (norm.length >= 19 && norm.charAt(16) == ':') {
+		ss = parseInt(norm.substring(17, 19))
+		if (isNaN(ss)) ss = 0
+	}
+	// 带时区（Z 或 ±HH:mm）按 UTC 换算到本地；无时区按本地墙钟
+	let tzMin: number = -99999
+	if (norm.indexOf('Z') >= 0 || norm.indexOf('z') >= 0) tzMin = 0
+	else {
+		for (let i: number = 19; i < norm.length; i++) {
+			const c: string = norm.charAt(i)
+			if (c == '+' || c == '-') {
+				const oh: number = parseInt(norm.substring(i + 1, i + 3))
+				const om: number = norm.length >= i + 6 ? parseInt(norm.substring(i + 4, i + 6)) : 0
+				if (!isNaN(oh)) tzMin = (c == '+' ? 1 : -1) * (oh * 60 + (isNaN(om) ? 0 : om))
+				break
+			}
+		}
+	}
+	if (tzMin != -99999) {
+		return Date.UTC(y, mo - 1, d, hh, mm, ss) - tzMin * 60000
+	}
+	return new Date(y, mo - 1, d, hh, mm, ss).getTime()
+}
+
+// 统一绝对时间展示：'yyyy-MM-dd HH:mm'，空/非法显示 '—'。
+export function fmtDateTime(v: any): string {
+	const ms: number = parseDateValue(v)
+	if (ms <= 0) return '—'
+	const d: Date = new Date(ms)
+	return d.getFullYear().toString() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+		' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+}
+
+// 相对时间：刚刚 / x 分钟前 / x 小时前 / x 天前，超过 30 天回落绝对时间。
+export function fmtTimeAgo(v: any): string {
+	const ms: number = parseDateValue(v)
+	if (ms <= 0) return '—'
+	const diff: number = Date.now() - ms
+	if (diff < 60000) return '刚刚'
+	if (diff < 3600000) return Math.floor(diff / 60000).toString() + ' 分钟前'
+	if (diff < 86400000) return Math.floor(diff / 3600000).toString() + ' 小时前'
+	if (diff < 2592000000) return Math.floor(diff / 86400000).toString() + ' 天前'
+	return fmtDateTime(v)
+}
+
 // 列表行时间是否命中日期范围筛选值：空范围全中，单日按天相等，范围按天闭区间
 export function inDateRange(time: string, range: string): boolean {
 	const r: string = range.trim()

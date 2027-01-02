@@ -11,15 +11,17 @@
 			</view>
 			<text class="ptm-title">{{ title }}</text>
 			<view class="ptm-tools">
+				<view v-if="running" class="ptm-chip ptm-chip-run"><text class="ptm-chip-t">运行中…</text></view>
 				<view class="ptm-chip" @click="copyOutput"><text class="ptm-chip-t">{{ copied ? '已复制' : '复制输出' }}</text></view>
-				<view class="ptm-chip" @click="clearLines"><text class="ptm-chip-t">清屏</text></view>
+				<view v-if="!readonly" class="ptm-chip" @click="clearLines"><text class="ptm-chip-t">清屏</text></view>
 			</view>
 		</view>
 		<scroll-view class="ptm-body" :style="'height:' + height.toString() + 'rpx;'" :scroll-y="true" :show-scrollbar="false"
 			:scroll-top="scrollTop" @click="focusInput">
 			<view class="ptm-lines">
 				<text v-for="(ln, i) in lines" :key="i" :class="'ptm-line ptm-line-' + ln.cls">{{ ln.text.length > 0 ? ln.text : ' ' }}</text>
-				<view class="ptm-input-row">
+				<text v-if="readonly && running" class="ptm-line ptm-line-info">▌</text>
+				<view v-if="!readonly" class="ptm-input-row">
 					<text class="ptm-prompt">{{ prompt }}</text>
 					<input
 						class="ptm-input"
@@ -39,7 +41,7 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, computed, onMounted, onUnmounted } from 'vue'
+	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 
 	type Line = { text: string, cls: string }
 
@@ -47,7 +49,11 @@
 		title: { type: String, default: 'lingmeng@pro-x: 终端' },
 		height: { type: Number, default: 620 },
 		user: { type: String, default: 'lingmeng' },
-		host: { type: String, default: 'pro-x' }
+		host: { type: String, default: 'pro-x' },
+		// 只读日志模式：外部 output 文本流式喂入展示（安装日志等），无输入行
+		readonly: { type: Boolean, default: false },
+		output: { type: String, default: '' },
+		running: { type: Boolean, default: false }
 	})
 	const emit = defineEmits(['command'])
 
@@ -98,6 +104,25 @@
 	function scrollToBottom(): void {
 		setTimeout((): void => { scrollTop.value = 999999 }, 30)
 	}
+	// 只读日志：output 变化整段重排着色并滚到底（流式追加即实时滚动）
+	function lineCls(text: string): string {
+		const t: string = text.trim()
+		if (t.indexOf('$ ') == 0 || t.indexOf('# ') == 0) return 'cmd'
+		const low: string = t.toLowerCase()
+		if (low.indexOf('error') >= 0 || low.indexOf('failed') >= 0 || t.indexOf('失败') >= 0 || t.indexOf('错误') >= 0) return 'err'
+		if (low.indexOf('success') >= 0 || low.indexOf('done') >= 0 || t.indexOf('成功') >= 0 || t.indexOf('完成') >= 0 || t.indexOf('已就绪') >= 0) return 'ok'
+		if (low.indexOf('warning') >= 0 || low.indexOf('warn') >= 0 || t.indexOf('警告') >= 0) return 'info'
+		return 'out'
+	}
+	function applyOutput(): void {
+		if (!props.readonly) return
+		const parts: string[] = props.output.split('\n')
+		const next: Line[] = []
+		for (let i: number = 0; i < parts.length; i++) next.push({ text: parts[i], cls: lineCls(parts[i]) })
+		lines.value = next
+		scrollToBottom()
+	}
+	watch((): string => props.output, (): void => { applyOutput() })
 	function clearLines(): void {
 		lines.value = []
 		scrollTop.value = 0
@@ -268,6 +293,7 @@
 		}
 	}
 	onMounted((): void => {
+		if (props.readonly) { applyOutput(); return }
 		push('Lingmeng Pro X 演示终端，输入 help 查看可用命令。', 'info')
 		// #ifdef H5
 		try { document.addEventListener('keydown', onKeydown, true) } catch (e) {}
@@ -292,6 +318,8 @@
 	.ptm-tools { flex-direction: row; column-gap: 20rpx; flex-shrink: 0; }
 	.ptm-chip { height: 52rpx; padding-left: 22rpx; padding-right: 22rpx; border-radius: 26rpx; background-color: rgba(255,255,255,0.08); align-items: center; justify-content: center; }
 	.ptm-chip-t { font-size: 24rpx; color: #C7CEDD; }
+	.ptm-chip-run { background-color: rgba(74,222,128,0.16); }
+	.ptm-chip-run .ptm-chip-t { color: #4ADE80; }
 	.ptm-body { width: 100%; }
 	.ptm-lines { padding: 24rpx 28rpx 32rpx 28rpx; }
 	.ptm-line { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 26rpx; line-height: 42rpx; white-space: pre-wrap; word-break: break-all; }

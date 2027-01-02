@@ -1,0 +1,238 @@
+// Markdown 解析（AI 回复渲染）：块级 标题/段落/列表/引用/代码块/表格/分隔线，
+// 行内 加粗/斜体/删除线/行内代码/链接。原生节点渲染不拼 HTML，天然防 XSS；
+// 链接只放行 http/https/mailto，其余按纯文本。流式增量：未闭合标记暂按纯文本，闭合后成型。
+export type MdSeg = { kind: string, text: string, href: string }
+export type MdCell = { segs: MdSeg[] }
+export type MdBlock = {
+	kind: string, level: number, segs: MdSeg[], items: MdSeg[][],
+	rows: MdCell[][], code: string, lang: string
+}
+
+function seg(kind: string, text: string, href: string): MdSeg {
+	return { kind: kind, text: text, href: href }
+}
+
+function safeHref(url: string): string {
+	const u = url.trim()
+	if (u.startsWith('https://') || u.startsWith('http://') || u.startsWith('mailto:')) return u
+	return ''
+}
+
+// 行内解析：扫描 ** __ * _ ~~ ` [text](url)
+export function parseInline(src: string): MdSeg[] {
+	const out: MdSeg[] = []
+	let buf = ''
+	let i = 0
+	const flush = (): void => {
+		if (buf.length > 0) { out.push(seg('text', buf, '')); buf = '' }
+	}
+	while (i < src.length) {
+		const c = src.charAt(i)
+		const two = i + 1 < src.length ? src.substring(i, i + 2) : ''
+		if (c == '`') {
+			const end = src.indexOf('`', i + 1)
+			if (end > i + 1) {
+				flush()
+				out.push(seg('code', src.substring(i + 1, end), ''))
+				i = end + 1
+				continue
+			}
+		} else if (two == '**' || two == '__') {
+			const end = src.indexOf(two, i + 2)
+			if (end > i + 2) {
+				flush()
+				const inner = parseInline(src.substring(i + 2, end))
+				for (let k = 0; k < inner.length; k++) {
+					const s = inner[k]
+					out.push(seg(s.kind == 'text' ? 'bold' : s.kind + '-bold', s.text, s.href))
+				}
+				i = end + 2
+				continue
+			}
+		} else if (two == '~~') {
+			const end = src.indexOf('~~', i + 2)
+			if (end > i + 2) {
+				flush()
+				out.push(seg('del', src.substring(i + 2, end), ''))
+				i = end + 2
+				continue
+			}
+		} else if (c == '*' || c == '_') {
+			const end = src.indexOf(c, i + 1)
+			if (end > i + 1) {
+				flush()
+				out.push(seg('italic', src.substring(i + 1, end), ''))
+				i = end + 1
+				continue
+			}
+		} else if (c == '[' || (c == '!' && i + 1 < src.length && src.charAt(i + 1) == '[')) {
+			const start = c == '!' ? i + 1 : i
+			const close = src.indexOf(']', start + 1)
+			if (close > start && close + 1 < src.length && src.charAt(close + 1) == '(') {
+				const paren = src.indexOf(')', close + 2)
+				if (paren > close + 1) {
+					const label = src.substring(start + 1, close)
+					const href = safeHref(src.substring(close + 2, paren))
+					flush()
+					if (href.length > 0 && c != '!') out.push(seg('link', label, href))
+					else out.push(seg('text', label, ''))
+					i = paren + 1
+					continue
+				}
+			}
+		}
+		buf += c
+		i++
+	}
+	flush()
+	return out
+}
+
+function isTableSep(line: string): boolean {
+	const t = line.trim()
+	if (t.length == 0 || t.indexOf('-') < 0) return false
+	for (let i = 0; i < t.length; i++) {
+		const c = t.charAt(i)
+		if (c != '|' && c != '-' && c != ':' && c != ' ') return false
+	}
+	return true
+}
+
+function splitRow(line: string): string[] {
+	let t = line.trim()
+	if (t.startsWith('|')) t = t.substring(1)
+	if (t.endsWith('|')) t = t.substring(0, t.length - 1)
+	const parts = t.split('|')
+	const out: string[] = []
+	for (let i = 0; i < parts.length; i++) out.push(parts[i].trim())
+	return out
+}
+
+function headingLevel(line: string): number {
+	let n = 0
+	while (n < line.length && line.charAt(n) == '#') n++
+	if (n >= 1 && n <= 6 && n < line.length && line.charAt(n) == ' ') return n
+	return 0
+}
+
+function listItem(line: string): string {
+	const t = line.trimStart()
+	if (t.length > 2 && (t.startsWith('- ') || t.startsWith('* ') || t.startsWith('+ '))) return t.substring(2)
+	return ''
+}
+
+function orderedItem(line: string): string {
+	const t = line.trimStart()
+	let i = 0
+	while (i < t.length && t.charAt(i) >= '0' && t.charAt(i) <= '9') i++
+	if (i >= 1 && i + 1 < t.length && t.charAt(i) == '.' && t.charAt(i + 1) == ' ') return t.substring(i + 2)
+	return ''
+}
+
+function block(kind: string): MdBlock {
+	return { kind: kind, level: 0, segs: [] as MdSeg[], items: [] as MdSeg[][], rows: [] as MdCell[][], code: '', lang: '' }
+}
+
+export function parseMarkdown(src: string): MdBlock[] {
+	const lines = src.split('\n')
+	const out: MdBlock[] = []
+	let i = 0
+	while (i < lines.length) {
+		const line = lines[i]
+		const t = line.trim()
+		if (t.length == 0) { i++; continue }
+		// 代码块
+		if (t.startsWith('```')) {
+			const b = block('code')
+			b.lang = t.substring(3).trim()
+			const buf: string[] = []
+			i++
+			while (i < lines.length && !lines[i].trim().startsWith('```')) { buf.push(lines[i]); i++ }
+			if (i < lines.length) i++
+			b.code = buf.join('\n')
+			out.push(b)
+			continue
+		}
+		// 标题
+		const hl = headingLevel(t)
+		if (hl > 0) {
+			const b = block('heading')
+			b.level = hl
+			b.segs = parseInline(t.substring(hl + 1).trim())
+			out.push(b)
+			i++
+			continue
+		}
+		// 分隔线
+		if (t == '---' || t == '***' || t == '___' || t == '- - -') {
+			out.push(block('hr'))
+			i++
+			continue
+		}
+		// 表格：当前行含 | 且下一行是分隔行
+		if (t.indexOf('|') >= 0 && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+			const b = block('table')
+			const head = splitRow(line)
+			const headRow: MdCell[] = []
+			for (let k = 0; k < head.length; k++) headRow.push({ segs: parseInline(head[k]) })
+			b.rows.push(headRow)
+			i += 2
+			while (i < lines.length && lines[i].trim().length > 0 && lines[i].indexOf('|') >= 0) {
+				const cells = splitRow(lines[i])
+				const row: MdCell[] = []
+				for (let k = 0; k < head.length; k++) row.push({ segs: parseInline(k < cells.length ? cells[k] : '') })
+				b.rows.push(row)
+				i++
+			}
+			out.push(b)
+			continue
+		}
+		// 引用
+		if (t.startsWith('>')) {
+			const buf: string[] = []
+			while (i < lines.length && lines[i].trim().startsWith('>')) {
+				buf.push(lines[i].trim().substring(1).trim())
+				i++
+			}
+			const b = block('quote')
+			b.segs = parseInline(buf.join('\n'))
+			out.push(b)
+			continue
+		}
+		// 无序列表
+		if (listItem(line).length > 0) {
+			const b = block('ul')
+			while (i < lines.length && listItem(lines[i]).length > 0) {
+				b.items.push(parseInline(listItem(lines[i])))
+				i++
+			}
+			out.push(b)
+			continue
+		}
+		// 有序列表
+		if (orderedItem(line).length > 0) {
+			const b = block('ol')
+			while (i < lines.length && orderedItem(lines[i]).length > 0) {
+				b.items.push(parseInline(orderedItem(lines[i])))
+				i++
+			}
+			out.push(b)
+			continue
+		}
+		// 段落：合并连续普通行
+		const buf: string[] = [t]
+		i++
+		while (i < lines.length) {
+			const nt = lines[i].trim()
+			if (nt.length == 0 || headingLevel(nt) > 0 || nt.startsWith('```') || nt.startsWith('>') ||
+				listItem(lines[i]).length > 0 || orderedItem(lines[i]).length > 0) break
+			if (nt.indexOf('|') >= 0 && i + 1 < lines.length && isTableSep(lines[i + 1])) break
+			buf.push(nt)
+			i++
+		}
+		const b = block('p')
+		b.segs = parseInline(buf.join('\n'))
+		out.push(b)
+	}
+	return out
+}

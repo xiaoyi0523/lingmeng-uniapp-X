@@ -17,7 +17,7 @@
 			</view>
 		</view>
 		<scroll-view class="ptm-body" :style="'height:' + height.toString() + 'rpx;'" :scroll-y="true" :show-scrollbar="false"
-			:scroll-top="scrollTop" @click="focusInput">
+			:scroll-top="scrollTop" :scroll-with-animation="false" @scroll="onBodyScroll" @click="focusInput">
 			<view class="ptm-lines">
 				<text v-for="(ln, i) in lines" :key="i" :class="'ptm-line ptm-line-' + ln.cls">{{ ln.text.length > 0 ? ln.text : ' ' }}</text>
 				<text v-if="readonly && running" class="ptm-line ptm-line-info">▌</text>
@@ -41,7 +41,7 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+	import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 
 	type Line = { text: string, cls: string }
 
@@ -94,15 +94,41 @@
 		return props.user + '@' + props.host + ':' + shown + '$'
 	})
 
+	// 自动滚底：scroll-top 每次换值才触发（同值不滚），旧实现恒写 999999，
+	// 首次之后新日志追加再也不滚。用递增大值钳制到底部（同 Agent 页已验证做法），
+	// 且必须 nextTick 等新行渲染长高后再下指令，否则钳到旧高度差一行。
+	// 贴底跟随：用户上翻离开底部后新日志不强拉，滑回底部恢复跟随。
+	let scrollSeq: number = 0
+	let stickBottom: boolean = true
+	let maxScrollTop: number = 0
+	function onBodyScroll(e: any): void {
+		try {
+			const top = e.detail.scrollTop as number
+			if (top > maxScrollTop) maxScrollTop = top
+			// 距到过的最底位置 160（布局 px）内算贴底；不用 scrollHeight 算，Web zoom 下坐标倍率不一致
+			stickBottom = top >= maxScrollTop - 160
+		} catch (_e: any) { }
+	}
+	function scrollToBottom(): void {
+		if (!stickBottom) return
+		nextTick((): void => {
+			if (!stickBottom) return
+			scrollSeq++
+			scrollTop.value = 999999 + scrollSeq
+			// 内容高度陆续长出来（长行换行/字体），补滚一次确保落底
+			setTimeout((): void => {
+				if (!stickBottom) return
+				scrollSeq++
+				scrollTop.value = 999999 + scrollSeq
+			}, 80)
+		})
+	}
 	function push(text: string, cls: string): void {
 		const parts = text.split('\n')
 		const next = lines.value.slice()
 		for (let i: number = 0; i < parts.length; i++) next.push({ text: parts[i], cls: cls })
 		lines.value = next
 		scrollToBottom()
-	}
-	function scrollToBottom(): void {
-		setTimeout((): void => { scrollTop.value = 999999 }, 30)
 	}
 	// 只读日志：output 变化整段重排着色并滚到底（流式追加即实时滚动）
 	function lineCls(text: string): string {
@@ -119,12 +145,19 @@
 		const parts: string[] = props.output.split('\n')
 		const next: Line[] = []
 		for (let i: number = 0; i < parts.length; i++) next.push({ text: parts[i], cls: lineCls(parts[i]) })
+		// 日志被重置变短（新一轮安装）时旧最底位置失效，恢复贴底跟随
+		if (next.length < lines.value.length) { stickBottom = true; maxScrollTop = 0 }
 		lines.value = next
 		scrollToBottom()
 	}
 	watch((): string => props.output, (): void => { applyOutput() })
+	// 运行光标行出现/消失也会改变内容高度，贴底时跟随
+	watch((): boolean => props.running, (): void => { scrollToBottom() })
 	function clearLines(): void {
 		lines.value = []
+		stickBottom = true
+		maxScrollTop = 0
+		scrollSeq++
 		scrollTop.value = 0
 	}
 	function focusInput(): void {
@@ -152,6 +185,8 @@
 	function isFile(path: string): boolean { return files[path] != null }
 
 	function exec(raw: string): void {
+		// 用户敲命令视为回到底部，恢复跟随
+		stickBottom = true
 		const trimmed = raw.trim()
 		push(prompt.value + ' ' + raw, 'cmd')
 		if (trimmed.length == 0) return

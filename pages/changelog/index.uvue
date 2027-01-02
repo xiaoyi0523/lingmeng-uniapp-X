@@ -8,8 +8,10 @@
 					<lm-version-index :items="indexItems" :active="activeVersion" :horizontal="isPhone" @pick="jump"></lm-version-index>
 				</view>
 				<view class="log-timeline-col">
+					<view v-if="loading" class="log-empty"><text class="log-empty-t">加载中…</text></view>
+					<view v-else-if="versions.length == 0" class="log-empty"><text class="log-empty-t">暂无更新日志</text></view>
 					<view v-for="(v, i) in versions" :key="v.version" :id="releaseId(v)">
-						<lm-release-card :version="v.version" :title="v.title" :date="dateText(v)" :latest="i == 0" :items="v.items"></lm-release-card>
+						<lm-release-card :version="v.version" :title="v.summary" :date="dateText(v)" :latest="i == 0" :items="v.items"></lm-release-card>
 					</view>
 				</view>
 			</view>
@@ -18,10 +20,13 @@
 </template>
 
 <script setup lang="uts">
-	// 更新日志：数据逐字照复刻版 ChangelogPage.vue（8 版本 90 条，条目按
-	// 新增/修复/更新/优化 排序拍平，与原版 flatItems 一致）；索引点击平滑滚动到版本卡。
-	import { ref, computed } from 'vue'
+	// 更新日志：接口模式 GET /system/update-log 真实数据（后端 static/system/changelog
+	// 各版本 changelog.yaml 汇总，字段 version/summary/released_at/items{type,text}）；
+	// 演示模式 mock 同结构。索引点击平滑滚动到版本卡。
+	import { ref, computed, onMounted } from 'vue'
 	import { useWindow } from '../../utils/use-window.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import systemApi from '../../api/modules/system.uts'
 	import { mockChangelogIndexVersions } from '../../api/mock/changelog.uts'
 
 	// 响应式宽度监听（ucss 无 @media，结构切换靠窗口宽；卸载注销）
@@ -29,42 +34,63 @@
 	const winW = windowState.winW
 	const isPhone = windowState.isPhone
 
-	type LogItem = { type: string, content: string }
-	type Release = { version: string, title: string, date: string, items: LogItem[] }
+	type LogItem = { type: string, text: string }
+	type Release = { version: string, summary: string, released_at: string, items: LogItem[] }
 	type HeroStat = { label: string, value: string }
 	type IndexItem = { version: string, date: string }
 
-	const versions: Release[] = mockChangelogIndexVersions() as Release[]
+	const isApi = isApiMode()
+	const versions = ref<Release[]>(isApi ? [] as Release[] : mockChangelogIndexVersions() as Release[])
+	const appVersion = ref<string>('')
+	const loading = ref<boolean>(isApi)
+	async function load(): Promise<void> {
+		if (!isApi) return
+		loading.value = true
+		try {
+			const data: any = await systemApi.get('/system/update-log', null)
+			appVersion.value = data != null && data.app_version != null ? data.app_version as string : ''
+			const list: any[] = data != null && data.update_log != null ? data.update_log as any[] : [] as any[]
+			const out: Release[] = []
+			for (let i: number = 0; i < list.length; i++) {
+				const v: any = list[i]
+				out.push({ version: v.version as string, summary: v.summary != null ? v.summary as string : '', released_at: v.released_at != null ? v.released_at as string : '', items: v.items != null ? v.items as LogItem[] : [] as LogItem[] })
+			}
+			versions.value = out
+			if (out.length > 0) activeVersion.value = out[0].version
+		} catch (e) { versions.value = [] as Release[] }
+		loading.value = false
+	}
+	onMounted(() => { load() })
 	const totalItems = computed<number>(() => {
 		let n = 0
-		for (let i: number = 0; i < versions.length; i++) n += versions[i].items.length
+		for (let i: number = 0; i < versions.value.length; i++) n += versions.value[i].items.length
 		return n
 	})
 	const heroStats = computed<HeroStat[]>(() => [
-		{ label: '当前版本', value: versions[0].version },
-		{ label: '版本记录', value: versions.length.toString() + ' 个' },
+		{ label: '当前版本', value: appVersion.value.length > 0 && appVersion.value != 'dev' ? appVersion.value : (versions.value.length > 0 ? versions.value[0].version : '—') },
+		{ label: '版本记录', value: versions.value.length.toString() + ' 个' },
 		{ label: '更新条目', value: totalItems.value.toString() + ' 条' }
 	] as HeroStat[])
 	const indexItems = computed<IndexItem[]>(() => {
 		const out: IndexItem[] = []
-		for (let i: number = 0; i < versions.length; i++) out.push({ version: versions[i].version, date: dateText(versions[i]) })
+		for (let i: number = 0; i < versions.value.length; i++) out.push({ version: versions.value[i].version, date: dateText(versions.value[i]) })
 		return out
 	})
 
-	const activeVersion = ref<string>(versions[0].version)
+	const activeVersion = ref<string>(versions.value.length > 0 ? versions.value[0].version : '')
 
 	function dateText(v: Release): string {
-		return v.date.length > 0 ? v.date : '近期发布'
+		return v.released_at.length > 0 ? v.released_at : '近期发布'
 	}
 	function releaseId(v: Release): string {
-		const raw = v.version + '-' + (v.date.length > 0 ? v.date : 'pending')
+		const raw = v.version + '-' + (v.released_at.length > 0 ? v.released_at : 'pending')
 		return 'release-' + raw.replace(/[^a-zA-Z0-9-]/g, '-')
 	}
 	function jump(version: string): void {
 		activeVersion.value = version
 		let target: Release | null = null
-		for (let i: number = 0; i < versions.length; i++) {
-			if (versions[i].version == version) target = versions[i]
+		for (let i: number = 0; i < versions.value.length; i++) {
+			if (versions.value[i].version == version) target = versions.value[i]
 		}
 		if (target == null) return
 		const id = releaseId(target as Release)
@@ -89,5 +115,7 @@
 	.log-index-sticky { position: sticky; top: 0rpx; align-self: flex-start; }
 	/* 移动端：索引横滑置顶（全宽，内部横向滚动） */
 	.log-index-phone { width: 100%; min-width: 0rpx; }
+	.log-empty { padding: 80rpx; align-items: center; }
+	.log-empty-t { font-size: 28rpx; color: var(--lm-text2, #606266); }
 	.log-timeline-col { flex: 1; min-width: 0rpx; padding-left: 20rpx; padding-right: 20rpx; }
 </style>

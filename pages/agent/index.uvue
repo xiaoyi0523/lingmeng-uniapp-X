@@ -32,6 +32,9 @@
 							<text class="ag-session-desc">{{ s.desc }}</text>
 						</view>
 						<text class="ag-session-time">{{ s.time }}</text>
+						<view class="ag-session-del" @click.stop="deleteSession(s.id)">
+							<lm-icon name="trash" :size="15" color="#C0C4CC"></lm-icon>
+						</view>
 					</view>
 					<lm-empty v-if="filteredSessions.length == 0" text="没有找到会话"></lm-empty>
 				</scroll-view>
@@ -133,7 +136,7 @@
 	import { mockAgentSessions } from '../../api/mock/agent.uts'
 
 	type AgentMsg = { me: boolean, text: string, time: string, status: string, duration: string, streaming: boolean, blocks: AgentBlock[] }
-	type AgentSession = { id: number, title: string, desc: string, time: string, msgs: AgentMsg[] }
+	type AgentSession = { id: string, title: string, desc: string, time: string, msgs: AgentMsg[] }
 
 	function blk(kind: string, title: string, desc: string, meta: string): AgentBlock {
 		const b = agentBlock(kind, title)
@@ -142,9 +145,21 @@
 		return b
 	}
 	// 接口模式不闪演示会话/卡片：只起一个空的新会话走真实工具；演示模式才加载演示会话种子
-	const sessions = ref<AgentSession[]>(isApiMode() ? [{ id: 1, title: '新会话', desc: '描述要做的事开始', time: '刚刚', msgs: [
-		{ me: false, text: '你好，我是 AI Agent。可以查订单、审核笔记、管理用户和圈子、发优惠券、修改设置，危险操作会先请你审批。', time: '刚刚', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] }
-	] }] : mockAgentSessions() as AgentSession[])
+	function welcomeMsg(): AgentMsg {
+		return { me: false, text: '你好，我是 AI Agent。可以查订单、审核笔记、管理用户和圈子、发优惠券、修改设置，危险操作会先请你审批。', time: '刚刚', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] }
+	}
+	function demoSessions(): AgentSession[] {
+		const raw: any[] = mockAgentSessions() as any[]
+		const out: AgentSession[] = []
+		for (let i: number = 0; i < raw.length; i++) {
+			out.push({ id: String(raw[i].id), title: raw[i].title, desc: raw[i].desc, time: raw[i].time, msgs: raw[i].msgs })
+		}
+		return out
+	}
+	// 接口模式初始空会话，挂载后拉真实历史列表；演示模式 mock
+	const sessions = ref<AgentSession[]>(isApiMode()
+		? [{ id: 'local-new', title: '新会话', desc: '描述要做的事开始', time: '刚刚', msgs: [welcomeMsg()] }]
+		: demoSessions())
 
 	const sideOpen = ref<boolean>(false)
 	const sideClosing = ref<boolean>(false)
@@ -173,7 +188,7 @@
 	const isTablet = computed<boolean>(() => windowState.winW.value >= 768 && windowState.winW.value <= 1180)
 	onUnmounted((): void => { stopStream() })
 
-	const selId = ref(1)
+	const selId = ref(isApiMode() ? 'local-new' : '1')
 	const kw = ref('')
 	const input = ref('')
 	const model = ref('deepseek-flash')
@@ -254,23 +269,113 @@
 			stickBottom = top >= maxScrollTop - 160
 		} catch (_e: any) { }
 	}
-	onMounted((): void => { settleBottom() })
-	function pickSession(id: number): void {
+	onMounted((): void => {
+		settleBottom()
+		if (isApiMode()) void loadConversations()
+	})
+	function fmtConvTime(iso: string): string {
+		if (iso == null || iso.length < 16) return ''
+		const d = new Date(iso)
+		const now = new Date()
+		const hh = d.getHours() < 10 ? '0' + d.getHours().toString() : d.getHours().toString()
+		const mm = d.getMinutes() < 10 ? '0' + d.getMinutes().toString() : d.getMinutes().toString()
+		if (d.getFullYear() == now.getFullYear() && d.getMonth() == now.getMonth() && d.getDate() == now.getDate()) return hh + ':' + mm
+		return (d.getMonth() + 1).toString() + '月' + d.getDate().toString() + '日'
+	}
+	// 接口模式：拉真实历史会话列表（当前未落库的新会话保留在首位）
+	async function loadConversations(): Promise<void> {
+		try {
+			const data: any = await aiApi.assistantConversations()
+			const list: any[] = Array.isArray(data) ? data : []
+			const cur = curSession.value
+			const next: AgentSession[] = []
+			if (cur.id.startsWith('local-')) next.push(cur)
+			for (let i: number = 0; i < list.length; i++) {
+				const c = list[i]
+				if (String(c.id) == cur.id) { next.push(cur); continue }
+				next.push({
+					id: String(c.id),
+					title: c.title != null && String(c.title).length > 0 ? String(c.title) : '新会话',
+					desc: '共 ' + String(c.message_count != null ? c.message_count : 0) + ' 条消息',
+					time: fmtConvTime(c.updated_at != null ? String(c.updated_at) : ''),
+					msgs: [] as AgentMsg[]
+				})
+			}
+			if (next.length > 0) sessions.value = next
+		} catch (_e: any) { }
+	}
+	// 切换会话：接口模式未加载过消息的拉详情回放（思考链+工具轨迹还原）
+	async function pickSession(id: string): Promise<void> {
 		selId.value = id
 		closeSide()
 		settleBottom()
+		if (!isApiMode() || id.startsWith('local-')) return
+		const sess = curSession.value
+		if (sess.msgs.length > 0) return
+		try {
+			const data: any = await aiApi.assistantConversationDetail(id)
+			const rows: any[] = data != null && Array.isArray(data.messages) ? data.messages : []
+			const msgs: AgentMsg[] = []
+			for (let i: number = 0; i < rows.length; i++) {
+				const m = rows[i]
+				if (m.role == 'user') {
+					msgs.push({ me: true, text: String(m.content), time: fmtConvTime(String(m.created_at)), status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] })
+				} else {
+					msgs.push({ me: false, text: String(m.content), time: fmtConvTime(String(m.created_at)), status: 'done', duration: m.model != null ? String(m.model) : '', streaming: false, blocks: historyBlocks(m) })
+				}
+			}
+			const next: AgentSession[] = []
+			for (let i: number = 0; i < sessions.value.length; i++) {
+				const it = sessions.value[i]
+				next.push(it.id == id ? { id: it.id, title: it.title, desc: it.desc, time: it.time, msgs: msgs } : it)
+			}
+			sessions.value = next
+			settleBottom()
+		} catch (e: any) { toast('会话加载失败：' + errText(e)) }
+	}
+	function historyBlocks(m: any): AgentBlock[] {
+		const blocks: AgentBlock[] = []
+		if (m.reasoning_content != null && String(m.reasoning_content).length > 0) {
+			const th = blk('thinking', '', '', '点开看思考')
+			th.body = String(m.reasoning_content)
+			blocks.push(th)
+		}
+		const trace: any[] = Array.isArray(m.tool_trace) ? m.tool_trace : []
+		for (let i: number = 0; i < trace.length; i++) {
+			const t = trace[i]
+			const meta = toolCardMeta(String(t.tool), t.action != null ? String(t.action) : '')
+			const tb = blk('tool', meta.title, meta.domain + (t.target != null && String(t.target).length > 0 ? ' · ' + String(t.target) : ''), t.duration_ms != null && Number(t.duration_ms) > 0 ? (Number(t.duration_ms) / 1000).toFixed(1) + ' 秒' : '—')
+			tb.icon = meta.icon
+			const lines: string[] = []
+			if (t.args_summary != null && String(t.args_summary).length > 0) lines.push(String(t.args_summary))
+			if (t.detail != null && String(t.detail).length > 0) lines.push(String(t.detail))
+			tb.code = lines.join('\n')
+			blocks.push(tb)
+		}
+		return blocks
+	}
+	async function deleteSession(id: string): Promise<void> {
+		if (isApiMode() && !id.startsWith('local-')) {
+			try { await aiApi.assistantConversationDelete(id) } catch (e: any) { toast('删除失败：' + errText(e)); return }
+		}
+		const next: AgentSession[] = []
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			if (sessions.value[i].id != id) next.push(sessions.value[i])
+		}
+		if (next.length == 0) next.push({ id: 'local-new', title: '新会话', desc: '描述要做的事开始', time: '刚刚', msgs: [welcomeMsg()] })
+		sessions.value = next
+		if (selId.value == id) selId.value = next[0].id
+		toast('会话已删除')
 	}
 	function newSession(): void {
-		let maxId = 0
-		for (let i: number = 0; i < sessions.value.length; i++) {
-			if (sessions.value[i].id > maxId) maxId = sessions.value[i].id
-		}
-		const next: AgentSession[] = [{ id: maxId + 1, title: '新会话', desc: '描述要做的事开始', time: '刚刚', msgs: [
-			{ me: false, text: '你好，我是 AI Agent。可以查订单、审核笔记、管理用户和圈子、发优惠券、修改设置，危险操作会先请你审批。', time: '刚刚', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] }
-		] }]
+		// 已在空的新会话上不重复建
+		const cur = curSession.value
+		if (cur.id.startsWith('local-') && cur.msgs.length <= 1) { closeSide(); return }
+		const id = 'local-' + Date.now().toString()
+		const next: AgentSession[] = [{ id: id, title: '新会话', desc: '描述要做的事开始', time: '刚刚', msgs: [welcomeMsg()] }]
 		for (let i: number = 0; i < sessions.value.length; i++) next.push(sessions.value[i])
 		sessions.value = next
-		selId.value = maxId + 1
+		selId.value = id
 		closeSide()
 		settleBottom()
 	}
@@ -435,6 +540,7 @@
 				if (msgs0[i].text.length > 0) history.push({ role: msgs0[i].me ? 'user' : 'assistant', content: msgs0[i].text })
 			}
 			const body: any = { message: text, history: history }
+			if (!selId.value.startsWith('local-')) body.conversation_id = selId.value
 			const rid = effectiveRegionId()
 			if (rid > 0) body.region_id = rid.toString()
 			const data: AssistantChatData = await aiApi.assistantChat(body)
@@ -443,6 +549,14 @@
 			const blocks: AgentBlock[] = []
 			const ctx = blk('context', '', (data.scope != null && data.scope.length > 0 ? data.scope : viewLabel()), '')
 			blocks.push(ctx)
+			// AI 思考过程：后端 reasoning_content 折叠区展示；无思考链时用工具轮次说明
+			const th = blk('thinking', '', '', '点开看思考')
+			if (data.reasoning_content != null && data.reasoning_content.length > 0) {
+				th.body = data.reasoning_content
+			} else if (data.tool_trace != null && data.tool_trace.length > 0) {
+				th.body = '本轮调用了 ' + data.tool_trace.length.toString() + ' 次工具，过程见下方工具卡片。'
+			}
+			if (th.body.length > 0) blocks.push(th)
 			const trace = data.tool_trace != null ? data.tool_trace : []
 			for (let i: number = 0; i < trace.length; i++) {
 				const t = trace[i]
@@ -485,6 +599,18 @@
 				blocks.push(src)
 			}
 			cur.blocks = blocks
+			// 首轮落库后会话 ID/标题以服务端为准，并刷新历史列表
+			if (data.conversation_id != null && data.conversation_id.length > 0 && data.conversation_id != selId.value) {
+				const oldId = selId.value
+				const nextS: AgentSession[] = []
+				for (let i: number = 0; i < sessions.value.length; i++) {
+					const it = sessions.value[i]
+					nextS.push(it.id == oldId ? { id: data.conversation_id, title: text.length > 20 ? text.substring(0, 20) + '…' : text, desc: '刚刚', time: '刚刚', msgs: it.msgs } : it)
+				}
+				sessions.value = nextS
+				selId.value = data.conversation_id
+				void loadConversations()
+			}
 			cur.duration = ((Date.now() - started) / 1000).toFixed(1) + ' 秒'
 			if (data.model != null && data.model.length > 0) cur.duration = cur.duration + ' · ' + data.model
 			refreshSessions()

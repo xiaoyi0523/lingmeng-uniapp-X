@@ -5,7 +5,9 @@ export type MdSeg = { kind: string, text: string, href: string }
 export type MdCell = { segs: MdSeg[] }
 export type MdBlock = {
 	kind: string, level: number, segs: MdSeg[], items: MdSeg[][],
-	rows: MdCell[][], code: string, lang: string
+	rows: MdCell[][], code: string, lang: string,
+	// 表格列宽（rpx，表头与数据行共用同一组，保证列对齐）与总宽
+	colWidths: number[], tableWidth: number
 }
 
 function seg(kind: string, text: string, href: string): MdSeg {
@@ -130,7 +132,42 @@ function orderedItem(line: string): string {
 }
 
 function block(kind: string): MdBlock {
-	return { kind: kind, level: 0, segs: [] as MdSeg[], items: [] as MdSeg[][], rows: [] as MdCell[][], code: '', lang: '' }
+	return { kind: kind, level: 0, segs: [] as MdSeg[], items: [] as MdSeg[][], rows: [] as MdCell[][], code: '', lang: '', colWidths: [] as number[], tableWidth: 0 }
+}
+
+// 估算文本渲染宽（rpx）：27rpx 字号下汉字约 27、ASCII/数字约 15、空格约 8。
+// 表格列宽按整列最大值算，表头与数据行共用，长 ID 不撑乱列。
+function estTextWidth(text: string): number {
+	let w = 0
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i)
+		if (code >= 0x1100) w += 27
+		else if (code == 32) w += 8
+		else w += 15
+	}
+	return w
+}
+function cellText(cell: MdCell): string {
+	let out = ''
+	for (let i = 0; i < cell.segs.length; i++) out += cell.segs[i].text
+	return out
+}
+function computeColWidths(b: MdBlock): void {
+	const cols = b.rows.length > 0 ? b.rows[0].length : 0
+	const widths: number[] = []
+	for (let c = 0; c < cols; c++) {
+		let maxW = 0
+		for (let r = 0; r < b.rows.length; r++) {
+			const w = estTextWidth(cellText(b.rows[r][c]))
+			if (w > maxW) maxW = w
+		}
+		// +左右内距 40，下限 160 上限 560（超长内容在列内换行）
+		widths.push(Math.max(160, Math.min(560, maxW + 44)))
+	}
+	b.colWidths = widths
+	let total = 0
+	for (let c = 0; c < widths.length; c++) total += widths[c]
+	b.tableWidth = total
 }
 
 export function parseMarkdown(src: string): MdBlock[] {
@@ -184,6 +221,7 @@ export function parseMarkdown(src: string): MdBlock[] {
 				b.rows.push(row)
 				i++
 			}
+			computeColWidths(b)
 			out.push(b)
 			continue
 		}

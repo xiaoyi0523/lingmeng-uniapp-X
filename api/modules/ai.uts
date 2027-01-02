@@ -38,8 +38,11 @@
 //       POST /api/v1/admin/ai-assistant/chat/stream（SSE 流式：reasoning/content 增量+tool_start/tool_done+done）
 //       POST /api/v1/admin/ai-assistant/actions/:id/confirm|cancel
 //       GET  /api/v1/admin/ai-assistant/audits
-// 管理员工具集（admintools，工具型 AI 23 工具 99 action 的管理员层）：5 工具 46 action
-// admin_overview / admin_users / admin_commerce / admin_moderate / admin_system，逐 action 卡片映射见 toolCardMeta
+// 管理员工具集（admintools 管理员层）：17 工具约 190 action，覆盖后台全功能域
+// 只读 13：admin_overview/admin_users/admin_content/admin_commerce/admin_reviews/admin_ai/
+//   admin_system/admin_finance/admin_marketing/admin_region/admin_notify/admin_monitor/admin_chart
+// 写 4（审批卡确认后执行）：admin_moderate/admin_operate/admin_config/admin_manage
+// 逐 action 卡片映射见 toolCardMeta
 // 图表工具：tool_trace 项带 chart 字段 {chart_type:'bar'|'line'|'pie'|'ring',title,categories,series:[{name,data}]}，
 // 流式 tool_done / done response.tool_trace / 历史回放同带，Agent 页工具卡渲染图表卡（lm-agent-chart）
 import apiClient from '../client.uts'
@@ -156,31 +159,88 @@ export type AssistantStreamHandle = { abort: () => void }
 export function toolCardMeta(tool: string, action: string): { title: string, icon: string, domain: string } {
 	let domain = tool
 	let icon = 'tool'
-	if (tool == 'admin_overview') { domain = '运营概览'; icon = 'chart' }
-	else if (tool == 'admin_commerce') { domain = '商城订单'; icon = 'package' }
-	else if (tool == 'admin_moderate') { domain = '内容审核'; icon = 'shield' }
-	else if (tool == 'admin_system') { domain = '系统设置'; icon = 'settings' }
-	else if (tool == 'admin_users') { domain = '用户管理'; icon = 'user' }
+	const domains: string[][] = [
+		['admin_overview', '运营概览', 'chart'], ['admin_users', '用户管理', 'user'],
+		['admin_content', '内容社区', 'message'], ['admin_commerce', '商城订单', 'package'],
+		['admin_reviews', '审核队列', 'checkSquare'], ['admin_ai', 'AI 中台', 'sparkles'],
+		['admin_system', '系统设置', 'settings'], ['admin_finance', '财务资金', 'wallet'],
+		['admin_marketing', '营销推广', 'gift'], ['admin_region', '区域管理', 'mapPin'],
+		['admin_notify', '通知链路', 'bell'], ['admin_monitor', '系统监控', 'activity'],
+		['admin_chart', '数据图表', 'chart'], ['admin_moderate', '内容审核', 'shield'],
+		['admin_operate', '运营操作', 'send'], ['admin_config', '系统配置', 'sliders'],
+		['admin_manage', '业务管理', 'tool']
+	]
+	for (let i: number = 0; i < domains.length; i++) {
+		if (domains[i][0] == tool) { domain = domains[i][1]; icon = domains[i][2]; break }
+	}
 	// 图表工具（admin_chart / chart / render_chart 等命名都认，含 chart 即图表域）
-	else if (tool.includes('chart')) { domain = '数据图表'; icon = 'chart' }
+	if (domain == tool && tool.includes('chart')) { domain = '数据图表'; icon = 'chart' }
 	let title = action.length > 0 ? action : domain
 	if (domain == '数据图表' && action.length == 0) title = '生成图表'
 	const pairs: string[][] = [
-		['orders', '查订单'], ['notes', '查笔记'], ['users', '查用户'], ['circles', '查圈子'],
-		['reports', '查举报'], ['comments', '查评论'], ['merchants', '查商家'], ['riders', '查接单员'],
+		['region', '区域概览'], ['todos', '待办事项'], ['coupon_stats', '优惠券统计'], ['trend', '趋势数据'],
+		['search', '搜索用户'], ['detail', '用户详情'], ['login_logs', '登录日志'],
+		['notes', '查笔记'], ['reports', '查举报'], ['comments', '查评论'], ['circles', '查圈子'],
 		['topics', '查话题'], ['announcements', '查公告'], ['sensitive_words', '查违禁词'],
-		['coupon_stats', '优惠券统计'], ['coupon_logs', '优惠券记录'], ['coupon_issue', '发放优惠券'],
-		['review_content', '审核内容'], ['report_handle', '处理举报'], ['circle_review', '圈子审核'],
-		['merchant_review', '商家审核'], ['note_pin', '笔记置顶'], ['note_feature', '笔记加精'],
-		['note_offline', '笔记下架'], ['topic_create', '创建话题'], ['topic_rename', '话题改名'],
-		['topic_disable', '停用话题'], ['send_announcement', '发送公告'], ['offline_announcement', '下架公告'],
-		['sensitive_word_add', '添加违禁词'], ['smartheat', '智能热度'], ['smartheat_pause', '暂停智能热度'],
-		['region', '区域信息'], ['region_config', '区域配置'], ['todos', '待办事项'], ['usage', '用量统计'],
-		['call_logs', '调用日志'], ['login_logs', '登录日志'], ['export_tasks', '导出任务'],
-		['search', '搜索'], ['detail', '查看详情'], ['errand', '自定义表单'], ['takeaway', '外卖'], ['store', '商城'],
-		['ban', '封禁用户'], ['mute', '禁言用户'], ['health', '系统健康'], ['mcp', 'MCP 管理'],
-		['merchant_queue', '商家审核队列'], ['groupbuy_stats', '拼团统计'], ['lottery_stats', '抽奖统计'],
-		['promotion_stats', '推广统计'], ['withdraw_queue', '提现队列'], ['users', '查用户'],
+		['orders', '查订单'], ['merchants', '查商家'], ['coupon_logs', '优惠券记录'], ['riders', '查接单员'],
+		['merchant_queue', '商家审核队列'], ['usage', 'AI 用量'], ['smartheat', '智能热度'], ['call_logs', 'AI 调用日志'],
+		['region_config', '区域配置'], ['export_tasks', '导出任务'], ['render', '生成图表'],
+		['email_config', '邮箱配置'], ['mp_status', '小程序状态'], ['mp_settings', '小程序设置'],
+		['site_info', '网站信息'], ['system_config', '系统配置'], ['health', '系统健康'],
+		['update_status', '系统更新'], ['schema_status', '库表治理'], ['mcp_keys', 'MCP 密钥'],
+		['license_modules', '授权模块'], ['wechat_oa_fans', '公众号粉丝'], ['role_templates', '权限模板'],
+		['rich_texts', '富文本'], ['withdraw_queue', '提现队列'], ['balance_logs', '余额流水'],
+		['points_logs', '积分流水'], ['transactions', '资金交易'], ['recharge_orders', '充值订单'],
+		['invoices', '发票申请'], ['profit_sharing', '分账记录'], ['withdraw_settings', '提现配置'],
+		['settlements', '商家结算'], ['coupon_templates', '优惠券模板'], ['coupon_campaigns', '营销活动'],
+		['coupon_approvals', '补贴审批'], ['coupon_applications', '券核销记录'], ['coupon_products', '券包商品'],
+		['lottery_list', '抽奖活动'], ['lottery_winners', '抽奖中奖者'], ['lottery_participants', '抽奖参与者'],
+		['promoters', '推广员'], ['promotion_commissions', '推广佣金'], ['promotion_config', '推广配置'],
+		['groupbuy_teams', '拼团团队'], ['groupbuy_packages', '拼团套餐'], ['regions', '区域列表'],
+		['region_change_reviews', '换区审核'], ['level_privileges', '等级特权'], ['user_tags', '用户标签'],
+		['notifications', '通知记录'], ['templates', '通知模板'], ['orchestration', '通知编排'],
+		['delivery_traces', '通知链路追踪'], ['mobile_push_config', '移动推送'], ['web_push_config', 'Web Push'],
+		['wechat_templates', '微信模板消息'], ['stream_endpoints', '开放流接入点'],
+		['stream_deliveries', '开放流回调'], ['stream_dlq', '开放流死信'], ['stream_config', '开放流配置'],
+		['bot_notify_config', '官方机器人'], ['audit_logs', '审计日志'], ['activities', '系统动态'],
+		['reconcile_issues', '对账异常'], ['fund_reconcile', '资金对账'], ['content_links', '内容链接'],
+		['files', '文件中心'], ['media_jobs', '媒体任务'], ['mcp_call_logs', 'MCP 调用日志'],
+		['media_parse_jobs', '链接解析任务'], ['providers', 'AI 供应商'], ['models', 'AI 模型'],
+		['scenario_routes', '场景路由'], ['prompts', 'Prompt 模板'], ['quota_rules', 'AI 配额'],
+		['risk_reviews', 'AI 风险审核'], ['result_cache', 'AI 结果缓存'], ['smartheat_agents', '智能热度机器人'],
+		['smartheat_plans', '智能热度计划'], ['smartheat_jobs', '智能热度任务'], ['insights', 'AI 洞察'],
+		['membership_plans', '会员套餐'], ['membership_orders', '会员订单'],
+		['identity_applications', '身份认证'], ['profile_reviews', '资料审核'], ['sign_ins', '签到记录'],
+		['level_defs', '等级定义'], ['follows', '关注关系'], ['blocks', '拉黑记录'], ['schools', '学校列表'],
+		['makeup_cards', '补签卡'], ['task_defs', '任务定义'], ['user_tasks', '任务进度'],
+		['avatar_library', '头像库'], ['address_sites', '指定地址'], ['store_products', '商城商品'],
+		['store_categories', '商城分类'], ['after_sales', '售后记录'], ['flash_sales', '秒杀活动'],
+		['store_promotions', '商城促销'], ['card_key_pools', '卡密池'], ['freight_templates', '运费模板'],
+		['takeaway_dishes', '外卖菜品'], ['takeaway_categories', '外卖分类'], ['errand_templates', '表单模板'],
+		['store_stats_orders', '商城统计订单'], ['idle_items', '闲置物品'], ['gatherings', '组局活动'],
+		['gathering_orders', '组局订单'], ['selection_activities', '评选活动'], ['selection_works', '评选作品'],
+		['circle_categories', '圈子分类'], ['circle_members', '圈子成员'], ['emoji_packs', '表情包'],
+		['entitlements', '虚拟权益'], ['rating_categories', '评分分类'], ['rating_items', '评分项'],
+		['anonymous_identities', '匿名身份'], ['topic_pks', '话题 PK'], ['topic_activities', '话题活动'],
+		['conversations', '会话列表'], ['address_config', '地址配置'], ['ai_config', 'AI 区域配置'],
+		['coupon_config', '优惠券区域配置'], ['errand_config', '表单区域配置'], ['idle_config', '闲置区域配置'],
+		['note_config', '笔记区域配置'], ['rating_config', '评分区域配置'], ['smartheat_config', '智能热度区域配置'],
+		['store_config', '商城区域配置'], ['takeaway_config', '外卖区域配置'], ['topic_config', '话题区域配置'],
+		['user_config', '用户区域配置'], ['vote_config', '投票区域配置'],
+		['mute', '禁言用户'], ['ban', '封禁用户'], ['review_content', '审核内容'], ['note_pin', '笔记置顶'],
+		['note_feature', '笔记加精'], ['note_offline', '笔记下架'], ['report_handle', '处理举报'],
+		['circle_review', '圈子审核'], ['merchant_review', '商家审核'], ['send_announcement', '发送公告'],
+		['smartheat_pause', '智能热度启停'], ['coupon_issue', '发放优惠券'], ['offline_announcement', '下架公告'],
+		['topic_create', '创建话题'], ['topic_rename', '话题改名'], ['topic_disable', '停用话题'],
+		['sensitive_word_add', '添加违禁词'], ['send_email', '发送邮件'], ['send_test_email', '发送测试邮件'],
+		['email_config_update', '修改邮箱配置'], ['mp_upload', '上传小程序'], ['mp_preview', '小程序预览'],
+		['mp_settings_update', '修改小程序设置'], ['mp_install_ci', '安装小程序 CI'],
+		['system_config_update', '修改系统配置'], ['site_info_update', '修改网站信息'], ['cache_flush', '清空缓存'],
+		['review_decide', '审核裁决'], ['region_create', '新建区域'], ['region_update', '编辑区域'],
+		['region_toggle', '区域启停'], ['user_force_logout', '强制下线用户'], ['balance_adjust', '调整余额'],
+		['points_adjust', '调整积分'], ['withdraw_reject', '驳回提现'], ['withdraw_complete', '完成提现'],
+		['invoice_issue', '开具发票'], ['invoice_reject', '驳回发票'],
+		['smartheat_emergency_stop', '智能热度急停'], ['export_create', '创建导出任务'], ['dlq_replay', '死信重放'],
 		['chart', '生成图表'], ['render_chart', '生成图表'], ['generate_chart', '生成图表'],
 		['bar_chart', '生成柱状图'], ['line_chart', '生成折线图'], ['pie_chart', '生成饼图'], ['ring_chart', '生成环形图']
 	]

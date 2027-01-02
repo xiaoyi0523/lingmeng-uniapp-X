@@ -3,16 +3,16 @@
 	     原生节点渲染不拼 HTML 防 XSS；表格横滑不撑破移动端；streaming 时尾部闪烁光标 -->
 	<view class="md-root">
 		<view v-for="(b, bi) in blocks" :key="bi" :class="bi == 0 ? 'md-blk md-blk-first' : 'md-blk'">
-			<text v-if="b.kind == 'heading'" :class="'md-h md-h' + b.level.toString()"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text></text>
-			<text v-else-if="b.kind == 'p'" class="md-p"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text></text>
+			<text v-if="b.kind == 'heading'" :class="'md-h md-h' + b.level.toString()"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text><text v-if="cursorInBlock(bi)" class="md-cursor">▍</text></text>
+			<text v-else-if="b.kind == 'p'" class="md-p"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text><text v-if="cursorInBlock(bi)" class="md-cursor">▍</text></text>
 			<view v-else-if="b.kind == 'ul' || b.kind == 'ol'" class="md-list">
 				<view v-for="(it, ii) in b.items" :key="ii" class="md-li">
 					<text class="md-li-mark">{{ b.kind == 'ol' ? (ii + 1).toString() + '.' : '•' }}</text>
-					<text class="md-li-t"><text v-for="(s, si) in it" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text></text>
+					<text class="md-li-t"><text v-for="(s, si) in it" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text><text v-if="cursorInBlock(bi) && ii == b.items.length - 1" class="md-cursor">▍</text></text>
 				</view>
 			</view>
 			<view v-else-if="b.kind == 'quote'" class="md-quote">
-				<text class="md-quote-t"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text></text>
+				<text class="md-quote-t"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text><text v-if="cursorInBlock(bi)" class="md-cursor">▍</text></text>
 			</view>
 			<scroll-view v-else-if="b.kind == 'code'" class="md-code" direction="horizontal" :show-scrollbar="false">
 				<text class="md-code-t">{{ b.code }}</text>
@@ -32,7 +32,12 @@
 			</scroll-view>
 			<view v-else-if="b.kind == 'hr'" class="md-hr"></view>
 		</view>
-		<text v-if="streaming" class="md-cursor">▍</text>
+		<!-- 未闭合 ```chart 围栏：先占与图表卡同高（668rpx）的骨架，闭合解析成图时高度不变不跳 -->
+		<view v-if="chartPending" :class="blocks.length > 0 ? 'md-blk md-chart-ph' : 'md-chart-ph'">
+			<text class="md-chart-ph-t">图表生成中…</text>
+		</view>
+		<!-- 尾块是表格/代码/图表时光标无处行内放：零高容器溢出显示，不占行高，结束消失不抽高 -->
+		<view v-if="streaming && !chartPending && !cursorInline" class="md-cursor-wrap"><text class="md-cursor">▍</text></view>
 	</view>
 </template>
 
@@ -45,7 +50,100 @@
 		text: { type: String, default: '' },
 		streaming: { type: Boolean, default: false }
 	})
-	const blocks = computed<MdBlock[]>(() => parseMarkdown(props.text))
+
+	// 流式未成型尾巴的防抖预处理（只影响 streaming 显示，不改原文）：
+	// ①未闭合 ```chart 围栏整段扣下，改同高骨架占位（旧行为先显矮代码块、闭合瞬间变图表卡跳高）
+	// ②表格头行还没等到分隔行、列表/标题标记还没写完时扣住尾行（旧行为先按段落显
+	//   「| 项目 |」原文，成型后翻成表格/列表，高度与排版一起跳）
+	// ③行内 ** / ` / ~~ 未闭合先自动补闭合（旧行为显字面标记，闭合时标记消失引发重排换行）
+	type Display = { text: string, chartPending: boolean }
+	function countOccur(src: string, needle: string): number {
+		let n = 0
+		let i = src.indexOf(needle)
+		while (i >= 0) { n++; i = src.indexOf(needle, i + needle.length) }
+		return n
+	}
+	function isSepLike(line: string): boolean {
+		const t = line.trim()
+		if (t.length == 0 || t.indexOf('|') < 0) return false
+		for (let i: number = 0; i < t.length; i++) {
+			const c = t.charAt(i)
+			if (c != '|' && c != '-' && c != ':' && c != ' ') return false
+		}
+		return true
+	}
+	function isMarkerOnly(line: string): boolean {
+		const t = line.trim()
+		if (t == '-' || t == '*' || t == '+' || t == '`' || t == '``') return true
+		if (t.length <= 6) {
+			let allHash = t.length > 0
+			for (let i: number = 0; i < t.length; i++) { if (t.charAt(i) != '#') allHash = false }
+			if (allHash) return true
+		}
+		// 有序列表标记写一半：「1.」还没跟正文
+		let i = 0
+		while (i < t.length && t.charAt(i) >= '0' && t.charAt(i) <= '9') i++
+		return i >= 1 && i + 1 == t.length && t.charAt(i) == '.'
+	}
+	const display = computed<Display>(() => {
+		if (!props.streaming) return { text: props.text, chartPending: false }
+		const lines = props.text.split('\n')
+		let inFence = false
+		let fenceStart = -1
+		let fenceLang = ''
+		for (let i: number = 0; i < lines.length; i++) {
+			const t = lines[i].trim()
+			if (t.startsWith('```')) {
+				if (inFence) { inFence = false; fenceStart = -1; fenceLang = '' }
+				else { inFence = true; fenceStart = i; fenceLang = t.substring(3).trim().toLowerCase() }
+			}
+		}
+		if (inFence) {
+			if (fenceLang == 'chart') {
+				return { text: lines.slice(0, fenceStart).join('\n'), chartPending: true }
+			}
+			return { text: props.text, chartPending: false }
+		}
+		// 尾行未成型扣住（只扣最后一行/表格头+半截分隔行两行，下一 chunk 成型即放出）
+		let end = lines.length
+		while (end > 0 && lines[end - 1].trim().length == 0) end--
+		if (end > 0) {
+			const last = lines[end - 1]
+			const prev = end > 1 ? lines[end - 2] : ''
+			if (isMarkerOnly(last)) {
+				end--
+			} else if (isSepLike(last) && prev.indexOf('|') >= 0 && last.indexOf('-') < 0) {
+				end -= 2
+			} else if (last.indexOf('|') >= 0 && !isSepLike(last) && !isSepLike(prev) && prev.indexOf('|') < 0) {
+				// 疑似表格头行（上一行不是表格行/分隔行）：等分隔行到了再一起成型
+				end--
+			}
+		}
+		let text = lines.slice(0, end).join('\n')
+		// 只数围栏外文本，代码块里的 ** / ` 不算未闭合行内标记
+		let outside = ''
+		let fence = false
+		for (let i: number = 0; i < end; i++) {
+			if (lines[i].trim().startsWith('```')) { fence = !fence; continue }
+			if (!fence) outside += lines[i] + '\n'
+		}
+		if (countOccur(outside, '**') % 2 == 1) text += '**'
+		if (countOccur(outside, '~~') % 2 == 1) text += '~~'
+		if (countOccur(outside, '`') % 2 == 1) text += '`'
+		return { text: text, chartPending: false }
+	})
+	const blocks = computed<MdBlock[]>(() => parseMarkdown(display.value.text))
+	const chartPending = computed<boolean>(() => display.value.chartPending)
+	// 光标行内放尾块文本末尾（段落/标题/列表/引用），不再独占一行；
+	// 旧行为光标占 48rpx 一行，流式结束消失时整页抽高一截
+	const cursorInline = computed<boolean>(() => {
+		if (blocks.value.length == 0) return false
+		const k = blocks.value[blocks.value.length - 1].kind
+		return k == 'p' || k == 'heading' || k == 'ul' || k == 'ol' || k == 'quote'
+	})
+	function cursorInBlock(bi: number): boolean {
+		return props.streaming && !chartPending.value && cursorInline.value && bi == blocks.value.length - 1
+	}
 
 	function segCls(kind: string): string {
 		if (kind == 'bold') return 'md-bold'
@@ -98,6 +196,11 @@
 	.md-td-t { font-size: 27rpx; line-height: 42rpx; color: var(--lm-text, #303133); }
 	.md-td-th { font-weight: 700; }
 	.md-hr { height: 2rpx; background-color: var(--lm-border-soft, #EDEFF2); margin-top: 8rpx; margin-bottom: 8rpx; }
+	.md-chart-ph { height: 668rpx; background-color: var(--lm-muted, #F7F9FC); border-width: 2rpx; border-style: solid; border-color: var(--lm-border-soft, #EDEFF2); border-radius: var(--lm-r8, 24rpx); align-items: center; justify-content: center; animation: md-ph-grow 0.3s ease, md-ph-pulse 1.2s ease-in-out 0.3s infinite; }
+	@keyframes md-ph-grow { from { height: 88rpx; } to { height: 668rpx; } }
+	.md-chart-ph-t { font-size: 25rpx; line-height: 38rpx; color: var(--lm-text3, #909399); }
+	@keyframes md-ph-pulse { 0% { opacity: 1; } 50% { opacity: 0.55; } 100% { opacity: 1; } }
+	.md-cursor-wrap { height: 0rpx; overflow: visible; }
 	.md-cursor { color: var(--lm-brand, #377DFF); font-size: 29rpx; line-height: 48rpx; animation: md-blink 0.9s steps(1) infinite; }
 	@keyframes md-blink { 0% { opacity: 1; } 50% { opacity: 0; } 100% { opacity: 1; } }
 </style>

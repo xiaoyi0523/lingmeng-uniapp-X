@@ -78,7 +78,7 @@
 								<text class="ag-bubble-me-t">{{ m.text }}</text>
 							</view>
 							<view v-else-if="!showWelcome" class="ag-agent-main">
-								<lm-agent-process v-if="m.blocks.length > 0" :status="m.status" :duration="m.duration"
+								<lm-agent-process v-if="m.blocks.length > 0" :status="m.status" :duration="m.duration" :started-at="m.startedAt"
 									:blocks="m.blocks" @approve="onApprove(mi, $event)" @reject="onReject(mi, $event)"
 									@retry="onRetry(mi, $event)"></lm-agent-process>
 								<lm-markdown v-if="m.text.length > 0 || m.streaming" class="ag-answer" :text="m.text" :streaming="m.streaming"></lm-markdown>
@@ -123,7 +123,7 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, computed, onMounted, onUnmounted } from 'vue'
+	import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 	import type { AgentBlock } from '../../components/lm-agent-process/types.uts'
 	import { agentBlock } from '../../components/lm-agent-process/types.uts'
 	import type { SelOpt } from '../../utils/types.uts'
@@ -136,7 +136,7 @@
 	import { effectiveRegionId, viewLabel } from '../../utils/scope.uts'
 	import { mockAgentSessions } from '../../api/mock/agent.uts'
 
-	type AgentMsg = { me: boolean, text: string, time: string, status: string, duration: string, streaming: boolean, blocks: AgentBlock[] }
+	type AgentMsg = { me: boolean, text: string, time: string, status: string, duration: string, streaming: boolean, startedAt: number, blocks: AgentBlock[] }
 	type AgentSession = { id: string, title: string, desc: string, time: string, msgs: AgentMsg[] }
 
 	function blk(kind: string, title: string, desc: string, meta: string): AgentBlock {
@@ -147,7 +147,7 @@
 	}
 	// 接口模式不闪演示会话/卡片：只起一个空的新会话走真实工具；演示模式才加载演示会话种子
 	function welcomeMsg(): AgentMsg {
-		return { me: false, text: '你好，我是 AI Agent。可以查订单、审核笔记、管理用户和圈子、发优惠券、修改设置，危险操作会先请你审批。', time: '刚刚', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] }
+		return { me: false, text: '你好，我是 AI Agent。可以查订单、审核笔记、管理用户和圈子、发优惠券、修改设置，危险操作会先请你审批。', time: '刚刚', status: 'done', duration: '', streaming: false, startedAt: 0, blocks: [] as AgentBlock[] }
 	}
 	function demoSessions(): AgentSession[] {
 		const raw: any[] = mockAgentSessions() as any[]
@@ -247,11 +247,18 @@
 		return model.value
 	})
 
-	// 滚到最新消息：scroll-top 每次换值才触发（同值不滚），用递增大值钳制到底部
+	// 滚到最新消息：scroll-top 每次换值才触发（同值不滚），用递增大值钳制到底部。
+	// 关键时序：必须在 DOM 更新后（nextTick）再下滚指令——旧实现与 snapshot 同步发出，
+	// scrollTop 被钳到增长前的旧高度，贴底间隙一直留到下一事件才一帧跳完（抖动主因）。
+	// 跟随滚动用瞬时定位不用 scroll-with-animation：uni Web 的动画是 JS transform
+	// 长时动画，被高频新指令反复重启会积压间隙最后 snap（实测 gap 积到 331px）；
+	// 瞬时定位+60ms 批合并后每步只是增量高度，大块插入靠组件高度过渡摊成小步。
 	function scrollToBottom(anim: boolean): void {
 		scrollAnim.value = anim
-		scrollSeq++
-		msgScrollTop.value = 999999 + scrollSeq
+		nextTick((): void => {
+			scrollSeq++
+			msgScrollTop.value = 999999 + scrollSeq
+		})
 	}
 	// 内容高度陆续长出来（过程块/字体），分几次补滚确保落底；用户已上滑则不强拉
 	function settleBottom(): void {
@@ -322,9 +329,9 @@
 			for (let i: number = 0; i < rows.length; i++) {
 				const m = rows[i]
 				if (m.role == 'user') {
-					msgs.push({ me: true, text: String(m.content), time: fmtConvTime(String(m.created_at)), status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] })
+					msgs.push({ me: true, text: String(m.content), time: fmtConvTime(String(m.created_at)), status: 'done', duration: '', streaming: false, startedAt: 0, blocks: [] as AgentBlock[] })
 				} else {
-					msgs.push({ me: false, text: String(m.content), time: fmtConvTime(String(m.created_at)), status: 'done', duration: historyDuration(m), streaming: false, blocks: historyBlocks(m) })
+					msgs.push({ me: false, text: String(m.content), time: fmtConvTime(String(m.created_at)), status: 'done', duration: historyDuration(m), streaming: false, startedAt: 0, blocks: historyBlocks(m) })
 				}
 			}
 			const next: AgentSession[] = []
@@ -478,8 +485,8 @@
 	}
 	// 蒸汽模式下嵌套对象原地变更不触发渲染，刷新时把当前会话的消息/块逐层复制成新对象
 	function copyBlock(b: AgentBlock): AgentBlock {
-		// chart 只读引用直传（秒表 tick 每 0.1 秒复制块，图表对象不变才不重生成 SVG）
-		return { kind: b.kind, icon: b.icon, title: b.title, desc: b.desc, meta: b.meta, body: b.body, code: b.code, state: b.state, add: b.add, del: b.del, percent: b.percent, ref: b.ref, chart: b.chart }
+		// chart 只读引用直传（批刷复制块时图表对象不变才不重生成 SVG）
+		return { kind: b.kind, icon: b.icon, title: b.title, desc: b.desc, meta: b.meta, body: b.body, code: b.code, state: b.state, add: b.add, del: b.del, percent: b.percent, ref: b.ref, chart: b.chart, startedAt: b.startedAt }
 	}
 	function refreshSessions(): void {
 		const next: AgentSession[] = []
@@ -491,7 +498,7 @@
 				const m = sess.msgs[j]
 				const blocks2: AgentBlock[] = []
 				for (let k: number = 0; k < m.blocks.length; k++) blocks2.push(copyBlock(m.blocks[k]))
-				msgs2.push({ me: m.me, text: m.text, time: m.time, status: m.status, duration: m.duration, streaming: m.streaming, blocks: blocks2 })
+				msgs2.push({ me: m.me, text: m.text, time: m.time, status: m.status, duration: m.duration, streaming: m.streaming, startedAt: m.startedAt, blocks: blocks2 })
 			}
 			next.push({ id: sess.id, title: sess.title, desc: sess.desc, time: sess.time, msgs: msgs2 })
 		}
@@ -504,9 +511,10 @@
 		return sessions.value[0].msgs
 	}
 	// ===== 本轮运行引擎（接口 SSE 流式 / 演示模拟共用同一事件管线）=====
-	// canonical 状态放 run 里（非响应式），每次变更 snapshotRun() 只复制目标会话+目标消息+其块
-	// 写回 sessions 触发蒸汽模式渲染；秒表 0.1 秒 tick 只改 duration/思考 meta/运行中工具卡 meta，
-	// 复制量 O(当前会话消息数+本轮块数)，不全量复制所有会话，长会话也不卡。
+	// canonical 状态放 run 里（非响应式），snapshotRun() 只复制目标会话+目标消息+其块
+	// 写回 sessions 触发蒸汽模式渲染。防抖两条：①增量事件（reasoning/content）60ms 批合并，
+	// 高频 token 不逐个整页 diff+Markdown 全文重解析；结构事件（工具/完成/失败）立即刷。
+	// ②秒表不在页面 tick——lm-agent-process 内局部时钟走字，页面零定时快照。
 	type RunState = {
 		sessionId: string
 		msgIdx: number
@@ -524,7 +532,7 @@
 		finished: boolean
 	}
 	let run: RunState | null = null
-	let runTimer = 0
+	let batchTimer = 0
 	let runHandle: AssistantStreamHandle | null = null
 	let demoTimer = 0
 
@@ -540,14 +548,40 @@
 				if (j != r.msgIdx) { msgs2.push(sess.msgs[j]); continue }
 				const blocks2: AgentBlock[] = []
 				for (let k: number = 0; k < r.blocks.length; k++) blocks2.push(copyBlock(r.blocks[k]))
-				msgs2.push({ me: false, text: r.text, time: '刚刚', status: r.status, duration: r.duration, streaming: r.streaming, blocks: blocks2 })
+				msgs2.push({ me: false, text: r.text, time: '刚刚', status: r.status, duration: r.duration, streaming: r.streaming, startedAt: r.startedAt, blocks: blocks2 })
 			}
 			next.push({ id: sess.id, title: sess.title, desc: sess.desc, time: sess.time, msgs: msgs2 })
 		}
 		sessions.value = next
 	}
+	// 贴底跟随：只在用户贴底时滚（上滑阅读不强拉），渲染后瞬时定位。
+	// 重建贴底基线：过程/思考收起后内容变矮，旧 maxScrollTop 会误判已离开底部而停跟随
 	function runScroll(): void {
-		if (run != null && selId.value == run.sessionId && stickBottom) scrollToBottom(false)
+		if (run == null || selId.value != run.sessionId || !stickBottom) return
+		maxScrollTop = 0
+		scrollToBottom(false)
+	}
+	// 增量批合并：60ms 内多个 chunk 只刷一帧；刷后贴底跟随
+	function scheduleSnapshot(): void {
+		if (batchTimer != 0) return
+		batchTimer = setTimeout((): void => {
+			batchTimer = 0
+			snapshotRun()
+			runScroll()
+			// 高度过渡（图表骨架生长/思考收起）期间补一步，贴底间隙不积压
+			setTimeout((): void => { runScroll() }, 30)
+		}, 60)
+	}
+	// 结构事件立即刷（工具卡/图表/完成折叠都是大高度变化）；高度过渡
+	// （过程体/思考块 0.28s 展开收起）期间分几次小步跟随，终点精确贴底
+	function flushSnapshot(): void {
+		if (batchTimer != 0) { clearTimeout(batchTimer); batchTimer = 0 }
+		snapshotRun()
+		runScroll()
+		const delays: number[] = [45, 90, 135, 180, 225, 270, 315, 360]
+		for (let i: number = 0; i < delays.length; i++) {
+			setTimeout((): void => { runScroll() }, delays[i])
+		}
 	}
 	function thinkBlock(): AgentBlock | null {
 		if (run == null || run.thinkIdx < 0 || run.thinkIdx >= run.blocks.length) return null
@@ -559,6 +593,7 @@
 		const th = thinkBlock()
 		if (th == null || th.state != 'running') return
 		th.state = ''
+		th.startedAt = 0
 		if (run.thinkElapsedMs <= 0) run.thinkElapsedMs = Date.now() - run.thinkStartedAt
 		th.meta = fmtElapsed(run.thinkElapsedMs) + ' · 点开看思考'
 	}
@@ -568,27 +603,10 @@
 		if (th == null || th.state == 'running') return
 		th.state = 'running'
 		run.thinkStartedAt = Date.now() - run.thinkElapsedMs
+		th.startedAt = run.thinkStartedAt
 		th.meta = fmtElapsed(run.thinkElapsedMs)
 	}
-	// 秒表：过程头用时 + 思考块 meta + 运行中工具卡耗时同步 0.1 秒走字
-	function tickRun(): void {
-		if (run == null || run.finished) return
-		const now = Date.now()
-		run.duration = fmtElapsed(now - run.startedAt)
-		const th = thinkBlock()
-		if (th != null && th.state == 'running') {
-			run.thinkElapsedMs = now - run.thinkStartedAt
-			th.meta = fmtElapsed(run.thinkElapsedMs)
-		}
-		for (let i: number = 0; i < run.blocks.length; i++) {
-			const b = run.blocks[i]
-			if (b.kind == 'tool' && b.state == 'running') {
-				const t0 = run.toolStartedAt.get(b.ref)
-				if (t0 != null) b.meta = '执行中 · ' + fmtElapsed(now - t0)
-			}
-		}
-		snapshotRun()
-	}
+	// 秒表走字在 lm-agent-process 局部时钟（startedAt 驱动），页面不再定时快照
 	function toolKey(t: AssistantToolTrace): string {
 		return String(t.round != null ? t.round : 0) + '|' + String(t.tool) + '|' + String(t.action != null ? t.action : '')
 	}
@@ -599,12 +617,12 @@
 		const tb = blk('tool', meta.title, meta.domain + (t.target != null && String(t.target).length > 0 ? ' · ' + String(t.target) : ''), '执行中 · 0.0 秒')
 		tb.icon = meta.icon
 		tb.state = 'running'
+		tb.startedAt = Date.now()
 		tb.ref = toolKey(t)
 		if (t.args_summary != null && String(t.args_summary).length > 0) tb.code = String(t.args_summary)
-		run.toolStartedAt.set(tb.ref, Date.now())
+		run.toolStartedAt.set(tb.ref, tb.startedAt)
 		run.blocks.push(tb)
-		snapshotRun()
-		runScroll()
+		flushSnapshot()
 	}
 	function onToolDone(t: AssistantToolTrace): void {
 		if (run == null) return
@@ -627,8 +645,7 @@
 			}
 		}
 		if (!replaced) run.blocks.push(done)
-		snapshotRun()
-		runScroll()
+		flushSnapshot()
 	}
 	// 流式事件统一入口：接口 SSE 与演示模拟都走这里，渲染口径一致
 	function onStreamEvent(ev: AssistantStreamEvent): void {
@@ -638,15 +655,13 @@
 			resumeThinking()
 			const th = thinkBlock()
 			if (th != null) th.body = th.body + ev.reasoning_content
-			snapshotRun()
-			runScroll()
+			scheduleSnapshot()
 		} else if (ev.type == 'content') {
 			if (ev.content.length == 0) return
 			freezeThinking()
 			run.text = run.text + ev.content
 			run.streaming = true
-			snapshotRun()
-			runScroll()
+			scheduleSnapshot()
 		} else if (ev.type == 'tool_start') {
 			if (ev.tool_trace != null) onToolStart(ev.tool_trace)
 		} else if (ev.type == 'tool_done') {
@@ -658,7 +673,7 @@
 		}
 	}
 	function endRunTimers(): void {
-		if (runTimer != 0) { clearInterval(runTimer); runTimer = 0 }
+		if (batchTimer != 0) { clearTimeout(batchTimer); batchTimer = 0 }
 		if (demoTimer != 0) { clearTimeout(demoTimer); demoTimer = 0 }
 		runHandle = null
 		sending.value = false
@@ -755,6 +770,10 @@
 			void loadConversations()
 		}
 		runScroll()
+		const delays: number[] = [45, 90, 135, 180, 225, 270, 315, 360]
+		for (let i: number = 0; i < delays.length; i++) {
+			setTimeout((): void => { runScroll() }, delays[i])
+		}
 	}
 	// 失败/断开：错误卡 + 已用时定格 + 重试（过程不自动折叠，错误卡直接可见）
 	function failRun(message: string, elapsedMs: number): void {
@@ -774,8 +793,7 @@
 		}
 		const desc = isApiMode() ? message + '（接口模式真实请求，检查登录与后端）' : message
 		r.blocks.push(blk('error', '请求失败', desc, r.duration))
-		snapshotRun()
-		runScroll()
+		flushSnapshot()
 	}
 	// 停止按钮：中止请求/演示模拟，状态定格「已停止 · 用时 X」，已生成内容保留
 	function stopRun(): void {
@@ -794,8 +812,7 @@
 				r.blocks[i].meta = '已停止'
 			}
 		}
-		snapshotRun()
-		runScroll()
+		flushSnapshot()
 	}
 	// 页面卸载：静默中止，不写状态
 	function abortRun(): void {
@@ -806,7 +823,7 @@
 	function sendText(text: string): void {
 		if (sending.value) return
 		const msgs = realMsgs()
-		msgs.push({ me: true, text: text, time: '刚刚', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] })
+		msgs.push({ me: true, text: text, time: '刚刚', status: 'done', duration: '', streaming: false, startedAt: 0, blocks: [] as AgentBlock[] })
 		refreshSessions()
 		startRun(text)
 	}
@@ -817,26 +834,27 @@
 		const ctx = blk('context', '', isApiMode() ? viewLabel() : '演示模式', '')
 		const th = blk('thinking', '', '', '0.0 秒')
 		th.state = 'running'
-		msgs.push({ me: false, text: '', time: '刚刚', status: 'running', duration: '0.0 秒', streaming: false, blocks: [ctx, th] })
+		const runStartedAt = Date.now()
+		th.startedAt = runStartedAt
+		msgs.push({ me: false, text: '', time: '刚刚', status: 'running', duration: '0.0 秒', streaming: false, startedAt: runStartedAt, blocks: [ctx, th] })
 		refreshSessions()
 		run = {
 			sessionId: selId.value,
 			msgIdx: msgs.length - 1,
 			userText: text,
-			startedAt: Date.now(),
+			startedAt: runStartedAt,
 			status: 'running',
 			duration: '0.0 秒',
 			text: '',
 			streaming: false,
 			blocks: [copyBlock(ctx), copyBlock(th)],
 			thinkIdx: 1,
-			thinkStartedAt: Date.now(),
+			thinkStartedAt: runStartedAt,
 			thinkElapsedMs: 0,
 			toolStartedAt: new Map<string, number>(),
 			finished: false
 		}
 		sending.value = true
-		runTimer = setInterval(tickRun, 100)
 		settleBottom()
 		if (isApiMode()) { apiReplyStream(text) } else { demoReply() }
 	}

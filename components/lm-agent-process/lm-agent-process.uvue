@@ -13,7 +13,9 @@
 			</view>
 		</view>
 
-		<view v-if="expanded" class="pap-body">
+		<!-- 过程体收起走 max-height+opacity 过渡（估算高度贴近真实值），不再瞬时卸载跳高；
+		     从未展开过的历史消息不挂载 body，长历史不背隐藏 DOM -->
+		<view v-if="expanded || everExpanded" :class="expanded ? 'pap-body' : 'pap-body pap-body-closed'" :style="'max-height:' + (expanded ? bodyEstH.toString() : '0') + 'rpx;'">
 			<view v-for="(b, i) in blockList" :key="i" class="pap-block">
 				<!-- 上下文注入 -->
 				<view v-if="b.kind == 'context'" class="pap-line">
@@ -33,12 +35,16 @@
 						<view v-if="b.state == 'running'" class="pap-spin"></view>
 						<lm-icon v-else name="sparkles" :size="15" color="#909399"></lm-icon>
 						<text class="pap-line-t">{{ b.state == 'running' ? '思考中' : '思考过程' }}</text>
-						<text v-if="b.meta.length > 0" class="pap-line-meta">{{ '· ' + b.meta }}</text>
+						<text v-if="thinkMeta(b).length > 0" class="pap-line-meta">{{ '· ' + thinkMeta(b) }}</text>
 						<view :class="isThinkOpen(i, b) ? 'pap-chev pap-chev-open' : 'pap-chev'">
 							<lm-icon name="chevR" :size="14" color="#909399"></lm-icon>
 						</view>
 					</view>
-					<text v-if="isThinkOpen(i, b) && b.body.length > 0" class="pap-think-body">{{ b.body }}</text>
+					<!-- 思考正文收起走高度过渡：思考结束定格时不再一帧抽掉整段高度 -->
+					<view v-if="b.body.length > 0" :class="isThinkOpen(i, b) ? 'pap-think-wrap' : 'pap-think-wrap pap-think-closed'"
+						:style="'max-height:' + (isThinkOpen(i, b) ? thinkEstH(b).toString() : '0') + 'rpx;'">
+						<text class="pap-think-body">{{ b.body }}</text>
+					</view>
 				</view>
 				<!-- 工具卡：订单 / 笔记 / 用户 / 圈子 / 优惠券 / 设置 / 审核 -->
 				<view v-else-if="b.kind == 'tool'" class="pap-col">
@@ -50,7 +56,7 @@
 							<text class="pap-card-title">{{ b.title }}</text>
 							<text class="pap-card-desc">{{ b.desc }}</text>
 						</view>
-						<text v-if="b.state == 'running'" class="pap-card-running">{{ b.meta }}</text>
+						<text v-if="b.state == 'running'" class="pap-card-running">{{ toolMeta(b) }}</text>
 						<text v-else class="pap-card-meta">{{ b.meta }}</text>
 						<view v-if="b.code.length > 0" :class="isOpen(i) ? 'pap-chev pap-chev-open' : 'pap-chev'">
 							<lm-icon name="chevR" :size="14" color="#909399"></lm-icon>
@@ -138,16 +144,48 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, computed, watch } from 'vue'
+	import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 	import type { AgentBlock } from './types.uts'
 
 	// status: running 运行中（秒表走字）/ done 完成 / stopped 已停止 / error 执行失败
-	// duration: 页面格式化好的用时文案（如「3.2 秒」或「3.2 秒 · 模型名」），无真实用时传空串不冒充
+	// duration: 页面格式化好的定格用时文案（如「3.2 秒」或「3.2 秒 · 模型名」），无真实用时传空串不冒充
+	// startedAt: 本轮起始时刻（ms）；运行中秒表由本组件局部时钟走字，只重渲染本组件，
+	// 页面不再每 0.1 秒整页快照（那会连带会话列表/输入区/Markdown 一起 diff 造成抖动）
 	const props = defineProps({
 		status: { type: String, default: 'done' },
 		duration: { type: String, default: '' },
+		startedAt: { type: Number, default: 0 },
 		blocks: { type: Array, default: (): AgentBlock[] => [] as AgentBlock[] }
 	})
+
+	// 局部秒表时钟：仅运行中 0.1 秒 tick，nowMs 只被 headMeta/thinkMeta/toolMeta 读
+	const nowMs = ref<number>(Date.now())
+	let clockTimer = 0
+	function startClock(): void {
+		if (clockTimer != 0) return
+		nowMs.value = Date.now()
+		clockTimer = setInterval((): void => { nowMs.value = Date.now() }, 100)
+	}
+	function stopClock(): void {
+		if (clockTimer != 0) { clearInterval(clockTimer); clockTimer = 0 }
+	}
+	onMounted((): void => { if (props.status == 'running') startClock() })
+	onUnmounted((): void => { stopClock() })
+	function fmtElapsed(ms: number): string {
+		if (ms < 0) ms = 0
+		if (ms < 60000) return (ms / 1000).toFixed(1) + ' 秒'
+		const m = Math.floor(ms / 60000)
+		const s = ((ms % 60000) / 1000).toFixed(1)
+		return m.toString() + ' 分 ' + s + ' 秒'
+	}
+	function thinkMeta(b: AgentBlock): string {
+		if (b.state == 'running' && b.startedAt > 0) return fmtElapsed(nowMs.value - b.startedAt)
+		return b.meta
+	}
+	function toolMeta(b: AgentBlock): string {
+		if (b.state == 'running' && b.startedAt > 0) return '执行中 · ' + fmtElapsed(nowMs.value - b.startedAt)
+		return b.meta
+	}
 	const emit = defineEmits(['approve', 'reject', 'retry'])
 
 	// LmDesk 行为：运行中默认展开实时看思考/工具，跑完自动折叠为「用时 X」点开展开；
@@ -161,6 +199,7 @@
 		return false
 	}
 	const expanded = ref<boolean>(props.status == 'running' || props.status == 'error' || props.status == 'stopped' || blocksHaveChart())
+	const everExpanded = ref<boolean>(expanded.value)
 	const headTouched = ref<boolean>(false)
 	const openIdx = ref<number[]>([])
 	// 思考块 running 时默认展开 body 实时滚动可见，用户点过收起的记在这里
@@ -185,14 +224,59 @@
 		return c >= '0' && c <= '9' ? '用时 ' + props.duration : props.duration
 	})
 	const headMeta = computed<string>(() => {
-		if (props.status == 'running') return props.duration.length > 0 ? '用时 ' + props.duration : ''
+		if (props.status == 'running') {
+			if (props.startedAt > 0) return '用时 ' + fmtElapsed(nowMs.value - props.startedAt)
+			return props.duration.length > 0 ? '用时 ' + props.duration : ''
+		}
 		const tools = '已调用 ' + toolCount.value.toString() + ' 个工具'
 		if ((props.status == 'stopped' || props.status == 'error') && props.duration.length > 0) return '用时 ' + props.duration + ' · ' + tools
 		return tools
 	})
 
+	// 高度估算（rpx）：max-height 过渡的展开值贴近真实高度，收起才匀速不跳；
+	// 估算只求量级（按字数/行宽折行），展开值留 25% 余量防裁切
+	function estTextH(text: string, charsPerLine: number, lineH: number): number {
+		if (text.length == 0) return 0
+		let lines = 1
+		let col = 0
+		for (let i: number = 0; i < text.length; i++) {
+			if (text.charAt(i) == '\n') { lines++; col = 0 } else {
+				col++
+				if (col >= charsPerLine) { lines++; col = 0 }
+			}
+		}
+		return lines * lineH
+	}
+	function thinkEstH(b: AgentBlock): number {
+		return Math.round(estTextH(b.body, 30, 42) * 1.25) + 24
+	}
+	const bodyEstH = computed<number>(() => {
+		let h = 32
+		for (let i: number = 0; i < blockList.value.length; i++) {
+			const b = blockList.value[i]
+			h += 16
+			if (b.kind == 'tool' || b.kind == 'log' || b.kind == 'diff') {
+				h += 116
+				if (b.chart != null) h += 692
+				if (isOpen(i) && b.code.length > 0) h += estTextH(b.code, 36, 40) + 64
+			} else if (b.kind == 'thinking') {
+				h += 44 + (isThinkOpen(i, b) ? thinkEstH(b) : 0)
+			} else if (b.kind == 'approval' || b.kind == 'error' || b.kind == 'terminal') {
+				h += 180 + estTextH(b.desc + b.body, 30, 38)
+				if (b.code.length > 0) h += estTextH(b.code, 36, 40) + 64
+			} else if (b.kind == 'progress') {
+				h += 84
+			} else {
+				h += 48
+			}
+		}
+		return Math.round(h * 1.3) + 80
+	})
+
+	watch((): boolean => expanded.value, (v: boolean): void => { if (v) everExpanded.value = true })
 	watch((): string => props.status, (v: string): void => {
-		if (v == 'running') { expanded.value = true; return }
+		if (v == 'running') { expanded.value = true; startClock(); return }
+		stopClock()
 		if (v != 'done' || headTouched.value) return
 		for (let i: number = 0; i < blockList.value.length; i++) {
 			const b = blockList.value[i]
@@ -244,7 +328,10 @@
 	.pap-head-meta { font-size: 23rpx; line-height: 34rpx; color: var(--lm-text3, #909399); margin-right: 8rpx; }
 	.pap-chev { flex-shrink: 0; transition: transform 0.18s ease; }
 	.pap-chev-open { transform: rotate(90deg); }
-	.pap-body { flex-direction: column; }
+	.pap-body { flex-direction: column; overflow: hidden; transition: max-height 0.28s ease, opacity 0.22s ease; }
+	.pap-body-closed { opacity: 0; pointer-events: none; }
+	.pap-think-wrap { flex-direction: column; overflow: hidden; transition: max-height 0.26s ease, opacity 0.2s ease; }
+	.pap-think-closed { opacity: 0; pointer-events: none; }
 	.pap-block { flex-direction: column; margin-bottom: 16rpx; }
 	.pap-col { flex-direction: column; }
 	.pap-line { flex-direction: row; align-items: center; flex-wrap: wrap; }

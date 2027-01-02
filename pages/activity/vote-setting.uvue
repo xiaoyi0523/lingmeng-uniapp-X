@@ -2,7 +2,7 @@
 	<!-- 投票配置：复刻 lingmeng admin vote-setting/index.uvue 业务（平台配置与区域配置
 	     完全独立、未配置区域为内置默认关，不回退平台；开启投票同步
 	     region_note_settings.enable_vote 总开关；基础功能/内容限制/审核设置三组字段），
-	     UI 用 Pro X 组件重构，模拟数据不对接接口，编辑/为本区新建配置真实改本地数据 -->
+	     UI 用 Pro X 组件重构，接口模式走 /admin/region-vote-settings 列表 + PUT 保存（enable_vote 同步笔记总开关），演示模式改本地数据 -->
 	<lm-shell title="投票配置" crumb="活动配置" active-module="activity" active-page="/activity/vote-setting">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
@@ -11,7 +11,7 @@
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
 				<lm-table title="投票配置列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无数据" :total="filtered.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无数据'" :total="filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
 				</lm-table>
@@ -22,30 +22,30 @@
 		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<view class="lm-head-row lm-head-row--mb24">
-					<image v-if="detailItem.logo.length > 0" class="lm-avatar" :src="detailItem.logo" mode="aspectFill"></image>
+					<image v-if="detailItem.region_logo.length > 0" class="lm-avatar" :src="detailItem.region_logo" mode="aspectFill"></image>
 					<image v-else class="lm-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="lm-person-body lm-person-body--mlr24">
-						<text class="lm-card-title">{{ detailItem.name }}</text>
+						<text class="lm-card-title">{{ detailItem.region_name }}</text>
 						<text class="lm-hint">{{ sourceHint(detailItem) }}</text>
 					</view>
-					<text class="lm-time">更新 {{ detailDisplay.updatedAt.length > 0 ? detailDisplay.updatedAt : '—' }}</text>
+					<text class="lm-time">更新 {{ fmtTime(detailDisplay.updated_at) }}</text>
 				</view>
 				<view class="lm-wrap-row lm-wrap-row--mb12">
-					<lm-status-pill variant="chip" :on="detailDisplay.enableVote" :text="(detailDisplay.enableVote ? '投票总开关已开启' : '投票总开关已关闭')"></lm-status-pill>
-					<lm-status-pill variant="chip" :text="(detailDisplay.allowMultiple ? '允许多选' : '仅单选')"></lm-status-pill>
-					<lm-status-pill variant="chip" :text="(detailDisplay.allowAnonymous ? '可匿名' : '禁匿名')"></lm-status-pill>
-					<lm-status-pill variant="chip" :text="(detailDisplay.allowHideResults ? '可隐藏结果' : '结果必公开')"></lm-status-pill>
-					<lm-status-pill variant="chip" :text="(detailDisplay.allowChange ? '可改票/撤票' : '不可改票')"></lm-status-pill>
-					<lm-status-pill variant="chip" :text="(approvalLabel(detailDisplay.approvalType))"></lm-status-pill>
+					<lm-status-pill variant="chip" :on="detailDisplay.enable_vote" :text="(detailDisplay.enable_vote ? '投票总开关已开启' : '投票总开关已关闭')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailDisplay.allow_multiple_choice ? '允许多选' : '仅单选')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailDisplay.allow_anonymous_vote ? '可匿名' : '禁匿名')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailDisplay.allow_hide_results ? '可隐藏结果' : '结果必公开')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailDisplay.allow_change_vote ? '可改票/撤票' : '不可改票')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(approvalLabel(detailDisplay.vote_approval_type))"></lm-status-pill>
 				</view>
-				<view class="lm-block"><text class="lm-block-label">总开关</text><text class="lm-block-value">{{ detailDisplay.enableVote ? '已开启，C 端可发起投票笔记' : '已关闭，C 端无法发起投票笔记' }}（同步 region_note_settings.enable_vote）</text></view>
+				<view class="lm-block"><text class="lm-block-label">总开关</text><text class="lm-block-value">{{ detailDisplay.enable_vote ? '已开启，C 端可发起投票笔记' : '已关闭，C 端无法发起投票笔记' }}（同步 region_note_settings.enable_vote）</text></view>
 				<view class="lm-block"><text class="lm-block-label">创建规则</text><text class="lm-block-value">{{ ruleSummary(detailDisplay) }}</text></view>
 				<view class="lm-block"><text class="lm-block-label">内容限制</text><text class="lm-block-value">{{ limitSummary(detailDisplay) }}</text></view>
-				<view class="lm-block"><text class="lm-block-label">审核设置</text><text class="lm-block-value">用户发起投票：{{ approvalLabel(detailDisplay.approvalType) }}</text></view>
+				<view class="lm-block"><text class="lm-block-label">审核设置</text><text class="lm-block-value">用户发起投票：{{ approvalLabel(detailDisplay.vote_approval_type) }}</text></view>
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn perm="lingmeng:vote-setting:add" cls="primary" :text="detailItem.hasOwn ? '编辑配置' : '为本区新建配置'" @click="editFromDetail"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="vote.setting:write" cls="primary" :text="detailItem.configured ? '编辑配置' : '为本区新建配置'" @click="editFromDetail"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -147,28 +147,37 @@
 				<view class="lm-ml24"><lm-btn cls="primary" text="保存" @click="onSave"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
 	</lm-shell>
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
-	import type { FilterOption } from '../../utils/types.uts'
+	import type { FilterOption, ConfirmInfo } from '../../utils/types.uts'
 	import { rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import activityApi, { rowsOf, toastErr, fmtTime, loadAllRegions, mergeConfigRows, copyConfigFromPlatform, deleteRegionConfig } from '../../api/modules/activity.uts'
 	import { mockActivityVoteSettingConfigs } from '../../api/mock/activity.uts'
 
-	// 字段对照源 index.uvue：enable_vote（同步 region_note_settings.enable_vote）/
-	// allow_multiple_choice/allow_anonymous_vote/allow_hide_results/allow_change_vote/
-	// min_options/max_options/require_deadline/max_deadline_days/vote_approval_type。
-	// regionId 0=平台配置，>0=区域；平台/区域完全独立，hasOwn=false 表示本区未配置、
-	// 展示内置默认（总开关关），不回退平台配置
+	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
+	const CONFIG_KEY = 'region_vote_setting'
+
+	// 字段直接用后端 RegionVoteSettingResponse 真实名，无映射层：
+	// enable_vote（同步 region_note_settings.enable_vote）/allow_multiple_choice/
+	// allow_anonymous_vote/allow_hide_results/allow_change_vote/min_options/
+	// max_options/require_deadline/max_deadline_days/vote_approval_type。
+	// region_id '0'=平台配置，>0=区域；平台/区域完全独立，configured=false 表示
+	// 本区未配置、展示内置默认（总开关关），不回退平台配置
 	type VoteConfig = {
-		regionId: number, name: string, logo: string, hasOwn: boolean,
-		enableVote: boolean, allowMultiple: boolean, allowAnonymous: boolean,
-		allowHideResults: boolean, allowChange: boolean,
-		minOptions: number, maxOptions: number, requireDeadline: boolean, maxDeadlineDays: number,
-		approvalType: string, updatedAt: string
+		id: string, region_id: string, region_name: string, region_logo: string,
+		name: string, logo: string, configured: boolean, created_at: number,
+		enable_vote: boolean, allow_multiple_choice: boolean, allow_anonymous_vote: boolean,
+		allow_hide_results: boolean, allow_change_vote: boolean,
+		min_options: number, max_options: number, require_deadline: boolean, max_deadline_days: number,
+		vote_approval_type: string, updated_at: number
 	}
 	type Opt = { label: string, value: string }
 	const approvalOpts: Opt[] = [
@@ -184,52 +193,68 @@
 		return '无审核'
 	}
 
-	// 未配置区域的内置默认：总开关关，其余取源页表单默认值
-	function builtinDefault(c: VoteConfig): VoteConfig {
+	// 未配置区域的内置默认：总开关关，其余取后端 defaults（不回退平台）
+	function defaultCfg(region_id: string, regionNameText: string, regionLogo: string): VoteConfig {
 		return {
-			regionId: c.regionId, name: c.name, logo: c.logo, hasOwn: false,
-			enableVote: false, allowMultiple: true, allowAnonymous: true,
-			allowHideResults: true, allowChange: true,
-			minOptions: 2, maxOptions: 20, requireDeadline: false, maxDeadlineDays: 30,
-			approvalType: 'none', updatedAt: ''
-		}
+			id: '0', region_id: region_id, region_name: regionNameText, region_logo: regionLogo,
+			name: regionNameText, logo: regionLogo, configured: false, created_at: 0, updated_at: 0,
+			enable_vote: false, allow_multiple_choice: true, allow_anonymous_vote: true,
+			allow_hide_results: true, allow_change_vote: true,
+			min_options: 2, max_options: 20, require_deadline: false, max_deadline_days: 30,
+			vote_approval_type: 'none'
+		} as VoteConfig
+	}
+	// 接口模式首屏 configs 为空数组，详情弹窗首屏求值，空对象兜底防空白
+	function emptyVoteConfig(): VoteConfig {
+		return defaultCfg('0', '', '')
 	}
 
-	const configs = ref<VoteConfig[]>(mockActivityVoteSettingConfigs() as VoteConfig[])
+	const configs = ref<VoteConfig[]>(isApi ? [] as VoteConfig[] : mockActivityVoteSettingConfigs() as VoteConfig[])
 	function refresh(): void {
 		const list: VoteConfig[] = []
 		for (let i: number = 0; i < configs.value.length; i++) list.push(configs.value[i])
 		configs.value = list
 	}
-	function findItem(regionId: number): VoteConfig | null {
+	function findItem(region_id: string): VoteConfig | null {
 		for (let i: number = 0; i < configs.value.length; i++) {
-			if (configs.value[i].regionId == regionId) return configs.value[i]
+			if (configs.value[i].region_id == region_id) return configs.value[i]
 		}
 		return null
 	}
-	// 生效配置：未配置区域用内置默认（与源独立化口径一致，不回退平台）
+	async function load(): Promise<void> {
+		if (!isApi) return
+		loading.value = true
+		try {
+			const data: any = await activityApi.get('/admin/region-vote-settings', null)
+			const regions = await loadAllRegions()
+			configs.value = mergeConfigRows(rowsOf(data), regions, defaultCfg) as VoteConfig[]
+			loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
+	}
+	onMounted(() => { load() })
+	// 生效展示就是本范围行本身：未配置行已是内置默认关（不回退平台）
 	function displayOf(c: VoteConfig): VoteConfig {
-		return c.hasOwn ? c : builtinDefault(c)
+		return c
 	}
 	function sourceLabel(c: VoteConfig): string {
-		if (c.regionId == 0) return '平台配置'
-		return c.hasOwn ? '区域独立' : '未配置'
+		if (c.region_id == '0') return '平台配置'
+		return c.configured ? '区域独立' : '未配置'
 	}
 	function sourceHint(c: VoteConfig): string {
-		if (c.regionId == 0) return '平台配置 · 只管平台范围'
-		if (c.hasOwn) return '本区域独立配置'
+		if (c.region_id == '0') return c.configured ? '平台配置 · 只管平台范围' : '平台配置尚未配置 · 当前为内置默认关'
+		if (c.configured) return '本区域独立配置'
 		return '未配置 · 当前为内置默认（投票总开关关）'
 	}
 	function ruleSummary(c: VoteConfig): string {
-		return (c.allowMultiple ? '允许多选' : '仅单选') +
-			' · ' + (c.allowAnonymous ? '可匿名' : '禁匿名') +
-			' · ' + (c.allowHideResults ? '可隐藏结果' : '结果必公开') +
-			' · ' + (c.allowChange ? '可改票/撤票' : '不可改票')
+		return (c.allow_multiple_choice ? '允许多选' : '仅单选') +
+			' · ' + (c.allow_anonymous_vote ? '可匿名' : '禁匿名') +
+			' · ' + (c.allow_hide_results ? '可隐藏结果' : '结果必公开') +
+			' · ' + (c.allow_change_vote ? '可改票/撤票' : '不可改票')
 	}
 	function limitSummary(c: VoteConfig): string {
-		return '选项 ' + c.minOptions.toString() + '～' + c.maxOptions.toString() + ' 个' +
-			' · ' + (c.requireDeadline ? '必须设截止时间' : '截止时间可选') +
-			' · 最大截止 ' + c.maxDeadlineDays.toString() + (c.maxDeadlineDays > 0 ? ' 天' : '（不限）')
+		return '选项 ' + c.min_options.toString() + '～' + c.max_options.toString() + ' 个' +
+			' · ' + (c.require_deadline ? '必须设截止时间' : '截止时间可选') +
+			' · 最大截止 ' + c.max_deadline_days.toString() + (c.max_deadline_days > 0 ? ' 天' : '（不限）')
 	}
 
 	const searchBarOn = ref(true)
@@ -283,7 +308,8 @@
 		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
 	}
 	function onRefresh(): void {
-		refresh()
+		if (isApi) load()
+		else refresh()
 		uni.showToast({ title: '已刷新投票配置', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
@@ -295,15 +321,18 @@
 		for (let i: number = 0; i < configs.value.length; i++) {
 			const c: VoteConfig = configs.value[i]
 			const d: VoteConfig = displayOf(c)
-			if (kw.length > 0 && c.name.indexOf(kw) < 0) continue
+			if (kw.length > 0 && c.region_name.indexOf(kw) < 0) continue
 			// 双模式：当前查看范围收敛 + 列表内所属区域筛选
-			if (!rowInScope(c.regionId, regionFilter.value)) continue
-			if (sourceFilter.value == 'platform' && c.regionId != 0) continue
-			if (sourceFilter.value == 'own' && (c.regionId == 0 || !c.hasOwn)) continue
-			if (sourceFilter.value == 'unset' && (c.regionId == 0 || c.hasOwn)) continue
-			if (enabledFilter.value == 'on' && !d.enableVote) continue
-			if (enabledFilter.value == 'off' && d.enableVote) continue
-			if (approvalFilter.value.length > 0 && d.approvalType != approvalFilter.value) continue
+			if (isApi) {
+				if (regionFilter.value == '0' && c.region_id != '0') continue
+				if (regionFilter.value.length > 1 && c.region_id != regionFilter.value) continue
+			} else if (!rowInScope(parseInt(c.region_id), regionFilter.value)) continue
+			if (sourceFilter.value == 'platform' && c.region_id != '0') continue
+			if (sourceFilter.value == 'own' && (c.region_id == '0' || !c.configured)) continue
+			if (sourceFilter.value == 'unset' && (c.region_id == '0' || c.configured)) continue
+			if (enabledFilter.value == 'on' && !d.enable_vote) continue
+			if (enabledFilter.value == 'off' && d.enable_vote) continue
+			if (approvalFilter.value.length > 0 && d.vote_approval_type != approvalFilter.value) continue
 			out.push(c)
 		}
 		return out
@@ -312,7 +341,7 @@
 		ptCol('idx', '序号', 60), ptCol('name', '区域', 260), ptCol('source', '配置来源', 110),
 		ptCol('enabled', '投票总开关', 120), ptCol('rule', '创建规则', 320),
 		ptCol('limit', '内容限制', 320), ptCol('approval', '审核方式', 120),
-		ptCol('updatedAt', '更新时间', 150), ptCol('ops', '操作', 150)
+		ptCol('updated_at', '更新时间', 150), ptCol('ops', '操作', 230)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
@@ -325,16 +354,20 @@
 				ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
 				ptAct('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)')
 			]
-			out.push(ptRow(c.regionId, [
+			if (c.region_id != '0') {
+				ops.acts.push(ptAct('copy', 'copy', '#606266', 'rgba(96, 98, 102, 0.12)'))
+				if (c.configured) ops.acts.push(ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)'))
+			}
+			out.push(ptRow(c.region_id, [
 				ptCell('idx', 'text', (i + 1).toString()),
 				// 区域 Logo + 名称 + 配置来源说明；平台配置无 Logo 时系统 Logo 占位
-				ptMedia('name', c.name, sourceHint(c), c.logo),
-				ptPill('source', sourceLabel(c), c.regionId == 0 ? 'blue' : c.hasOwn ? 'green' : 'orange'),
-				ptPill('enabled', d.enableVote ? '已开启' : '已关闭', d.enableVote ? 'green' : 'red'),
+				ptMedia('name', c.region_name, sourceHint(c), c.region_logo),
+				ptPill('source', sourceLabel(c), c.region_id == '0' ? 'blue' : c.configured ? 'green' : 'orange'),
+				ptPill('enabled', d.enable_vote ? '已开启' : '已关闭', d.enable_vote ? 'green' : 'red'),
 				ptCell('rule', 'text', ruleSummary(d)),
 				ptCell('limit', 'text', limitSummary(d)),
-				ptCell('approval', 'text', approvalLabel(d.approvalType)),
-				ptCell('updatedAt', 'text', d.updatedAt.length > 0 ? d.updatedAt : '—'),
+				ptCell('approval', 'text', approvalLabel(d.vote_approval_type)),
+				ptCell('updated_at', 'text', fmtTime(d.updated_at)),
 				ops
 			]))
 		}
@@ -342,19 +375,14 @@
 	})
 
 	// 配置摘要弹窗
-	const emptyItem: VoteConfig = {
-		regionId: 0, name: '', logo: '', hasOwn: false, enableVote: false, allowMultiple: false,
-		allowAnonymous: false, allowHideResults: false, allowChange: false, minOptions: 0, maxOptions: 0,
-		requireDeadline: false, maxDeadlineDays: 0, approvalType: '', updatedAt: ''
-	}
 	const detailOpen = ref(false)
-	const detailRegionId = ref(0)
+	const detailRegionId = ref('0')
 	const detailItem = computed<VoteConfig>(() => {
 		const c: VoteConfig | null = findItem(detailRegionId.value)
-		return c != null ? c : (configs.value.length > 0 ? configs.value[0] : emptyItem)
+		return c != null ? c : emptyVoteConfig()
 	})
 	const detailDisplay = computed<VoteConfig>(() => displayOf(detailItem.value))
-	const detailTitle = computed<string>(() => '投票配置 · ' + detailItem.value.name)
+	const detailTitle = computed<string>(() => '投票配置 · ' + detailItem.value.region_name)
 	function editFromDetail(): void {
 		detailOpen.value = false
 		openEdit(detailRegionId.value)
@@ -362,11 +390,11 @@
 
 	// 编辑 / 新建表单（未配置时以内置默认值为初始值，不带入平台配置）
 	const dialogOpen = ref(false)
-	const editRegionId = ref(0)
+	const editRegionId = ref('0')
 	const isNewMode = ref(false)
 	const dialogTitle = computed<string>(() => {
 		const c: VoteConfig | null = findItem(editRegionId.value)
-		const name: string = c != null ? c.name : ''
+		const name: string = c != null ? c.region_name : ''
 		return (isNewMode.value ? '新建 · ' : '编辑 · ') + name
 	})
 	const mEnableVote = ref(false)
@@ -379,71 +407,144 @@
 	const mRequireDeadline = ref(false)
 	const mMaxDeadlineDays = ref('30')
 	const mApprovalType = ref('none')
-	function openEdit(regionId: number): void {
-		const c: VoteConfig | null = findItem(regionId)
+	function openEdit(region_id: string): void {
+		const c: VoteConfig | null = findItem(region_id)
 		if (c == null) return
 		const d: VoteConfig = displayOf(c)
-		editRegionId.value = regionId
-		isNewMode.value = !c.hasOwn
-		mEnableVote.value = d.enableVote
-		mAllowMultiple.value = d.allowMultiple
-		mAllowAnonymous.value = d.allowAnonymous
-		mAllowHideResults.value = d.allowHideResults
-		mAllowChange.value = d.allowChange
-		mMinOptions.value = d.minOptions.toString()
-		mMaxOptions.value = d.maxOptions.toString()
-		mRequireDeadline.value = d.requireDeadline
-		mMaxDeadlineDays.value = d.maxDeadlineDays.toString()
-		mApprovalType.value = d.approvalType
+		editRegionId.value = region_id
+		isNewMode.value = !c.configured
+		mEnableVote.value = d.enable_vote
+		mAllowMultiple.value = d.allow_multiple_choice
+		mAllowAnonymous.value = d.allow_anonymous_vote
+		mAllowHideResults.value = d.allow_hide_results
+		mAllowChange.value = d.allow_change_vote
+		mMinOptions.value = d.min_options.toString()
+		mMaxOptions.value = d.max_options.toString()
+		mRequireDeadline.value = d.require_deadline
+		mMaxDeadlineDays.value = d.max_deadline_days.toString()
+		mApprovalType.value = d.vote_approval_type
 		dialogOpen.value = true
 	}
 	function numOrNeg(s: string): number {
 		const n: number = parseFloat(s.trim())
 		return isNaN(n) ? -1 : n
 	}
-	function nowText(): string {
-		const d: Date = new Date()
-		const pad = (n: number): string => n < 10 ? '0' + n.toString() : n.toString()
-		return d.getFullYear().toString() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-			' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
-	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		const c: VoteConfig | null = findItem(editRegionId.value)
 		if (c == null) return
-		const minOptions: number = numOrNeg(mMinOptions.value)
-		const maxOptions: number = numOrNeg(mMaxOptions.value)
-		const maxDeadline: number = numOrNeg(mMaxDeadlineDays.value)
-		if (minOptions < 2) {
-			uni.showToast({ title: '最少选项数至少为 2', icon: 'none' })
+		const min_options: number = numOrNeg(mMinOptions.value)
+		const max_options: number = numOrNeg(mMaxOptions.value)
+		const max_deadline_days: number = numOrNeg(mMaxDeadlineDays.value)
+		if (min_options < 2 || min_options > 50) {
+			uni.showToast({ title: '最少选项数须在 2～50 之间', icon: 'none' })
 			return
 		}
-		if (maxOptions < minOptions) {
-			uni.showToast({ title: '最多选项数不能小于最少选项数', icon: 'none' })
+		if (max_options < min_options || max_options > 50) {
+			uni.showToast({ title: '最多选项数不能小于最少选项数且不超过 50', icon: 'none' })
 			return
 		}
-		if (maxDeadline < 0) {
+		if (max_deadline_days < 0) {
 			uni.showToast({ title: '最大截止天数不能为负数（0 表示不限）', icon: 'none' })
 			return
 		}
-		c.hasOwn = true
-		c.enableVote = mEnableVote.value
-		c.allowMultiple = mAllowMultiple.value
-		c.allowAnonymous = mAllowAnonymous.value
-		c.allowHideResults = mAllowHideResults.value
-		c.allowChange = mAllowChange.value
-		c.minOptions = Math.round(minOptions)
-		c.maxOptions = Math.round(maxOptions)
-		c.requireDeadline = mRequireDeadline.value
-		c.maxDeadlineDays = Math.round(maxDeadline)
-		c.approvalType = mApprovalType.value.length > 0 ? mApprovalType.value : 'none'
-		c.updatedAt = nowText()
+		if (isApi) {
+			try {
+				await activityApi.put('/region-vote-settings/' + c.region_id, {
+					enable_vote: mEnableVote.value,
+					allow_multiple_choice: mAllowMultiple.value,
+					allow_anonymous_vote: mAllowAnonymous.value,
+					allow_hide_results: mAllowHideResults.value,
+					allow_change_vote: mAllowChange.value,
+					min_options: Math.round(min_options),
+					max_options: Math.round(max_options),
+					require_deadline: mRequireDeadline.value,
+					max_deadline_days: Math.round(max_deadline_days),
+					vote_approval_type: mApprovalType.value.length > 0 ? mApprovalType.value : 'none'
+				})
+				dialogOpen.value = false
+				uni.showToast({ title: '已保存 · ' + c.region_name, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		c.configured = true
+		c.enable_vote = mEnableVote.value
+		c.allow_multiple_choice = mAllowMultiple.value
+		c.allow_anonymous_vote = mAllowAnonymous.value
+		c.allow_hide_results = mAllowHideResults.value
+		c.allow_change_vote = mAllowChange.value
+		c.min_options = Math.round(min_options)
+		c.max_options = Math.round(max_options)
+		c.require_deadline = mRequireDeadline.value
+		c.max_deadline_days = Math.round(max_deadline_days)
+		c.vote_approval_type = mApprovalType.value.length > 0 ? mApprovalType.value : 'none'
+		c.updated_at = Math.floor(Date.now() / 1000)
 		refresh()
 		dialogOpen.value = false
-		uni.showToast({ title: '已保存 · ' + c.name, icon: 'none' })
+		uni.showToast({ title: '已保存 · ' + c.region_name, icon: 'none' })
 	}
-	function onRowAction(id: number, key: string): void {
+	const confirmOpen = ref(false)
+	const confirmKind = ref('')
+	const confirmRegionId = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const c: VoteConfig | null = findItem(confirmRegionId.value)
+		const name: string = c != null ? c.region_name : ''
+		if (confirmKind.value == 'copy') {
+			return { title: '从平台复制确认', desc: '把平台投票配置整行复制到「' + name + '」吗？已有区域配置会被覆盖，复制后两边独立（总开关 enable_vote 不随复制，仍以本区笔记配置为准）。', okText: '确定复制', primary: true }
+		}
+		return { title: '删除区域配置确认', desc: '确认删除「' + name + '」的投票配置吗？删除后回到未配置（内置默认关），不回退平台配置。', okText: '确定删除', primary: false }
+	})
+	async function onConfirm(): Promise<void> {
+		confirmOpen.value = false
+		const rid: string = confirmRegionId.value
+		const c: VoteConfig | null = findItem(rid)
+		if (isApi) {
+			try {
+				if (confirmKind.value == 'copy') await copyConfigFromPlatform(CONFIG_KEY, rid)
+				else await deleteRegionConfig(CONFIG_KEY, rid)
+				uni.showToast({ title: confirmKind.value == 'copy' ? '已从平台复制' : '已删除区域配置', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (c == null) return
+		if (confirmKind.value == 'copy') {
+			const platform: VoteConfig | null = findItem('0')
+			if (platform != null) {
+				const next: VoteConfig = Object.assign({}, platform)
+				next.region_id = c.region_id
+				next.region_name = c.region_name
+				next.region_logo = c.region_logo
+				next.name = c.name
+				next.logo = c.logo
+				next.configured = true
+				next.enable_vote = c.enable_vote
+				next.updated_at = Math.floor(Date.now() / 1000)
+				const list: VoteConfig[] = []
+				for (let i: number = 0; i < configs.value.length; i++) list.push(configs.value[i].region_id == rid ? next : configs.value[i])
+				configs.value = list
+			}
+			uni.showToast({ title: '已从平台复制 · ' + c.region_name, icon: 'none' })
+		} else {
+			const list: VoteConfig[] = []
+			for (let i: number = 0; i < configs.value.length; i++) {
+				const keep: VoteConfig = configs.value[i].region_id == rid ? defaultCfg(c.region_id, c.region_name, c.region_logo) : configs.value[i]
+				if (configs.value[i].region_id == rid) keep.enable_vote = c.enable_vote
+				list.push(keep)
+			}
+			configs.value = list
+			uni.showToast({ title: '已删除区域配置 · ' + c.region_name, icon: 'none' })
+		}
+	}
+	function onRowAction(id: string, key: string): void {
 		if (key == 'edit') {
 			openEdit(id)
+			return
+		}
+		if (key == 'copy' || key == 'delete') {
+			confirmKind.value = key
+			confirmRegionId.value = id
+			confirmOpen.value = true
 			return
 		}
 		detailRegionId.value = id

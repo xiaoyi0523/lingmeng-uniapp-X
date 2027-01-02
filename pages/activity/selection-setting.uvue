@@ -2,7 +2,7 @@
 	<!-- 评选活动配置：复刻 lingmeng admin selection-setting/index.uvue 业务（平台配置与
 	     区域配置完全独立，未配置区域为内置默认关、不回退平台行；功能开关/投票规则/
 	     审核与限额，开启后同步区域笔记总开关中的评选能力），UI 用 Pro X 组件重构，
-	     模拟数据不对接接口，编辑/为本区新建配置真实改本地数据 -->
+	     接口模式走 /admin/selection-activity-region-configs 列表 + PUT 保存，演示模式改本地数据 -->
 	<lm-shell title="评选活动配置" crumb="活动配置" active-module="activity" active-page="/activity/selection-setting">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
@@ -11,7 +11,7 @@
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
 				<lm-table title="评选配置列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无数据" :total="filtered.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无数据'" :total="filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
 				</lm-table>
@@ -22,31 +22,33 @@
 		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<view class="lm-head-row lm-head-row--mb24">
-					<image v-if="detailItem.logo.length > 0" class="lm-avatar" :src="detailItem.logo" mode="aspectFill"></image>
+					<image v-if="detailItem.region_logo.length > 0" class="lm-avatar" :src="detailItem.logo" mode="aspectFill"></image>
 					<image v-else class="lm-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="lm-person-body lm-person-body--mlr24">
-						<text class="lm-card-title">{{ detailItem.name }}</text>
+						<text class="lm-card-title">{{ detailItem.region_name }}</text>
 						<text class="lm-hint">{{ sourceHint(detailItem) }}</text>
 					</view>
-					<text class="lm-time">更新 {{ detailDisplay.updatedAt.length > 0 ? detailDisplay.updatedAt : '—' }}</text>
+					<text class="lm-time">更新 {{ fmtTime(detailDisplay.updated_at) }}</text>
 				</view>
 				<view class="lm-wrap-row lm-wrap-row--mb12">
 					<lm-status-pill variant="chip" :on="detailDisplay.enabled" :text="(detailDisplay.enabled ? '评选已启用' : '评选已关闭')"></lm-status-pill>
-					<lm-status-pill variant="chip" :text="(detailDisplay.allowCreate ? '用户可创建' : '用户不可创建')"></lm-status-pill>
-					<lm-status-pill variant="chip" :text="(detailDisplay.allowSubmit ? '可投稿' : '禁投稿')"></lm-status-pill>
-					<lm-status-pill variant="chip" :text="(detailDisplay.allowVote ? '可投票' : '禁投票')"></lm-status-pill>
-					<lm-status-pill variant="chip" :text="(detailDisplay.allowComment ? '可评论' : '禁评论')"></lm-status-pill>
-					<lm-status-pill v-if="detailDisplay.requireWorkNote" variant="chip" on text="投稿同步发笔记"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailDisplay.allow_user_create_activity ? '用户可创建' : '用户不可创建')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailDisplay.allow_work_submit ? '可投稿' : '禁投稿')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailDisplay.allow_vote ? '可投票' : '禁投票')"></lm-status-pill>
+					<lm-status-pill variant="chip" :text="(detailDisplay.allow_work_comment ? '可评论' : '禁评论')"></lm-status-pill>
+					<lm-status-pill v-if="detailDisplay.require_work_note" variant="chip" on text="投稿同步发笔记"></lm-status-pill>
 				</view>
 				<view class="lm-block"><text class="lm-block-label">功能开关</text><text class="lm-block-value">{{ featureSummary(detailDisplay) }}</text></view>
 				<view class="lm-block"><text class="lm-block-label">投票规则</text><text class="lm-block-value">{{ voteSummary(detailDisplay) }}</text></view>
 				<view class="lm-block"><text class="lm-block-label">审核方式</text><text class="lm-block-value">{{ approvalSummary(detailDisplay) }}</text></view>
 				<view class="lm-block"><text class="lm-block-label">限额</text><text class="lm-block-value">{{ limitSummary(detailDisplay) }}</text></view>
+				<view class="lm-block"><text class="lm-block-label">展示与统计</text><text class="lm-block-value">{{ displaySummary(detailDisplay) }}</text></view>
+				<view class="lm-block"><text class="lm-block-label">运营备注</text><text class="lm-block-value">{{ detailDisplay.remark.length > 0 ? detailDisplay.remark : '—' }}</text></view>
 				<view class="lm-block"><text class="lm-block-label">配置状态</text><text class="lm-block-value">{{ stateSummary(detailItem) }}</text></view>
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn perm="lingmeng:selection-setting:add" cls="primary" :text="detailItem.hasOwn ? '编辑配置' : '为本区新建配置'" @click="editFromDetail"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="selection.setting:write" cls="primary" :text="detailItem.configured ? '编辑配置' : '为本区新建配置'" @click="editFromDetail"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -99,6 +101,21 @@
 					</view>
 				</view>
 
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">匿名浏览</text>
+							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="mAllowAnonymousView" label="允许匿名浏览活动与作品"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">运营备注</text>
+							<view class="lm-flex-1"><lm-input v-model="mRemark" placeholder="可选，如本区域评选运营说明"></lm-input></view>
+						</view>
+					</view>
+				</view>
+
 				<view class="lm-sec"><text class="lm-sec-title">投票规则</text><text class="lm-hint">限制每人可投次数，以及是否允许改票、撤票</text></view>
 				<view class="ct-form-row">
 					<view class="ct-form-col ct-w50">
@@ -147,6 +164,48 @@
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">差值展示</text>
 							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="mShowGap" label="展示距上一名差值"></lm-switch></view>
+						</view>
+					</view>
+				</view>
+
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">最小投票间隔（秒）</text>
+							<view class="lm-flex-1"><lm-input v-model="mMinVoteIntervalSeconds" placeholder="如 2"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">展示访问量</text>
+							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="mShowViewCount" label="开启"></lm-switch></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">访问统计模式</text>
+							<view class="lm-flex-1"><lm-select v-model="mViewCountMode" :options="viewCountModeOpts" placeholder="请选择统计模式"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">访问窗口（秒）</text>
+							<view class="lm-flex-1">
+								<lm-input v-model="mViewCountWindowSeconds" placeholder="如 3600"></lm-input>
+								<text class="lm-hint">仅「限时统计」模式生效</text>
+							</view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">作品列表默认排序</text>
+							<view class="lm-flex-1"><lm-select v-model="mDefaultWorkListSort" :options="workSortOpts" placeholder="请选择排序"></lm-select></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">展示评论数</text>
+							<view class="lm-flex-1 lm-pill-row"><lm-switch v-model="mShowCommentCount" label="开启"></lm-switch></view>
 						</view>
 					</view>
 				</view>
@@ -208,39 +267,97 @@
 						</view>
 					</view>
 				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">每圈子活动上限（0 不限）</text>
+							<view class="lm-flex-1"><lm-input v-model="mMaxActivitiesPerCircle" placeholder="如 10"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">投票期最长天数</text>
+							<view class="lm-flex-1"><lm-input v-model="mMaxVotePeriodDays" placeholder="如 90"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">活动标题最多字数</text>
+							<view class="lm-flex-1"><lm-input v-model="mActivityTitleMaxLen" placeholder="如 60"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">活动简介最多字数</text>
+							<view class="lm-flex-1"><lm-input v-model="mActivityIntroMaxLen" placeholder="如 20000"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">作品标题最多字数</text>
+							<view class="lm-flex-1"><lm-input v-model="mWorkTitleMaxLen" placeholder="如 80"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">作品描述最多字数</text>
+							<view class="lm-flex-1"><lm-input v-model="mWorkDescriptionMaxLen" placeholder="如 2000"></lm-input></view>
+						</view>
+					</view>
+				</view>
 			</view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="dialogOpen = false"></lm-btn>
 				<view class="lm-ml24"><lm-btn cls="primary" text="保存配置" @click="onSave"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
+		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
 	</lm-shell>
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
-	import type { FilterOption } from '../../utils/types.uts'
+	import type { FilterOption, ConfirmInfo } from '../../utils/types.uts'
 	import { rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import activityApi, { rowsOf, toastErr, fmtTime, loadAllRegions, mergeConfigRows, copyConfigFromPlatform, deleteRegionConfig } from '../../api/modules/activity.uts'
 	import { mockActivitySelectionSettingConfigs } from '../../api/mock/activity.uts'
 
-	// 字段对照源 index.uvue：enabled(同步 enable_selection)/allow_user_create_activity/
-	// allow_work_submit/allow_vote/allow_work_comment/require_work_note/vote_limit_mode/
-	// votes_per_user_per_day/allow_change_vote/allow_cancel_vote/hide_vote_count_until_end/
-	// hide_rank_until_end/show_gap_to_prev/activity_approval_type/work_approval_type/
-	// require_activity_cover/require_vote_deadline/max_activities_per_user_per_day/
-	// max_works_per_user_per_activity/max_works_per_activity/max_work_images/max_work_videos
-	// regionId 0=平台配置，>0=区域；hasOwn=false 表示未配置、展示内置默认关（不回退平台行）
+	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
+	const CONFIG_KEY = 'selection_region_config'
+
+	// 字段直接用后端 SelectionActivityRegionConfigResponse 真实名，无映射层，全量：
+	// enabled(同步 enable_selection)/remark/allow_user_create_activity/allow_anonymous_view/
+	// allow_work_submit/allow_vote/allow_work_comment/allow_change_vote/allow_cancel_vote/
+	// require_work_note/max_activities_per_circle/max_activities_per_user_per_day/
+	// activity_title_max_len/activity_intro_max_len/require_activity_cover/require_vote_deadline/
+	// max_vote_period_days/activity_approval_type/max_works_per_activity/
+	// max_works_per_user_per_activity/work_title_max_len/work_description_max_len/
+	// max_work_images/max_work_videos/work_approval_type/vote_limit_mode/votes_per_user_per_day/
+	// min_vote_interval_seconds/hide_vote_count_until_end/hide_rank_until_end/show_view_count/
+	// view_count_mode/view_count_window_seconds/default_work_list_sort/show_gap_to_prev/show_comment_count
+	// region_id '0'=平台配置，>0=区域；configured=false 表示未配置、内置默认关（不回退平台行）
 	type SelectionConfig = {
-		regionId: number, name: string, logo: string, hasOwn: boolean,
-		enabled: boolean, allowCreate: boolean, allowSubmit: boolean, allowVote: boolean,
-		allowComment: boolean, requireWorkNote: boolean,
-		voteMode: string, votesPerDay: number, allowChangeVote: boolean, allowCancelVote: boolean,
-		hideVoteCount: boolean, hideRank: boolean, showGap: boolean,
-		activityApproval: string, workApproval: string, requireCover: boolean, requireDeadline: boolean,
-		maxActivitiesPerDay: number, maxWorksPerUser: number, maxWorksPerActivity: number,
-		maxWorkImages: number, maxWorkVideos: number, updatedAt: string
+		id: string, region_id: string, region_name: string, region_logo: string,
+		name: string, logo: string, configured: boolean, created_at: number, updated_at: number,
+		enabled: boolean, remark: string,
+		allow_user_create_activity: boolean, allow_anonymous_view: boolean,
+		allow_work_submit: boolean, allow_vote: boolean, allow_work_comment: boolean,
+		allow_change_vote: boolean, allow_cancel_vote: boolean, require_work_note: boolean,
+		max_activities_per_circle: number, max_activities_per_user_per_day: number,
+		activity_title_max_len: number, activity_intro_max_len: number,
+		require_activity_cover: boolean, require_vote_deadline: boolean, max_vote_period_days: number,
+		activity_approval_type: string, max_works_per_activity: number,
+		max_works_per_user_per_activity: number, work_title_max_len: number,
+		work_description_max_len: number, max_work_images: number, max_work_videos: number,
+		work_approval_type: string, vote_limit_mode: string, votes_per_user_per_day: number,
+		min_vote_interval_seconds: number, hide_vote_count_until_end: boolean,
+		hide_rank_until_end: boolean, show_view_count: boolean, view_count_mode: string,
+		view_count_window_seconds: number, default_work_list_sort: string,
+		show_gap_to_prev: boolean, show_comment_count: boolean
 	}
 	type Opt = { label: string, value: string }
 	const voteModeOpts: Opt[] = [
@@ -250,7 +367,19 @@
 	]
 	const approvalOpts: Opt[] = [
 		{ label: '人工审核', value: 'manual' },
-		{ label: '免审直接发布', value: 'none' }
+		{ label: '免审直接发布', value: 'none' },
+		{ label: 'AI 审核', value: 'ai' },
+		{ label: '云端审核', value: 'cloud' }
+	]
+	const viewCountModeOpts: Opt[] = [
+		{ label: '不限次统计', value: 'unlimited' },
+		{ label: '每用户只计一次', value: 'once_per_user' },
+		{ label: '限时窗口统计', value: 'time_limited' }
+	]
+	const workSortOpts: Opt[] = [
+		{ label: '票数从高到低', value: 'vote_desc' },
+		{ label: '最新投稿', value: 'latest' },
+		{ label: '手动排序', value: 'manual' }
 	]
 	function optLabel(opts: Opt[], v: string): string {
 		for (let i: number = 0; i < opts.length; i++) {
@@ -259,65 +388,117 @@
 		return v
 	}
 
-	const configs = ref<SelectionConfig[]>(mockActivitySelectionSettingConfigs() as SelectionConfig[])
+	// 未配置区域内置默认（同后端 platformDefaults：总开关关，其余系统默认，不回退平台）
+	function defaultCfg(region_id: string, regionNameText: string, regionLogo: string): SelectionConfig {
+		return {
+			id: '0', region_id: region_id, region_name: regionNameText, region_logo: regionLogo,
+			name: regionNameText, logo: regionLogo, configured: false, created_at: 0, updated_at: 0,
+			enabled: false, remark: '', allow_user_create_activity: false, allow_anonymous_view: true,
+			allow_work_submit: true, allow_vote: true, allow_work_comment: true,
+			allow_change_vote: false, allow_cancel_vote: false, require_work_note: false,
+			max_activities_per_circle: 0, max_activities_per_user_per_day: 3,
+			activity_title_max_len: 60, activity_intro_max_len: 20000,
+			require_activity_cover: true, require_vote_deadline: false, max_vote_period_days: 90,
+			activity_approval_type: 'manual', max_works_per_activity: 500,
+			max_works_per_user_per_activity: 1, work_title_max_len: 80,
+			work_description_max_len: 2000, max_work_images: 9, max_work_videos: 1,
+			work_approval_type: 'manual', vote_limit_mode: 'one_per_activity',
+			votes_per_user_per_day: 0, min_vote_interval_seconds: 2,
+			hide_vote_count_until_end: false, hide_rank_until_end: false,
+			show_view_count: true, view_count_mode: 'unlimited', view_count_window_seconds: 3600,
+			default_work_list_sort: 'vote_desc', show_gap_to_prev: true, show_comment_count: true
+		} as SelectionConfig
+	}
+	// 接口模式首屏 configs 为空数组，详情弹窗首屏求值，空对象兜底防空白
+	function emptySelectionConfig(): SelectionConfig {
+		return defaultCfg('0', '', '')
+	}
+
+	const configs = ref<SelectionConfig[]>(isApi ? [] as SelectionConfig[] : mockActivitySelectionSettingConfigs() as SelectionConfig[])
 	function refresh(): void {
 		const list: SelectionConfig[] = []
 		for (let i: number = 0; i < configs.value.length; i++) list.push(configs.value[i])
 		configs.value = list
 	}
-	function findItem(regionId: number): SelectionConfig | null {
+	function findItem(region_id: string): SelectionConfig | null {
 		for (let i: number = 0; i < configs.value.length; i++) {
-			if (configs.value[i].regionId == regionId) return configs.value[i]
+			if (configs.value[i].region_id == region_id) return configs.value[i]
 		}
 		return null
 	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		loading.value = true
+		try {
+			const data: any = await activityApi.get('/admin/selection-activity-region-configs', null)
+			const regions = await loadAllRegions()
+			configs.value = mergeConfigRows(rowsOf(data), regions, defaultCfg) as SelectionConfig[]
+			loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
+	}
+	onMounted(() => { load() })
 	// 生效展示：平台/区域配置完全独立，未配置区域为内置默认关，不回退平台行
 	// （与闲置页的回退口径不同，照源页 selection_region_config 独立化语义）
 	function displayOf(c: SelectionConfig): SelectionConfig {
 		return c
 	}
 	function sourceLabel(c: SelectionConfig): string {
-		if (c.regionId == 0) return '平台配置'
-		return c.hasOwn ? '区域独立' : '未配置'
+		if (c.region_id == '0') return '平台配置'
+		return c.configured ? '区域独立' : '未配置'
 	}
 	function sourceHint(c: SelectionConfig): string {
-		if (c.regionId == 0) return '平台配置 · 只对平台范围生效'
-		if (c.hasOwn) return '本区域独立配置 · 与平台配置完全独立'
+		if (c.region_id == '0') return c.configured ? '平台配置 · 只对平台范围生效' : '平台配置尚未配置 · 当前为内置默认关'
+		if (c.configured) return '本区域独立配置 · 与平台配置完全独立'
 		return '本区域尚未配置 · 当前为内置默认关'
 	}
 	function stateSummary(c: SelectionConfig): string {
-		if (!c.hasOwn) return '本范围尚未配置，当前为内置默认关；保存前需先修改，避免把内置默认固化成本区配置行'
-		return c.regionId == 0 ? '平台配置已保存' : '本区域独立配置已保存'
+		if (!c.configured && c.region_id == '0') return '平台范围尚未配置，当前为内置默认关；保存前需先修改，避免把内置默认固化成平台配置行'
+		if (!c.configured) return '本范围尚未配置，当前为内置默认关；保存前需先修改，避免把内置默认固化成本区配置行'
+		return c.region_id == '0' ? '平台配置已保存' : '本区域独立配置已保存'
 	}
 	function featureSummary(c: SelectionConfig): string {
-		return (c.allowCreate ? '用户可创建活动' : '仅后台创建活动') +
-			' · ' + (c.allowSubmit ? '可投稿' : '禁投稿') +
-			' · ' + (c.allowVote ? '可投票' : '禁投票') +
-			' · ' + (c.allowComment ? '可评论' : '禁评论') +
-			(c.requireWorkNote ? ' · 投稿同步发笔记' : '')
+		return (c.allow_user_create_activity ? '用户可创建活动' : '仅后台创建活动') +
+			' · ' + (c.allow_work_submit ? '可投稿' : '禁投稿') +
+			' · ' + (c.allow_vote ? '可投票' : '禁投票') +
+			' · ' + (c.allow_work_comment ? '可评论' : '禁评论') +
+			(c.require_work_note ? ' · 投稿同步发笔记' : '') +
+			' · ' + (c.allow_anonymous_view ? '可匿名浏览' : '禁匿名浏览')
 	}
 	function voteSummary(c: SelectionConfig): string {
-		let s: string = optLabel(voteModeOpts, c.voteMode)
-		if (c.voteMode == 'one_per_day') s += '（每日上限 ' + c.votesPerDay.toString() + ' 票）'
-		if (c.allowChangeVote) s += ' · 可改票'
-		if (c.allowCancelVote) s += ' · 可撤票'
-		if (c.hideVoteCount) s += ' · 结束前隐藏票数'
-		if (c.hideRank) s += ' · 结束前隐藏排名'
-		if (c.showGap) s += ' · 展示距上一名差值'
+		let s: string = optLabel(voteModeOpts, c.vote_limit_mode)
+		if (c.vote_limit_mode == 'one_per_day') s += '（每日上限 ' + c.votes_per_user_per_day.toString() + ' 票）'
+		if (c.allow_change_vote) s += ' · 可改票'
+		if (c.allow_cancel_vote) s += ' · 可撤票'
+		if (c.hide_vote_count_until_end) s += ' · 结束前隐藏票数'
+		if (c.hide_rank_until_end) s += ' · 结束前隐藏排名'
+		if (c.show_gap_to_prev) s += ' · 展示距上一名差值'
+		s += ' · 最小投票间隔 ' + c.min_vote_interval_seconds.toString() + ' 秒'
 		return s
 	}
+	function displaySummary(c: SelectionConfig): string {
+		return (c.show_view_count ? '展示访问量（' + optLabel(viewCountModeOpts, c.view_count_mode) +
+			(c.view_count_mode == 'time_limited' ? '，窗口 ' + c.view_count_window_seconds.toString() + ' 秒' : '') + '）' : '不展示访问量') +
+			' · ' + (c.show_comment_count ? '展示评论数' : '不展示评论数') +
+			' · 作品默认' + optLabel(workSortOpts, c.default_work_list_sort)
+	}
 	function approvalSummary(c: SelectionConfig): string {
-		return '活动' + optLabel(approvalOpts, c.activityApproval) +
-			' · 作品' + optLabel(approvalOpts, c.workApproval) +
-			' · ' + (c.requireCover ? '强制活动封面' : '封面可选') +
-			' · ' + (c.requireDeadline ? '强制投票截止时间' : '截止时间可选')
+		return '活动' + optLabel(approvalOpts, c.activity_approval_type) +
+			' · 作品' + optLabel(approvalOpts, c.work_approval_type) +
+			' · ' + (c.require_activity_cover ? '强制活动封面' : '封面可选') +
+			' · ' + (c.require_vote_deadline ? '强制投票截止时间' : '截止时间可选')
 	}
 	function limitSummary(c: SelectionConfig): string {
-		return '每日创建≤' + c.maxActivitiesPerDay.toString() +
-			' · 每活动投稿≤' + c.maxWorksPerUser.toString() +
-			' · 单活动作品≤' + c.maxWorksPerActivity.toString() +
-			' · 作品图片≤' + c.maxWorkImages.toString() +
-			' · 作品视频≤' + c.maxWorkVideos.toString()
+		return '每日创建≤' + c.max_activities_per_user_per_day.toString() +
+			' · 每圈子活动≤' + c.max_activities_per_circle.toString() + (c.max_activities_per_circle > 0 ? '' : '（不限）') +
+			' · 每活动投稿≤' + c.max_works_per_user_per_activity.toString() +
+			' · 单活动作品≤' + c.max_works_per_activity.toString() +
+			' · 作品图片≤' + c.max_work_images.toString() +
+			' · 作品视频≤' + c.max_work_videos.toString() +
+			' · 活动标题≤' + c.activity_title_max_len.toString() + '字' +
+			' · 活动简介≤' + c.activity_intro_max_len.toString() + '字' +
+			' · 作品标题≤' + c.work_title_max_len.toString() + '字' +
+			' · 作品描述≤' + c.work_description_max_len.toString() + '字' +
+			' · 投票期≤' + c.max_vote_period_days.toString() + '天'
 	}
 
 	const searchBarOn = ref(true)
@@ -370,7 +551,8 @@
 		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
 	}
 	function onRefresh(): void {
-		refresh()
+		if (isApi) load()
+		else refresh()
 		uni.showToast({ title: '已刷新评选活动配置', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
@@ -381,15 +563,18 @@
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < configs.value.length; i++) {
 			const c: SelectionConfig = configs.value[i]
-			if (kw.length > 0 && c.name.indexOf(kw) < 0) continue
+			if (kw.length > 0 && c.region_name.indexOf(kw) < 0) continue
 			// 双模式：当前查看范围收敛 + 列表内所属区域筛选
-			if (!rowInScope(c.regionId, regionFilter.value)) continue
-			if (sourceFilter.value == 'platform' && c.regionId != 0) continue
-			if (sourceFilter.value == 'own' && (c.regionId == 0 || !c.hasOwn)) continue
-			if (sourceFilter.value == 'unconfigured' && (c.regionId == 0 || c.hasOwn)) continue
+			if (isApi) {
+				if (regionFilter.value == '0' && c.region_id != '0') continue
+				if (regionFilter.value.length > 1 && c.region_id != regionFilter.value) continue
+			} else if (!rowInScope(parseInt(c.region_id), regionFilter.value)) continue
+			if (sourceFilter.value == 'platform' && c.region_id != '0') continue
+			if (sourceFilter.value == 'own' && (c.region_id == '0' || !c.configured)) continue
+			if (sourceFilter.value == 'unconfigured' && (c.region_id == '0' || c.configured)) continue
 			if (enabledFilter.value == 'on' && !c.enabled) continue
 			if (enabledFilter.value == 'off' && c.enabled) continue
-			if (voteModeFilter.value.length > 0 && c.voteMode != voteModeFilter.value) continue
+			if (voteModeFilter.value.length > 0 && c.vote_limit_mode != voteModeFilter.value) continue
 			out.push(c)
 		}
 		return out
@@ -398,7 +583,7 @@
 		ptCol('idx', '序号', 60), ptCol('name', '区域', 260), ptCol('source', '配置来源', 110),
 		ptCol('enabled', '启用', 100), ptCol('feature', '功能开关', 300), ptCol('vote', '投票规则', 300),
 		ptCol('approval', '审核方式', 280), ptCol('limit', '限额', 320),
-		ptCol('updatedAt', '更新时间', 150), ptCol('ops', '操作', 150)
+		ptCol('updated_at', '更新时间', 150), ptCol('ops', '操作', 230)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
@@ -410,17 +595,21 @@
 				ptAct('detail', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
 				ptAct('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)')
 			]
-			out.push(ptRow(c.regionId, [
+			if (c.region_id != '0') {
+				ops.acts.push(ptAct('copy', 'copy', '#606266', 'rgba(96, 98, 102, 0.12)'))
+				if (c.configured) ops.acts.push(ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)'))
+			}
+			out.push(ptRow(c.region_id, [
 				ptCell('idx', 'text', (i + 1).toString()),
 				// 区域 Logo + 名称 + 配置来源说明；平台配置无 Logo 时系统 Logo 占位
-				ptMedia('name', c.name, sourceHint(c), c.logo),
-				ptPill('source', sourceLabel(c), c.regionId == 0 ? 'blue' : c.hasOwn ? 'green' : 'orange'),
+				ptMedia('name', c.region_name, sourceHint(c), c.region_logo),
+				ptPill('source', sourceLabel(c), c.region_id == '0' ? 'blue' : c.configured ? 'green' : 'orange'),
 				ptPill('enabled', c.enabled ? '已启用' : '已关闭', c.enabled ? 'green' : 'red'),
 				ptCell('feature', 'text', featureSummary(c)),
 				ptCell('vote', 'text', voteSummary(c)),
 				ptCell('approval', 'text', approvalSummary(c)),
 				ptCell('limit', 'text', limitSummary(c)),
-				ptCell('updatedAt', 'text', c.updatedAt.length > 0 ? c.updatedAt : '—'),
+				ptCell('updated_at', 'text', fmtTime(c.updated_at)),
 				ops
 			]))
 		}
@@ -428,22 +617,14 @@
 	})
 
 	// 配置摘要弹窗
-	const emptyItem: SelectionConfig = {
-		regionId: 0, name: '', logo: '', hasOwn: false, enabled: false, allowCreate: false,
-		allowSubmit: false, allowVote: false, allowComment: false, requireWorkNote: false, voteMode: '',
-		votesPerDay: 0, allowChangeVote: false, allowCancelVote: false, hideVoteCount: false,
-		hideRank: false, showGap: false, activityApproval: '', workApproval: '', requireCover: false,
-		requireDeadline: false, maxActivitiesPerDay: 0, maxWorksPerUser: 0, maxWorksPerActivity: 0,
-		maxWorkImages: 0, maxWorkVideos: 0, updatedAt: ''
-	}
 	const detailOpen = ref(false)
-	const detailRegionId = ref(0)
+	const detailRegionId = ref('0')
 	const detailItem = computed<SelectionConfig>(() => {
 		const c: SelectionConfig | null = findItem(detailRegionId.value)
-		return c != null ? c : (configs.value.length > 0 ? configs.value[0] : emptyItem)
+		return c != null ? c : emptySelectionConfig()
 	})
 	const detailDisplay = computed<SelectionConfig>(() => displayOf(detailItem.value))
-	const detailTitle = computed<string>(() => '评选活动配置 · ' + detailItem.value.name)
+	const detailTitle = computed<string>(() => '评选活动配置 · ' + detailItem.value.region_name)
 	function editFromDetail(): void {
 		detailOpen.value = false
 		openEdit(detailRegionId.value)
@@ -451,11 +632,11 @@
 
 	// 编辑 / 新建表单（未配置时以本区内置默认值为初始值，与源 loadConfig 同口径）
 	const dialogOpen = ref(false)
-	const editRegionId = ref(0)
+	const editRegionId = ref('0')
 	const isNewMode = ref(false)
 	const dialogTitle = computed<string>(() => {
 		const c: SelectionConfig | null = findItem(editRegionId.value)
-		const name: string = c != null ? c.name : ''
+		const name: string = c != null ? c.region_name : ''
 		return (isNewMode.value ? '新建 · ' : '编辑 · ') + name
 	})
 	const mEnabled = ref(false)
@@ -480,6 +661,20 @@
 	const mMaxWorksPerActivity = ref('500')
 	const mMaxWorkImages = ref('9')
 	const mMaxWorkVideos = ref('1')
+	const mRemark = ref('')
+	const mAllowAnonymousView = ref(true)
+	const mMaxActivitiesPerCircle = ref('0')
+	const mActivityTitleMaxLen = ref('60')
+	const mActivityIntroMaxLen = ref('20000')
+	const mMaxVotePeriodDays = ref('90')
+	const mWorkTitleMaxLen = ref('80')
+	const mWorkDescriptionMaxLen = ref('2000')
+	const mMinVoteIntervalSeconds = ref('2')
+	const mShowViewCount = ref(true)
+	const mViewCountMode = ref('unlimited')
+	const mViewCountWindowSeconds = ref('3600')
+	const mDefaultWorkListSort = ref('vote_desc')
+	const mShowCommentCount = ref(true)
 	// 加载完成时的表单快照：未配置且未改动时拦截保存，不固化内置默认（照源页语义）
 	const formSnapshot = ref('')
 	function snapshot(): string {
@@ -488,35 +683,54 @@
 			mAllowChangeVote.value, mAllowCancelVote.value, mHideVoteCount.value, mHideRank.value,
 			mShowGap.value, mActivityApproval.value, mWorkApproval.value, mRequireCover.value,
 			mRequireDeadline.value, mMaxActivitiesPerDay.value, mMaxWorksPerUser.value,
-			mMaxWorksPerActivity.value, mMaxWorkImages.value, mMaxWorkVideos.value].join('|')
+			mMaxWorksPerActivity.value, mMaxWorkImages.value, mMaxWorkVideos.value,
+			mRemark.value, mAllowAnonymousView.value, mMaxActivitiesPerCircle.value,
+			mActivityTitleMaxLen.value, mActivityIntroMaxLen.value, mMaxVotePeriodDays.value,
+			mWorkTitleMaxLen.value, mWorkDescriptionMaxLen.value, mMinVoteIntervalSeconds.value,
+			mShowViewCount.value, mViewCountMode.value, mViewCountWindowSeconds.value,
+			mDefaultWorkListSort.value, mShowCommentCount.value].join('|')
 	}
-	function openEdit(regionId: number): void {
-		const c: SelectionConfig | null = findItem(regionId)
+	function openEdit(region_id: string): void {
+		const c: SelectionConfig | null = findItem(region_id)
 		if (c == null) return
-		editRegionId.value = regionId
-		isNewMode.value = !c.hasOwn
+		editRegionId.value = region_id
+		isNewMode.value = !c.configured
 		mEnabled.value = c.enabled
-		mAllowCreate.value = c.allowCreate
-		mAllowSubmit.value = c.allowSubmit
-		mAllowVote.value = c.allowVote
-		mAllowComment.value = c.allowComment
-		mRequireWorkNote.value = c.requireWorkNote
-		mVoteMode.value = c.voteMode
-		mVotesPerDay.value = c.votesPerDay.toString()
-		mAllowChangeVote.value = c.allowChangeVote
-		mAllowCancelVote.value = c.allowCancelVote
-		mHideVoteCount.value = c.hideVoteCount
-		mHideRank.value = c.hideRank
-		mShowGap.value = c.showGap
-		mActivityApproval.value = c.activityApproval
-		mWorkApproval.value = c.workApproval
-		mRequireCover.value = c.requireCover
-		mRequireDeadline.value = c.requireDeadline
-		mMaxActivitiesPerDay.value = c.maxActivitiesPerDay.toString()
-		mMaxWorksPerUser.value = c.maxWorksPerUser.toString()
-		mMaxWorksPerActivity.value = c.maxWorksPerActivity.toString()
-		mMaxWorkImages.value = c.maxWorkImages.toString()
-		mMaxWorkVideos.value = c.maxWorkVideos.toString()
+		mAllowCreate.value = c.allow_user_create_activity
+		mAllowSubmit.value = c.allow_work_submit
+		mAllowVote.value = c.allow_vote
+		mAllowComment.value = c.allow_work_comment
+		mRequireWorkNote.value = c.require_work_note
+		mVoteMode.value = c.vote_limit_mode
+		mVotesPerDay.value = c.votes_per_user_per_day.toString()
+		mAllowChangeVote.value = c.allow_change_vote
+		mAllowCancelVote.value = c.allow_cancel_vote
+		mHideVoteCount.value = c.hide_vote_count_until_end
+		mHideRank.value = c.hide_rank_until_end
+		mShowGap.value = c.show_gap_to_prev
+		mActivityApproval.value = c.activity_approval_type
+		mWorkApproval.value = c.work_approval_type
+		mRequireCover.value = c.require_activity_cover
+		mRequireDeadline.value = c.require_vote_deadline
+		mMaxActivitiesPerDay.value = c.max_activities_per_user_per_day.toString()
+		mMaxWorksPerUser.value = c.max_works_per_user_per_activity.toString()
+		mMaxWorksPerActivity.value = c.max_works_per_activity.toString()
+		mMaxWorkImages.value = c.max_work_images.toString()
+		mMaxWorkVideos.value = c.max_work_videos.toString()
+		mRemark.value = c.remark
+		mAllowAnonymousView.value = c.allow_anonymous_view
+		mMaxActivitiesPerCircle.value = c.max_activities_per_circle.toString()
+		mActivityTitleMaxLen.value = c.activity_title_max_len.toString()
+		mActivityIntroMaxLen.value = c.activity_intro_max_len.toString()
+		mMaxVotePeriodDays.value = c.max_vote_period_days.toString()
+		mWorkTitleMaxLen.value = c.work_title_max_len.toString()
+		mWorkDescriptionMaxLen.value = c.work_description_max_len.toString()
+		mMinVoteIntervalSeconds.value = c.min_vote_interval_seconds.toString()
+		mShowViewCount.value = c.show_view_count
+		mViewCountMode.value = c.view_count_mode.length > 0 ? c.view_count_mode : 'unlimited'
+		mViewCountWindowSeconds.value = c.view_count_window_seconds.toString()
+		mDefaultWorkListSort.value = c.default_work_list_sort.length > 0 ? c.default_work_list_sort : 'vote_desc'
+		mShowCommentCount.value = c.show_comment_count
 		formSnapshot.value = snapshot()
 		dialogOpen.value = true
 	}
@@ -524,62 +738,184 @@
 		const n: number = parseFloat(s.trim())
 		return isNaN(n) ? -1 : n
 	}
-	function nowText(): string {
-		const d: Date = new Date()
-		const pad = (n: number): string => n < 10 ? '0' + n.toString() : n.toString()
-		return d.getFullYear().toString() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-			' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
-	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		const c: SelectionConfig | null = findItem(editRegionId.value)
 		if (c == null) return
 		// 平台/区域配置独立：未配置且未改动不保存，避免把内置默认固化成本区配置行
 		if (isNewMode.value && snapshot() == formSnapshot.value) {
-			uni.showToast({ title: '本区域尚未配置且未做修改，未保存', icon: 'none' })
+			uni.showToast({ title: '本范围尚未配置且未做修改，未保存', icon: 'none' })
 			return
 		}
-		const votesPerDay: number = numOrNeg(mVotesPerDay.value)
-		const maxActivitiesPerDay: number = numOrNeg(mMaxActivitiesPerDay.value)
-		const maxWorksPerUser: number = numOrNeg(mMaxWorksPerUser.value)
-		const maxWorksPerActivity: number = numOrNeg(mMaxWorksPerActivity.value)
-		const maxWorkImages: number = numOrNeg(mMaxWorkImages.value)
-		const maxWorkVideos: number = numOrNeg(mMaxWorkVideos.value)
-		if (votesPerDay < 0 || maxActivitiesPerDay < 0 || maxWorksPerUser < 0 ||
-			maxWorksPerActivity < 0 || maxWorkImages < 0 || maxWorkVideos < 0) {
+		const votes_per_user_per_day: number = numOrNeg(mVotesPerDay.value)
+		const max_activities_per_user_per_day: number = numOrNeg(mMaxActivitiesPerDay.value)
+		const max_works_per_user_per_activity: number = numOrNeg(mMaxWorksPerUser.value)
+		const max_works_per_activity: number = numOrNeg(mMaxWorksPerActivity.value)
+		const max_work_images: number = numOrNeg(mMaxWorkImages.value)
+		const max_work_videos: number = numOrNeg(mMaxWorkVideos.value)
+		const max_activities_per_circle: number = numOrNeg(mMaxActivitiesPerCircle.value)
+		const activity_title_max_len: number = numOrNeg(mActivityTitleMaxLen.value)
+		const activity_intro_max_len: number = numOrNeg(mActivityIntroMaxLen.value)
+		const max_vote_period_days: number = numOrNeg(mMaxVotePeriodDays.value)
+		const work_title_max_len: number = numOrNeg(mWorkTitleMaxLen.value)
+		const work_description_max_len: number = numOrNeg(mWorkDescriptionMaxLen.value)
+		const min_vote_interval_seconds: number = numOrNeg(mMinVoteIntervalSeconds.value)
+		const view_count_window_seconds: number = numOrNeg(mViewCountWindowSeconds.value)
+		if (votes_per_user_per_day < 0 || max_activities_per_user_per_day < 0 ||
+			max_works_per_user_per_activity < 0 || max_works_per_activity < 0 ||
+			max_work_images < 0 || max_work_videos < 0 || max_activities_per_circle < 0 ||
+			activity_title_max_len < 0 || activity_intro_max_len < 0 || max_vote_period_days < 0 ||
+			work_title_max_len < 0 || work_description_max_len < 0 ||
+			min_vote_interval_seconds < 0 || view_count_window_seconds < 0) {
 			uni.showToast({ title: '投票上限与各项限额不能为负数', icon: 'none' })
 			return
 		}
-		c.hasOwn = true
+		if (isApi) {
+			try {
+				await activityApi.put('/selection-activity-region-configs/' + c.region_id, {
+					enabled: mEnabled.value,
+					remark: mRemark.value.trim(),
+					allow_user_create_activity: mAllowCreate.value,
+					allow_anonymous_view: mAllowAnonymousView.value,
+					allow_work_submit: mAllowSubmit.value,
+					allow_vote: mAllowVote.value,
+					allow_work_comment: mAllowComment.value,
+					allow_change_vote: mAllowChangeVote.value,
+					allow_cancel_vote: mAllowCancelVote.value,
+					require_work_note: mRequireWorkNote.value,
+					max_activities_per_circle: Math.round(max_activities_per_circle),
+					max_activities_per_user_per_day: Math.round(max_activities_per_user_per_day),
+					activity_title_max_len: Math.round(activity_title_max_len),
+					activity_intro_max_len: Math.round(activity_intro_max_len),
+					require_activity_cover: mRequireCover.value,
+					require_vote_deadline: mRequireDeadline.value,
+					max_vote_period_days: Math.round(max_vote_period_days),
+					activity_approval_type: mActivityApproval.value.length > 0 ? mActivityApproval.value : 'manual',
+					max_works_per_activity: Math.round(max_works_per_activity),
+					max_works_per_user_per_activity: Math.round(max_works_per_user_per_activity),
+					work_title_max_len: Math.round(work_title_max_len),
+					work_description_max_len: Math.round(work_description_max_len),
+					max_work_images: Math.round(max_work_images),
+					max_work_videos: Math.round(max_work_videos),
+					work_approval_type: mWorkApproval.value.length > 0 ? mWorkApproval.value : 'manual',
+					vote_limit_mode: mVoteMode.value.length > 0 ? mVoteMode.value : 'one_per_activity',
+					votes_per_user_per_day: Math.round(votes_per_user_per_day),
+					min_vote_interval_seconds: Math.round(min_vote_interval_seconds),
+					hide_vote_count_until_end: mHideVoteCount.value,
+					hide_rank_until_end: mHideRank.value,
+					show_view_count: mShowViewCount.value,
+					view_count_mode: mViewCountMode.value.length > 0 ? mViewCountMode.value : 'unlimited',
+					view_count_window_seconds: Math.round(view_count_window_seconds),
+					default_work_list_sort: mDefaultWorkListSort.value.length > 0 ? mDefaultWorkListSort.value : 'vote_desc',
+					show_gap_to_prev: mShowGap.value,
+					show_comment_count: mShowCommentCount.value
+				})
+				dialogOpen.value = false
+				uni.showToast({ title: '配置已保存 · ' + c.region_name, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		c.configured = true
 		c.enabled = mEnabled.value
-		c.allowCreate = mAllowCreate.value
-		c.allowSubmit = mAllowSubmit.value
-		c.allowVote = mAllowVote.value
-		c.allowComment = mAllowComment.value
-		c.requireWorkNote = mRequireWorkNote.value
-		c.voteMode = mVoteMode.value.length > 0 ? mVoteMode.value : 'one_per_activity'
-		c.votesPerDay = Math.round(votesPerDay)
-		c.allowChangeVote = mAllowChangeVote.value
-		c.allowCancelVote = mAllowCancelVote.value
-		c.hideVoteCount = mHideVoteCount.value
-		c.hideRank = mHideRank.value
-		c.showGap = mShowGap.value
-		c.activityApproval = mActivityApproval.value.length > 0 ? mActivityApproval.value : 'manual'
-		c.workApproval = mWorkApproval.value.length > 0 ? mWorkApproval.value : 'manual'
-		c.requireCover = mRequireCover.value
-		c.requireDeadline = mRequireDeadline.value
-		c.maxActivitiesPerDay = Math.round(maxActivitiesPerDay)
-		c.maxWorksPerUser = Math.round(maxWorksPerUser)
-		c.maxWorksPerActivity = Math.round(maxWorksPerActivity)
-		c.maxWorkImages = Math.round(maxWorkImages)
-		c.maxWorkVideos = Math.round(maxWorkVideos)
-		c.updatedAt = nowText()
+		c.remark = mRemark.value.trim()
+		c.allow_user_create_activity = mAllowCreate.value
+		c.allow_anonymous_view = mAllowAnonymousView.value
+		c.allow_work_submit = mAllowSubmit.value
+		c.allow_vote = mAllowVote.value
+		c.allow_work_comment = mAllowComment.value
+		c.require_work_note = mRequireWorkNote.value
+		c.vote_limit_mode = mVoteMode.value.length > 0 ? mVoteMode.value : 'one_per_activity'
+		c.votes_per_user_per_day = Math.round(votes_per_user_per_day)
+		c.allow_change_vote = mAllowChangeVote.value
+		c.allow_cancel_vote = mAllowCancelVote.value
+		c.hide_vote_count_until_end = mHideVoteCount.value
+		c.hide_rank_until_end = mHideRank.value
+		c.show_gap_to_prev = mShowGap.value
+		c.activity_approval_type = mActivityApproval.value.length > 0 ? mActivityApproval.value : 'manual'
+		c.work_approval_type = mWorkApproval.value.length > 0 ? mWorkApproval.value : 'manual'
+		c.require_activity_cover = mRequireCover.value
+		c.require_vote_deadline = mRequireDeadline.value
+		c.max_activities_per_user_per_day = Math.round(max_activities_per_user_per_day)
+		c.max_works_per_user_per_activity = Math.round(max_works_per_user_per_activity)
+		c.max_works_per_activity = Math.round(max_works_per_activity)
+		c.max_work_images = Math.round(max_work_images)
+		c.max_work_videos = Math.round(max_work_videos)
+		c.max_activities_per_circle = Math.round(max_activities_per_circle)
+		c.activity_title_max_len = Math.round(activity_title_max_len)
+		c.activity_intro_max_len = Math.round(activity_intro_max_len)
+		c.max_vote_period_days = Math.round(max_vote_period_days)
+		c.work_title_max_len = Math.round(work_title_max_len)
+		c.work_description_max_len = Math.round(work_description_max_len)
+		c.min_vote_interval_seconds = Math.round(min_vote_interval_seconds)
+		c.show_view_count = mShowViewCount.value
+		c.view_count_mode = mViewCountMode.value.length > 0 ? mViewCountMode.value : 'unlimited'
+		c.view_count_window_seconds = Math.round(view_count_window_seconds)
+		c.default_work_list_sort = mDefaultWorkListSort.value.length > 0 ? mDefaultWorkListSort.value : 'vote_desc'
+		c.show_comment_count = mShowCommentCount.value
+		c.updated_at = Math.floor(Date.now() / 1000)
 		refresh()
 		dialogOpen.value = false
-		uni.showToast({ title: '配置已保存 · ' + c.name, icon: 'none' })
+		uni.showToast({ title: '配置已保存 · ' + c.region_name, icon: 'none' })
 	}
-	function onRowAction(id: number, key: string): void {
+	const confirmOpen = ref(false)
+	const confirmKind = ref('')
+	const confirmRegionId = ref('')
+	const confirmInfo = computed<ConfirmInfo>(() => {
+		const c: SelectionConfig | null = findItem(confirmRegionId.value)
+		const name: string = c != null ? c.region_name : ''
+		if (confirmKind.value == 'copy') {
+			return { title: '从平台复制确认', desc: '把平台评选配置整行复制到「' + name + '」吗？已有区域配置会被覆盖，复制后两边独立。', okText: '确定复制', primary: true }
+		}
+		return { title: '删除区域配置确认', desc: '确认删除「' + name + '」的评选配置吗？删除后回到未配置（内置默认关），不回退平台配置。', okText: '确定删除', primary: false }
+	})
+	async function onConfirm(): Promise<void> {
+		confirmOpen.value = false
+		const rid: string = confirmRegionId.value
+		const c: SelectionConfig | null = findItem(rid)
+		if (isApi) {
+			try {
+				if (confirmKind.value == 'copy') await copyConfigFromPlatform(CONFIG_KEY, rid)
+				else await deleteRegionConfig(CONFIG_KEY, rid)
+				uni.showToast({ title: confirmKind.value == 'copy' ? '已从平台复制' : '已删除区域配置', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (c == null) return
+		if (confirmKind.value == 'copy') {
+			const platform: SelectionConfig | null = findItem('0')
+			if (platform != null) {
+				const next: SelectionConfig = Object.assign({}, platform)
+				next.region_id = c.region_id
+				next.region_name = c.region_name
+				next.region_logo = c.region_logo
+				next.name = c.name
+				next.logo = c.logo
+				next.configured = true
+				next.updated_at = Math.floor(Date.now() / 1000)
+				const list: SelectionConfig[] = []
+				for (let i: number = 0; i < configs.value.length; i++) list.push(configs.value[i].region_id == rid ? next : configs.value[i])
+				configs.value = list
+			}
+			uni.showToast({ title: '已从平台复制 · ' + c.region_name, icon: 'none' })
+		} else {
+			const list: SelectionConfig[] = []
+			for (let i: number = 0; i < configs.value.length; i++) {
+				list.push(configs.value[i].region_id == rid ? defaultCfg(c.region_id, c.region_name, c.region_logo) : configs.value[i])
+			}
+			configs.value = list
+			uni.showToast({ title: '已删除区域配置 · ' + c.region_name, icon: 'none' })
+		}
+	}
+	function onRowAction(id: string, key: string): void {
 		if (key == 'edit') {
 			openEdit(id)
+			return
+		}
+		if (key == 'copy' || key == 'delete') {
+			confirmKind.value = key
+			confirmRegionId.value = id
+			confirmOpen.value = true
 			return
 		}
 		detailRegionId.value = id

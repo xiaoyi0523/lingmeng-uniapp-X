@@ -5,8 +5,10 @@
 // 解析失败降级普通代码块（流式未写完时先显代码、闭合后成图）。
 import type { AgentChart } from './agent-chart.uts'
 import { parseAgentChartJson } from './agent-chart.uts'
+import { splitLongIds } from './long-id.uts'
 
-export type MdSeg = { kind: string, text: string, href: string }
+// full: 长雪花 ID 段的完整 ID（text 为前6…后4 截断显示，点击复制 full），非 ID 段为空
+export type MdSeg = { kind: string, text: string, href: string, full: string }
 export type MdCell = { segs: MdSeg[] }
 export type MdBlock = {
 	kind: string, level: number, segs: MdSeg[], items: MdSeg[][],
@@ -18,7 +20,25 @@ export type MdBlock = {
 }
 
 function seg(kind: string, text: string, href: string): MdSeg {
-	return { kind: kind, text: text, href: href }
+	return { kind: kind, text: text, href: href, full: '' }
+}
+
+// 长 ID 截断展开：正文/表格/列表/引用/行内代码里的 ≥15 位纯数字拆成截断段
+// （full 存完整 ID 供点击复制）；链接段不拆（点击要打开链接），代码块不走行内解析保持原样。
+// 表格列宽按截断后 text 估算，长 ID 不再撑宽列。
+function expandLongIds(segs: MdSeg[]): MdSeg[] {
+	const out: MdSeg[] = []
+	for (let i = 0; i < segs.length; i++) {
+		const s = segs[i]
+		if (s.kind == 'link' || s.kind == 'link-bold' || s.full.length > 0) { out.push(s); continue }
+		const parts = splitLongIds(s.text)
+		if (parts.length == 1 && parts[0].kind == 'text') { out.push(s); continue }
+		for (let k = 0; k < parts.length; k++) {
+			const part = parts[k]
+			out.push({ kind: s.kind, text: part.text, href: s.href, full: part.full })
+		}
+	}
+	return out
 }
 
 function safeHref(url: string): string {
@@ -53,7 +73,7 @@ export function parseInline(src: string): MdSeg[] {
 				const inner = parseInline(src.substring(i + 2, end))
 				for (let k = 0; k < inner.length; k++) {
 					const s = inner[k]
-					out.push(seg(s.kind == 'text' ? 'bold' : s.kind + '-bold', s.text, s.href))
+					out.push({ kind: s.kind == 'text' ? 'bold' : s.kind + '-bold', text: s.text, href: s.href, full: s.full })
 				}
 				i = end + 2
 				continue
@@ -94,7 +114,7 @@ export function parseInline(src: string): MdSeg[] {
 		i++
 	}
 	flush()
-	return out
+	return expandLongIds(out)
 }
 
 function isTableSep(line: string): boolean {
@@ -165,11 +185,15 @@ function computeColWidths(b: MdBlock): void {
 	for (let c = 0; c < cols; c++) {
 		let maxW = 0
 		for (let r = 0; r < b.rows.length; r++) {
-			const w = estTextWidth(cellText(b.rows[r][c]))
+			let w = estTextWidth(cellText(b.rows[r][c]))
+			// 截断 ID 是等宽字体且不换行，比普通 ASCII 估宽多留余量防折行/溢出
+			for (let k = 0; k < b.rows[r][c].segs.length; k++) {
+				if (b.rows[r][c].segs[k].full.length > 0) { w += 36; break }
+			}
 			if (w > maxW) maxW = w
 		}
-		// +左右内距 40，下限 160 上限 560（超长内容在列内换行）
-		widths.push(Math.max(160, Math.min(560, maxW + 44)))
+		// +左右内距 40 与边框/渲染余量，下限 160 上限 560（超长内容在列内换行，整表横滑）
+		widths.push(Math.max(160, Math.min(560, maxW + 60)))
 	}
 	b.colWidths = widths
 	let total = 0

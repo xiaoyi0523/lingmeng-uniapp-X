@@ -1,18 +1,18 @@
 <template>
 	<!-- Markdown 渲染（AI 回复）：标题/段落/列表/引用/代码块/表格/分隔线 + 行内加粗斜体代码链接。
-	     原生节点渲染不拼 HTML 防 XSS；表格横滑不撑破移动端；streaming 时尾部闪烁光标 -->
+	     原生节点渲染不拼 HTML 防 XSS；表格横滑不撑破移动端；长雪花 ID 截断显示点按复制完整 ID（代码块原样）；streaming 时尾部闪烁光标 -->
 	<view class="md-root">
 		<view v-for="(b, bi) in blocks" :key="bi" :class="bi == 0 ? 'md-blk md-blk-first' : 'md-blk'">
-			<text v-if="b.kind == 'heading'" :class="'md-h md-h' + b.level.toString()"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text><text v-if="cursorInBlock(bi)" class="md-cursor">▍</text></text>
-			<text v-else-if="b.kind == 'p'" class="md-p"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text><text v-if="cursorInBlock(bi)" class="md-cursor">▍</text></text>
+			<text v-if="b.kind == 'heading'" :class="'md-h md-h' + b.level.toString()"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s)" @click="onSeg(s)">{{ s.text }}</text><text v-if="cursorInBlock(bi)" class="md-cursor">▍</text></text>
+			<text v-else-if="b.kind == 'p'" class="md-p"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s)" @click="onSeg(s)">{{ s.text }}</text><text v-if="cursorInBlock(bi)" class="md-cursor">▍</text></text>
 			<view v-else-if="b.kind == 'ul' || b.kind == 'ol'" class="md-list">
 				<view v-for="(it, ii) in b.items" :key="ii" class="md-li">
 					<text class="md-li-mark">{{ b.kind == 'ol' ? (ii + 1).toString() + '.' : '•' }}</text>
-					<text class="md-li-t"><text v-for="(s, si) in it" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text><text v-if="cursorInBlock(bi) && ii == b.items.length - 1" class="md-cursor">▍</text></text>
+					<text class="md-li-t"><text v-for="(s, si) in it" :key="si" :class="segCls(s)" @click="onSeg(s)">{{ s.text }}</text><text v-if="cursorInBlock(bi) && ii == b.items.length - 1" class="md-cursor">▍</text></text>
 				</view>
 			</view>
 			<view v-else-if="b.kind == 'quote'" class="md-quote">
-				<text class="md-quote-t"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text><text v-if="cursorInBlock(bi)" class="md-cursor">▍</text></text>
+				<text class="md-quote-t"><text v-for="(s, si) in b.segs" :key="si" :class="segCls(s)" @click="onSeg(s)">{{ s.text }}</text><text v-if="cursorInBlock(bi)" class="md-cursor">▍</text></text>
 			</view>
 			<scroll-view v-else-if="b.kind == 'code'" class="md-code" direction="horizontal" :show-scrollbar="false">
 				<text class="md-code-t">{{ b.code }}</text>
@@ -25,7 +25,7 @@
 				<view class="md-table" :style="'min-width:' + b.tableWidth.toString() + 'rpx'">
 					<view v-for="(row, ri) in b.rows" :key="ri" :class="ri == 0 ? 'md-tr md-tr-head' : 'md-tr'">
 						<view v-for="(cell, ci) in row" :key="ci" class="md-td" :style="'width:' + b.colWidths[ci].toString() + 'rpx;flex-grow:' + b.colWidths[ci].toString()">
-							<text :class="ri == 0 ? 'md-td-t md-td-th' : 'md-td-t'"><text v-for="(s, si) in cell.segs" :key="si" :class="segCls(s.kind)" @click="onSeg(s.href)">{{ s.text }}</text></text>
+							<text :class="ri == 0 ? 'md-td-t md-td-th' : 'md-td-t'"><text v-for="(s, si) in cell.segs" :key="si" :class="segCls(s)" @click="onSeg(s)">{{ s.text }}</text></text>
 						</view>
 					</view>
 				</view>
@@ -44,7 +44,8 @@
 <script setup lang="uts">
 	import { computed } from 'vue'
 	import { parseMarkdown } from '../../utils/markdown.uts'
-	import type { MdBlock } from '../../utils/markdown.uts'
+	import type { MdBlock, MdSeg } from '../../utils/markdown.uts'
+	import { copyLongId } from '../../utils/long-id.uts'
 
 	const props = defineProps({
 		text: { type: String, default: '' },
@@ -145,19 +146,23 @@
 		return props.streaming && !chartPending.value && cursorInline.value && bi == blocks.value.length - 1
 	}
 
-	function segCls(kind: string): string {
-		if (kind == 'bold') return 'md-bold'
-		if (kind == 'italic') return 'md-italic'
-		if (kind == 'del') return 'md-del'
-		if (kind == 'code' || kind == 'code-bold') return 'md-icode'
-		if (kind == 'link' || kind == 'link-bold') return 'md-link'
-		if (kind == 'italic-bold') return 'md-bold md-italic'
-		return ''
+	function segCls(s: MdSeg): string {
+		let cls = ''
+		if (s.kind == 'bold') cls = 'md-bold'
+		else if (s.kind == 'italic') cls = 'md-italic'
+		else if (s.kind == 'del') cls = 'md-del'
+		else if (s.kind == 'code' || s.kind == 'code-bold') cls = 'md-icode'
+		else if (s.kind == 'link' || s.kind == 'link-bold') cls = 'md-link'
+		else if (s.kind == 'italic-bold') cls = 'md-bold md-italic'
+		// 长 ID 截断段：品牌色等宽下划线，提示可点复制完整 ID
+		if (s.full.length > 0) cls = cls.length > 0 ? cls + ' md-id' : 'md-id'
+		return cls
 	}
-	function onSeg(href: string): void {
-		if (href.length == 0) return
+	function onSeg(s: MdSeg): void {
+		if (s.full.length > 0) { copyLongId(s.full); return }
+		if (s.href.length == 0) return
 		// #ifdef H5
-		window.open(href, '_blank')
+		window.open(s.href, '_blank')
 		// #endif
 	}
 </script>
@@ -179,6 +184,7 @@
 	.md-del { text-decoration: line-through; color: var(--lm-text3, #909399); }
 	.md-icode { font-family: monospace; font-size: 26rpx; color: var(--lm-brand, #377DFF); background-color: var(--lm-muted, #F7F9FC); }
 	.md-link { color: var(--lm-brand, #377DFF); text-decoration: underline; }
+	.md-id { color: var(--lm-brand, #377DFF); font-family: monospace; text-decoration: underline; white-space: nowrap; }
 	.md-list { flex-direction: column; }
 	.md-li { flex-direction: row; margin-top: 8rpx; }
 	.md-li-mark { width: 40rpx; flex-shrink: 0; font-size: 29rpx; line-height: 48rpx; color: var(--lm-text3, #909399); text-align: center; }

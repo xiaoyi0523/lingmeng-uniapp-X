@@ -1,15 +1,19 @@
 import { ref } from 'vue'
 import type { Ref } from 'vue'
 import { scopeTier } from './scope.uts'
+import { isApiMode } from '../api/config.uts'
 
-// 权限框架（演示层，模拟数据）：超级管理员 super / 管理员 admin / 区域负责人 region 三档。
+// 权限框架：演示模式三档模拟（super / admin / region）；接口模式以后端
+// GET /api/admin/me/permissions 的 permissions + menu_ids 为准（登录后存
+// lm_permissions / lm_menu_ids，见 api/session.uts）。
+// 社交圈子 + 用户体系 33 页已与后端权限目录逐码对齐（PB 登记，code 即后端真实
+// 权限码、menuId 即后端 menu_ids）；其余模块仍是演示码，接口模式暂按三档放行，
+// 待逐模块对齐后同样改 PB 登记。数据隔离必须后端按 token 兜底，前端隐藏只是体验。
 // 口径对齐 lingmeng：super 全放行；admin 全权限但无系统设置（网站配置）与系统更新；
 // region 只能进自己管的区域，平台专属页（菜单/角色/服务器/缓存/定时任务/支付通道等）不可见，
 // 系统类页面可增改本区域数据但无删除/导出/导入/授权，业务类页面在本区域内可完整操作。
 // 本文件是唯一权限注册表：壳子菜单、路由守卫、按钮/表格行操作、菜单管理页、角色权限树
-// 全部从这里派生。接真接口时把注册表与当前用户权限换成后端返回
-// （如 GET /api/admin/me/permissions 的 permissions + menu_ids），hasPerm 等接口不变；
-// 数据隔离必须后端按 token 兜底，前端隐藏只是体验。
+// 全部从这里派生。
 
 export type PermAction = {
 	key: string
@@ -23,6 +27,9 @@ export type PermPage = {
 	icon: string
 	route: string
 	prefix: string
+	// menuId 后端 menu_ids 中的菜单 id（仅 PB 对齐页有值）；aligned 表示 code 已是后端真实权限码
+	menuId: string
+	aligned: boolean
 	level: string // open 演示/共享 | biz 区域业务 | sys 系统类 | log 日志 | monitor 监控 | trade 流水 | platform 平台专属 | superonly 仅超级管理员
 	enforce: boolean
 	actions: PermAction[]
@@ -45,10 +52,14 @@ function makeActions(prefix: string, spec: string): PermAction[] {
 	const out: PermAction[] = [] as PermAction[]
 	const keys = spec.split(',')
 	for (let i = 0; i < keys.length; i++) {
-		const k = keys[i].trim()
-		if (k.length == 0) continue
+		const item = keys[i].trim()
+		if (item.length == 0) continue
+		// 对齐页写法 key=后端权限码（如 view=note:read）；演示页只写 key，code 由 prefix 拼
+		const eq = item.indexOf('=')
+		const k = eq >= 0 ? item.substring(0, eq) : item
+		const code = eq >= 0 ? item.substring(eq + 1) : prefix + ':' + k
 		const label = ACTION_LABELS.get(k)
-		out.push({ key: k, label: label != null ? label : k, code: prefix + ':' + k } as PermAction)
+		out.push({ key: k, label: label != null ? label : k, code: code } as PermAction)
 	}
 	return out
 }
@@ -56,7 +67,18 @@ function makeActions(prefix: string, spec: string): PermAction[] {
 function P(module: string, path: string, name: string, icon: string, route: string, prefix: string, level: string, spec: string): PermPage {
 	return {
 		module: module, path: path, name: name, icon: icon, route: route, prefix: prefix,
+		menuId: '', aligned: false,
 		level: level, enforce: level != 'open', actions: makeActions(prefix, spec)
+	} as PermPage
+}
+
+// PB 后端对齐页：menuId 为后端 menu_ids 菜单 id，spec 每项 key=后端真实权限码。
+// 接口模式菜单可见看 menu_ids、按钮看 permissions；演示模式仍按 level 三档。
+function PB(module: string, path: string, name: string, icon: string, route: string, menuId: string, level: string, spec: string): PermPage {
+	return {
+		module: module, path: path, name: name, icon: icon, route: route, prefix: '',
+		menuId: menuId, aligned: true,
+		level: level, enforce: level != 'open', actions: makeActions('', spec)
 	} as PermPage
 }
 
@@ -242,39 +264,39 @@ export const PERM_PAGES: PermPage[] = [
 	P('财务管理', '/finance/withdraw', '提现处理', 'wallet', '/pages/finance/withdraw', 'lingmeng:withdraw', 'biz', 'view,edit,status,approve,reject,execute,cancel'),
 	P('财务管理', '/finance/invoice', '发票办理', 'wallet', '/pages/finance/invoice', 'lingmeng:invoice', 'biz', 'view,reject,execute'),
 	P('财务管理', '/finance/profit-sharing', '分账运营', 'wallet', '/pages/finance/profit-sharing', 'lingmeng:profit-sharing', 'biz', 'view,edit,status,execute,retry'),
-	P('社交圈子', '/content/note', '笔记管理', 'users', '/pages/content/note', 'lingmeng:note', 'biz', 'view,add,edit,delete,status,approve,reject,publish'),
-	P('社交圈子', '/content/note-popularity-log', '热度日志', 'users', '/pages/content/note-popularity-log', 'lingmeng:note-popularity-log', 'biz', 'view,approve'),
-	P('社交圈子', '/content/circle-category', '圈子分类', 'users', '/pages/content/circle-category', 'lingmeng:circle-category', 'biz', 'view,add,edit,status,clear,upload'),
-	P('社交圈子', '/content/circle-member-applies', '入圈申请', 'users', '/pages/content/circle-member-applies', 'lingmeng:circle-member-applies', 'biz', 'view,approve,reject'),
-	P('社交圈子', '/content/topic', '话题管理', 'users', '/pages/content/topic', 'lingmeng:topic', 'biz', 'view,add,edit,delete,status,clear'),
-	P('社交圈子', '/content/topic-pk', '话题PK', 'users', '/pages/content/topic-pk', 'lingmeng:topic-pk', 'biz', 'view,add,edit,cancel'),
-	P('社交圈子', '/content/topic-activity', '话题活动', 'users', '/pages/content/topic-activity', 'lingmeng:topic-activity', 'biz', 'view,add,edit,status,publish,cancel'),
-	P('社交圈子', '/content/selection-activity', '评选活动', 'users', '/pages/content/selection-activity', 'lingmeng:selection-activity', 'biz', 'view,add,edit,status,approve,reject,publish,cancel'),
-	P('社交圈子', '/content/anonymous-identity', '匿名管理', 'users', '/pages/content/anonymous-identity', 'lingmeng:anonymous-identity', 'biz', 'view,add,edit,status,approve,reject'),
-	P('社交圈子', '/content/emoji', '表情包', 'users', '/pages/content/emoji', 'lingmeng:emoji', 'biz', 'view,add,edit,delete,status,import'),
-	P('社交圈子', '/content/entitlement', '虚拟权益', 'users', '/pages/content/entitlement', 'lingmeng:entitlement', 'biz', 'view,add,edit,delete,status'),
-	P('社交圈子', '/content/rating-category', '评分分类', 'users', '/pages/content/rating-category', 'lingmeng:rating-category', 'biz', 'view,add,edit,delete,status,clear,upload'),
-	P('社交圈子', '/content/rating-item', '评分管理', 'users', '/pages/content/rating-item', 'lingmeng:rating-item', 'biz', 'view,add,edit,delete,status,upload'),
-	P('用户体系', '/user/user', '用户管理', 'user', '/pages/user/user', 'lingmeng:user', 'biz', 'view,edit,delete,status,clear,restore,kick,resetPwd'),
-	P('用户体系', '/user/user-profile-review', '用户资料审核', 'user', '/pages/user/user-profile-review', 'lingmeng:user-profile-review', 'biz', 'view,delete,approve,reject'),
-	P('用户体系', '/user/follow', '用户关系', 'user', '/pages/user/follow', 'lingmeng:follow', 'biz', 'view,delete'),
-	P('用户体系', '/user/user-block', '用户拉黑', 'user', '/pages/user/user-block', 'lingmeng:user-block', 'biz', 'view,status'),
-	P('用户体系', '/user/sign-in', '签到记录', 'user', '/pages/user/sign-in', 'lingmeng:sign-in', 'biz', 'view,delete,execute'),
-	P('用户体系', '/user/user-task', '用户任务进度', 'user', '/pages/user/user-task', 'lingmeng:user-task', 'biz', 'view,delete,execute,grant'),
-	P('用户体系', '/user/makeup-cards', '补签卡管理', 'user', '/pages/user/makeup-cards', 'lingmeng:makeup-cards', 'biz', 'view,delete,execute'),
-	P('用户体系', '/user/task-def', '任务定义', 'user', '/pages/user/task-def', 'lingmeng:task-def', 'biz', 'view,add,edit,delete,status,import,execute,retry,clear'),
-	P('用户体系', '/user/level-def', '等级定义', 'user', '/pages/user/level-def', 'lingmeng:level-def', 'biz', 'view,add,edit,delete,clear,grant'),
-	P('用户体系', '/user/identity', '身份认证', 'user', '/pages/user/identity', 'lingmeng:identity', 'biz', 'view,edit,delete,status,approve,reject'),
-	P('用户体系', '/user/membership', '会员套餐', 'user', '/pages/user/membership', 'lingmeng:membership', 'biz', 'view,add,edit,delete,status'),
-	P('用户体系', '/user/school-list', '学校名录', 'user', '/pages/user/school-list', 'lingmeng:school-list', 'biz', 'view,add,edit,delete'),
-	P('用户体系', '/user/avatar-library', '随机头像', 'user', '/pages/user/avatar-library', 'lingmeng:avatar-library', 'biz', 'view,add,edit,delete,preview'),
-	P('用户体系', '/user/message-conversations', '群聊私信', 'user', '/pages/user/message-conversations', 'lingmeng:message-conversations', 'biz', 'view,add,edit,status'),
-	P('用户体系', '/user/bot-notify-config', '官方机器人', 'user', '/pages/user/bot-notify-config', 'lingmeng:bot-notify-config', 'biz', 'view,edit,delete,status,execute,clear'),
-	P('用户体系', '/user/address-sites', '指定地址', 'user', '/pages/user/address-sites', 'lingmeng:address-sites', 'biz', 'view,add,edit,delete,status'),
-	P('用户体系', '/user/user-addresses', '用户收货地址', 'user', '/pages/user/user-addresses', 'lingmeng:user-addresses', 'biz', 'view,delete'),
-	P('用户体系', '/user/timetable-setting', '课程表开通与提醒', 'user', '/pages/user/timetable-setting', 'lingmeng:timetable-setting', 'biz', 'view,edit,delete,status'),
-	P('用户体系', '/user/timetable-term', '学期与节次', 'user', '/pages/user/timetable-term', 'lingmeng:timetable-term', 'biz', 'view,add,edit,delete,status'),
-	P('用户体系', '/user/timetable-plan', '班级课表', 'user', '/pages/user/timetable-plan', 'lingmeng:timetable-plan', 'biz', 'view,add,edit,delete,status,publish,import,restore'),
+	PB('社交圈子', '/content/note', '笔记管理', 'users', '/pages/content/note', 'content', 'biz', 'view=note:read,add=note:create,edit=note:update,delete=note:delete,status=note:audit,approve=note:audit,reject=note:audit,publish=note:update'),
+	PB('社交圈子', '/content/note-popularity-log', '热度日志', 'users', '/pages/content/note-popularity-log', 'notePopularityLogs', 'biz', 'view=note.popularity:read,approve=note:audit'),
+	PB('社交圈子', '/content/circle-category', '圈子分类', 'users', '/pages/content/circle-category', 'circleCategories', 'biz', 'view=circle.category:read,add=circle.category:create,edit=circle.category:update,delete=circle.category:delete,status=circle.category:write,clear=circle.category:delete,upload=circle.category:write'),
+	PB('社交圈子', '/content/circle-member-applies', '入圈申请', 'users', '/pages/content/circle-member-applies', 'circleMemberApplies', 'biz', 'view=circle.member_apply:read,approve=circle.member_apply:audit,reject=circle.member_apply:audit'),
+	PB('社交圈子', '/content/topic', '话题管理', 'users', '/pages/content/topic', 'topics', 'biz', 'view=topic:read,add=topic:create,edit=topic:update,delete=topic:delete,status=topic:update,clear=topic:delete'),
+	PB('社交圈子', '/content/topic-pk', '话题PK', 'users', '/pages/content/topic-pk', 'topicPks', 'biz', 'view=topic.pk:read,add=topic.pk:create,edit=topic.pk:update,delete=topic.pk:delete,cancel=topic.pk:write'),
+	PB('社交圈子', '/content/topic-activity', '话题活动', 'users', '/pages/content/topic-activity', 'topicActivities', 'biz', 'view=topic.activity:read,add=topic.activity:write,edit=topic.activity:write,delete=topic.activity:delete,status=topic.activity:write,publish=topic.activity:write,cancel=topic.activity:write'),
+	PB('社交圈子', '/content/selection-activity', '评选活动', 'users', '/pages/content/selection-activity', 'selectionActivities', 'biz', 'view=selection.activity:read,add=selection.activity:audit,edit=selection.activity:audit,delete=selection.activity:audit,status=selection.activity:audit,approve=selection.activity:audit,reject=selection.activity:audit,publish=selection.activity:audit,cancel=selection.activity:audit'),
+	PB('社交圈子', '/content/anonymous-identity', '匿名管理', 'users', '/pages/content/anonymous-identity', 'anonymousIdentity', 'biz', 'view=anonymous:read,add=anonymous:create,edit=anonymous:update,status=anonymous:status,approve=anonymous:write,reject=anonymous:write'),
+	PB('社交圈子', '/content/emoji', '表情包', 'users', '/pages/content/emoji', 'emojiPack', 'biz', 'view=emoji:read,add=emoji:create,edit=emoji:update,delete=emoji:delete,status=emoji:write,import=emoji:write'),
+	PB('社交圈子', '/content/entitlement', '虚拟权益', 'users', '/pages/content/entitlement', 'entitlement', 'biz', 'view=entitlement:read,add=entitlement:create,edit=entitlement:update,delete=entitlement:delete,status=entitlement:write'),
+	PB('社交圈子', '/content/rating-category', '评分分类', 'users', '/pages/content/rating-category', 'ratingCategories', 'biz', 'view=rating.category:read,add=rating.category:create,edit=rating.category:update,delete=rating.category:delete,status=rating.category:write,clear=rating.category:delete,upload=rating.category:write'),
+	PB('社交圈子', '/content/rating-item', '评分管理', 'users', '/pages/content/rating-item', 'ratingItems', 'biz', 'view=rating.item:read,add=rating.item:create,edit=rating.item:update,delete=rating.item:delete,status=rating.item:write,upload=rating.item:write'),
+	PB('用户体系', '/user/user', '用户管理', 'user', '/pages/user/user', 'users', 'biz', 'view=user:read,edit=user:update,delete=user:delete,status=user:ban,clear=user:delete,restore=user:restore,kick=user:force_logout,resetPwd=user:reset_password'),
+	PB('用户体系', '/user/user-profile-review', '用户资料审核', 'user', '/pages/user/user-profile-review', 'userProfileReview', 'biz', 'view=user.profile_review:read,delete=review:handle,approve=user.profile_review:audit,reject=user.profile_review:audit'),
+	PB('用户体系', '/user/follow', '用户关系', 'user', '/pages/user/follow', 'follows', 'biz', 'view=user.follow:read,delete=user.follow:write'),
+	PB('用户体系', '/user/user-block', '用户拉黑', 'user', '/pages/user/user-block', 'userBlocks', 'biz', 'view=user.block:read,status=user.block:write'),
+	PB('用户体系', '/user/sign-in', '签到记录', 'user', '/pages/user/sign-in', 'signIns', 'biz', 'view=user.signin:read,delete=user.signin:write,execute=user.signin:write'),
+	PB('用户体系', '/user/user-task', '用户任务进度', 'user', '/pages/user/user-task', 'userTasks', 'biz', 'view=user.task:read,delete=user.task:execute,execute=user.task:execute,grant=user.task:execute'),
+	PB('用户体系', '/user/makeup-cards', '补签卡管理', 'user', '/pages/user/makeup-cards', 'makeupCards', 'biz', 'view=user.makeup_card:read,add=user.makeup_card:create,delete=user.makeup_card:delete,execute=user.makeup_card:write'),
+	PB('用户体系', '/user/task-def', '任务定义', 'user', '/pages/user/task-def', 'taskDefs', 'biz', 'view=task.def:read,add=task.def:create,edit=task.def:update,delete=task.def:delete,status=task.def:write,import=task.def:write,execute=task.def:write,retry=task.def:write,clear=task.def:delete'),
+	PB('用户体系', '/user/level-def', '等级定义', 'user', '/pages/user/level-def', 'levelDefs', 'biz', 'view=level.def:read,add=level.def:create,edit=level.def:update,delete=level.def:delete,clear=level.def:delete,grant=level.privilege:write'),
+	PB('用户体系', '/user/identity', '身份认证', 'user', '/pages/user/identity', 'identityApplications', 'biz', 'view=user.identity:read,edit=user.identity:write,delete=user.identity:write,status=user.identity:audit,approve=user.identity:audit,reject=user.identity:audit'),
+	PB('用户体系', '/user/membership', '会员套餐', 'user', '/pages/user/membership', 'membership', 'biz', 'view=membership:read,add=membership:create,edit=membership:update,delete=membership:delete,status=membership:write'),
+	PB('用户体系', '/user/school-list', '学校名录', 'user', '/pages/user/school-list', 'schoolList', 'biz', 'view=user.school:read,add=user.school:create,edit=user.school:update,delete=user.school:delete'),
+	PB('用户体系', '/user/avatar-library', '随机头像', 'user', '/pages/user/avatar-library', 'avatarLibrary', 'biz', 'view=avatar.library:read,add=avatar.library:create,edit=avatar.library:update,delete=avatar.library:delete,preview=avatar.library:read'),
+	PB('用户体系', '/user/message-conversations', '群聊私信', 'user', '/pages/user/message-conversations', 'imConversations', 'biz', 'view=message.conversation:read,add=message.conversation:write,edit=message.conversation:write,status=message.conversation:write'),
+	PB('用户体系', '/user/bot-notify-config', '官方机器人', 'user', '/pages/user/bot-notify-config', 'botNotifyConfig', 'biz', 'view=message.bot_notify:read,edit=message.bot_notify:write,delete=message.bot_notify:write,status=message.bot_notify:write,execute=message.bot_notify:write,clear=message.bot_notify:write'),
+	PB('用户体系', '/user/address-sites', '指定地址', 'user', '/pages/user/address-sites', 'addressSites', 'biz', 'view=address.site:read,add=address.site:create,edit=address.site:update,delete=address.site:delete,status=address.site:write'),
+	PB('用户体系', '/user/user-addresses', '用户收货地址', 'user', '/pages/user/user-addresses', 'userAddresses', 'biz', 'view=user.address:read,delete=user.address:write'),
+	PB('用户体系', '/user/timetable-setting', '课程表开通与提醒', 'user', '/pages/user/timetable-setting', 'timetableSetting', 'biz', 'view=timetable.setting:read,edit=timetable.setting:write,delete=timetable.setting:write,status=timetable.setting:write'),
+	PB('用户体系', '/user/timetable-term', '学期与节次', 'user', '/pages/user/timetable-term', 'timetableTerm', 'biz', 'view=timetable.term:read,add=timetable.term:write,edit=timetable.term:write,delete=timetable.term:write,status=timetable.term:write'),
+	PB('用户体系', '/user/timetable-plan', '班级课表', 'user', '/pages/user/timetable-plan', 'timetablePlan', 'biz', 'view=timetable.plan:read,add=timetable.plan:write,edit=timetable.plan:write,delete=timetable.plan:write,status=timetable.plan:write,publish=timetable.plan:write,import=timetable.plan:write,restore=timetable.plan:write'),
 	P('通知中心', '/notification/notification-list', '通知记录', 'bell', '/pages/notification/notification-list', 'lingmeng:notification-notification-list', 'biz', 'view,delete,export'),
 	P('通知中心', '/notification/broadcast', '系统广播', 'send', '/pages/notification/broadcast', 'lingmeng:notification-broadcast', 'biz', 'view,add,execute,clear,preview'),
 	P('通知中心', '/notification/templates', '事件模板', 'file', '/pages/notification/templates', 'lingmeng:notification-templates', 'biz', 'view,add,edit,delete,status,execute,preview'),
@@ -369,12 +391,58 @@ export function tierAllowed(tier: string, page: PermPage, key: string): boolean 
 	return false // platform / superonly
 }
 
+// 接口模式：后端 permissions / menu_ids（登录后存 storage，见 api/session.uts）。
+// 每次判断现读 storage，重新登录/刷新权限后立即生效，不做模块级缓存。
+function readStoredCodes(key: string): string[] {
+	try {
+		const raw = uni.getStorageSync(key) as string
+		if (raw == null || String(raw).trim().length == 0) return [] as string[]
+		const parsed = JSON.parse(String(raw)) as string[]
+		return parsed != null ? parsed : [] as string[]
+	} catch (_e: any) { return [] as string[] }
+}
+export function backendPermissions(): string[] { return readStoredCodes('lm_permissions') }
+export function backendMenuIds(): string[] { return readStoredCodes('lm_menu_ids') }
+
+// 后端码命中判断，与后端 checker 口径一致：精确码、*、prefix:* 通配，
+// 以及旧 :write 授权兼容细粒度 :create/:update/:delete、:read 兼容查看类码。
+function backendHasCode(code: string): boolean {
+	const granted = backendPermissions()
+	for (let i = 0; i < granted.length; i++) {
+		const g = granted[i]
+		if (g == '*' || g == '*:*' || g == code) return true
+		if (g.length > 2 && g.substring(g.length - 2) == ':*') {
+			if (code.indexOf(g.substring(0, g.length - 1)) == 0) return true
+		}
+	}
+	const suffixes: string[] = [':create', ':update', ':delete'] as string[]
+	for (let i = 0; i < suffixes.length; i++) {
+		if (code.length > suffixes[i].length && code.substring(code.length - suffixes[i].length) == suffixes[i]) {
+			const writeCode = code.substring(0, code.length - suffixes[i].length) + ':write'
+			if (granted.indexOf(writeCode) >= 0) return true
+		}
+	}
+	if (code == 'anonymous:status' && granted.indexOf('anonymous:write') >= 0) return true
+	if (code == 'user.profile_review:audit' && granted.indexOf('review:handle') >= 0) return true
+	return false
+}
+
 export function hasPerm(code: string): boolean {
 	if (code.length == 0) return true
 	if (isSuper()) return true
 	const page = findAction(code)
-	if (page == null) return true // 未登记的权限码不拦截，避免误伤演示页；新按钮请先登记
-	return tierAllowed(scopeTier.value, page, actionKeyOf(code))
+	if (page == null) {
+		// 接口模式下未登记的后端样式码按 permissions 判断；演示码不拦截避免误伤
+		if (isApiMode() && code.indexOf(':') > 0 && code.indexOf('lingmeng:') != 0) return backendHasCode(code)
+		return true
+	}
+	if (isApiMode() && page.aligned) return backendHasCode(code)
+	// 演示模式、以及接口模式尚未对齐的模块：按三档模拟
+	let key = actionKeyOf(code)
+	for (let i = 0; i < page.actions.length; i++) {
+		if (page.actions[i].code == code) key = page.actions[i].key
+	}
+	return tierAllowed(scopeTier.value, page, key)
 }
 // 表达式：'a|b' 任一、'a&b' 全部、'a,b' 任一
 export function hasPermExpr(expr: string): boolean {
@@ -395,7 +463,25 @@ export function hasPermExpr(expr: string): boolean {
 export function canAccessPage(path: string): boolean {
 	const page = findPermPage(path)
 	if (page == null) return true
+	if (isSuper()) return true
+	if (isApiMode() && page.aligned) {
+		// 菜单可见以 menu_ids 为准；menu_ids 为空（旧会话未存）时回落到查看权限码
+		const menuIds = backendMenuIds()
+		if (menuIds.indexOf('*') >= 0) return true
+		if (menuIds.length > 0) return menuIds.indexOf(page.menuId) >= 0
+	}
+	for (let i = 0; i < page.actions.length; i++) {
+		if (page.actions[i].key == 'view') return hasPerm(page.actions[i].code)
+	}
 	return hasPerm(page.prefix + ':view')
+}
+
+// 页面查看权限码（菜单管理页派生用；对齐页为后端 read 码，演示页为 prefix:view）
+export function pageViewCode(page: PermPage): string {
+	for (let i = 0; i < page.actions.length; i++) {
+		if (page.actions[i].key == 'view') return page.actions[i].code
+	}
+	return page.prefix + ':view'
 }
 // 操作入口守卫：按钮隐藏之外，处理函数里再拦一道（直达/旧页签/程序调用）。
 export function requirePerm(code: string): boolean {
@@ -576,7 +662,7 @@ export function apiLabelFor(page: PermPage, action: PermAction): string {
 	if (action.key == 'add' || action.key == 'upload' || action.key == 'execute' || action.key == 'approve' || action.key == 'reject' || action.key == 'publish' || action.key == 'export' || action.key == 'import' || action.key == 'retry' || action.key == 'restore' || action.key == 'kick' || action.key == 'ship' || action.key == 'refund' || action.key == 'cancel' || action.key == 'transfer' || action.key == 'update') method = 'POST'
 	else if (action.key == 'edit' || action.key == 'status' || action.key == 'move' || action.key == 'grant' || action.key == 'dataPerm' || action.key == 'resetPwd' || action.key == 'reply') method = 'PUT'
 	else if (action.key == 'delete' || action.key == 'clear') method = 'DELETE'
-	const base = '/api/' + page.prefix.split(':').join('/')
+	const base = page.aligned ? '/api/' + action.code.split(':').join('/') : '/api/' + page.prefix.split(':').join('/')
 	if (action.key == 'view') return method + ' ' + base
 	return method + ' ' + base + '/' + action.key
 }

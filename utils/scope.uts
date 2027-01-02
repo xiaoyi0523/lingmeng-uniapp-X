@@ -1,13 +1,18 @@
 import { ref } from 'vue'
 import type { Ref } from 'vue'
+import { mockScopeRegions } from '../api/mock/region.uts'
 
-// 平台 + 多区域（多租户）演示层数据范围上下文。
-// 三个概念严格分开：身份范围（登录者是谁）/ 查看范围（当前看什么）/ 数据归属 regionId（0=平台，>0=区域）。
-// 登录先查权限：超级管理员 super / 管理员 admin 都是平台级，可自由进入任意区域
-// （admin 无系统设置与系统更新，见 utils/permission.uts）；区域负责人只能进入自己管的区域，
-// 管多个区域时登录后弹窗选一个进入，只管一个直接进入。登录页不展示身份/区域，权限由账号决定。
-// 接真接口时账号目录换成后端返回（身份以 token 为准），viewScope 只作查看偏好传后端校验，
-// 数据隔离必须后端兜底，前端隐藏菜单只是体验。
+// 平台 + 多区域（多租户）数据范围上下文（侧边栏/顶栏区域切换的全局单例）。
+// 三个概念严格分开：身份范围（登录者是谁）/ 查看范围（当前看什么）/ 数据归属 region_id（0=平台，>0=区域）。
+// 区域 id 全程字符串（真实雪花 ID 超 JS 安全整数，number 承载会丢精度）；
+// 旧 number 口径（scopeRegionIds/effectiveRegionId 等）只为演示页兼容保留，
+// 接口模式一律用字符串口径：scopeRegions / scopeRegionIdStrs / effectiveRegionIdStr。
+// 区域列表：接口模式登录/启动时由 api/session.uts 拉真实 GET /system/regions 落进来并持久化；
+// 演示模式用 api/mock/region.uts 的 mockScopeRegions（与真实列表项同结构）。
+// 权限收敛：平台级（super/admin）可选全部/仅平台/任意区域；区域负责人只自己管的区域
+// （控制权来自后端 me/permissions 的 region_id，前端切换校验 + 后端权威兜底）。
+// 切换广播：persist bump scopeVersion（壳子 watch 后清页签+重挂当前页）并 uni.$emit
+// SCOPE_CHANGED_EVENT，各页请求在 api/client.uts 拦截器按 effectiveRegionIdStr 带 region_id。
 
 export type RegionInfo = {
 	id: number
@@ -15,11 +20,21 @@ export type RegionInfo = {
 	code: string
 }
 
+// 与真实接口区域列表项同结构（GET /system/regions 的 list 项，演示 mock 同形）
+export type ScopeRegion = {
+	region_id: string
+	name: string
+	logo: string
+	status: number
+}
+
 export const DEMO_REGIONS: RegionInfo[] = [
 	{ id: 1, name: '武汉区域', code: 'WH' },
 	{ id: 2, name: '长沙区域', code: 'CS' },
 	{ id: 3, name: '郑州区域', code: 'ZZ' }
 ] as RegionInfo[]
+
+export const SCOPE_CHANGED_EVENT = 'lm-scope-changed'
 
 // 平台专属页：区域身份菜单隐藏、搜索/收藏剔除、直达拦截回首页。
 export const PLATFORM_ONLY_PATHS: string[] = [
@@ -35,62 +50,156 @@ function readStorage(key: string): string {
 	} catch (_e: any) { return '' }
 }
 
-// 单例响应式状态：壳子与各页 import 同一份 ref，切换后 computed 自动重算。
-// scopeRegionIds 是当前账号的区域控制权：平台级为全部区域，区域负责人为自己管的几个。
-export const scopeIdentity: Ref<string> = ref<string>(readStorage('lm_scope_identity') == 'region' ? 'region' : 'platform')
-// 权限档位：super 超级管理员 / admin 管理员 / region 区域负责人（旧存储无档位时平台默认 super，不锁人）
-export const scopeTier: Ref<string> = ref<string>(initTier())
-export const scopeRegionIds: Ref<number[]> = ref<number[]>(initRegionIds())
-export const scopeIdentityRegionId: Ref<number> = ref<number>(initCurrentRegionId())
-export const scopeView: Ref<string> = ref<string>(initView())
-export const scopeUserName: Ref<string> = ref<string>(readStorage('lm_scope_user') != '' ? readStorage('lm_scope_user') : (scopeIdentity.value == 'region' ? '武汉管理员' : 'admin'))
-export const scopeRoleName: Ref<string> = ref<string>(readStorage('lm_scope_role') != '' ? readStorage('lm_scope_role') : (scopeIdentity.value == 'region' ? '武汉区域管理员' : '超级管理员'))
-export const scopeVersion: Ref<number> = ref<number>(0)
+function demoScopeRegions(): ScopeRegion[] {
+	const raw = mockScopeRegions()
+	const out: ScopeRegion[] = [] as ScopeRegion[]
+	for (let i = 0; i < raw.length; i++) {
+		out.push({
+			region_id: String(raw[i].region_id),
+			name: String(raw[i].name),
+			logo: raw[i].logo != null ? String(raw[i].logo) : '',
+			status: raw[i].status != null ? Number(raw[i].status) : 1
+		} as ScopeRegion)
+	}
+	return out
+}
+
+// 持久化的真实区域列表（登录/启动刷新写入）；无记录时回演示区域，接口模式登录后即被真实列表覆盖
+function initScopeRegions(): ScopeRegion[] {
+	const raw = readStorage('lm_scope_region_list')
+	if (raw.length > 0) {
+		try {
+			const arr = JSON.parse(raw) as any[]
+			const out: ScopeRegion[] = [] as ScopeRegion[]
+			for (let i = 0; i < arr.length; i++) {
+				const rid = arr[i].region_id != null ? String(arr[i].region_id) : ''
+				if (rid.length == 0 || rid == '0') continue
+				out.push({
+					region_id: rid,
+					name: arr[i].name != null ? String(arr[i].name) : ('区域' + rid),
+					logo: arr[i].logo != null ? String(arr[i].logo) : '',
+					status: arr[i].status != null ? Number(arr[i].status) : 1
+				} as ScopeRegion)
+			}
+			if (out.length > 0) return out
+		} catch (_e: any) {}
+	}
+	return demoScopeRegions()
+}
 
 function initTier(): string {
 	if (readStorage('lm_scope_identity') == 'region') return 'region'
 	const t = readStorage('lm_scope_tier')
 	return t == 'admin' ? 'admin' : 'super'
 }
-function initRegionIds(): number[] {
-	if (readStorage('lm_scope_identity') != 'region') return [1, 2, 3] as number[]
-	const raw = readStorage('lm_scope_regions')
-	const out: number[] = [] as number[]
-	if (raw != '') {
+
+// 控制权字符串 id：优先新存储 lm_scope_region_strs；旧存储只有 number 串时沿用（演示 1/2/3）
+function initRegionIdStrs(regions: ScopeRegion[]): string[] {
+	const raw = readStorage('lm_scope_region_strs')
+	const out: string[] = [] as string[]
+	if (raw.length > 0) {
 		const parts = raw.split(',')
 		for (let i = 0; i < parts.length; i++) {
-			const id = parseInt(parts[i])
-			if (id > 0) out.push(id)
+			const id = parts[i].trim()
+			if (id.length > 0 && id != '0' && out.indexOf(id) < 0) out.push(id)
 		}
+		if (out.length > 0) return out
 	}
-	return out.length > 0 ? out : [1] as number[]
+	if (readStorage('lm_scope_identity') == 'region') {
+		const legacy = readStorage('lm_scope_regions')
+		if (legacy.length > 0) {
+			const parts = legacy.split(',')
+			for (let i = 0; i < parts.length; i++) {
+				const id = parts[i].trim()
+				if (id.length > 0 && id != '0' && out.indexOf(id) < 0) out.push(id)
+			}
+			if (out.length > 0) return out
+		}
+		return regions.length > 0 ? [regions[0].region_id] as string[] : [] as string[]
+	}
+	for (let i = 0; i < regions.length; i++) out.push(regions[i].region_id)
+	return out
 }
 
-function initCurrentRegionId(): number {
-	if (readStorage('lm_scope_identity') != 'region') return 0
-	const saved = parseInt(readStorage('lm_scope_current_region'))
-	const ids = initRegionIds()
-	return ids.indexOf(saved) >= 0 ? saved : ids[0]
+function safeNumberId(id: string): number {
+	const n = Number(id)
+	if (isNaN(n) || n <= 0 || n > 9007199254740991) return 0
+	return Math.floor(n)
+}
+
+function numbersOf(strs: string[]): number[] {
+	const out: number[] = [] as number[]
+	for (let i = 0; i < strs.length; i++) {
+		const n = safeNumberId(strs[i])
+		if (n > 0 && out.indexOf(n) < 0) out.push(n)
+	}
+	return out
+}
+
+// 单例响应式状态：壳子与各页 import 同一份 ref，切换后 computed 自动重算。
+const initRegions = initScopeRegions()
+export const scopeRegions: Ref<ScopeRegion[]> = ref<ScopeRegion[]>(initRegions)
+export const scopeIdentity: Ref<string> = ref<string>(readStorage('lm_scope_identity') == 'region' ? 'region' : 'platform')
+// 权限档位：super 超级管理员 / admin 管理员 / region 区域负责人（旧存储无档位时平台默认 super，不锁人）
+export const scopeTier: Ref<string> = ref<string>(initTier())
+export const scopeRegionIdStrs: Ref<string[]> = ref<string[]>(initRegionIdStrs(initRegions))
+// 旧 number 控制权（演示页兼容；真实雪花 id 在此为空，勿据此判断权限）
+export const scopeRegionIds: Ref<number[]> = ref<number[]>(numbersOf(scopeRegionIdStrs.value))
+export const scopeIdentityRegionIdStr: Ref<string> = ref<string>(initCurrentRegionIdStr())
+export const scopeIdentityRegionId: Ref<number> = ref<number>(safeNumberId(scopeIdentityRegionIdStr.value))
+export const scopeView: Ref<string> = ref<string>(initView())
+export const scopeUserName: Ref<string> = ref<string>(readStorage('lm_scope_user') != '' ? readStorage('lm_scope_user') : (scopeIdentity.value == 'region' ? '武汉管理员' : 'admin'))
+export const scopeRoleName: Ref<string> = ref<string>(readStorage('lm_scope_role') != '' ? readStorage('lm_scope_role') : (scopeIdentity.value == 'region' ? '武汉区域管理员' : '超级管理员'))
+export const scopeVersion: Ref<number> = ref<number>(0)
+
+function initCurrentRegionIdStr(): string {
+	if (readStorage('lm_scope_identity') != 'region') return ''
+	const saved = readStorage('lm_scope_current_region_str')
+	const ids = scopeRegionIdStrs.value
+	if (saved.length > 0 && ids.indexOf(saved) >= 0) return saved
+	const legacy = readStorage('lm_scope_current_region')
+	if (legacy.length > 0 && ids.indexOf(legacy) >= 0) return legacy
+	return ids.length > 0 ? ids[0] : ''
 }
 
 function initView(): string {
-	if (readStorage('lm_scope_identity') == 'region') return 'region:' + initCurrentRegionId().toString()
+	if (readStorage('lm_scope_identity') == 'region') {
+		const cur = initCurrentRegionIdStr()
+		return cur.length > 0 ? 'region:' + cur : 'all'
+	}
 	const v = readStorage('lm_scope_view')
-	if (v == 'all' || v == 'platform' || v == 'region:1' || v == 'region:2' || v == 'region:3') return v
+	if (v == 'all' || v == 'platform') return v
+	if (v.indexOf('region:') == 0) {
+		const id = v.substring(7)
+		// 查看的区域必须仍在控制权/区域列表内（区域被删/换账号后回全部，不带失效 id 发请求）
+		if (scopeRegionIdStrs.value.indexOf(id) >= 0) return v
+	}
 	return 'all'
 }
 
-function persist(): void {
+function persist(broadcast: boolean = true): void {
 	try {
 		uni.setStorageSync('lm_scope_identity', scopeIdentity.value)
 		uni.setStorageSync('lm_scope_tier', scopeTier.value)
 		uni.setStorageSync('lm_scope_view', scopeView.value)
+		uni.setStorageSync('lm_scope_region_strs', scopeRegionIdStrs.value.join(','))
 		uni.setStorageSync('lm_scope_regions', scopeRegionIds.value.join(','))
+		uni.setStorageSync('lm_scope_current_region_str', scopeIdentityRegionIdStr.value)
 		uni.setStorageSync('lm_scope_current_region', scopeIdentityRegionId.value.toString())
+		uni.setStorageSync('lm_scope_region_list', JSON.stringify(scopeRegions.value))
 		uni.setStorageSync('lm_scope_user', scopeUserName.value)
 		uni.setStorageSync('lm_scope_role', scopeRoleName.value)
 	} catch (_e: any) {}
+	if (!broadcast) return
 	scopeVersion.value++
+	// 广播：壳子靠 scopeVersion watch 清页签重挂；页面可 $on 本事件按新范围重拉
+	try {
+		uni.$emit(SCOPE_CHANGED_EVENT, {
+			view: scopeView.value,
+			region_id: effectiveRegionIdStr(),
+			identity: scopeIdentity.value
+		} as UTSJSONObject)
+	} catch (_e: any) {}
 }
 
 // 切范围清页签（用户定版）：只清存储，壳子 watch scopeVersion 后同步清内存页签并重挂当前页。
@@ -104,10 +213,56 @@ export function isPlatformIdentity(): boolean {
 
 // 是否能切换查看范围：平台级恒可；区域负责人管多个区域时可在自己区域间切，只管一个不可切。
 export function canSwitchScope(): boolean {
-	return isPlatformIdentity() || scopeRegionIds.value.length > 1
+	return isPlatformIdentity() || scopeRegionIdStrs.value.length > 1
 }
 
-// 演示账号目录：模拟后端登录查权限的返回。接真接口时换成接口数据，结构不变。
+// 当前账号可切换到的区域（控制权 ∩ 区域列表，保持列表顺序）；列表未含的控制权 id 补占位行不丢
+export function switchableRegions(): ScopeRegion[] {
+	const out: ScopeRegion[] = [] as ScopeRegion[]
+	for (let i = 0; i < scopeRegions.value.length; i++) {
+		if (scopeRegionIdStrs.value.indexOf(scopeRegions.value[i].region_id) >= 0) out.push(scopeRegions.value[i])
+	}
+	for (let i = 0; i < scopeRegionIdStrs.value.length; i++) {
+		const id = scopeRegionIdStrs.value[i]
+		let has = false
+		for (let j = 0; j < out.length; j++) if (out[j].region_id == id) has = true
+		if (!has) out.push({ region_id: id, name: '区域' + id, logo: '', status: 1 } as ScopeRegion)
+	}
+	return out
+}
+
+export function scopeRegionById(regionId: string): ScopeRegion | null {
+	for (let i = 0; i < scopeRegions.value.length; i++) {
+		if (scopeRegions.value[i].region_id == regionId) return scopeRegions.value[i]
+	}
+	return null
+}
+
+// 落真实区域列表 + 控制权（登录/启动刷新由 api/session.uts 调用）：
+// 平台级控制权=全部区域；区域负责人控制权=后端给的自己区域（regions 只含自己区域或全集均可，
+// 切换选项按控制权收敛）。当前查看范围失效时回落（平台回全部、区域回自己区域）。
+export function applyScopeRegions(regions: ScopeRegion[], controlIdStrs: string[]): void {
+	const before = JSON.stringify(scopeRegions.value) + '|' + scopeRegionIdStrs.value.join(',') + '|' + scopeView.value + '|' + scopeIdentityRegionIdStr.value
+	if (regions.length > 0) scopeRegions.value = regions
+	if (controlIdStrs.length > 0) {
+		scopeRegionIdStrs.value = controlIdStrs
+		scopeRegionIds.value = numbersOf(controlIdStrs)
+	}
+	if (!isPlatformIdentity()) {
+		if (scopeRegionIdStrs.value.indexOf(scopeIdentityRegionIdStr.value) < 0) {
+			scopeIdentityRegionIdStr.value = scopeRegionIdStrs.value.length > 0 ? scopeRegionIdStrs.value[0] : ''
+			scopeIdentityRegionId.value = safeNumberId(scopeIdentityRegionIdStr.value)
+		}
+		scopeView.value = scopeIdentityRegionIdStr.value.length > 0 ? 'region:' + scopeIdentityRegionIdStr.value : 'all'
+	} else if (scopeView.value.indexOf('region:') == 0) {
+		if (scopeRegionIdStrs.value.indexOf(scopeView.value.substring(7)) < 0) scopeView.value = 'all'
+	}
+	const after = JSON.stringify(scopeRegions.value) + '|' + scopeRegionIdStrs.value.join(',') + '|' + scopeView.value + '|' + scopeIdentityRegionIdStr.value
+	// 刷新无变化只落存储不广播，避免启动/打开切换器时壳子误报切换并重挂页面
+	persist(after != before)
+}
+
+// 演示账号目录：模拟后端登录查权限的返回。真实登录由 api/session.uts 组装同结构 LoginAccount。
 // super/Super 超级管理员、admin 管理员（无系统设置/系统更新），均为平台级全部区域控制权；
 // leader 区域负责人管武汉+长沙（登录后弹窗选）；wuhan 只管武汉直接进。
 export type LoginAccount = {
@@ -118,6 +273,9 @@ export type LoginAccount = {
 	userName: string
 	roleName: string
 	regionIds: number[]
+	// 真实/演示区域列表与控制权（字符串 id）；缺省时按演示区域 + regionIds 推导
+	regions?: ScopeRegion[]
+	regionIdStrs?: string[]
 }
 const LOGIN_ACCOUNTS: LoginAccount[] = [
 	{ account: 'super', password: '123456', identity: 'platform', tier: 'super', userName: 'super', roleName: '超级管理员', regionIds: [1, 2, 3] as number[] },
@@ -145,46 +303,83 @@ export function checkLogin(account: string, password: string): LoginCheck {
 	return { ok: true, error: '', needPickRegion: found.identity == 'region' && found.regionIds.length > 1, info: found } as LoginCheck
 }
 
-// 登录落身份：平台级直接进全部数据（之后顶栏自由切区域）；区域负责人进选定/唯一区域。
-export function applyLogin(info: LoginAccount, regionId: number): void {
+// 登录落身份：平台级直接进全部数据（之后侧边栏/顶栏自由切区域）；区域负责人进选定/唯一区域。
+// regionId 为演示 number 入口，regionIdStr 为真实雪花 id 入口，二选一。
+export function applyLogin(info: LoginAccount, regionId: number, regionIdStr: string = ''): void {
 	clearTabsStorage()
 	scopeIdentity.value = info.identity
 	scopeTier.value = info.tier
-	scopeRegionIds.value = info.regionIds
 	scopeUserName.value = info.userName
 	scopeRoleName.value = info.roleName
-	if (info.identity == 'region') {
-		const enterId = info.regionIds.indexOf(regionId) >= 0 ? regionId : info.regionIds[0]
-		scopeIdentityRegionId.value = enterId
-		scopeView.value = 'region:' + enterId.toString()
+	if (info.regions != null && info.regions.length > 0) {
+		scopeRegions.value = info.regions
+	} else if (info.regionIdStrs == null) {
+		// 演示登录：区域列表回演示 mock，不残留上次真实登录的区域
+		scopeRegions.value = demoScopeRegions()
+	}
+	let strs: string[] = [] as string[]
+	if (info.regionIdStrs != null && info.regionIdStrs.length > 0) {
+		strs = info.regionIdStrs
 	} else {
+		for (let i = 0; i < info.regionIds.length; i++) strs.push(info.regionIds[i].toString())
+	}
+	if (info.identity == 'platform' && (info.regions != null && info.regions.length > 0) && info.regionIdStrs == null) {
+		strs = [] as string[]
+		for (let i = 0; i < scopeRegions.value.length; i++) strs.push(scopeRegions.value[i].region_id)
+	}
+	scopeRegionIdStrs.value = strs
+	scopeRegionIds.value = numbersOf(strs)
+	if (info.identity == 'region') {
+		let enterId = regionIdStr.length > 0 ? regionIdStr : regionId.toString()
+		if (strs.indexOf(enterId) < 0) enterId = strs.length > 0 ? strs[0] : ''
+		scopeIdentityRegionIdStr.value = enterId
+		scopeIdentityRegionId.value = safeNumberId(enterId)
+		scopeView.value = enterId.length > 0 ? 'region:' + enterId : 'all'
+	} else {
+		scopeIdentityRegionIdStr.value = ''
 		scopeIdentityRegionId.value = 0
 		scopeView.value = 'all'
 	}
 	persist()
 }
 
-// 切换查看范围：平台级 all=全部数据 / platform=仅平台 / region:<id>=任意区域（可直接改）；
-// 区域负责人只能切到自己管的区域，其余一律拒绝。
+// 切换查看范围：平台级 all=全部数据 / platform=仅平台 / region:<id>=控制权内任意区域（可直接改）；
+// 区域负责人只能切到自己管的区域，其余一律拒绝（不落存储、不广播）。
 export function setViewScope(view: string): void {
 	if (view == scopeView.value) return
 	if (!isPlatformIdentity()) {
 		if (view.indexOf('region:') != 0) return
-		const id = parseInt(view.substring(7))
-		if (scopeRegionIds.value.indexOf(id) < 0) return
-		scopeIdentityRegionId.value = id
+		const id = view.substring(7)
+		if (scopeRegionIdStrs.value.indexOf(id) < 0) return
+		scopeIdentityRegionIdStr.value = id
+		scopeIdentityRegionId.value = safeNumberId(id)
+	} else if (view.indexOf('region:') == 0) {
+		if (scopeRegionIdStrs.value.indexOf(view.substring(7)) < 0) return
+	} else if (view != 'all' && view != 'platform') {
+		return
 	}
 	clearTabsStorage()
 	scopeView.value = view
 	persist()
 }
 
-// 有效区域：-1=全部，0=仅平台，>0=指定区域；区域身份恒为自己区域。
+// 有效区域（字符串口径，与后端 region_id 参数契约一致）：
+// ''=全部（请求不带 region_id）/ '0'=仅平台 / 雪花 id=指定区域；区域身份恒为自己区域。
+export function effectiveRegionIdStr(): string {
+	if (!isPlatformIdentity()) return scopeIdentityRegionIdStr.value
+	if (scopeView.value == 'all') return ''
+	if (scopeView.value == 'platform') return '0'
+	return scopeView.value.substring(7)
+}
+
+// 有效区域（旧 number 口径，演示页兼容）：-1=全部，0=仅平台，>0=指定区域。
+// 真实雪花 id 在此为近似大数只作 >0 判断，名称/请求一律走字符串口径。
 export function effectiveRegionId(): number {
-	if (!isPlatformIdentity()) return scopeIdentityRegionId.value
-	if (scopeView.value == 'all') return -1
-	if (scopeView.value == 'platform') return 0
-	return parseInt(scopeView.value.substring(7))
+	const s = effectiveRegionIdStr()
+	if (s.length == 0) return -1
+	if (s == '0') return 0
+	const n = safeNumberId(s)
+	return n > 0 ? n : 9007199254740991
 }
 
 export function canSeeRegionId(regionId: number): boolean {
@@ -192,49 +387,104 @@ export function canSeeRegionId(regionId: number): boolean {
 	return eff < 0 || regionId == eff
 }
 
-export function regionName(regionId: number): string {
-	if (regionId == 0) return '平台'
-	for (let i = 0; i < DEMO_REGIONS.length; i++) {
-		if (DEMO_REGIONS[i].id == regionId) return DEMO_REGIONS[i].name
-	}
-	return '区域' + regionId.toString()
+export function canSeeRegionIdStr(regionId: string): boolean {
+	const eff = effectiveRegionIdStr()
+	return eff.length == 0 || regionId == eff
 }
 
-// 范围 Logo：系统 Logo 为 static/logo.png（透明底）；区域暂无专属 Logo，先用系统 Logo 占位，
-// lm-scope-logo 右下角小徽标用区域首字 + 专属色区分（与 lm-scope-tag 同色系）。
-// 接真接口后区域信息里带 logo 图片地址时，lm-scope-logo 换成区域图片、徽标可去掉。
+export function regionNameStr(regionId: string): string {
+	if (regionId.length == 0 || regionId == '0') return '平台'
+	const r = scopeRegionById(regionId)
+	if (r != null) return r.name
+	for (let i = 0; i < DEMO_REGIONS.length; i++) {
+		if (DEMO_REGIONS[i].id.toString() == regionId) return DEMO_REGIONS[i].name
+	}
+	return '区域' + regionId
+}
+
+export function regionName(regionId: number): string {
+	if (regionId == 0) return '平台'
+	if (regionId < 0) return '全部数据'
+	// 真实雪花 id 经 number 口径进来时精度已丢，按当前查看区域名回（页面多为 regionName(effectiveRegionId())）
+	const eff = effectiveRegionIdStr()
+	if (eff.length > 0 && eff != '0' && safeNumberId(eff) == 0) return regionNameStr(eff)
+	return regionNameStr(regionId.toString())
+}
+
+// 范围 Logo：区域有 logo 图片用图片（lm-scope-logo），无图右下角小徽标用区域首字 + 专属色区分。
+export function regionLogoTextStr(regionId: string): string {
+	if (regionId.length == 0 || regionId == '0') return 'L'
+	return regionNameStr(regionId).charAt(0)
+}
+
 export function regionLogoText(regionId: number): string {
-	if (regionId == 0) return 'L'
-	return regionName(regionId).charAt(0)
+	if (regionId <= 0) return 'L'
+	const eff = effectiveRegionIdStr()
+	if (eff.length > 0 && eff != '0' && safeNumberId(eff) == 0) return regionLogoTextStr(eff)
+	return regionLogoTextStr(regionId.toString())
+}
+
+const LOGO_GRADIENTS: string[] = [
+	'linear-gradient(135deg,#377DFF,#5B9BFF)',
+	'linear-gradient(135deg,#0E9F6E,#2BB673)',
+	'linear-gradient(135deg,#7C5CD6,#9B7EDE)',
+	'linear-gradient(135deg,#E8590C,#F08C00)',
+	'linear-gradient(135deg,#0CA678,#12B886)',
+	'linear-gradient(135deg,#D6336C,#E64980)'
+] as string[]
+
+export function regionLogoBgStr(regionId: string): string {
+	if (regionId == '1') return LOGO_GRADIENTS[0]
+	if (regionId == '2') return LOGO_GRADIENTS[1]
+	if (regionId == '3') return LOGO_GRADIENTS[2]
+	if (regionId.length == 0 || regionId == '0') return 'linear-gradient(135deg,#26262B,#377DFF)'
+	let h = 0
+	for (let i = 0; i < regionId.length; i++) h = (h * 31 + regionId.charCodeAt(i)) % 997
+	return LOGO_GRADIENTS[h % LOGO_GRADIENTS.length]
 }
 
 export function regionLogoBg(regionId: number): string {
-	if (regionId == 1) return 'linear-gradient(135deg,#377DFF,#5B9BFF)'
-	if (regionId == 2) return 'linear-gradient(135deg,#0E9F6E,#2BB673)'
-	if (regionId == 3) return 'linear-gradient(135deg,#7C5CD6,#9B7EDE)'
-	return 'linear-gradient(135deg,#26262B,#377DFF)'
+	if (regionId <= 0) return 'linear-gradient(135deg,#26262B,#377DFF)'
+	const eff = effectiveRegionIdStr()
+	if (eff.length > 0 && eff != '0' && safeNumberId(eff) == 0) return regionLogoBgStr(eff)
+	return regionLogoBgStr(regionId.toString())
+}
+
+export function regionLogoUrl(regionId: string): string {
+	const r = scopeRegionById(regionId)
+	return r != null ? r.logo : ''
 }
 
 // 当前范围对应的 Logo 归属：全部数据/仅平台显示平台 Logo，切到某区域显示该区域 Logo。
+export function currentScopeLogoRegionIdStr(): string {
+	const eff = effectiveRegionIdStr()
+	return eff.length > 0 && eff != '0' ? eff : '0'
+}
+
 export function currentScopeLogoRegionId(): number {
-	const eff = effectiveRegionId()
-	return eff > 0 ? eff : 0
+	const s = currentScopeLogoRegionIdStr()
+	return s == '0' ? 0 : effectiveRegionId()
 }
 
 // 壳子品牌头名称：平台档显示平台名，区域档显示区域名，与 Logo 同步切换。
 export function currentScopeBrandName(): string {
-	const eff = effectiveRegionId()
-	return eff > 0 ? regionName(eff) : 'Lingmeng Pro X'
+	const eff = effectiveRegionIdStr()
+	return eff.length > 0 && eff != '0' ? regionNameStr(eff) : 'Lingmeng Pro X'
 }
 
 export function viewLabel(): string {
-	if (!isPlatformIdentity()) return regionName(scopeIdentityRegionId.value)
+	if (!isPlatformIdentity()) return regionNameStr(scopeIdentityRegionIdStr.value)
 	if (scopeView.value == 'all') return '全部数据'
 	if (scopeView.value == 'platform') return '仅平台'
-	return regionName(effectiveRegionId())
+	return regionNameStr(effectiveRegionIdStr())
 }
 
 // 新增数据默认归属：区域身份锁定本区域；平台切到指定区域时归该区域；全部/仅平台档归平台。
+export function defaultRegionIdStrForNew(): string {
+	const eff = effectiveRegionIdStr()
+	return eff.length > 0 ? eff : '0'
+}
+
 export function defaultRegionIdForNew(): number {
 	const eff = effectiveRegionId()
 	return eff > 0 ? eff : 0
@@ -254,16 +504,20 @@ export function canAccessPath(path: string): boolean {
 	return isPlatformIdentity() || !isPlatformOnlyPath(path)
 }
 
-// 列表区域筛选选项（全部档混排可筛选）：value 为 ''/0/1/2/3 的字符串。
+// 列表区域筛选选项（全部档混排可筛选）：value 为 ''/0/<region_id> 字符串，
+// 区域来自当前区域列表并按控制权收敛（区域负责人只出自己区域）。
 export type ScopeFilterOption = { label: string, value: string }
 export function regionFilterOptions(): ScopeFilterOption[] {
-	return [
-		{ label: '全部区域', value: '' },
-		{ label: '平台', value: '0' },
-		{ label: '武汉区域', value: '1' },
-		{ label: '长沙区域', value: '2' },
-		{ label: '郑州区域', value: '3' }
-	] as ScopeFilterOption[]
+	const out: ScopeFilterOption[] = [] as ScopeFilterOption[]
+	if (isPlatformIdentity()) {
+		out.push({ label: '全部区域', value: '' } as ScopeFilterOption)
+		out.push({ label: '平台', value: '0' } as ScopeFilterOption)
+	}
+	const regions = switchableRegions()
+	for (let i = 0; i < regions.length; i++) {
+		out.push({ label: regions[i].name, value: regions[i].region_id } as ScopeFilterOption)
+	}
+	return out
 }
 
 // 行是否命中当前范围 + 列表内区域筛选（filterValue 为空表示不筛）。
@@ -271,6 +525,12 @@ export function rowInScope(regionId: number, filterValue: string): boolean {
 	if (!canSeeRegionId(regionId)) return false
 	if (filterValue.length == 0) return true
 	return regionId.toString() == filterValue
+}
+
+export function rowInScopeStr(regionId: string, filterValue: string): boolean {
+	if (!canSeeRegionIdStr(regionId)) return false
+	if (filterValue.length == 0) return true
+	return regionId == filterValue
 }
 
 // 推广页通用行可见判断：演示行按 id 稳定分配归属，再套当前范围+区域筛选。

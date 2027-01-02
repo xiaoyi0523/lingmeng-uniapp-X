@@ -20,6 +20,7 @@ import {
 	getToken
 } from './auth.uts'
 import type { RequestOptions } from './types.uts'
+import { effectiveRegionIdStr } from '../utils/scope.uts'
 
 request.setConfig({
 	timeout: 0,
@@ -99,8 +100,44 @@ function unwrapBusinessResponse(response: any): any {
 	return resolveBusinessData(statusCode, data)
 }
 
-// 请求拦截：注入 token 与来源头；cacheBust 的 GET 追加 _t 穿透缓存
+// 区域范围注入：已对接页 GET 请求按侧边栏当前范围带 region_id，与后端契约一致
+// （不带=全部 / 0=仅平台 / 雪花 id=指定区域，见后端 ParseOptionalRegion）。
+// 页面已显式传 region_id（参数或 URL 查询串）时尊重页面，不覆盖；写请求不注入
+// （归属由表单/后端权威区域决定）。排除：区域列表本身、登录/权限、系统设置、
+// 配置类接口（config/setting，页面要拼平台+全区域配置行，注入会把行筛没）、
+// 平台级资产（AI 供应商/模型/Prompt、通知模板/编排/Web Push、事件目录）。
+const REGION_SCOPE_EXCLUDE_PREFIX: string[] = [
+	'/system/', '/admin/me/', '/user/profile', '/user/login', '/user/token',
+	'/admin/ai/providers', '/admin/ai/models', '/admin/ai/prompts',
+	'/notifications/templates', '/notifications/orchestration', '/notifications/web-push',
+	'/notifications/mobile-push/providers', '/notifications/mobile-push/catalog',
+	'/admin/open-stream/event-catalog'
+] as string[]
+const REGION_SCOPE_EXCLUDE_CONTAINS: string[] = ['config', 'setting', 'wechat-notify'] as string[]
+
+function injectRegionScope(config: RequestOptions): void {
+	if (config.method != null && config.method != 'GET') return
+	if (config.skipRegionScope == true) return
+	const eff = effectiveRegionIdStr()
+	if (eff.length == 0) return
+	const url = config.url != null ? String(config.url) : ''
+	if (url.indexOf('region_id=') >= 0) return
+	const path = url.split('?')[0]
+	for (let i = 0; i < REGION_SCOPE_EXCLUDE_PREFIX.length; i++) {
+		if (path.indexOf(REGION_SCOPE_EXCLUDE_PREFIX[i]) == 0) return
+	}
+	for (let i = 0; i < REGION_SCOPE_EXCLUDE_CONTAINS.length; i++) {
+		if (path.indexOf(REGION_SCOPE_EXCLUDE_CONTAINS[i]) >= 0) return
+	}
+	if (config.data == null || typeof config.data != 'object') config.data = {} as UTSJSONObject
+	if (config.data.region_id == null || String(config.data.region_id).length == 0) {
+		config.data.region_id = eff
+	}
+}
+
+// 请求拦截：注入 token、来源头与区域范围；cacheBust 的 GET 追加 _t 穿透缓存
 request.addRequestInterceptor((config: RequestOptions): RequestOptions => {
+	injectRegionScope(config)
 	if (config.method == 'GET' && config.cacheBust == true) {
 		const stamp = Date.now()
 		if (config.data == null || typeof config.data != 'object') {

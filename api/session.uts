@@ -7,20 +7,20 @@
 //   menu_ids、按钮看 permissions，未对齐模块暂按三档，演示模式恒按三档。
 // - 身份档位按后端 user_type 映射：5 超级管理员 super / 6 管理员 admin / 3 区域负责人 region，
 //   与 permission.uts 三档口径一致；非后台类型（普通用户等）拒绝进入后台。
-// - 区域控制权：区域负责人取 me/permissions 的 region_id；平台级取区域列表。
-//   已知限制：scope.uts 的 regionIds 是 number[]（演示层 1/2/3），真实雪花 ID 超出
-//   JS 安全整数时 parseInt 会丢精度。本批只把安全整数范围内的 id 落进 scope，
-//   完整区域列表（含字符串 id）存 lm_real_regions；下一批把 scope 区域 id 改字符串时
-//   以 lm_real_regions 为准，不要再用 number 承载雪花 ID。
+// - 区域控制权：区域负责人取 me/permissions 的 region_id（只本区，并拉该区域详情补名称/Logo）；
+//   平台级拉全量区域列表（逐页拉齐），控制权为全部区域。区域 id 全程字符串落
+//   utils/scope.uts（scopeRegions/scopeRegionIdStrs 并持久化），侧边栏切换器直接读它；
+//   lm_real_regions 保留控制权 id 列表兼容旧读法。
 // - MFA：后端可能返回 mfa_required=true（主认证通过但需二次验证），本批未接二次验证页，
 //   遇到时明确报错提示，不假装登录成功。
 
 import authApi from './modules/auth.uts'
-import regionApi from './modules/region.uts'
+import regionApi, { loadAllRegions } from './modules/region.uts'
 import type { LoginResponse, UserProfile, AdminMePermissions } from './modules/auth.uts'
-import { persistAuthSession, clearAuthSession, USER_INFO_KEY, PERMISSIONS_KEY, MENU_IDS_KEY } from './auth.uts'
-import { applyLogin } from '../utils/scope.uts'
-import type { LoginAccount } from '../utils/scope.uts'
+import { persistAuthSession, clearAuthSession, getToken, USER_INFO_KEY, PERMISSIONS_KEY, MENU_IDS_KEY } from './auth.uts'
+import { isApiMode } from './config.uts'
+import { applyLogin, applyScopeRegions, scopeTier, scopeRegions, scopeRegionIdStrs } from '../utils/scope.uts'
+import type { LoginAccount, ScopeRegion } from '../utils/scope.uts'
 
 export const REAL_REGIONS_KEY = 'lm_real_regions'
 
@@ -46,11 +46,33 @@ function roleNameOf(tier: string, identityLabel: string): string {
 	return '区域负责人'
 }
 
-// 雪花 ID 字符串转 scope 可用的 number：仅安全整数才落，超限返回 0（见文件头限制说明）
-function safeRegionNumber(id: string): number {
-	const n = Number(id)
-	if (isNaN(n) || n <= 0 || n > 9007199254740991) return 0
-	return Math.floor(n)
+// 后端区域行 -> scope 区域（字段与演示 mock 同结构）
+function toScopeRegion(row: any): ScopeRegion {
+	return {
+		region_id: row != null && row.region_id != null ? String(row.region_id) : '',
+		name: row != null && row.name != null && String(row.name).length > 0 ? String(row.name) : ('区域' + String(row != null ? row.region_id : '')),
+		logo: row != null && row.logo != null ? String(row.logo) : '',
+		status: row != null && row.status != null ? Number(row.status) : 1
+	} as ScopeRegion
+}
+
+async function loadPlatformRegions(): Promise<ScopeRegion[]> {
+	const rows = await loadAllRegions()
+	const out: ScopeRegion[] = [] as ScopeRegion[]
+	for (let i = 0; i < rows.length; i++) {
+		const r = toScopeRegion(rows[i])
+		if (r.region_id.length > 0 && r.region_id != '0') out.push(r)
+	}
+	return out
+}
+
+async function loadOwnRegion(regionId: string): Promise<ScopeRegion> {
+	try {
+		const detail: any = await regionApi.getRegion(regionId)
+		const r = toScopeRegion(detail)
+		if (r.region_id.length > 0) return r
+	} catch (_e: any) {}
+	return { region_id: regionId, name: '区域' + regionId, logo: '', status: 1 } as ScopeRegion
 }
 
 // 真实登录全链路：登录 -> 存 token -> 拉资料/权限/区域 -> 落身份进范围框架。
@@ -112,29 +134,29 @@ async function applyRealSession(loginUser: UserProfile | null): Promise<RealLogi
 		uni.setStorageSync(PERMISSIONS_KEY, JSON.stringify(perms.permissions != null ? perms.permissions : [] as string[]))
 		uni.setStorageSync(MENU_IDS_KEY, JSON.stringify(perms.menu_ids != null ? perms.menu_ids : [] as string[]))
 
-		// 区域控制权：区域负责人只管自己区域；平台级拉区域列表（拉不到不阻断登录，范围先按演示区域占位并注明）
-		let regionIds: number[] = [] as number[]
+		// 区域控制权：区域负责人只管自己区域（名称/Logo 拉详情补齐）；平台级拉全量区域列表。
+		// 区域列表拉取失败不阻断登录：沿用上次持久化的区域列表/控制权，恢复后启动刷新或重登即更新。
+		let regions: ScopeRegion[] = [] as ScopeRegion[]
+		let regionIdStrs: string[] = [] as string[]
 		if (tier == 'region') {
-			const rid = perms.region_id != null ? safeRegionNumber(String(perms.region_id)) : 0
-			regionIds = rid > 0 ? [rid] as number[] : [1] as number[]
-			uni.setStorageSync(REAL_REGIONS_KEY, JSON.stringify(perms.region_id != null ? [String(perms.region_id)] : [] as string[]))
+			const ridRaw = perms.region_id != null ? String(perms.region_id)
+				: (profile.region_id != null ? String(profile.region_id) : '')
+			if (ridRaw.length == 0 || ridRaw == '0') {
+				clearAuthSession()
+				return { ok: false, error: '该区域负责人账号未绑定区域，请联系平台管理员', userName: '', tier: '' } as RealLoginResult
+			}
+			regions = [await loadOwnRegion(ridRaw)] as ScopeRegion[]
+			regionIdStrs = [ridRaw] as string[]
 		} else {
 			try {
-				const regions = await regionApi.listRegions()
-				const list = regions != null && regions.list != null ? regions.list : []
-				const realIds: string[] = [] as string[]
-				for (let i = 0; i < list.length; i++) {
-					const ridStr = list[i].region_id != null ? String(list[i].region_id) : ''
-					if (ridStr.length > 0 && ridStr != '0') realIds.push(ridStr)
-					const rid = safeRegionNumber(ridStr)
-					if (rid > 0 && regionIds.indexOf(rid) < 0) regionIds.push(rid)
-				}
-				uni.setStorageSync(REAL_REGIONS_KEY, JSON.stringify(realIds))
+				regions = await loadPlatformRegions()
 			} catch (_e: any) {
-				// 区域列表拉取失败不阻断平台级登录，顶栏切换范围暂按演示区域，接口恢复后重新登录即刷新
+				regions = scopeRegions.value
 			}
-			if (regionIds.length == 0) regionIds = [1, 2, 3] as number[]
+			for (let i = 0; i < regions.length; i++) regionIdStrs.push(regions[i].region_id)
+			if (regionIdStrs.length == 0) regionIdStrs = scopeRegionIdStrs.value
 		}
+		uni.setStorageSync(REAL_REGIONS_KEY, JSON.stringify(regionIdStrs))
 
 		const userName = profile.nickname != null && String(profile.nickname).trim().length > 0
 			? String(profile.nickname)
@@ -146,13 +168,49 @@ async function applyRealSession(loginUser: UserProfile | null): Promise<RealLogi
 			tier: tier,
 			userName: userName,
 			roleName: roleNameOf(tier, perms.identity_label != null ? String(perms.identity_label) : ''),
-			regionIds: regionIds
+			regionIds: [] as number[],
+			regions: regions,
+			regionIdStrs: regionIdStrs
 		} as LoginAccount
-		applyLogin(info, tier == 'region' ? regionIds[0] : 0)
+		applyLogin(info, 0, tier == 'region' ? regionIdStrs[0] : '')
 		return { ok: true, error: '', userName: userName, tier: tier } as RealLoginResult
 	} catch (e: any) {
 		clearAuthSession()
 		return { ok: false, error: e != null && e.message != null ? String(e.message) : '登录后拉取权限失败', userName: '', tier: '' } as RealLoginResult
+	}
+}
+
+
+// 启动/打开切换器时刷新真实区域列表与控制权（保留当前查看范围，失效才回落，见 applyScopeRegions）。
+// 演示模式/无 token 直接跳过；60s 内不重复拉。身份档位与后端不一致时走完整会话校正。
+let lastRegionRefreshAt = 0
+export async function refreshScopeRegions(force: boolean = false): Promise<void> {
+	if (!isApiMode() || getToken().length == 0) return
+	const now = Date.now()
+	if (!force && now - lastRegionRefreshAt < 60000) return
+	lastRegionRefreshAt = now
+	try {
+		const perms: AdminMePermissions = await authApi.mePermissions()
+		const tier = tierOf(perms.user_type)
+		if (tier.length == 0) return
+		if (tier != scopeTier.value) {
+			await applyRealSession(null)
+			return
+		}
+		if (tier == 'region') {
+			const rid = perms.region_id != null ? String(perms.region_id) : ''
+			if (rid.length == 0 || rid == '0') return
+			applyScopeRegions([await loadOwnRegion(rid)] as ScopeRegion[], [rid] as string[])
+		} else {
+			const regions = await loadPlatformRegions()
+			if (regions.length == 0) return
+			const strs: string[] = [] as string[]
+			for (let i = 0; i < regions.length; i++) strs.push(regions[i].region_id)
+			applyScopeRegions(regions, strs)
+			try { uni.setStorageSync(REAL_REGIONS_KEY, JSON.stringify(strs)) } catch (_e2: any) {}
+		}
+	} catch (_e: any) {
+		// 刷新失败保留持久化区域列表，不打扰当前页面
 	}
 }
 

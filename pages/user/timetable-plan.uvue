@@ -1,6 +1,6 @@
 <template>
-	<!-- 班级课表：复刻 lingmeng pages_admin/timetable/plan/list.uvue + plan/edit.uvue 业务（模拟数据，不对接接口）。
-	     第 3 步班级课表：筛选 年级/状态 + 表格（班级/学期/课程数/状态）+ 创建班级课表 + 课程编辑弹窗（添加课程/发布/归档/调课/批量导入）+ 从模板复制，操作改本地数据。 -->
+	<!-- 班级课表：复刻 lingmeng pages_admin/timetable/plan/list.uvue + plan/edit.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。
+	     第 3 步班级课表：筛选 年级/状态/所属区域 + 表格（班级/学期/课程数/状态）+ 创建班级课表 + 课程编辑弹窗（添加课程/发布/归档/调课/批量导入）+ 从模板复制，演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="班级课表" crumb="用户体系" active-module="user" active-page="/user/timetable-plan">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
@@ -14,17 +14,17 @@
 			</lm-card>
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
-				<lm-table title="班级课表列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无班级课表，请先到「学期与节次」创建当前学期，再新建班级课表" :total="filtered.length" :page="page" :size="pageSize"
+				<lm-table title="班级课表列表" :columns="cols" :rows="rows" :selectable="false" :has-search="true"
+					empty-text="暂无班级课表，请先到「学期与节次」创建当前学期，再新建班级课表" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn text="从全站模板复制" @click="copyOpen = true"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:timetable-plan:add" cls="primary" text="新建班级课表" @click="openNew"></lm-btn></view>
+					<lm-btn perm="timetable.plan:write" text="从全站模板复制" @click="openCopy"></lm-btn>
+					<view class="lm-ml24"><lm-btn perm="timetable.plan:write" cls="primary" text="新建班级课表" @click="openNew"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 班级课表信息（年级/学院/专业/班号仅用于后台筛选）（字段整行，手机端单列） -->
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑班级课表' : '创建班级课表'" variant="legacy">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑班级课表' : '创建班级课表'" variant="legacy">
 			<view class="ct-form">
 
 				<view class="ct-form-row">
@@ -62,7 +62,7 @@
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">学期</text>
-							<view class="lm-flex-1"><lm-input v-model="mTerm" placeholder="如 2026-2027 学年第一学期"></lm-input></view>
+							<view class="lm-flex-1"><lm-select v-model="mTerm" :options="termOpts" placeholder="请选择学期"></lm-select></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
@@ -118,7 +118,7 @@
 				<text class="lm-hint">官方调课记录：暂无 · 用表格批量导入课程与学生端格式相同，先预览再写入，冲突行将跳过。</text>
 			</view>
 			<template v-slot:footer>
-				<lm-btn perm="lingmeng:timetable-plan:import" text="批量导入" @click="courseAction('import')"></lm-btn>
+				<lm-btn perm="timetable.plan:write" text="批量导入" @click="courseAction('import')"></lm-btn>
 				<view class="lm-ml24"><lm-btn text="调课" @click="courseAction('adjust')"></lm-btn></view>
 				<view class="lm-ml24"><lm-btn cls="primary" text="保存课程" @click="onSaveCourse"></lm-btn></view>
 			</template>
@@ -132,6 +132,10 @@
 					<view class="ct-form-col ct-w100"><view class="ct-ffield">
 						<text class="ct-ffield-label">模板课表</text>
 						<view class="lm-flex-1"><lm-select v-model="cpSource" :options="cpSourceOpts" placeholder="请选择要复制的课表"></lm-select></view>
+					</view></view>
+					<view class="ct-form-col ct-w100"><view class="ct-ffield">
+						<text class="ct-ffield-label">复制到区域</text>
+						<view class="lm-flex-1"><lm-select v-model="cpRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
 					</view></view>
 					<view class="ct-form-col ct-w100"><view class="ct-ffield">
 						<text class="ct-ffield-label">复制后名称</text>
@@ -150,20 +154,41 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import { assetName } from '../../utils/asset.uts'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import userApi, { rowsOf, toastErr, loadRegionOpts } from '../../api/modules/user.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
 
 	type Opt = { label: string, value: string }
-	const regionFormOpts: Opt[] = [
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	])
+	function regionLabel(it: PlanItem): string {
+		if (it.region_id == '0') return '平台'
+		if (!isApi) return regionName(parseInt(it.region_id))
+		for (let i: number = 0; i < regionFormOpts.value.length; i++) {
+			if (regionFormOpts.value[i].value == it.region_id) return regionFormOpts.value[i].label
+		}
+		return '区域 ' + it.region_id
+	}
+	const termOpts = ref<Opt[]>([
+		{ label: '2026-2027 学年第一学期（平台）', value: '1' },
+		{ label: '2026-2027 学年第一学期（武汉）', value: '2' },
+		{ label: '2026-2027 学年第二学期（武汉）', value: '3' }
+	])
+	function termLabel(it: PlanItem): string {
+		for (let i: number = 0; i < termOpts.value.length; i++) {
+			if (termOpts.value[i].value == it.term_id) return termOpts.value[i].label
+		}
+		return it.term_id.length > 0 ? '学期 ' + it.term_id : '—'
 	}
 	function optLabel(opts: Opt[], v: string): string {
 		for (let i: number = 0; i < opts.length; i++) {
@@ -171,10 +196,7 @@
 		}
 		return v.length > 0 ? v : '—'
 	}
-	function numOf(s: string, dflt: number): number {
-		const n: number = parseFloat(s.trim())
-		return isNaN(n) ? dflt : n
-	}
+
 	function intOf(s: string, dflt: number): number {
 		const n: number = parseInt(s.trim())
 		return isNaN(n) ? dflt : n
@@ -201,23 +223,50 @@
 		return 'gray'
 	}
 
-	// 字段对照源 TimetablePlan：name/grade/college/major/class_no/term_name/status(draft/published/archived)/course_count/region_id；Course：name/teacher/place/weekday/period_start/period_end/week_start/week_end/odd_even/type/color
+	// 后端真实字段（PlanResponse + PlanItemResponse）：status draft/published/archived
+	type CourseItem = {
+		id: string, plan_id: string, name: string, teacher: string, location: string,
+		weekday: number, start_period: number, end_period: number,
+		week_start: number, week_end: number, week_parity: string,
+		color: number, course_kind: string, adjustments: any[]
+	}
 	type PlanItem = {
-		id: number, name: string, grade: string, college: string, major: string,
-		classNo: string, termName: string, status: string, courseCount: number,
-		regionId: number, logo: string, courses: string
+		id: string, region_id: string, term_id: string, name: string, grade: string,
+		college: string, major: string, class_name: string, version: number,
+		status: string, course_count: number, created_at: number, updated_at: number,
+		items: CourseItem[]
+	}
+	function demoCourse(id: string, name: string, weekday: number, start: number, end: number): CourseItem {
+		return { id: id, plan_id: '', name: name, teacher: '', location: '', weekday: weekday, start_period: start, end_period: end, week_start: 1, week_end: 16, week_parity: 'every', color: 0, course_kind: '', adjustments: [] as any[] }
+	}
+	function demoRow(id: string, name: string, grade: string, college: string, major: string, className: string, termId: string, status: string, regionId: string, items: CourseItem[]): PlanItem {
+		return {
+			id: id, region_id: regionId, term_id: termId, name: name, grade: grade,
+			college: college, major: major, class_name: className, version: 1,
+			status: status, course_count: items.length, created_at: 1793498400,
+			updated_at: 1793498400, items: items
+		}
 	}
 	const store = ref<PlanItem[]>([
-		{ id: 1, name: '软件工程 2024 级 1 班', grade: '2024 级', college: '计算机学院', major: '软件工程', classNo: '1 班', termName: '2026-2027 学年第一学期', status: 'published', courseCount: 14, regionId: 1, logo: '../../static/mock/logo-region-1.png', courses: '高等数学（周一 1-2 节）· 数据结构（周二 3-4 节）· 大学英语（周三 1-2 节）' },
-		{ id: 2, name: '软件工程 2024 级 2 班', grade: '2024 级', college: '计算机学院', major: '软件工程', classNo: '2 班', termName: '2026-2027 学年第一学期', status: 'draft', courseCount: 9, regionId: 1, logo: '../../static/mock/logo-region-1.png', courses: '高等数学（周一 3-4 节）· 操作系统（周四 1-2 节）' },
-		{ id: 3, name: '临床医学 2023 级 3 班', grade: '2023 级', college: '医学院', major: '临床医学', classNo: '3 班', termName: '2026-2027 学年第一学期', status: 'published', courseCount: 16, regionId: 1, logo: '../../static/mock/logo-region-2.png', courses: '生理学（周一 1-3 节）· 病理学（周三 3-5 节）' },
-		{ id: 4, name: '土木工程 2025 级 1 班', grade: '2025 级', college: '土木工程学院', major: '土木工程', classNo: '1 班', termName: '2026-2027 学年第一学期', status: 'published', courseCount: 12, regionId: 2, logo: '../../static/mock/logo-region-3.png', courses: '工程力学（周二 1-2 节）· 画法几何（周五 3-4 节）' },
-		{ id: 5, name: '法学 2024 级 2 班', grade: '2024 级', college: '法学院', major: '法学', classNo: '2 班', termName: '2026-2027 学年第一学期', status: 'draft', courseCount: 6, regionId: 3, logo: '../../static/mock/logo-region-5.png', courses: '民法总论（周一 3-4 节）· 刑法学（周四 3-4 节）' },
-		{ id: 6, name: '软件工程 2023 级 1 班', grade: '2023 级', college: '计算机学院', major: '软件工程', classNo: '1 班', termName: '2025-2026 学年第二学期', status: 'archived', courseCount: 15, regionId: 1, logo: '../../static/mock/logo-region-1.png', courses: '编译原理（周二 1-2 节）· 计算机网络（周五 1-2 节）' },
-		{ id: 7, name: '工商管理 2025 级 4 班', grade: '2025 级', college: '商学院', major: '工商管理', classNo: '4 班', termName: '2026-2027 学年第一学期', status: 'published', courseCount: 11, regionId: 2, logo: '../../static/mock/logo-region-4.png', courses: '管理学原理（周一 1-2 节）· 微观经济学（周三 3-4 节）' },
-		{ id: 8, name: '汉语言文学 2024 级 1 班', grade: '2024 级', college: '文学院', major: '汉语言文学', classNo: '1 班', termName: '2026-2027 学年第一学期', status: 'published', courseCount: 13, regionId: 3, logo: '../../static/mock/logo-region-6.png', courses: '现代汉语（周二 3-4 节）· 中国古代文学（周四 1-2 节）' }
+		demoRow('1', '软件工程 2024 级 1 班', '2024 级', '计算机学院', '软件工程', '1 班', '2', 'published', '1', [demoCourse('11', '高等数学', 1, 1, 2), demoCourse('12', '数据结构', 2, 3, 4), demoCourse('13', '大学英语', 3, 1, 2)]),
+		demoRow('2', '软件工程 2024 级 2 班', '2024 级', '计算机学院', '软件工程', '2 班', '2', 'draft', '1', [demoCourse('21', '高等数学', 1, 3, 4), demoCourse('22', '操作系统', 4, 1, 2)]),
+		demoRow('3', '临床医学 2023 级 3 班', '2023 级', '医学院', '临床医学', '3 班', '2', 'published', '1', [demoCourse('31', '生理学', 1, 1, 3), demoCourse('32', '病理学', 3, 3, 5)]),
+		demoRow('4', '土木工程 2025 级 1 班', '2025 级', '土木工程学院', '土木工程', '1 班', '1', 'published', '2', [demoCourse('41', '工程力学', 2, 1, 2), demoCourse('42', '画法几何', 5, 3, 4)]),
+		demoRow('5', '法学 2024 级 2 班', '2024 级', '法学院', '法学', '2 班', '1', 'draft', '3', [demoCourse('51', '民法总论', 1, 3, 4), demoCourse('52', '刑法学', 4, 3, 4)]),
+		demoRow('6', '软件工程 2023 级 1 班', '2023 级', '计算机学院', '软件工程', '1 班', '3', 'archived', '1', [demoCourse('61', '编译原理', 2, 1, 2), demoCourse('62', '计算机网络', 5, 1, 2)]),
+		demoRow('7', '工商管理 2025 级 4 班', '2025 级', '商学院', '工商管理', '4 班', '1', 'published', '2', [demoCourse('71', '管理学原理', 1, 1, 2), demoCourse('72', '微观经济学', 3, 3, 4)]),
+		demoRow('8', '汉语言文学 2024 级 1 班', '2024 级', '文学院', '汉语言文学', '1 班', '1', 'published', '3', [demoCourse('81', '现代汉语', 2, 3, 4), demoCourse('82', '中国古代文学', 4, 1, 2)])
 	])
-	function findItem(id: number): PlanItem | null {
+	function coursesText(it: PlanItem): string {
+		if (it.items == null || it.items.length == 0) return '还没有课程，点击「进入」添加课程'
+		const parts: string[] = []
+		for (let i: number = 0; i < it.items.length; i++) {
+			const c: CourseItem = it.items[i]
+			parts.push(c.name + '（' + optLabel(weekdayOpts, c.weekday.toString()) + ' ' + c.start_period.toString() + '-' + c.end_period.toString() + ' 节）')
+		}
+		return parts.join(' · ')
+	}
+	function findItem(id: string): PlanItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -228,7 +277,7 @@
 		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
 		store.value = list
 	}
-	function removeItem(id: number): void {
+	function removeItem(id: string): void {
 		const list: PlanItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id != id) list.push(store.value[i])
@@ -246,7 +295,8 @@
 	const f_kw = ref('')
 	const f_grade = ref('')
 	const f_status = ref('')
-	const regionFilter = ref('')
+	const regionFilter = ref(isApi ? '0' : '')
+	const f_term = ref('')
 	const page = ref(1)
 	const pageSize = ref(20)
 	watch([f_kw, f_grade, f_status, regionFilter], () => {
@@ -255,12 +305,15 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: regionFilter.value, options: [{ label: '全部区域', value: '' } as FilterOption].concat(regionFormOpts.value as FilterOption[]) },
+		{ label: '学期', key: 'term', type: 'select', placeholder: '请选择学期', value: f_term.value, options: termOpts.value as FilterOption[] },
 		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索班级名称、学院、专业', value: f_kw.value, options: [] as FilterOption[] },
 		{ label: '年级', key: 'grade', type: 'select', placeholder: '全部年级', value: f_grade.value, options: gradeOpts as FilterOption[] },
 		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: f_status.value, options: statusOpts as FilterOption[] }
 	])
 	function onFilterChange(key: string, value: string): void {
-		if (key == 'region') regionFilter.value = value
+		if (key == 'region') { regionFilter.value = value; loadTerms() }
+		else if (key == 'term') f_term.value = value
 		else if (key == 'kw') f_kw.value = value
 		else if (key == 'grade') f_grade.value = value
 		else if (key == 'status') f_status.value = value
@@ -275,7 +328,7 @@
 	}
 	function onQuery(): void {
 		page.value = 1
-		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个班级课表', icon: 'none' })
+		uni.showToast({ title: '查询完成，共 ' + (isApi ? total.value : filtered.value.length).toString() + ' 个班级课表', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
@@ -284,7 +337,7 @@
 		const out: PlanItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			const it: PlanItem = store.value[i]
-			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			if (!rowInScope(parseInt(it.region_id), regionFilter.value)) continue
 			const kw: string = f_kw.value.trim()
 			if (kw.length > 0 && it.name.indexOf(kw) < 0 && it.college.indexOf(kw) < 0 && it.major.indexOf(kw) < 0) continue
 			if (f_grade.value.length > 0 && it.grade != f_grade.value) continue
@@ -301,7 +354,7 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const it: PlanItem = filtered.value[i]
 			const acts: PtAct[] = []
@@ -314,40 +367,84 @@
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			out.push(ptRow(it.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
-				ptMedia('name', it.name, it.courses, it.logo),
-				ptCell('term', 'text', it.termName),
-				ptCell('meta', 'text', it.grade + ' / ' + it.college + ' / ' + it.major + ' / ' + it.classNo),
-				ptCell('courses', 'text', it.courseCount.toString() + ' 门'),
-				ptCell('region', 'text', regionLabel(it.regionId)),
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
+				ptMedia('name', it.name, coursesText(it), ''),
+				ptCell('term', 'text', termLabel(it)),
+				ptCell('meta', 'text', it.grade + ' / ' + it.college + ' / ' + it.major + ' / ' + it.class_name),
+				ptCell('courses', 'text', it.course_count.toString() + ' 门'),
+				ptCell('region', 'text', regionLabel(it)),
 				ptPill('status', optLabel(statusOpts, it.status), statusKind(it.status)),
 				ops
 			]))
 		}
 		return out
 	})
+	async function loadTerms(): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await userApi.get('/admin/timetable/terms', { region_id: regionFilter.value.length > 0 ? regionFilter.value : '0' })
+			const list: any[] = rowsOf(data)
+			if (list.length > 0) {
+				const opts: Opt[] = []
+				for (let i: number = 0; i < list.length; i++) {
+					opts.push({ label: (list[i].name ?? '') as string, value: (list[i].id ?? '') as string })
+				}
+				termOpts.value = opts
+				if (f_term.value.length == 0 || opts.filter((o: Opt): boolean => o.value == f_term.value).length == 0) f_term.value = opts[0].value
+			} else {
+				termOpts.value = []
+				f_term.value = ''
+			}
+		} catch (e: any) { toastErr(e) }
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		if (f_term.value.length == 0) { store.value = []; total.value = 0; return }
+		try {
+			const params: any = { region_id: regionFilter.value.length > 0 ? regionFilter.value : '0', term_id: f_term.value }
+			const data: any = await userApi.get('/admin/timetable/plans', params)
+			const list = rowsOf(data) as PlanItem[]
+			for (let i: number = 0; i < list.length; i++) {
+				if (list[i].items == null) list[i].items = []
+			}
+			store.value = list
+			total.value = list.length
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([regionFilter, f_term], queueLoad)
+	onMounted(async () => {
+		regionFormOpts.value = await loadRegionOpts(regionFormOpts.value, '平台')
+		await loadTerms()
+		load()
+	})
 
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
 	const mName = ref('')
 	const mGrade = ref('')
 	const mCollege = ref('')
 	const mMajor = ref('')
 	const mClassNo = ref('')
-	const mTerm = ref('2026-2027 学年第一学期')
+	const mTerm = ref('1')
 	const mRegion = ref('0')
 	function openNew(): void {
-		editId.value = 0
+		editId.value = ''
 		mName.value = ''
 		mGrade.value = ''
 		mCollege.value = ''
 		mMajor.value = ''
 		mClassNo.value = ''
-		mTerm.value = '2026-2027 学年第一学期'
+		mTerm.value = termOpts.value.length > 0 ? termOpts.value[0].value : ''
 		mRegion.value = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const it: PlanItem | null = findItem(id)
 		if (it == null) return
 		editId.value = id
@@ -355,72 +452,109 @@
 		mGrade.value = it.grade
 		mCollege.value = it.college
 		mMajor.value = it.major
-		mClassNo.value = it.classNo
-		mTerm.value = it.termName
-		mRegion.value = it.regionId.toString()
+		mClassNo.value = it.class_name
+		mTerm.value = it.term_id
+		mRegion.value = it.region_id
 		dialogOpen.value = true
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		if (mName.value.trim().length == 0) {
 			uni.showToast({ title: '请填写班级名称', icon: 'none' })
 			return
 		}
-		if (editId.value > 0) {
+		if (isApi) {
+			try {
+				if (editId.value.length > 0) {
+					await userApi.put('/admin/timetable/plans/' + editId.value, {
+						name: mName.value.trim(), grade: mGrade.value.trim(),
+						college: mCollege.value.trim(), major: mMajor.value.trim(),
+						class_name: mClassNo.value.trim()
+					})
+				} else {
+					await userApi.post('/admin/timetable/plans', {
+						region_id: mRegion.value, term_id: mTerm.value,
+						name: mName.value.trim(), grade: mGrade.value.trim(),
+						college: mCollege.value.trim(), major: mMajor.value.trim(),
+						class_name: mClassNo.value.trim()
+					})
+				}
+				dialogOpen.value = false
+				uni.showToast({ title: '保存成功 · ' + mName.value.trim(), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const it: PlanItem | null = findItem(editId.value)
 			if (it == null) return
 			it.name = mName.value.trim()
 			it.grade = mGrade.value.trim()
 			it.college = mCollege.value.trim()
 			it.major = mMajor.value.trim()
-			it.classNo = mClassNo.value.trim()
-			it.termName = mTerm.value.trim()
-			it.regionId = intOf(mRegion.value, 0)
+			it.class_name = mClassNo.value.trim()
+			it.term_id = mTerm.value
+			it.region_id = mRegion.value
 			refresh()
 			uni.showToast({ title: '已保存信息 · ' + mName.value.trim() + '，加完课后请点「发布」', icon: 'none' })
 		} else {
-			prependItem({ id: Date.now(), name: mName.value.trim(), grade: mGrade.value.trim(), college: mCollege.value.trim(), major: mMajor.value.trim(), classNo: mClassNo.value.trim(), termName: mTerm.value.trim(), status: 'draft', courseCount: 0, regionId: intOf(mRegion.value, 0), logo: '', courses: '还没有课程，点击「进入」添加课程' })
+			prependItem(demoRow(Date.now().toString(), mName.value.trim(), mGrade.value.trim(), mCollege.value.trim(), mMajor.value.trim(), mClassNo.value.trim(), mTerm.value, 'draft', mRegion.value, [] as CourseItem[]))
 			uni.showToast({ title: '已创建草稿课表 · ' + mName.value.trim(), icon: 'none' })
 		}
 		dialogOpen.value = false
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const it: PlanItem | null = findItem(confirmId.value)
-		const name: string = it != null ? (it.name) : ''
-
+		const name: string = it != null ? it.name : ''
 		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
 	})
-	function askConfirm(id: number, kind: string): void {
-		confirmId.value = id
-		confirmKind.value = kind
-		confirmOpen.value = true
-	}
-	function onRowAction(id: number, key: string): void {
+	async function onRowAction(id: string, key: string): Promise<void> {
 		const it: PlanItem | null = findItem(id)
 		if (it == null) return
 		if (key == 'enter') { openCourses(id); return }
 		if (key == 'edit') { openEdit(id); return }
 		if (key == 'publish' || key == 'archive' || key == 'restore') {
+			if (isApi) {
+				try {
+					const action: string = key == 'publish' ? 'publish' : (key == 'archive' ? 'archive' : 'restore-draft')
+					await userApi.post('/admin/timetable/plans/' + id + '/' + action, {})
+					uni.showToast({ title: '操作成功 · ' + it.name, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
 			it.status = key == 'publish' ? 'published' : (key == 'archive' ? 'archived' : 'draft')
 			refresh()
 			uni.showToast({ title: (key == 'publish' ? '已发布方案 · ' : (key == 'archive' ? '已归档 · ' : '已恢复为草稿 · ')) + it.name, icon: 'none' })
 			return
 		}
-		if (key == 'delete') { askConfirm(id, 'delete'); return }
+		if (key == 'delete') {
+			confirmId.value = id
+			confirmKind.value = 'delete'
+			confirmOpen.value = true
+		}
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		const it: PlanItem | null = findItem(confirmId.value)
 		if (it == null) return
+		if (isApi) {
+			try {
+				await userApi.del('/admin/timetable/plans/' + it.id)
+				uni.showToast({ title: '已删除班级课表 · ' + it.name, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		removeItem(confirmId.value)
 		uni.showToast({ title: '已删除班级课表 · ' + it.name, icon: 'none' })
 	}
 
 	const courseOpen = ref(false)
-	const coursePlanId = ref(0)
+	const coursePlanId = ref('')
 	const coursePlanName = ref('')
 	const courseListText = ref('')
 	const cName = ref('')
@@ -430,52 +564,119 @@
 	const cPeriods = ref('1-2')
 	const cWeeks = ref('1-16')
 	const cOddEven = ref('every')
-	function openCourses(id: number): void {
+	async function openCourses(id: string): Promise<void> {
 		const it: PlanItem | null = findItem(id)
 		if (it == null) return
 		coursePlanId.value = id
 		coursePlanName.value = it.name
-		courseListText.value = it.courseCount > 0 ? it.courses : '还没有课程，点击下方填写添加'
+		courseListText.value = coursesText(it)
 		cName.value = ''
 		cTeacher.value = ''
 		cPlace.value = ''
 		courseOpen.value = true
+		if (isApi) {
+			try {
+				const data: any = await userApi.get('/admin/timetable/plans/' + id + '/items')
+				it.items = rowsOf(data) as CourseItem[]
+				it.course_count = it.items.length
+				courseListText.value = coursesText(it)
+				refresh()
+			} catch (e: any) { toastErr(e) }
+		}
 	}
-	function onSaveCourse(): void {
+	function parseRange(text: string, dfltStart: number, dfltEnd: number): number[] {
+		const parts: string[] = text.split('-')
+		const a: number = parts.length > 0 ? intOf(parts[0], dfltStart) : dfltStart
+		const b: number = parts.length > 1 ? intOf(parts[1], a) : a
+		return [a, b]
+	}
+	async function onSaveCourse(): Promise<void> {
 		if (cName.value.trim().length == 0) {
 			uni.showToast({ title: '请填写课程名称', icon: 'none' })
 			return
 		}
 		const it: PlanItem | null = findItem(coursePlanId.value)
-		if (it != null) {
-			it.courseCount = it.courseCount + 1
-			it.courses = it.courses + ' · ' + cName.value.trim() + '（' + optLabel(weekdayOpts, cWeekday.value) + ' ' + cPeriods.value.trim() + ' 节）'
-			courseListText.value = it.courses
-			refresh()
+		if (it == null) return
+		const periods: number[] = parseRange(cPeriods.value, 1, 2)
+		const weeks: number[] = parseRange(cWeeks.value, 1, 16)
+		if (isApi) {
+			try {
+				await userApi.post('/admin/timetable/plans/' + it.id + '/items', {
+					name: cName.value.trim(), teacher: cTeacher.value.trim(),
+					location: cPlace.value.trim(), weekday: intOf(cWeekday.value, 1),
+					start_period: periods[0], end_period: periods[1],
+					week_start: weeks[0], week_end: weeks[1],
+					week_parity: cOddEven.value, color: 0, course_kind: ''
+				})
+				uni.showToast({ title: '已保存课程 · ' + cName.value.trim(), icon: 'none' })
+				cName.value = ''
+				openCourses(it.id)
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
 		}
+		it.items.push({
+			id: Date.now().toString(), plan_id: it.id, name: cName.value.trim(),
+			teacher: cTeacher.value.trim(), location: cPlace.value.trim(),
+			weekday: intOf(cWeekday.value, 1), start_period: periods[0], end_period: periods[1],
+			week_start: weeks[0], week_end: weeks[1], week_parity: cOddEven.value,
+			color: 0, course_kind: '', adjustments: [] as any[]
+		})
+		it.course_count = it.items.length
+		courseListText.value = coursesText(it)
+		refresh()
 		uni.showToast({ title: '已保存课程 · ' + cName.value.trim(), icon: 'none' })
 		cName.value = ''
 	}
 	const assetPickerOn = ref(false)
 	function courseAction(kind: string): void {
 		if (kind == 'import') { assetPickerOn.value = true; return }
-		uni.showToast({ title: '调课：填原上课日期、类型与调到日期后保存（演示）', icon: 'none' })
+		uni.showToast({ title: '调课在课程行上操作：填原上课日期、类型与调到日期后保存', icon: 'none' })
 	}
 	function onAssetConfirm(items: any[]): void {
-		uni.showToast({ title: '已选择表格文件：' + assetName(items) + '，预览后确认导入（演示层不读文件）', icon: 'none' })
+		uni.showToast({ title: '已选择表格文件：' + assetName(items) + '，接口模式请用 imports/preview 预览后 imports/commit 写入', icon: 'none' })
 	}
 	const copyOpen = ref(false)
-	const cpSource = ref('1')
+	const cpSource = ref('')
 	const cpName = ref('')
-	const cpSourceOpts: Opt[] = [
-		{ label: '软件工程 2024 级 1 班（模板）', value: '1' },
-		{ label: '临床医学 2023 级 3 班（模板）', value: '3' }
-	]
-	function onCopyPlan(): void {
-		const src: PlanItem | null = findItem(intOf(cpSource.value, 1))
+	const cpRegion = ref('1')
+	const cpSourceOpts = computed<Opt[]>(() => {
+		const out: Opt[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].region_id == '0' || !isApi) {
+				out.push({ label: store.value[i].name + '（模板）', value: store.value[i].id })
+			}
+		}
+		return out
+	})
+	function openCopy(): void {
+		cpName.value = ''
+		cpRegion.value = regionFilter.value.length > 0 && regionFilter.value != '0' ? regionFilter.value : '1'
+		cpSource.value = cpSourceOpts.value.length > 0 ? cpSourceOpts.value[0].value : ''
+		copyOpen.value = true
+	}
+	async function onCopyPlan(): Promise<void> {
+		if (cpSource.value.length == 0) {
+			uni.showToast({ title: '暂无平台模板课表可复制', icon: 'none' })
+			return
+		}
+		if (isApi) {
+			try {
+				await userApi.post('/admin/timetable/plans/copy-from-platform', {
+					target_region_id: cpRegion.value, source_plan_id: cpSource.value,
+					name: cpName.value.trim()
+				})
+				copyOpen.value = false
+				uni.showToast({ title: '已复制为草稿，请核对课程再发布', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		const src: PlanItem | null = findItem(cpSource.value)
 		if (src == null) return
 		const name: string = cpName.value.trim().length > 0 ? cpName.value.trim() : src.name + '（复制）'
-		prependItem({ id: Date.now(), name: name, grade: src.grade, college: src.college, major: src.major, classNo: src.classNo, termName: src.termName, status: 'draft', courseCount: src.courseCount, regionId: src.regionId, logo: src.logo, courses: src.courses })
+		const row: PlanItem = demoRow(Date.now().toString(), name, src.grade, src.college, src.major, src.class_name, src.term_id, 'draft', cpRegion.value, src.items)
+		prependItem(row)
 		copyOpen.value = false
 		uni.showToast({ title: '已复制为草稿 · ' + name + '，请核对课程再发布', icon: 'none' })
 	}

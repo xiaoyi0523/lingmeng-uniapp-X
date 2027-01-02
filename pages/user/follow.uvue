@@ -1,6 +1,6 @@
 <template>
-	<!-- 用户关系：复刻 lingmeng pages_admin/follow/list.uvue 业务（模拟数据，不对接接口）。
-	     筛选 用户/互关状态 + 表格（关注者→被关注者双头像、互相关注）+ 移除关系/批量删除，操作改本地数据。 -->
+	<!-- 用户关系：复刻 lingmeng pages_admin/follow/list.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。
+	     筛选 用户/互关状态/所属区域 + 表格（关注者→被关注者双头像、互相关注）+ 移除关系/批量删除，演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="用户关系" crumb="用户体系" active-module="user" active-page="/user/follow">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
@@ -9,9 +9,9 @@
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
 				<lm-table title="关注关系列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="没有找到匹配的关注关系，可调整筛选条件或稍后再试" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn perm="lingmeng:follow:delete" text="批量删除" @click="batchRemove"></lm-btn>
+					empty-text="没有找到匹配的关注关系，可调整筛选条件或稍后再试" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="user.follow:write" text="批量删除" @click="askBatchRemove"></lm-btn>
 				</lm-table>
 			</lm-card>
 		</view>
@@ -21,79 +21,71 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
-	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import userApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts } from '../../api/modules/user.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
+	const checkedIds = ref<string[]>([])
 
 	type Opt = { label: string, value: string }
-	const regionFormOpts: Opt[] = [
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
-	}
-	function optLabel(opts: Opt[], v: string): string {
-		for (let i: number = 0; i < opts.length; i++) {
-			if (opts[i].value == v) return opts[i].label
+	])
+	function regionLabel(it: FollowItem): string {
+		if (it.region_id == null) return '—'
+		if (!isApi) return it.region_id == '0' ? '平台' : regionName(parseInt(it.region_id))
+		for (let i: number = 0; i < regionFormOpts.value.length; i++) {
+			if (regionFormOpts.value[i].value == it.region_id) return regionFormOpts.value[i].label
 		}
-		return v.length > 0 ? v : '—'
-	}
-	function numOf(s: string, dflt: number): number {
-		const n: number = parseFloat(s.trim())
-		return isNaN(n) ? dflt : n
-	}
-	function intOf(s: string, dflt: number): number {
-		const n: number = parseInt(s.trim())
-		return isNaN(n) ? dflt : n
+		return '区域 ' + it.region_id
 	}
 
 	const mutualOpts: Opt[] = [
 		{ label: '全部关系', value: '' }, { label: '互相关注', value: '1' }, { label: '单向关注', value: '0' }
 	]
 
-	// 字段对照源 FollowListItem：follower/following(nickname/avatar)/mutual/region_id/created_at
+	// 后端真实字段（AdminFollowItem）：region_id 为关注者区域（可空），created_at epoch 秒
 	type FollowItem = {
-		id: number, follower: string, followerAvatar: string, following: string,
-		followingAvatar: string, mutual: boolean, regionId: number, createdAt: string
+		id: string, follower_id: string, follower_nickname: string, follower_avatar: string,
+		following_id: string, following_nickname: string, following_avatar: string,
+		is_mutual: boolean, region_id: string | null, follower_region_id: string | null,
+		following_region_id: string | null, follower_username: string, following_username: string,
+		created_at: number
 	}
 	const store = ref<FollowItem[]>([
-		{ id: 1, follower: '江城小亦', followerAvatar: '../../static/mock/photo-1.png', following: '上岸学姐', followingAvatar: '../../static/mock/photo-5.png', mutual: true, regionId: 1, createdAt: '2025-11-02 14:20' },
-		{ id: 2, follower: '珞珈山下', followerAvatar: '../../static/mock/photo-2.png', following: '江城小亦', followingAvatar: '../../static/mock/photo-1.png', mutual: true, regionId: 1, createdAt: '2025-11-05 09:41' },
-		{ id: 3, follower: '星城吃货', followerAvatar: '../../static/mock/photo-3.png', following: '过早达人', followingAvatar: '../../static/mock/photo-1.png', mutual: false, regionId: 2, createdAt: '2025-11-12 18:07' },
-		{ id: 4, follower: '黄河风', followerAvatar: '../../static/mock/photo-6.png', following: '嵩山路少年', followingAvatar: '../../static/mock/photo-8.png', mutual: true, regionId: 3, createdAt: '2025-11-20 07:15' },
-		{ id: 5, follower: '铲屎官阿橘', followerAvatar: '../../static/mock/photo-7.png', following: '江城小亦', followingAvatar: '../../static/mock/photo-1.png', mutual: false, regionId: 0, createdAt: '2025-12-01 21:33' },
-		{ id: 6, follower: '清晨瑜伽', followerAvatar: '../../static/mock/photo-2.png', following: '星城吃货', followingAvatar: '../../static/mock/photo-3.png', mutual: false, regionId: 2, createdAt: '2025-12-08 06:52' },
-		{ id: 7, follower: '橘子洲头', followerAvatar: '../../static/mock/photo-8.png', following: '星城吃货', followingAvatar: '../../static/mock/photo-3.png', mutual: true, regionId: 2, createdAt: '2025-12-15 19:26' },
-		{ id: 8, follower: '嵩山路少年', followerAvatar: '../../static/mock/photo-8.png', following: '上岸学姐', followingAvatar: '../../static/mock/photo-5.png', mutual: false, regionId: 3, createdAt: '2025-12-21 13:48' },
-		{ id: 9, follower: '过早达人', followerAvatar: '../../static/mock/photo-1.png', following: '珞珈山下', followingAvatar: '../../static/mock/photo-2.png', mutual: false, regionId: 1, createdAt: '2025-12-26 08:30' },
-		{ id: 10, follower: '上岸学姐', followerAvatar: '../../static/mock/photo-5.png', following: '铲屎官阿橘', followingAvatar: '../../static/mock/photo-7.png', mutual: true, regionId: 0, createdAt: '2025-12-30 22:11' }
+		{ id: '1', follower_id: '1001', follower_nickname: '江城小亦', follower_avatar: '../../static/mock/photo-1.png', following_id: '1002', following_nickname: '上岸学姐', following_avatar: '../../static/mock/photo-5.png', is_mutual: true, region_id: '1', follower_region_id: '1', following_region_id: '1', follower_username: 'jiangcheng', following_username: 'shangan', created_at: 1793581200 },
+		{ id: '2', follower_id: '1003', follower_nickname: '珞珈山下', follower_avatar: '../../static/mock/photo-2.png', following_id: '1001', following_nickname: '江城小亦', following_avatar: '../../static/mock/photo-1.png', is_mutual: true, region_id: '1', follower_region_id: '1', following_region_id: '1', follower_username: 'luojia', following_username: 'jiangcheng', created_at: 1793828460 },
+		{ id: '3', follower_id: '1004', follower_nickname: '星城吃货', follower_avatar: '../../static/mock/photo-3.png', following_id: '1005', following_nickname: '过早达人', following_avatar: '../../static/mock/photo-1.png', is_mutual: false, region_id: '2', follower_region_id: '2', following_region_id: '1', follower_username: 'xingcheng', following_username: 'guozao', created_at: 1794444420 },
+		{ id: '4', follower_id: '1006', follower_nickname: '黄河风', follower_avatar: '../../static/mock/photo-6.png', following_id: '1007', following_nickname: '嵩山路少年', following_avatar: '../../static/mock/photo-8.png', is_mutual: true, region_id: '3', follower_region_id: '3', following_region_id: '3', follower_username: 'huanghe', following_username: 'songshan', created_at: 1795136400 },
+		{ id: '5', follower_id: '1008', follower_nickname: '铲屎官阿橘', follower_avatar: '../../static/mock/photo-7.png', following_id: '1001', following_nickname: '江城小亦', following_avatar: '../../static/mock/photo-1.png', is_mutual: false, region_id: '0', follower_region_id: '0', following_region_id: '1', follower_username: 'aju', following_username: 'jiangcheng', created_at: 1796095980 },
+		{ id: '6', follower_id: '1009', follower_nickname: '清晨瑜伽', follower_avatar: '../../static/mock/photo-2.png', following_id: '1004', following_nickname: '星城吃货', following_avatar: '../../static/mock/photo-3.png', is_mutual: false, region_id: '2', follower_region_id: '2', following_region_id: '2', follower_username: 'yujia', following_username: 'xingcheng', created_at: 1796703120 },
+		{ id: '7', follower_id: '1010', follower_nickname: '橘子洲头', follower_avatar: '../../static/mock/photo-8.png', following_id: '1004', following_nickname: '星城吃货', following_avatar: '../../static/mock/photo-3.png', is_mutual: true, region_id: '2', follower_region_id: '2', following_region_id: '2', follower_username: 'juzizhou', following_username: 'xingcheng', created_at: 1797307500 },
+		{ id: '8', follower_id: '1007', follower_nickname: '嵩山路少年', follower_avatar: '../../static/mock/photo-8.png', following_id: '1002', following_nickname: '上岸学姐', following_avatar: '../../static/mock/photo-5.png', is_mutual: false, region_id: '3', follower_region_id: '3', following_region_id: '1', follower_username: 'songshan', following_username: 'shangan', created_at: 1797826680 },
+		{ id: '9', follower_id: '1005', follower_nickname: '过早达人', follower_avatar: '../../static/mock/photo-1.png', following_id: '1003', following_nickname: '珞珈山下', following_avatar: '../../static/mock/photo-2.png', is_mutual: false, region_id: '1', follower_region_id: '1', following_region_id: '1', follower_username: 'guozao', following_username: 'luojia', created_at: 1798260600 },
+		{ id: '10', follower_id: '1002', follower_nickname: '上岸学姐', follower_avatar: '../../static/mock/photo-5.png', following_id: '1008', following_nickname: '铲屎官阿橘', following_avatar: '../../static/mock/photo-7.png', is_mutual: true, region_id: '0', follower_region_id: '0', following_region_id: '0', follower_username: 'shangan', following_username: 'aju', created_at: 1798618260 }
 	])
-	function findItem(id: number): FollowItem | null {
+	function findItem(id: string): FollowItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
 		return null
 	}
-	function refresh(): void {
-		const list: FollowItem[] = []
-		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
-		store.value = list
-	}
-	function removeItem(id: number): void {
+
+	function removeItem(id: string): void {
 		const list: FollowItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id != id) list.push(store.value[i])
 		}
 		store.value = list
 	}
-	function prependItem(item: FollowItem): void {
-		const list: FollowItem[] = [item]
-		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
-		store.value = list
-	}
+
 
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
@@ -108,6 +100,7 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: regionFilter.value, options: [{ label: '全部区域', value: '' } as FilterOption].concat(regionFormOpts.value as FilterOption[]) },
 		{ label: '用户', key: 'kw', type: '', placeholder: '搜索关注者或被关注者昵称', value: f_kw.value, options: [] as FilterOption[] },
 		{ label: '关系', key: 'mutual', type: 'select', placeholder: '全部关系', value: f_mutual.value, options: mutualOpts as FilterOption[] }
 	])
@@ -125,20 +118,21 @@
 	}
 	function onQuery(): void {
 		page.value = 1
-		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条条关系', icon: 'none' })
+		uni.showToast({ title: '查询完成，共 ' + (isApi ? total.value : filtered.value.length).toString() + ' 条关系', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
 
 	const filtered = computed<FollowItem[]>(() => {
+		if (isApi) return store.value
 		const out: FollowItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			const it: FollowItem = store.value[i]
-			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			if (!rowInScope(it.region_id != null ? parseInt(it.region_id) : 0, regionFilter.value)) continue
 			const kw: string = f_kw.value.trim()
-			if (kw.length > 0 && it.follower.indexOf(kw) < 0 && it.following.indexOf(kw) < 0) continue
-			if (f_mutual.value == '1' && !it.mutual) continue
-			if (f_mutual.value == '0' && it.mutual) continue
+			if (kw.length > 0 && it.follower_nickname.indexOf(kw) < 0 && it.following_nickname.indexOf(kw) < 0) continue
+			if (f_mutual.value == '1' && !it.is_mutual) continue
+			if (f_mutual.value == '0' && it.is_mutual) continue
 			out.push(it)
 		}
 
@@ -150,7 +144,7 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const it: FollowItem = filtered.value[i]
 			const acts: PtAct[] = []
@@ -158,55 +152,102 @@
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			out.push(ptRow(it.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
-				ptPerson('follower', it.follower, '关注者', it.followerAvatar),
-				ptPerson('following', it.following, '被关注者', it.followingAvatar),
-				ptPill('mutual', it.mutual ? '互相关注' : '单向关注', it.mutual ? 'green' : 'gray'),
-				ptCell('region', 'text', regionLabel(it.regionId)),
-				ptCell('created', 'text', it.createdAt),
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
+				ptPerson('follower', it.follower_nickname, '关注者', it.follower_avatar),
+				ptPerson('following', it.following_nickname, '被关注者', it.following_avatar),
+				ptPill('mutual', it.is_mutual ? '互相关注' : '单向关注', it.is_mutual ? 'green' : 'gray'),
+				ptCell('region', 'text', regionLabel(it)),
+				ptCell('created', 'text', fmtTime(it.created_at)),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(it.id) >= 0
 		}
 		return out
 	})
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value, keyword: f_kw.value.trim() }
+			if (regionFilter.value.length > 0) params.region_id = regionFilter.value
+			if (f_mutual.value.length > 0) params.is_mutual = f_mutual.value == '1'
+			const data: any = await userApi.get('/follows', params)
+			store.value = rowsOf(data) as FollowItem[]
+			total.value = totalOf(data)
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([f_kw, f_mutual, regionFilter, page, pageSize], queueLoad)
+	onMounted(async () => {
+		regionFormOpts.value = await loadRegionOpts(regionFormOpts.value, '平台')
+		load()
+	})
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'batch') {
+			return { title: '批量删除确认', desc: '确认批量删除已选的 ' + checkedIds.value.length.toString() + ' 条关注关系吗？双方关注状态将解除。', okText: '确定删除', primary: false }
+		}
 		const it: FollowItem | null = findItem(confirmId.value)
-		const name: string = it != null ? (it.follower + ' → ' + it.following) : ''
-
+		const name: string = it != null ? (it.follower_nickname + ' → ' + it.following_nickname) : ''
 		return { title: '移除确认', desc: '确认移除关注关系「' + name + '」吗？双方关注状态将解除。', okText: '确定移除', primary: false }
 	})
-	function askConfirm(id: number, kind: string): void {
-		confirmId.value = id
-		confirmKind.value = kind
+	function askBatchRemove(): void {
+		confirmKind.value = 'batch'
 		confirmOpen.value = true
 	}
-	function onRowAction(id: number, key: string): void {
-		const it: FollowItem | null = findItem(id)
-		if (it == null) return
-		if (key == 'remove') { askConfirm(id, 'delete'); return }
+	function onRowAction(id: string, key: string): void {
+		if (key == 'remove') {
+			confirmId.value = id
+			confirmKind.value = 'delete'
+			confirmOpen.value = true
+		}
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
-		const it: FollowItem | null = findItem(confirmId.value)
-		if (it == null) return
-		removeItem(confirmId.value)
-		uni.showToast({ title: '已移除关注关系', icon: 'none' })
-	}
-
-	function batchRemove(): void {
-		const n: number = filtered.value.length
-		if (n == 0) {
-			uni.showToast({ title: '当前筛选下没有可删除的关系', icon: 'none' })
+		if (confirmKind.value == 'batch') {
+			if (isApi) {
+				try {
+					await userApi.post('/follows/batch-delete', { ids: checkedIds.value })
+					uni.showToast({ title: '批量删除成功', icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			for (let i: number = 0; i < checkedIds.value.length; i++) removeItem(checkedIds.value[i])
+			checkedIds.value = []
+			uni.showToast({ title: '批量删除成功', icon: 'none' })
 			return
 		}
-		const ids: number[] = []
-		for (let i: number = 0; i < filtered.value.length; i++) ids.push(filtered.value[i].id)
-		for (let i: number = 0; i < ids.length; i++) removeItem(ids[i])
-		uni.showToast({ title: '已批量删除 ' + n.toString() + ' 条关注关系（演示按当前筛选）', icon: 'none' })
+		const it: FollowItem | null = findItem(confirmId.value)
+		if (it == null) return
+		if (isApi) {
+			try {
+				await userApi.del('/follows', { follower_id: it.follower_id, following_id: it.following_id })
+				uni.showToast({ title: '已移除关注关系', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		removeItem(confirmId.value)
+		uni.showToast({ title: '已移除关注关系', icon: 'none' })
 	}
 
 </script>

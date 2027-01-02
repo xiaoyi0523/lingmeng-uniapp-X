@@ -1,10 +1,10 @@
 <template>
-	<!-- 等级定义：复刻 lingmeng pages_admin/level-def/list.uvue 业务（模拟数据，不对接接口）。
-	     筛选 关键字 + 表格（图标/经验门槛/展示文案/用户分布）+ 新建编辑（徽章/描述/高亮/特权 JSON）+ 配置区域特权，操作改本地数据。 -->
+	<!-- 等级定义：复刻 lingmeng pages_admin/level-def/list.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名；等级全局无区域维度，区域差异在区域特权配置）。
+	     筛选 关键字 + 表格（图标/经验门槛/展示文案/用户分布）+ 新建编辑（描述/高亮/特权 JSON）+ 删除 + 配置区域特权，演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="等级定义" crumb="用户体系" active-module="user" active-page="/user/level-def">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
-			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			<lm-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 
 			<!-- 经验阶梯预览（按等级升序，门槛递增） -->
 			<lm-card cls="ct-table-card">
@@ -15,17 +15,17 @@
 			</lm-card>
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
-				<lm-table title="等级列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无等级定义，新建等级后将在此展示经验阶梯" :total="filtered.length" :page="page" :size="pageSize"
+				<lm-table title="等级列表" :columns="cols" :rows="rows" :selectable="false" :has-search="true"
+					empty-text="暂无等级定义，新建等级后将在此展示经验阶梯" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn text="配置区域特权" @click="privilegeOpen = true"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:level-def:add" cls="primary" text="+ 新建等级" @click="openNew"></lm-btn></view>
+					<lm-btn perm="level.privilege:read" text="配置区域特权" @click="openPrivilegeAll"></lm-btn>
+					<view class="lm-ml24"><lm-btn perm="level.def:create" cls="primary" text="+ 新建等级" @click="openNew"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 等级定义（展示元数据用于 C 端等级页，不影响实际权限）（字段整行，手机端单列） -->
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑等级定义' : '新建等级定义'" variant="legacy">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑等级定义' : '新建等级定义'" variant="legacy">
 			<view class="ct-form">
 				<view class="lm-head-row">
 					<image v-if="mIcon.length > 0" class="lm-avatar" :src="mIcon" mode="aspectFill"></image>
@@ -34,7 +34,7 @@
 						<text class="lm-card-title">{{ mName.length > 0 ? mName : '未命名等级' }}</text>
 						<text class="lm-hint">等级图标 · {{ mIcon.length > 0 ? '已设置' : '未选择图标' }}</text>
 					</view>
-					<lm-btn perm="lingmeng:level-def:clear" text="清除" @click="mIcon = ''"></lm-btn>
+					<lm-btn text="清除" @click="mIcon = ''"></lm-btn>
 				</view>
 				<view class="ct-form-row">
 					<view class="ct-form-col ct-w100">
@@ -58,9 +58,9 @@
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
-							<text class="ct-ffield-label">徽章标识</text>
-							<view class="lm-flex-1"><lm-input v-model="mBadge" placeholder="如 lv3 / vip"></lm-input>
-								<text class="lm-hint">展示元数据 badge</text></view>
+							<text class="ct-ffield-label">等级图标</text>
+							<view class="lm-flex-1"><lm-input v-model="mIcon" placeholder="图标图片 URL"></lm-input>
+								<text class="lm-hint">icon，C 端等级页展示</text></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
@@ -82,12 +82,6 @@
 								<text class="lm-hint">privileges 原始 JSON</text></view>
 						</view>
 					</view>
-					<view class="ct-form-col ct-w100">
-						<view class="ct-ffield">
-							<text class="ct-ffield-label">所属区域</text>
-							<view class="lm-flex-1"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
-						</view>
-					</view>
 				</view>
 			</view>
 			<template v-slot:footer>
@@ -100,7 +94,11 @@
 			<view class="ct-form"><view class="ct-form-row">
 				<view class="ct-form-col ct-w100"><view class="ct-ffield">
 					<text class="ct-ffield-label">目标区域</text>
-					<view class="lm-flex-1"><lm-select v-model="pvRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
+					<view class="lm-flex-1"><lm-select v-model="pvRegion" :options="regionFormOpts" placeholder="请选择区域" @change="loadPrivilege"></lm-select></view>
+				</view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield">
+					<text class="ct-ffield-label">等级</text>
+					<view class="lm-flex-1"><lm-select v-model="pvLevel" :options="levelOpts" placeholder="请选择等级" @change="loadPrivilege"></lm-select></view>
 				</view></view>
 				<view class="ct-form-col ct-w100"><view class="ct-ffield">
 					<text class="ct-ffield-label">特权 JSON</text>
@@ -111,6 +109,7 @@
 				</view></view>
 			</view></view>
 			<template v-slot:footer>
+				<lm-btn v-if="pvRowId.length > 0" perm="level.privilege:delete" text="删除该区域特权" @click="deletePrivilege"></lm-btn>
 				<lm-btn text="取消" @click="privilegeOpen = false"></lm-btn>
 				<view class="lm-ml24"><lm-btn cls="primary" text="保存特权" @click="onSavePrivilege"></lm-btn></view>
 			</template>
@@ -120,53 +119,53 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
-	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import userApi, { rowsOf, totalOf, toastErr, loadRegionOpts } from '../../api/modules/user.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
 
 	type Opt = { label: string, value: string }
-	const regionFormOpts: Opt[] = [
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
-	}
-	function optLabel(opts: Opt[], v: string): string {
-		for (let i: number = 0; i < opts.length; i++) {
-			if (opts[i].value == v) return opts[i].label
+	])
+	function regionLabel(v: string): string {
+		for (let i: number = 0; i < regionFormOpts.value.length; i++) {
+			if (regionFormOpts.value[i].value == v) return regionFormOpts.value[i].label
 		}
-		return v.length > 0 ? v : '—'
+		return v == '0' ? '平台' : '区域 ' + v
 	}
-	function numOf(s: string, dflt: number): number {
-		const n: number = parseFloat(s.trim())
-		return isNaN(n) ? dflt : n
-	}
+
+
 	function intOf(s: string, dflt: number): number {
 		const n: number = parseInt(s.trim())
 		return isNaN(n) ? dflt : n
 	}
 
-	// 字段对照源 LevelDefItem：level/min_exp/name/icon/badge/description/highlight/privileges/user_count/region_id
+	// 后端真实字段（LevelDefResponse）：privileges 为 JSON 对象，next_level_min_exp 可空
 	type LevelItem = {
-		id: number, level: number, minExp: number, name: string, icon: string,
-		badge: string, description: string, highlight: string, privileges: string,
-		userCount: number, regionId: number
+		id: string, level: number, name: string, icon: string, min_exp: number,
+		privileges: any, description: string, highlight: string, user_count: number,
+		next_level_min_exp: number | null, exp_range_hint: string,
+		created_at: number, updated_at: number
 	}
 	const store = ref<LevelItem[]>([
-		{ id: 1, level: 1, minExp: 0, name: '萌新', icon: '../../static/mock/logo-circle-1.png', badge: 'lv1', description: '刚加入灵萌', highlight: '开启探索', privileges: '{}', userCount: 18420, regionId: 0 },
-		{ id: 2, level: 2, minExp: 100, name: '青铜萌新', icon: '../../static/mock/logo-circle-2.png', badge: 'lv2', description: '完成首次互动', highlight: '解锁更多互动能力', privileges: '{"daily_note": 5}', userCount: 12680, regionId: 0 },
-		{ id: 3, level: 3, minExp: 300, name: '白银活跃', icon: '../../static/mock/logo-circle-3.png', badge: 'lv3', description: '社区活跃用户', highlight: '专属标识', privileges: '{"daily_note": 10}', userCount: 8940, regionId: 0 },
-		{ id: 4, level: 4, minExp: 700, name: '黄金达人', icon: '../../static/mock/logo-circle-4.png', badge: 'lv4', description: '内容创作者', highlight: '笔记优先推荐', privileges: '{"daily_note": 20, "circle_create": 1}', userCount: 5320, regionId: 1 },
-		{ id: 5, level: 5, minExp: 1500, name: '铂金精英', icon: '../../static/mock/logo-circle-5.png', badge: 'lv5', description: '圈子骨干成员', highlight: '创建圈子', privileges: '{"circle_create": 2}', userCount: 3180, regionId: 1 },
-		{ id: 6, level: 6, minExp: 3000, name: '钻石领袖', icon: '../../static/mock/logo-circle-6.png', badge: 'lv6', description: '区域意见领袖', highlight: '专属客服', privileges: '{"circle_create": 3, "pin_note": 1}', userCount: 1640, regionId: 2 },
-		{ id: 7, level: 7, minExp: 6000, name: '星耀大使', icon: '../../static/mock/logo-circle-7.png', badge: 'lv7', description: '平台推广大使', highlight: '活动优先参与', privileges: '{"event_priority": 1}', userCount: 720, regionId: 2 },
-		{ id: 8, level: 8, minExp: 12000, name: '王者传奇', icon: '../../static/mock/logo-circle-8.png', badge: 'lv8', description: '社区传奇用户', highlight: '传奇徽章', privileges: '{"badge_glow": 1}', userCount: 286, regionId: 3 },
-		{ id: 9, level: 9, minExp: 25000, name: '至尊荣誉', icon: '../../static/mock/logo-circle-9.png', badge: 'vip', description: '最高荣誉等级', highlight: '至尊标识', privileges: '{"all": 1}', userCount: 64, regionId: 0 }
+		{ id: '1', level: 1, name: '萌新', icon: '../../static/mock/logo-circle-1.png', min_exp: 0, privileges: {}, description: '刚加入灵萌', highlight: '开启探索', user_count: 18420, next_level_min_exp: 100, exp_range_hint: '0 - 99', created_at: 1793498400, updated_at: 1793498400 },
+		{ id: '2', level: 2, name: '青铜萌新', icon: '../../static/mock/logo-circle-2.png', min_exp: 100, privileges: { daily_note: 5 }, description: '完成首次互动', highlight: '解锁更多互动能力', user_count: 12680, next_level_min_exp: 300, exp_range_hint: '100 - 299', created_at: 1793498400, updated_at: 1793498400 },
+		{ id: '3', level: 3, name: '白银活跃', icon: '../../static/mock/logo-circle-3.png', min_exp: 300, privileges: { daily_note: 10 }, description: '社区活跃用户', highlight: '专属标识', user_count: 8940, next_level_min_exp: 700, exp_range_hint: '300 - 699', created_at: 1793498400, updated_at: 1793498400 },
+		{ id: '4', level: 4, name: '黄金达人', icon: '../../static/mock/logo-circle-4.png', min_exp: 700, privileges: { daily_note: 20, circle_create: 1 }, description: '内容创作者', highlight: '笔记优先推荐', user_count: 5320, next_level_min_exp: 1500, exp_range_hint: '700 - 1499', created_at: 1793498400, updated_at: 1793498400 },
+		{ id: '5', level: 5, name: '铂金精英', icon: '../../static/mock/logo-circle-5.png', min_exp: 1500, privileges: { circle_create: 2 }, description: '圈子骨干成员', highlight: '创建圈子', user_count: 3180, next_level_min_exp: 3000, exp_range_hint: '1500 - 2999', created_at: 1793498400, updated_at: 1793498400 },
+		{ id: '6', level: 6, name: '钻石领袖', icon: '../../static/mock/logo-circle-6.png', min_exp: 3000, privileges: { circle_create: 3, pin_note: 1 }, description: '区域意见领袖', highlight: '专属客服', user_count: 1640, next_level_min_exp: 6000, exp_range_hint: '3000 - 5999', created_at: 1793498400, updated_at: 1793498400 },
+		{ id: '7', level: 7, name: '星耀大使', icon: '../../static/mock/logo-circle-7.png', min_exp: 6000, privileges: { event_priority: 1 }, description: '平台推广大使', highlight: '活动优先参与', user_count: 720, next_level_min_exp: 12000, exp_range_hint: '6000 - 11999', created_at: 1793498400, updated_at: 1793498400 },
+		{ id: '8', level: 8, name: '王者传奇', icon: '../../static/mock/logo-circle-8.png', min_exp: 12000, privileges: { badge_glow: 1 }, description: '社区传奇用户', highlight: '传奇徽章', user_count: 286, next_level_min_exp: 25000, exp_range_hint: '12000 - 24999', created_at: 1793498400, updated_at: 1793498400 },
+		{ id: '9', level: 9, name: '至尊荣誉', icon: '../../static/mock/logo-circle-9.png', min_exp: 25000, privileges: { all: 1 }, description: '最高荣誉等级', highlight: '至尊标识', user_count: 64, next_level_min_exp: null, exp_range_hint: '25000+', created_at: 1793498400, updated_at: 1793498400 }
 	])
-	function findItem(id: number): LevelItem | null {
+	function findItem(id: string): LevelItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -177,7 +176,7 @@
 		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
 		store.value = list
 	}
-	function removeItem(id: number): void {
+	function removeItem(id: string): void {
 		const list: LevelItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id != id) list.push(store.value[i])
@@ -193,41 +192,38 @@
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
 	const f_kw = ref('')
-	const regionFilter = ref('')
-	const page = ref(1)
+		const page = ref(1)
 	const pageSize = ref(20)
-	watch([f_kw, regionFilter], () => {
+	watch([f_kw], () => {
 		page.value = 1
 	})
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
-		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索等级名称、徽章标识', value: f_kw.value, options: [] as FilterOption[] }
+		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索等级名称、描述', value: f_kw.value, options: [] as FilterOption[] }
 	])
 	function onFilterChange(key: string, value: string): void {
-		if (key == 'region') regionFilter.value = value
-		else if (key == 'kw') f_kw.value = value
+		if (key == 'kw') f_kw.value = value
 	}
 	function onReset(): void {
 		filterState.value = {}
 		f_kw.value = ''
-		regionFilter.value = ''
 		page.value = 1
 	}
 	function onQuery(): void {
 		page.value = 1
-		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个等级', icon: 'none' })
+		uni.showToast({ title: '查询完成，共 ' + (isApi ? total.value : filtered.value.length).toString() + ' 个等级', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
 
 	const filtered = computed<LevelItem[]>(() => {
+		if (isApi) return store.value
 		const out: LevelItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			const it: LevelItem = store.value[i]
-			if (!rowInScope(it.regionId, regionFilter.value)) continue
 			const kw: string = f_kw.value.trim()
-			if (kw.length > 0 && it.name.indexOf(kw) < 0 && it.badge.indexOf(kw) < 0) continue
+			if (kw.length > 0 && it.name.indexOf(kw) < 0 && it.description.indexOf(kw) < 0) continue
 			out.push(it)
 		}
 		for (let i: number = 0; i < out.length; i++) {
@@ -242,12 +238,12 @@
 		return out
 	})
 	const cols: PtCol[] = [
-		ptCol('idx', '序号', 60), ptCol('level', '等级', 260), ptCol('minExp', '最低经验', 120),
-		ptCol('display', '展示文案', 300), ptCol('users', '用户分布', 140), ptCol('region', '区域', 110), ptCol('ops', '操作', 260)
+		ptCol('idx', '序号', 60), ptCol('level', '等级', 260), ptCol('min_exp', '最低经验', 120),
+		ptCol('display', '展示文案', 300), ptCol('users', '用户分布', 140), ptCol('range', '经验区间', 160), ptCol('ops', '操作', 260)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const it: LevelItem = filtered.value[i]
 			const acts: PtAct[] = []
@@ -257,58 +253,82 @@
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			out.push(ptRow(it.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
-				ptMedia('level', 'Lv.' + it.level.toString() + ' ' + it.name, '徽章 ' + it.badge, it.icon),
-				ptCell('minExp', 'text', it.minExp.toString() + ' 经验'),
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
+				ptMedia('level', 'Lv.' + it.level.toString() + ' ' + it.name, it.exp_range_hint, it.icon),
+				ptCell('min_exp', 'text', it.min_exp.toString() + ' 经验'),
 				ptCell('display', 'text', it.description + ' · ' + it.highlight),
-				ptCell('users', 'text', it.userCount.toString() + ' 人'),
-				ptCell('region', 'text', regionLabel(it.regionId)),
+				ptCell('users', 'text', it.user_count.toString() + ' 人'),
+				ptCell('range', 'text', it.exp_range_hint.length > 0 ? it.exp_range_hint : (it.next_level_min_exp != null ? it.min_exp.toString() + ' - ' + (it.next_level_min_exp - 1).toString() : it.min_exp.toString() + '+')),
 				ops
 			]))
 		}
 		return out
 	})
+	const levelOpts = computed<Opt[]>(() => {
+		const out: Opt[] = []
+		const list: LevelItem[] = filtered.value
+		for (let i: number = 0; i < list.length; i++) {
+			out.push({ label: 'Lv.' + list[i].level.toString() + ' ' + list[i].name, value: list[i].level.toString() })
+		}
+		return out
+	})
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await userApi.get('/level-defs', { page: page.value, page_size: pageSize.value })
+			let list = rowsOf(data) as LevelItem[]
+			const kw: string = f_kw.value.trim()
+			if (kw.length > 0) list = list.filter((it: LevelItem): boolean => it.name.indexOf(kw) >= 0 || it.description.indexOf(kw) >= 0)
+			store.value = list
+			total.value = totalOf(data)
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([f_kw, page, pageSize], queueLoad)
+	onMounted(async () => {
+		regionFormOpts.value = await loadRegionOpts(regionFormOpts.value, '平台')
+		load()
+	})
 
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
 	const mLevel = ref('10')
 	const mMinExp = ref('50000')
 	const mName = ref('')
 	const mIcon = ref('')
-	const mBadge = ref('')
 	const mDesc = ref('')
 	const mHighlight = ref('')
 	const mPrivileges = ref('{}')
-	const mRegion = ref('0')
 	function openNew(): void {
-		editId.value = 0
+		editId.value = ''
 		mLevel.value = (store.value.length + 1).toString()
 		mMinExp.value = '50000'
 		mName.value = ''
 		mIcon.value = ''
-		mBadge.value = ''
 		mDesc.value = ''
 		mHighlight.value = ''
 		mPrivileges.value = '{}'
-		mRegion.value = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const it: LevelItem | null = findItem(id)
 		if (it == null) return
 		editId.value = id
 		mLevel.value = it.level.toString()
-		mMinExp.value = it.minExp.toString()
+		mMinExp.value = it.min_exp.toString()
 		mName.value = it.name
 		mIcon.value = it.icon
-		mBadge.value = it.badge
 		mDesc.value = it.description
 		mHighlight.value = it.highlight
-		mPrivileges.value = it.privileges
-		mRegion.value = it.regionId.toString()
+		mPrivileges.value = JSON.stringify(it.privileges ?? {})
 		dialogOpen.value = true
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		if (mName.value.trim().length == 0) {
 			uni.showToast({ title: '请填写等级名称', icon: 'none' })
 			return
@@ -317,52 +337,77 @@
 			uni.showToast({ title: '请填写正确的等级', icon: 'none' })
 			return
 		}
-		if (editId.value > 0) {
+		let privileges: any = {}
+		try { privileges = JSON.parse(mPrivileges.value.trim().length > 0 ? mPrivileges.value.trim() : '{}') } catch (e: any) {
+			uni.showToast({ title: '特权 JSON 格式不正确', icon: 'none' })
+			return
+		}
+		if (isApi) {
+			try {
+				const body: any = {
+					level: intOf(mLevel.value, 1), name: mName.value.trim(), icon: mIcon.value.trim(),
+					min_exp: intOf(mMinExp.value, 0), privileges: privileges,
+					description: mDesc.value.trim(), highlight: mHighlight.value.trim()
+				}
+				if (editId.value.length > 0) await userApi.put('/level-defs/' + editId.value, body)
+				else await userApi.post('/level-defs', body)
+				dialogOpen.value = false
+				uni.showToast({ title: '保存成功 · ' + mName.value.trim(), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const it: LevelItem | null = findItem(editId.value)
 			if (it == null) return
 			it.level = intOf(mLevel.value, it.level)
-			it.minExp = intOf(mMinExp.value, 0)
+			it.min_exp = intOf(mMinExp.value, 0)
 			it.name = mName.value.trim()
 			it.icon = mIcon.value
-			it.badge = mBadge.value.trim()
 			it.description = mDesc.value.trim()
 			it.highlight = mHighlight.value.trim()
-			it.privileges = mPrivileges.value.trim()
-			it.regionId = intOf(mRegion.value, 0)
+			it.privileges = privileges
 			refresh()
 			uni.showToast({ title: '已保存等级 · ' + mName.value.trim(), icon: 'none' })
 		} else {
-			prependItem({ id: Date.now(), level: intOf(mLevel.value, 1), minExp: intOf(mMinExp.value, 0), name: mName.value.trim(), icon: mIcon.value, badge: mBadge.value.trim(), description: mDesc.value.trim(), highlight: mHighlight.value.trim(), privileges: mPrivileges.value.trim(), userCount: 0, regionId: intOf(mRegion.value, 0) })
+			const now: number = Math.floor(Date.now() / 1000)
+			prependItem({ id: Date.now().toString(), level: intOf(mLevel.value, 1), name: mName.value.trim(), icon: mIcon.value, min_exp: intOf(mMinExp.value, 0), privileges: privileges, description: mDesc.value.trim(), highlight: mHighlight.value.trim(), user_count: 0, next_level_min_exp: null, exp_range_hint: intOf(mMinExp.value, 0).toString() + '+', created_at: now, updated_at: now })
 			uni.showToast({ title: '已新建等级 · ' + mName.value.trim(), icon: 'none' })
 		}
 		dialogOpen.value = false
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const it: LevelItem | null = findItem(confirmId.value)
 		const name: string = it != null ? ('Lv.' + it.level.toString() + ' ' + it.name) : ''
-
 		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
 	})
-	function askConfirm(id: number, kind: string): void {
-		confirmId.value = id
-		confirmKind.value = kind
-		confirmOpen.value = true
-	}
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		const it: LevelItem | null = findItem(id)
 		if (it == null) return
 		if (key == 'edit') { openEdit(id); return }
 		if (key == 'privilege') { openPrivilege(id); return }
-		if (key == 'delete') { askConfirm(id, 'delete'); return }
+		if (key == 'delete') {
+			confirmId.value = id
+			confirmKind.value = 'delete'
+			confirmOpen.value = true
+		}
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		const it: LevelItem | null = findItem(confirmId.value)
 		if (it == null) return
+		if (isApi) {
+			try {
+				await userApi.del('/level-defs/' + it.id)
+				uni.showToast({ title: '已删除等级 · ' + it.name, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		removeItem(confirmId.value)
 		uni.showToast({ title: '已删除等级 · ' + it.name, icon: 'none' })
 	}
@@ -382,32 +427,80 @@
 		let s: string = ''
 		for (let i: number = 0; i < list.length; i++) {
 			if (i > 0) s = s + '  →  '
-			s = s + 'Lv.' + list[i].level.toString() + ' ' + list[i].name + '（' + list[i].minExp.toString() + '）'
+			s = s + 'Lv.' + list[i].level.toString() + ' ' + list[i].name + '（' + list[i].min_exp.toString() + '）'
 		}
 		return s.length > 0 ? s : '暂无等级'
 	})
 	const privilegeOpen = ref(false)
-	const pvId = ref(0)
-	const pvRegion = ref('1')
+	const pvLevel = ref('1')
+	const pvRegion = ref('0')
 	const pvJson = ref('{}')
-	const pvTarget = ref('为全部等级配置区域特权覆盖')
-	function openPrivilege(id: number): void {
+	const pvRowId = ref('')
+	const pvTarget = ref('平台行与各区域行完全独立，未配置的区域不回退平台')
+	function openPrivilegeAll(): void {
+		pvRegion.value = '0'
+		pvLevel.value = store.value.length > 0 ? store.value[0].level.toString() : '1'
+		pvTarget.value = '平台行与各区域行完全独立，未配置的区域不回退平台'
+		privilegeOpen.value = true
+		loadPrivilege()
+	}
+	function openPrivilege(id: string): void {
 		const it: LevelItem | null = findItem(id)
 		if (it == null) return
-		pvId.value = id
-		pvRegion.value = it.regionId.toString()
-		pvJson.value = it.privileges
-		pvTarget.value = '正在配置 Lv.' + it.level.toString() + ' ' + it.name + ' 的区域特权'
+		pvLevel.value = it.level.toString()
+		pvRegion.value = '0'
+		pvTarget.value = '正在配置 Lv.' + it.level.toString() + ' ' + it.name + ' 的区域特权（平台行与区域行独立）'
 		privilegeOpen.value = true
+		loadPrivilege()
 	}
-	function onSavePrivilege(): void {
-		const it: LevelItem | null = findItem(pvId.value)
-		if (it != null) {
-			it.privileges = pvJson.value.trim()
-			refresh()
+	async function loadPrivilege(): Promise<void> {
+		pvRowId.value = ''
+		if (!isApi) {
+			pvJson.value = '{}'
+			return
+		}
+		try {
+			const data: any = await userApi.get('/region-level-privileges', {
+				page: 1, page_size: 1, region_id: pvRegion.value, level: pvLevel.value
+			})
+			const list: any[] = rowsOf(data)
+			if (list.length > 0) {
+				pvRowId.value = (list[0].id ?? '') as string
+				pvJson.value = JSON.stringify(list[0].config ?? {})
+			} else {
+				pvJson.value = '{}'
+			}
+		} catch (e: any) { toastErr(e) }
+	}
+	async function onSavePrivilege(): Promise<void> {
+		let config: any = {}
+		try { config = JSON.parse(pvJson.value.trim().length > 0 ? pvJson.value.trim() : '{}') } catch (e: any) {
+			uni.showToast({ title: '特权 JSON 格式不正确', icon: 'none' })
+			return
+		}
+		if (isApi) {
+			try {
+				if (pvRowId.value.length > 0) {
+					await userApi.put('/region-level-privileges/' + pvRowId.value, { config: config })
+				} else {
+					await userApi.post('/region-level-privileges', { region_id: pvRegion.value, level: intOf(pvLevel.value, 1), config: config })
+				}
+				privilegeOpen.value = false
+				uni.showToast({ title: '已保存区域特权 · ' + regionLabel(pvRegion.value), icon: 'none' })
+			} catch (e: any) { toastErr(e) }
+			return
 		}
 		privilegeOpen.value = false
-		uni.showToast({ title: '已保存区域特权 · ' + regionLabel(intOf(pvRegion.value, 0)), icon: 'none' })
+		uni.showToast({ title: '已保存区域特权 · ' + regionLabel(pvRegion.value), icon: 'none' })
+	}
+	async function deletePrivilege(): Promise<void> {
+		if (!isApi || pvRowId.value.length == 0) return
+		try {
+			await userApi.del('/region-level-privileges/' + pvRowId.value)
+			pvRowId.value = ''
+			pvJson.value = '{}'
+			uni.showToast({ title: '已删除该区域特权行', icon: 'none' })
+		} catch (e: any) { toastErr(e) }
 	}
 
 </script>

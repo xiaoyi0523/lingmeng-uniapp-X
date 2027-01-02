@@ -1,6 +1,6 @@
 <template>
-	<!-- 群聊私信：复刻 lingmeng pages_admin/message/conversation-list.uvue 业务（模拟数据，不对接接口）。
-	     筛选 关键词/会话类型/解散状态 + 表格（群头像/成员/圈子/群主/消息数）+ 创建群聊/编辑群信息/详情/解散 + 平台私信策略开关，操作改本地数据。 -->
+	<!-- 群聊私信：复刻 lingmeng pages_admin/message/conversation-list.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。
+	     筛选 关键词/会话类型/解散状态/所属区域 + 表格（群头像/成员/圈子/群主/消息数）+ 创建群聊/编辑群信息/详情/解散 + 平台私信策略开关，演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="群聊私信" crumb="用户体系" active-module="user" active-page="/user/message-conversations">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
@@ -8,17 +8,17 @@
 
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
-				<lm-table title="会话列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无会话数据，会话产生后将在此展示，也可点击「创建群聊」新建" :total="filtered.length" :page="page" :size="pageSize"
+				<lm-table title="会话列表" :columns="cols" :rows="rows" :selectable="false" :has-search="true"
+					empty-text="暂无会话数据，会话产生后将在此展示，也可点击「创建群聊」新建" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn text="平台私信策略" @click="policyOpen = true"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:message-conversations:add" cls="primary" text="+ 创建群聊" @click="openNew"></lm-btn></view>
+					<lm-btn perm="message.conversation:read" text="平台私信策略" @click="openPolicy"></lm-btn>
+					<view class="lm-ml24"><lm-btn perm="message.conversation:write" cls="primary" text="+ 创建群聊" @click="openNew"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 群聊（以当前管理员账号为群主创建；可邀请初始成员）（字段整行，手机端单列） -->
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑群信息' : '创建群聊'" variant="legacy">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑群信息' : '创建群聊'" variant="legacy">
 			<view class="ct-form">
 				<view class="lm-head-row">
 					<image v-if="mAvatar.length > 0" class="lm-avatar" :src="mAvatar" mode="aspectFill"></image>
@@ -57,14 +57,15 @@
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label">初始成员</text>
-							<view class="lm-flex-1"><lm-input v-model="mMembers" placeholder="成员昵称，逗号分隔"></lm-input>
+							<view class="lm-flex-1"><lm-input v-model="mMembers" :placeholder="isApi ? '成员用户 ID，逗号分隔' : '成员昵称，逗号分隔'"></lm-input>
 								<text class="lm-hint">不含群主本人；创建后可继续邀请</text></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w100">
 						<view class="ct-ffield">
-							<text class="ct-ffield-label">所属区域</text>
-							<view class="lm-flex-1"><lm-select v-model="mRegion" :options="regionFormOpts" placeholder="请选择区域"></lm-select></view>
+							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>群主用户 ID</text>
+							<view class="lm-flex-1"><lm-input v-model="mOwnerId" placeholder="创建群聊时必填（owner_id）"></lm-input>
+								<text class="lm-hint">接口模式以该用户为群主创建独立群；圈子群由圈子内创建，后台暂不支持直建</text></view>
 						</view>
 					</view>
 				</view>
@@ -82,30 +83,30 @@
 					<image v-else class="lm-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="lm-person-body lm-person-body--ml24">
 						<text class="lm-card-title">{{ detailItem.name }}</text>
-						<text class="lm-hint">{{ optLabel(typeOpts, detailItem.type) }} · {{ detailItem.members.toString() }} 人 · {{ regionLabel(detailItem.regionId) }}</text>
+						<text class="lm-hint">{{ typeText(detailItem.type) }} · {{ detailItem.member_count.toString() }} 人 · {{ regionLabel(detailItem) }}</text>
 					</view>
 				</view>
 				<view class="ct-prev-kv">
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">会话 ID</text><text class="ct-prev-v">{{ detailItem.id.toString() }}</text>
+						<text class="ct-prev-k">会话 ID</text><text class="ct-prev-v">{{ detailItem.id }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">关联圈子</text><text class="ct-prev-v">{{ detailItem.circleName.length > 0 ? detailItem.circleName : '—' }}</text>
+						<text class="ct-prev-k">关联圈子</text><text class="ct-prev-v">{{ detailItem.circle != null ? detailItem.circle.name : '—' }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">群主</text><text class="ct-prev-v">{{ detailItem.owner.length > 0 ? detailItem.owner : '—' }}</text>
+						<text class="ct-prev-k">群主</text><text class="ct-prev-v">{{ detailItem.owner != null ? detailItem.owner.nickname : '—' }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">消息数</text><text class="ct-prev-v">{{ detailItem.messages.toString() }}</text>
+						<text class="ct-prev-k">消息数</text><text class="ct-prev-v">{{ detailItem.message_count.toString() }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">最近活跃</text><text class="ct-prev-v">{{ detailItem.updatedAt }}</text>
+						<text class="ct-prev-k">最近活跃</text><text class="ct-prev-v">{{ detailItem.last_msg_time != null ? fmtTime(detailItem.last_msg_time) : fmtTime(detailItem.created_at) }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">最后一条消息</text><text class="ct-prev-v">{{ detailItem.lastMessage }}</text>
+						<text class="ct-prev-k">最后一条消息</text><text class="ct-prev-v">{{ lastMessageText(detailItem) }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">状态</text><text class="ct-prev-v">{{ detailItem.dissolved ? '已解散' : '正常' }}</text>
+						<text class="ct-prev-k">状态</text><text class="ct-prev-v">{{ detailItem.is_disbanded ? '已解散' : '正常' }}</text>
 					</view></view>
 				</view>
 
@@ -115,25 +116,18 @@
 				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
 			</template>
 		</lm-form-dialog>
-		<!-- 平台私信策略 -->
+		<!-- 平台私信策略（platform_private_message_enabled：无区域用户是否开启私信） -->
 		<lm-form-dialog v-model="policyOpen" title="平台私信策略" variant="legacy">
 			<view class="ct-form"><view class="ct-form-row">
 				<view class="ct-form-col ct-w100"><view class="ct-ffield">
-					<text class="ct-ffield-label">私信功能</text>
-					<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="policyPrivate" label="开启"></lm-switch></view></view>
-				</view></view>
-				<view class="ct-form-col ct-w100"><view class="ct-ffield">
-					<text class="ct-ffield-label">陌生人私信</text>
-					<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="policyStranger" label="开启"></lm-switch></view></view>
-				</view></view>
-				<view class="ct-form-col ct-w100"><view class="ct-ffield">
-					<text class="ct-ffield-label">群聊创建</text>
-					<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="policyGroup" label="开启"></lm-switch></view></view>
+					<text class="ct-ffield-label">平台私信</text>
+					<view class="lm-flex-1"><view class="lm-pill-row"><lm-switch v-model="policyPrivate" label="开启"></lm-switch></view>
+						<text class="lm-hint">无绑定区域用户是否开启私信；区域用户按各自区域配置</text></view>
 				</view></view>
 			</view></view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="policyOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn cls="primary" text="保存策略" @click="onSavePolicy"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="message.conversation:write" cls="primary" text="保存策略" @click="onSavePolicy"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
@@ -142,20 +136,26 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import { assetUrl } from '../../utils/asset.uts'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
-	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import userApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts } from '../../api/modules/user.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
 
 	type Opt = { label: string, value: string }
-	const regionFormOpts: Opt[] = [
-		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
-		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	const regionFormOpts = ref<Opt[]>([
+		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' },
+		{ label: '郑州区域', value: '3' }
+	])
+	function regionLabel(it: ConvItem): string {
+		if (it.region != null && it.region.name.length > 0) return it.region.name
+		return '平台'
 	}
 	function optLabel(opts: Opt[], v: string): string {
 		for (let i: number = 0; i < opts.length; i++) {
@@ -163,45 +163,81 @@
 		}
 		return v.length > 0 ? v : '—'
 	}
-	function numOf(s: string, dflt: number): number {
-		const n: number = parseFloat(s.trim())
-		return isNaN(n) ? dflt : n
-	}
-	function intOf(s: string, dflt: number): number {
-		const n: number = parseInt(s.trim())
-		return isNaN(n) ? dflt : n
-	}
+
+
 
 	const typeOpts: Opt[] = [
-		{ label: '全部', value: '' }, { label: '私聊', value: 'private' },
-		{ label: '独立群', value: 'group' }, { label: '圈子群', value: 'circle_group' }
+		{ label: '全部', value: '' }, { label: '私聊', value: '0' },
+		{ label: '独立群', value: '1' }, { label: '圈子群', value: '2' }
 	]
+	function typeText(type: number): string {
+		if (type == 0) return '私聊'
+		if (type == 2) return '圈子群'
+		return '独立群'
+	}
+	function lastMessageText(it: ConvItem): string {
+		if (it.last_message != null && it.last_message.content.length > 0) return it.last_message.content
+		return it.is_disbanded ? '群聊已解散' : '—'
+	}
+	function convName(it: ConvItem): string {
+		if (it.name.length > 0) return it.name
+		if (it.private_users != null && it.private_users.length > 0) {
+			const names: string[] = []
+			for (let i: number = 0; i < it.private_users.length; i++) names.push(it.private_users[i].nickname)
+			return names.join(' ↔ ')
+		}
+		return '会话 ' + it.id
+	}
 	const dissolvedOpts: Opt[] = [
 		{ label: '不限', value: '' }, { label: '未解散', value: '0' }, { label: '已解散', value: '1' }
 	]
 	const groupTypeOpts: Opt[] = [
-		{ label: '独立群', value: 'group' }, { label: '圈子群', value: 'circle_group' }
+		{ label: '独立群', value: '1' }, { label: '圈子群', value: '2' }
 	]
 
-	// 字段对照源 ConversationItem：type(private/group/circle_group)/name/avatar/member_count/circle_name/owner/dissolved/message_count/region_id/updated_at
+	// 后端真实字段（AdminConversationListItem）：type 0私聊/1独立群/2圈子群，last_msg_time/created_at epoch 秒
+	type UserBrief = { id: string, nickname: string, username: string, avatar: string }
 	type ConvItem = {
-		id: number, type: string, name: string, avatar: string, members: number,
-		circleName: string, owner: string, dissolved: boolean, messages: number,
-		regionId: number, updatedAt: string, lastMessage: string
+		id: string, type: number, name: string, avatar: string,
+		owner_id: string | null, circle_id: string | null, member_count: number,
+		is_disbanded: boolean, last_msg_id: string | null, last_msg_time: number | null,
+		message_count: number,
+		last_message: { id: string, sender_id: string, type: number, content: string, created_at: number } | null,
+		created_at: number, owner: UserBrief | null,
+		circle: { id: string, name: string, avatar: string } | null,
+		region: { id: string, name: string, logo: string } | null,
+		private_users: UserBrief[] | null
+	}
+	function demoRow(id: string, type: number, name: string, avatar: string, members: number,
+		circleName: string, ownerName: string, disbanded: boolean, messages: number,
+		regionId: string, regionName: string, lastMsgTime: number, lastContent: string): ConvItem {
+		return {
+			id: id, type: type, name: name, avatar: avatar,
+			owner_id: ownerName.length > 0 ? id : null,
+			circle_id: circleName.length > 0 ? id : null, member_count: members,
+			is_disbanded: disbanded, last_msg_id: id, last_msg_time: lastMsgTime,
+			message_count: messages,
+			last_message: { id: id, sender_id: id, type: 0, content: lastContent, created_at: lastMsgTime },
+			created_at: lastMsgTime - 86400,
+			owner: ownerName.length > 0 ? { id: id, nickname: ownerName, username: '', avatar: '' } : null,
+			circle: circleName.length > 0 ? { id: id, name: circleName, avatar: '' } : null,
+			region: regionId.length > 0 ? { id: regionId, name: regionName, logo: '' } : null,
+			private_users: null
+		}
 	}
 	const store = ref<ConvItem[]>([
-		{ id: 1, type: 'circle_group', name: '武汉校园生活圈官方群', avatar: '../../static/mock/logo-circle-1.png', members: 1284, circleName: '武汉校园生活圈', owner: '江城小亦', dissolved: false, messages: 56210, regionId: 1, updatedAt: '2026-12-31 23:02', lastMessage: '跨年夜江滩烟花集合啦' },
-		{ id: 2, type: 'group', name: '考研互助打卡群', avatar: '../../static/mock/logo-circle-4.png', members: 486, circleName: '', owner: '上岸学姐', dissolved: false, messages: 12840, regionId: 0, updatedAt: '2026-12-31 22:15', lastMessage: '今日打卡完成 92 人' },
-		{ id: 3, type: 'private', name: '江城小亦 ↔ 珞珈山下', avatar: '../../static/mock/photo-2.png', members: 2, circleName: '', owner: '', dissolved: false, messages: 342, regionId: 1, updatedAt: '2026-12-31 21:40', lastMessage: '教材还在吗，明天面交' },
-		{ id: 4, type: 'circle_group', name: '长沙美食探店群', avatar: '../../static/mock/logo-circle-3.png', members: 862, circleName: '长沙美食探店', owner: '星城吃货', dissolved: false, messages: 21450, regionId: 2, updatedAt: '2026-12-31 20:18', lastMessage: '这家湘菜馆排队两小时' },
-		{ id: 5, type: 'group', name: '郑州夜跑约跑群', avatar: '../../static/mock/logo-circle-5.png', members: 318, circleName: '', owner: '黄河风', dissolved: false, messages: 6930, regionId: 3, updatedAt: '2026-12-30 21:05', lastMessage: '周六夜跑路线已发' },
-		{ id: 6, type: 'private', name: '星城吃货 ↔ 橘子洲头', avatar: '../../static/mock/photo-8.png', members: 2, circleName: '', owner: '', dissolved: false, messages: 128, regionId: 2, updatedAt: '2026-12-30 19:26', lastMessage: '周末去橘子洲吗' },
-		{ id: 7, type: 'group', name: '闲置数码交流群', avatar: '../../static/mock/logo-circle-10.png', members: 204, circleName: '', owner: '数码老白', dissolved: true, messages: 3120, regionId: 0, updatedAt: '2026-12-18 10:44', lastMessage: '群聊已解散' },
-		{ id: 8, type: 'circle_group', name: '萌宠日常群', avatar: '../../static/mock/logo-circle-6.png', members: 1045, circleName: '萌宠日常', owner: '铲屎官阿橘', dissolved: false, messages: 38760, regionId: 0, updatedAt: '2026-12-31 18:52', lastMessage: '阿橘今天又睡键盘了' },
-		{ id: 9, type: 'private', name: '官方助手 ↔ 江城小亦', avatar: '../../static/logo.png', members: 2, circleName: '', owner: '官方助手', dissolved: false, messages: 56, regionId: 0, updatedAt: '2026-12-31 09:00', lastMessage: '欢迎使用官方助手' },
-		{ id: 10, type: 'group', name: '武汉兼职避坑群', avatar: '../../static/mock/logo-circle-7.png', members: 167, circleName: '', owner: '光谷HR', dissolved: true, messages: 1980, regionId: 1, updatedAt: '2026-12-20 15:31', lastMessage: '群聊已解散' }
+		demoRow('1', 2, '武汉校园生活圈官方群', '../../static/mock/logo-circle-1.png', 1284, '武汉校园生活圈', '江城小亦', false, 56210, '1', '武汉区域', 1796142120, '跨年夜江滩烟花集合啦'),
+		demoRow('2', 1, '考研互助打卡群', '../../static/mock/logo-circle-4.png', 486, '', '上岸学姐', false, 12840, '', '', 1796139300, '今日打卡完成 92 人'),
+		demoRow('3', 0, '江城小亦 ↔ 珞珈山下', '../../static/mock/photo-2.png', 2, '', '', false, 342, '1', '武汉区域', 1796137200, '教材还在吗，明天面交'),
+		demoRow('4', 2, '长沙美食探店群', '../../static/mock/logo-circle-3.png', 862, '长沙美食探店', '星城吃货', false, 21450, '2', '长沙区域', 1796132280, '这家湘菜馆排队两小时'),
+		demoRow('5', 1, '郑州夜跑约跑群', '../../static/mock/logo-circle-5.png', 318, '', '黄河风', false, 6930, '3', '郑州区域', 1796048700, '周六夜跑路线已发'),
+		demoRow('6', 0, '星城吃货 ↔ 橘子洲头', '../../static/mock/photo-8.png', 2, '', '', false, 128, '2', '长沙区域', 1796042760, '周末去橘子洲吗'),
+		demoRow('7', 1, '闲置数码交流群', '../../static/mock/logo-circle-10.png', 204, '', '数码老白', true, 3120, '', '', 1794986640, '群聊已解散'),
+		demoRow('8', 2, '萌宠日常群', '../../static/mock/logo-circle-6.png', 1045, '萌宠日常', '铲屎官阿橘', false, 38760, '', '', 1796127120, '阿橘今天又睡键盘了'),
+		demoRow('9', 0, '官方助手 ↔ 江城小亦', '../../static/logo.png', 2, '', '官方助手', false, 56, '', '', 1796091600, '欢迎使用官方助手'),
+		demoRow('10', 1, '武汉兼职避坑群', '../../static/mock/logo-circle-7.png', 167, '', '光谷HR', true, 1980, '1', '武汉区域', 1795164660, '群聊已解散')
 	])
-	function findItem(id: number): ConvItem | null {
+	function findItem(id: string): ConvItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -212,13 +248,7 @@
 		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
 		store.value = list
 	}
-	function removeItem(id: number): void {
-		const list: ConvItem[] = []
-		for (let i: number = 0; i < store.value.length; i++) {
-			if (store.value[i].id != id) list.push(store.value[i])
-		}
-		store.value = list
-	}
+
 	function prependItem(item: ConvItem): void {
 		const list: ConvItem[] = [item]
 		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
@@ -239,6 +269,7 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: regionFilter.value, options: [{ label: '全部区域', value: '' } as FilterOption].concat(regionFormOpts.value as FilterOption[]) },
 		{ label: '关键词', key: 'kw', type: '', placeholder: '搜索会话名称、群主、圈子', value: f_kw.value, options: [] as FilterOption[] },
 		{ label: '会话类型', key: 'type', type: 'select', placeholder: '全部', value: f_type.value, options: typeOpts as FilterOption[] },
 		{ label: '解散状态', key: 'dissolved', type: 'select', placeholder: '不限', value: f_dissolved.value, options: dissolvedOpts as FilterOption[] }
@@ -259,21 +290,22 @@
 	}
 	function onQuery(): void {
 		page.value = 1
-		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个会话', icon: 'none' })
+		uni.showToast({ title: '查询完成，共 ' + (isApi ? total.value : filtered.value.length).toString() + ' 个会话', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
 
 	const filtered = computed<ConvItem[]>(() => {
+		if (isApi) return store.value
 		const out: ConvItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			const it: ConvItem = store.value[i]
-			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			if (!rowInScope(it.region != null ? parseInt(it.region.id) : 0, regionFilter.value)) continue
 			const kw: string = f_kw.value.trim()
-			if (kw.length > 0 && it.name.indexOf(kw) < 0 && it.owner.indexOf(kw) < 0 && it.circleName.indexOf(kw) < 0) continue
-			if (f_type.value.length > 0 && it.type != f_type.value) continue
-			if (f_dissolved.value == '1' && !it.dissolved) continue
-			if (f_dissolved.value == '0' && it.dissolved) continue
+			if (kw.length > 0 && convName(it).indexOf(kw) < 0 && (it.owner == null || it.owner.nickname.indexOf(kw) < 0) && (it.circle == null || it.circle.name.indexOf(kw) < 0)) continue
+			if (f_type.value.length > 0 && it.type.toString() != f_type.value) continue
+			if (f_dissolved.value == '1' && !it.is_disbanded) continue
+			if (f_dissolved.value == '0' && it.is_disbanded) continue
 			out.push(it)
 		}
 
@@ -286,138 +318,215 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const it: ConvItem = filtered.value[i]
 			const acts: PtAct[] = []
 			acts.push(ptLabelAct('detail', '详情', '#377DFF'))
-			if (it.type != 'private' && !it.dissolved) {
+			if (it.type != 0 && !it.is_disbanded) {
 				acts.push(ptLabelAct('edit', '编辑', '#606266'))
 				acts.push(ptLabelAct('dissolve', '解散', '#E5484D'))
 			}
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			out.push(ptRow(it.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
-				ptMedia('conv', it.name, it.lastMessage, it.avatar),
-				ptPill('type', optLabel(typeOpts, it.type) + (it.dissolved ? ' · 已解散' : ''), it.dissolved ? 'gray' : (it.type == 'private' ? 'orange' : 'blue')),
-				ptCell('members', 'text', it.members.toString() + ' 人'),
-				ptCell('circle', 'text', it.circleName.length > 0 ? it.circleName : '—'),
-				ptCell('owner', 'text', it.owner.length > 0 ? it.owner : '—'),
-				ptCell('messages', 'text', it.messages.toString()),
-				ptCell('region', 'text', regionLabel(it.regionId)),
-				ptCell('updated', 'text', it.updatedAt),
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
+				ptMedia('conv', convName(it), lastMessageText(it), it.avatar),
+				ptPill('type', typeText(it.type) + (it.is_disbanded ? ' · 已解散' : ''), it.is_disbanded ? 'gray' : (it.type == 0 ? 'orange' : 'blue')),
+				ptCell('members', 'text', it.member_count.toString() + ' 人'),
+				ptCell('circle', 'text', it.circle != null ? it.circle.name : '—'),
+				ptCell('owner', 'text', it.owner != null ? it.owner.nickname : '—'),
+				ptCell('messages', 'text', it.message_count.toString()),
+				ptCell('region', 'text', regionLabel(it)),
+				ptCell('updated', 'text', it.last_msg_time != null ? fmtTime(it.last_msg_time) : fmtTime(it.created_at)),
 				ops
 			]))
 		}
 		return out
 	})
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value, keyword: f_kw.value.trim() }
+			if (f_type.value.length > 0) params.type = f_type.value
+			if (f_dissolved.value.length > 0) params.is_disbanded = f_dissolved.value == '1'
+			if (regionFilter.value.length > 0) params.region_id = regionFilter.value
+			const data: any = await userApi.get('/message/conversations/admin', params)
+			store.value = rowsOf(data) as ConvItem[]
+			total.value = totalOf(data)
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([f_kw, f_type, f_dissolved, regionFilter, page, pageSize], queueLoad)
+	onMounted(async () => {
+		regionFormOpts.value = await loadRegionOpts(regionFormOpts.value, '')
+		load()
+	})
 
 	const detailOpen = ref(false)
-	const detailId = ref(0)
+	const detailId = ref('')
+	const emptyItem: ConvItem = demoRow('', 1, '', '', 0, '', '', false, 0, '', '', 0, '')
 	const detailItem = computed<ConvItem>(() => {
 		const it: ConvItem | null = findItem(detailId.value)
-		return it != null ? it : { id: 0, type: '', name: '', avatar: '', members: 0, circleName: '', owner: '', dissolved: false, messages: 0, regionId: 0, updatedAt: '', lastMessage: '' }
+		return it != null ? it : emptyItem
 	})
-	const detailTitle = computed<string>(() => '会话详情 · ' + detailItem.value.name)
-	function openDetail(id: number): void {
+	const detailTitle = computed<string>(() => '会话详情 · ' + convName(detailItem.value))
+	function openDetail(id: string): void {
 		detailId.value = id
 		detailOpen.value = true
 	}
 
 	const dialogOpen = ref(false)
-	const editId = ref(0)
-	const mGroupType = ref('group')
+	const editId = ref('')
+	const mGroupType = ref('1')
 	const mName = ref('')
 	const mAvatar = ref('')
 	const assetPickerOn = ref(false)
 	const mCircle = ref('')
 	const mMembers = ref('')
-	const mRegion = ref('0')
+	const mOwnerId = ref('')
 	function openNew(): void {
-		editId.value = 0
-		mGroupType.value = 'group'
+		editId.value = ''
+		mGroupType.value = '1'
 		mName.value = ''
 		mAvatar.value = ''
 		mCircle.value = ''
 		mMembers.value = ''
-		mRegion.value = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
+		mOwnerId.value = ''
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const it: ConvItem | null = findItem(id)
 		if (it == null) return
 		editId.value = id
-		mGroupType.value = it.type == 'circle_group' ? 'circle_group' : 'group'
+		mGroupType.value = it.type == 2 ? '2' : '1'
 		mName.value = it.name
 		mAvatar.value = it.avatar
-		mCircle.value = it.circleName
+		mCircle.value = it.circle != null ? it.circle.name : ''
 		mMembers.value = ''
-		mRegion.value = it.regionId.toString()
+		mOwnerId.value = it.owner_id != null ? it.owner_id : ''
 		dialogOpen.value = true
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		if (mName.value.trim().length == 0) {
 			uni.showToast({ title: '请输入群名称', icon: 'none' })
 			return
 		}
-		if (mGroupType.value == 'circle_group' && mCircle.value.trim().length == 0) {
+		if (mGroupType.value == '2' && mCircle.value.trim().length == 0) {
 			uni.showToast({ title: '圈子群请选择关联圈子', icon: 'none' })
 			return
 		}
-		if (editId.value > 0) {
+		if (isApi) {
+			try {
+				if (editId.value.length > 0) {
+					await userApi.put('/message/conversations/admin/' + editId.value, {
+						name: mName.value.trim(), avatar: mAvatar.value.trim()
+					})
+				} else {
+					if (mGroupType.value == '2') {
+						uni.showToast({ title: '后台暂不支持直建圈子群，请在圈子内创建', icon: 'none' })
+						return
+					}
+					if (mOwnerId.value.trim().length == 0) {
+						uni.showToast({ title: '请填写群主用户 ID', icon: 'none' })
+						return
+					}
+					const memberIds: string[] = []
+					const parts: string[] = mMembers.value.split(',')
+					for (let i: number = 0; i < parts.length; i++) {
+						const v: string = parts[i].trim()
+						if (v.length > 0) memberIds.push(v)
+					}
+					await userApi.post('/message/conversations/admin', {
+						name: mName.value.trim(), avatar: mAvatar.value.trim(),
+						owner_id: mOwnerId.value.trim(), member_ids: memberIds
+					})
+				}
+				dialogOpen.value = false
+				uni.showToast({ title: '保存成功 · ' + mName.value.trim(), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const it: ConvItem | null = findItem(editId.value)
 			if (it == null) return
 			it.name = mName.value.trim()
 			if (mAvatar.value.trim().length > 0) it.avatar = mAvatar.value.trim()
-			it.circleName = mCircle.value.trim()
-			it.type = mGroupType.value
-			it.regionId = intOf(mRegion.value, 0)
+			it.type = parseInt(mGroupType.value)
 			refresh()
 			uni.showToast({ title: '已保存群信息 · ' + mName.value.trim(), icon: 'none' })
 		} else {
-			prependItem({ id: Date.now(), type: mGroupType.value, name: mName.value.trim(), avatar: mAvatar.value.trim(), members: 1, circleName: mCircle.value.trim(), owner: '平台管理员', dissolved: false, messages: 0, regionId: intOf(mRegion.value, 0), updatedAt: '刚刚', lastMessage: '群聊创建成功' })
+			const now: number = Math.floor(Date.now() / 1000)
+			prependItem(demoRow(Date.now().toString(), parseInt(mGroupType.value), mName.value.trim(), mAvatar.value.trim(), 1, mCircle.value.trim(), '平台管理员', false, 0, '', '', now, '群聊创建成功'))
 			uni.showToast({ title: '已创建群聊 · ' + mName.value.trim(), icon: 'none' })
 		}
 		dialogOpen.value = false
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const it: ConvItem | null = findItem(confirmId.value)
-		const name: string = it != null ? (it.name) : ''
-
+		const name: string = it != null ? convName(it) : ''
 		return { title: '解散群聊', desc: '确认解散群聊「' + name + '」吗？解散后成员将无法继续发言。', okText: '确定解散', primary: false }
 	})
-	function askConfirm(id: number, kind: string): void {
-		confirmId.value = id
-		confirmKind.value = kind
-		confirmOpen.value = true
-	}
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		const it: ConvItem | null = findItem(id)
 		if (it == null) return
 		if (key == 'detail') { openDetail(id); return }
 		if (key == 'edit') { openEdit(id); return }
-		if (key == 'dissolve') { askConfirm(id, 'delete'); return }
+		if (key == 'dissolve') {
+			confirmId.value = id
+			confirmKind.value = 'dissolve'
+			confirmOpen.value = true
+		}
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		const it: ConvItem | null = findItem(confirmId.value)
 		if (it == null) return
-		it.dissolved = true
-		it.lastMessage = '群聊已解散'
+		if (isApi) {
+			try {
+				await userApi.post('/message/conversations/admin/' + it.id + '/disband', {})
+				uni.showToast({ title: '已解散群聊 · ' + convName(it), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		it.is_disbanded = true
+		it.last_message = { id: it.id, sender_id: it.id, type: 0, content: '群聊已解散', created_at: Math.floor(Date.now() / 1000) }
 		refresh()
-		uni.showToast({ title: '已解散群聊 · ' + it.name, icon: 'none' })
+		uni.showToast({ title: '已解散群聊 · ' + convName(it), icon: 'none' })
 	}
 
 	const policyOpen = ref(false)
 	const policyPrivate = ref(true)
-	const policyStranger = ref(false)
-	const policyGroup = ref(true)
-	function onSavePolicy(): void {
+	async function openPolicy(): Promise<void> {
+		policyOpen.value = true
+		if (!isApi) return
+		try {
+			const data: any = await userApi.get('/message/conversations/admin/platform-private-message-policy')
+			policyPrivate.value = (data.platform_private_message_enabled ?? true) as boolean
+		} catch (e: any) { toastErr(e) }
+	}
+	async function onSavePolicy(): Promise<void> {
+		if (isApi) {
+			try {
+				await userApi.put('/message/conversations/admin/platform-private-message-policy', {
+					platform_private_message_enabled: policyPrivate.value
+				})
+				policyOpen.value = false
+				uni.showToast({ title: '平台私信策略已保存', icon: 'none' })
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		policyOpen.value = false
 		uni.showToast({ title: '平台私信策略已保存', icon: 'none' })
 	}

@@ -1,6 +1,6 @@
 <template>
-	<!-- 用户拉黑：复刻 lingmeng pages_admin/user/block-list.uvue 业务（模拟数据，不对接接口）。
-	     筛选 关键字 + 表格（拉黑者/被拉黑双头像、拉黑时间）+ 详情弹窗 + 解除拉黑，操作改本地数据。 -->
+	<!-- 用户拉黑：复刻 lingmeng pages_admin/user/block-list.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。
+	     筛选 关键字/所属区域 + 表格（拉黑者/被拉黑双头像、拉黑时间）+ 详情弹窗 + 解除拉黑/批量解除，演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="用户拉黑" crumb="用户体系" active-module="user" active-page="/user/user-block">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
@@ -9,9 +9,9 @@
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
 				<lm-table title="拉黑记录列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无拉黑记录，调整区域筛选或稍后再试" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-
+					empty-text="暂无拉黑记录，调整区域筛选或稍后再试" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="user.block:write" text="批量解除" @click="askBatchUnblock"></lm-btn>
 				</lm-table>
 			</lm-card>
 		</view>
@@ -20,35 +20,35 @@
 		<lm-form-dialog v-model="detailOpen" :title="detailTitle" variant="legacy">
 			<view class="ct-form">
 				<view class="lm-head-row">
-					<image v-if="detailItem.blockerAvatar.length > 0" class="lm-avatar lm-avatar--round" :src="detailItem.blockerAvatar" mode="aspectFill"></image>
+					<image v-if="detailItem.blocker != null ? detailItem.blocker.avatar : ''.length > 0" class="lm-avatar lm-avatar--round" :src="detailItem.blocker != null ? detailItem.blocker.avatar : ''" mode="aspectFill"></image>
 					<image v-else class="lm-avatar-ph lm-avatar-ph--round" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="lm-person-body lm-person-body--ml24">
-						<text class="lm-card-title">{{ detailItem.blocker }} 拉黑了 {{ detailItem.blocked }}</text>
-						<text class="lm-hint">{{ regionLabel(detailItem.regionId) }} · {{ detailItem.createdAt }}</text>
+						<text class="lm-card-title">{{ detailItem.blocker != null ? detailItem.blocker.nickname : '—' }} 拉黑了 {{ detailItem.blocked != null ? detailItem.blocked.nickname : '—' }}</text>
+						<text class="lm-hint">{{ regionLabel(detailItem) }} · {{ fmtTime(detailItem.created_at) }}</text>
 					</view>
-					<image v-if="detailItem.blockedAvatar.length > 0" class="lm-avatar lm-avatar--round" :src="detailItem.blockedAvatar" mode="aspectFill"></image>
+					<image v-if="detailItem.blocked != null ? detailItem.blocked.avatar : ''.length > 0" class="lm-avatar lm-avatar--round" :src="detailItem.blocked != null ? detailItem.blocked.avatar : ''" mode="aspectFill"></image>
 				</view>
 				<view class="ct-prev-kv">
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">拉黑者</text><text class="ct-prev-v">{{ detailItem.blocker }}</text>
+						<text class="ct-prev-k">拉黑者</text><text class="ct-prev-v">{{ detailItem.blocker != null ? detailItem.blocker.nickname : '—' }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">被拉黑</text><text class="ct-prev-v">{{ detailItem.blocked }}</text>
+						<text class="ct-prev-k">被拉黑</text><text class="ct-prev-v">{{ detailItem.blocked != null ? detailItem.blocked.nickname : '—' }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
 						<text class="ct-prev-k">拉黑原因</text><text class="ct-prev-v">{{ detailItem.reason.length > 0 ? detailItem.reason : '—' }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">区域</text><text class="ct-prev-v">{{ regionLabel(detailItem.regionId) }}</text>
+						<text class="ct-prev-k">区域</text><text class="ct-prev-v">{{ regionLabel(detailItem) }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">拉黑时间</text><text class="ct-prev-v">{{ detailItem.createdAt }}</text>
+						<text class="ct-prev-k">拉黑时间</text><text class="ct-prev-v">{{ fmtTime(detailItem.created_at) }}</text>
 					</view></view>
 				</view>
 
 			</view>
 			<template v-slot:footer>
-				<view class="lm-ml24"><lm-btn cls="primary" text="解除拉黑" @click="unblockFromDetail"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="user.block:write" cls="primary" text="解除拉黑" @click="unblockFromDetail"></lm-btn></view>
 				<lm-btn text="关闭" @click="detailOpen = false"></lm-btn>
 			</template>
 		</lm-form-dialog>
@@ -57,73 +57,67 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptPerson, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
-	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import userApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts } from '../../api/modules/user.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
+	const checkedIds = ref<string[]>([])
 
 	type Opt = { label: string, value: string }
-	const regionFormOpts: Opt[] = [
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
-	}
-	function optLabel(opts: Opt[], v: string): string {
-		for (let i: number = 0; i < opts.length; i++) {
-			if (opts[i].value == v) return opts[i].label
+	])
+	function regionLabel(it: BlockItem): string {
+		if (it.region_id == null) return '—'
+		if (!isApi) return it.region_id == '0' ? '平台' : regionName(parseInt(it.region_id))
+		for (let i: number = 0; i < regionFormOpts.value.length; i++) {
+			if (regionFormOpts.value[i].value == it.region_id) return regionFormOpts.value[i].label
 		}
-		return v.length > 0 ? v : '—'
-	}
-	function numOf(s: string, dflt: number): number {
-		const n: number = parseFloat(s.trim())
-		return isNaN(n) ? dflt : n
-	}
-	function intOf(s: string, dflt: number): number {
-		const n: number = parseInt(s.trim())
-		return isNaN(n) ? dflt : n
+		return '区域 ' + it.region_id
 	}
 
-	// 字段对照源 UserBlockListItem：blocker/blocked(nickname/avatar)/region_id/created_at/reason
+
+
+
+	// 后端真实字段（UserBlockItem）：blocker/blocked 为用户摘要嵌套，region_id 可空，created_at epoch 秒
+	type BlockBrief = { id: string, nickname: string, username: string, avatar: string, region_id: string | null }
 	type BlockItem = {
-		id: number, blocker: string, blockerAvatar: string, blocked: string,
-		blockedAvatar: string, reason: string, regionId: number, createdAt: string
+		id: string, blocker_id: string, blocked_id: string, reason: string,
+		region_id: string | null, created_at: number,
+		blocker: BlockBrief | null, blocked: BlockBrief | null
 	}
 	const store = ref<BlockItem[]>([
-		{ id: 1, blocker: '珞珈山下', blockerAvatar: '../../static/mock/photo-2.png', blocked: '光谷HR', blockedAvatar: '../../static/mock/photo-4.png', reason: '兼职广告骚扰私信', regionId: 1, createdAt: '2026-12-20 10:14' },
-		{ id: 2, blocker: '星城吃货', blockerAvatar: '../../static/mock/photo-3.png', blocked: '清晨瑜伽', blockedAvatar: '../../static/mock/photo-2.png', reason: '评论区反复引流', regionId: 2, createdAt: '2026-12-22 15:40' },
-		{ id: 3, blocker: '江城小亦', blockerAvatar: '../../static/mock/photo-1.png', blocked: '光谷HR', blockedAvatar: '../../static/mock/photo-4.png', reason: '收取押金的岗位私信', regionId: 1, createdAt: '2026-12-23 09:02' },
-		{ id: 4, blocker: '上岸学姐', blockerAvatar: '../../static/mock/photo-5.png', blocked: '嵩山路少年', blockedAvatar: '../../static/mock/photo-8.png', reason: '盗版课程兜售', regionId: 0, createdAt: '2026-12-25 20:31' },
-		{ id: 5, blocker: '黄河风', blockerAvatar: '../../static/mock/photo-6.png', blocked: '橘子洲头', blockedAvatar: '../../static/mock/photo-8.png', reason: '线下活动爽约争执', regionId: 3, createdAt: '2026-12-27 07:48' },
-		{ id: 6, blocker: '铲屎官阿橘', blockerAvatar: '../../static/mock/photo-7.png', blocked: '清晨瑜伽', blockedAvatar: '../../static/mock/photo-2.png', reason: '宠物用品广告刷屏', regionId: 0, createdAt: '2026-12-28 12:19' },
-		{ id: 7, blocker: '过早达人', blockerAvatar: '../../static/mock/photo-1.png', blocked: '星城吃货', blockedAvatar: '../../static/mock/photo-3.png', reason: '探店评论纠纷', regionId: 1, createdAt: '2026-12-29 08:55' },
-		{ id: 8, blocker: '橘子洲头', blockerAvatar: '../../static/mock/photo-8.png', blocked: '黄河风', blockedAvatar: '../../static/mock/photo-6.png', reason: '互拉黑', regionId: 2, createdAt: '2026-12-30 19:07' }
+		{ id: '1', blocker_id: '2000', blocked_id: '2001', reason: '兼职广告骚扰私信', region_id: '1', created_at: 1797752040, blocker: { id: '2000', nickname: '珞珈山下', username: 'user2000', avatar: '../../static/mock/photo-2.png', region_id: '1' }, blocked: { id: '2001', nickname: '光谷HR', username: 'user2001', avatar: '../../static/mock/photo-4.png', region_id: '1' } },
+		{ id: '2', blocker_id: '2002', blocked_id: '2003', reason: '评论区反复引流', region_id: '2', created_at: 1797937200, blocker: { id: '2002', nickname: '星城吃货', username: 'user2002', avatar: '../../static/mock/photo-3.png', region_id: '2' }, blocked: { id: '2003', nickname: '清晨瑜伽', username: 'user2003', avatar: '../../static/mock/photo-2.png', region_id: '2' } },
+		{ id: '3', blocker_id: '2004', blocked_id: '2005', reason: '收取押金的岗位私信', region_id: '1', created_at: 1797999720, blocker: { id: '2004', nickname: '江城小亦', username: 'user2004', avatar: '../../static/mock/photo-1.png', region_id: '1' }, blocked: { id: '2005', nickname: '光谷HR', username: 'user2005', avatar: '../../static/mock/photo-4.png', region_id: '1' } },
+		{ id: '4', blocker_id: '2006', blocked_id: '2007', reason: '盗版课程兜售', region_id: '0', created_at: 1798221060, blocker: { id: '2006', nickname: '上岸学姐', username: 'user2006', avatar: '../../static/mock/photo-5.png', region_id: '0' }, blocked: { id: '2007', nickname: '嵩山路少年', username: 'user2007', avatar: '../../static/mock/photo-8.png', region_id: '0' } },
+		{ id: '5', blocker_id: '2008', blocked_id: '2009', reason: '线下活动爽约争执', region_id: '3', created_at: 1798346880, blocker: { id: '2008', nickname: '黄河风', username: 'user2008', avatar: '../../static/mock/photo-6.png', region_id: '3' }, blocked: { id: '2009', nickname: '橘子洲头', username: 'user2009', avatar: '../../static/mock/photo-8.png', region_id: '3' } },
+		{ id: '6', blocker_id: '2010', blocked_id: '2011', reason: '宠物用品广告刷屏', region_id: '0', created_at: 1798453140, blocker: { id: '2010', nickname: '铲屎官阿橘', username: 'user2010', avatar: '../../static/mock/photo-7.png', region_id: '0' }, blocked: { id: '2011', nickname: '清晨瑜伽', username: 'user2011', avatar: '../../static/mock/photo-2.png', region_id: '0' } },
+		{ id: '7', blocker_id: '2012', blocked_id: '2013', reason: '探店评论纠纷', region_id: '1', created_at: 1798527300, blocker: { id: '2012', nickname: '过早达人', username: 'user2012', avatar: '../../static/mock/photo-1.png', region_id: '1' }, blocked: { id: '2013', nickname: '星城吃货', username: 'user2013', avatar: '../../static/mock/photo-3.png', region_id: '1' } },
+		{ id: '8', blocker_id: '2014', blocked_id: '2015', reason: '互拉黑', region_id: '2', created_at: 1798652820, blocker: { id: '2014', nickname: '橘子洲头', username: 'user2014', avatar: '../../static/mock/photo-8.png', region_id: '2' }, blocked: { id: '2015', nickname: '黄河风', username: 'user2015', avatar: '../../static/mock/photo-6.png', region_id: '2' } }
 	])
-	function findItem(id: number): BlockItem | null {
+	function findItem(id: string): BlockItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
 		return null
 	}
-	function refresh(): void {
-		const list: BlockItem[] = []
-		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
-		store.value = list
-	}
-	function removeItem(id: number): void {
+
+	function removeItem(id: string): void {
 		const list: BlockItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id != id) list.push(store.value[i])
 		}
 		store.value = list
 	}
-	function prependItem(item: BlockItem): void {
-		const list: BlockItem[] = [item]
-		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
-		store.value = list
-	}
+
 
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
@@ -137,6 +131,7 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: regionFilter.value, options: [{ label: '全部区域', value: '' } as FilterOption].concat(regionFormOpts.value as FilterOption[]) },
 		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索拉黑者或被拉黑者昵称', value: f_kw.value, options: [] as FilterOption[] }
 	])
 	function onFilterChange(key: string, value: string): void {
@@ -151,18 +146,19 @@
 	}
 	function onQuery(): void {
 		page.value = 1
-		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条条记录', icon: 'none' })
+		uni.showToast({ title: '查询完成，共 ' + (isApi ? total.value : filtered.value.length).toString() + ' 条记录', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
 
 	const filtered = computed<BlockItem[]>(() => {
+		if (isApi) return store.value
 		const out: BlockItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			const it: BlockItem = store.value[i]
-			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			if (!rowInScope(it.region_id != null ? parseInt(it.region_id) : 0, regionFilter.value)) continue
 			const kw: string = f_kw.value.trim()
-			if (kw.length > 0 && it.blocker.indexOf(kw) < 0 && it.blocked.indexOf(kw) < 0) continue
+			if (kw.length > 0 && (it.blocker == null || it.blocker.nickname.indexOf(kw) < 0) && (it.blocked == null || it.blocked.nickname.indexOf(kw) < 0)) continue
 			out.push(it)
 		}
 
@@ -174,7 +170,7 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const it: BlockItem = filtered.value[i]
 			const acts: PtAct[] = []
@@ -183,61 +179,122 @@
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			out.push(ptRow(it.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
-				ptPerson('blocker', it.blocker, '拉黑者', it.blockerAvatar),
-				ptPerson('blocked', it.blocked, '被拉黑', it.blockedAvatar),
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
+				ptPerson('blocker', it.blocker != null ? it.blocker.nickname : '—', '拉黑者', it.blocker != null ? it.blocker.avatar : ''),
+				ptPerson('blocked', it.blocked != null ? it.blocked.nickname : '—', '被拉黑', it.blocked != null ? it.blocked.avatar : ''),
 				ptCell('reason', 'text', it.reason.length > 0 ? it.reason : '—'),
-				ptCell('region', 'text', regionLabel(it.regionId)),
-				ptCell('created', 'text', it.createdAt),
+				ptCell('region', 'text', regionLabel(it)),
+				ptCell('created', 'text', fmtTime(it.created_at)),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(it.id) >= 0
 		}
 		return out
 	})
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value, keyword: f_kw.value.trim() }
+			if (regionFilter.value.length > 0 && regionFilter.value != '0') params.region_id = regionFilter.value
+			const data: any = await userApi.get('/user/blocks', params)
+			store.value = rowsOf(data) as BlockItem[]
+			total.value = totalOf(data)
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([f_kw, regionFilter, page, pageSize], queueLoad)
+	onMounted(async () => {
+		regionFormOpts.value = await loadRegionOpts(regionFormOpts.value, '平台')
+		load()
+	})
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
 
 	const detailOpen = ref(false)
-	const detailId = ref(0)
+	const detailId = ref('')
 	const detailItem = computed<BlockItem>(() => {
 		const it: BlockItem | null = findItem(detailId.value)
-		return it != null ? it : { id: 0, blocker: '', blockerAvatar: '', blocked: '', blockedAvatar: '', reason: '', regionId: 0, createdAt: '' }
+		return it != null ? it : { id: '', blocker_id: '', blocked_id: '', reason: '', region_id: null, created_at: 0, blocker: null, blocked: null }
 	})
-	const detailTitle = computed<string>(() => '拉黑记录 #' + detailItem.value.id.toString())
-	function openDetail(id: number): void {
+	const detailTitle = computed<string>(() => '拉黑记录 #' + detailItem.value.id)
+	function openDetail(id: string): void {
 		detailId.value = id
 		detailOpen.value = true
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'batch') {
+			return { title: '批量解除拉黑', desc: '确认批量解除已选的 ' + checkedIds.value.length.toString() + ' 条拉黑关系吗？解除后双方可再次互动。', okText: '确定解除', primary: false }
+		}
 		const it: BlockItem | null = findItem(confirmId.value)
-		const name: string = it != null ? (it.blocker + ' → ' + it.blocked) : ''
-
+		const name: string = it != null ? ((it.blocker != null ? it.blocker.nickname : '—') + ' → ' + (it.blocked != null ? it.blocked.nickname : '—')) : ''
 		return { title: '解除拉黑', desc: '确认解除「' + name + '」的拉黑关系吗？解除后双方可再次互动。', okText: '确定解除', primary: false }
 	})
-	function askConfirm(id: number, kind: string): void {
-		confirmId.value = id
-		confirmKind.value = kind
+	function askBatchUnblock(): void {
+		confirmKind.value = 'batch'
 		confirmOpen.value = true
 	}
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		const it: BlockItem | null = findItem(id)
 		if (it == null) return
 		if (key == 'detail') { openDetail(id); return }
-		if (key == 'unblock') { askConfirm(id, 'delete'); return }
+		if (key == 'unblock') {
+			confirmId.value = id
+			confirmKind.value = 'delete'
+			confirmOpen.value = true
+		}
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
+		if (confirmKind.value == 'batch') {
+			if (isApi) {
+				try {
+					await userApi.post('/admin/user-blocks/batch-delete', { ids: checkedIds.value })
+					uni.showToast({ title: '已批量解除拉黑', icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			for (let i: number = 0; i < checkedIds.value.length; i++) removeItem(checkedIds.value[i])
+			checkedIds.value = []
+			uni.showToast({ title: '已批量解除拉黑', icon: 'none' })
+			return
+		}
 		const it: BlockItem | null = findItem(confirmId.value)
 		if (it == null) return
+		if (isApi) {
+			try {
+				await userApi.del('/admin/user-blocks/' + it.id)
+				uni.showToast({ title: '已解除拉黑', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		removeItem(confirmId.value)
 		uni.showToast({ title: '已解除拉黑', icon: 'none' })
 	}
-
 	function unblockFromDetail(): void {
 		detailOpen.value = false
-		askConfirm(detailId.value, 'delete')
+		confirmId.value = detailId.value
+		confirmKind.value = 'delete'
+		confirmOpen.value = true
 	}
 
 </script>

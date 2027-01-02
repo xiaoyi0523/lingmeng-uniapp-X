@@ -1,26 +1,26 @@
 <template>
-	<!-- 用户管理：复刻 lingmeng pages_admin/user/list.uvue 业务（模拟数据，不对接接口）。
-	     筛选 关键字/状态/类型/排序 + 表格（头像/余额/积分/等级/绑定渠道）+ 编辑用户（基本信息/联系方式/个人资料/权限）+ 封禁/禁言/重置密码/治理日志/批量操作，操作改本地数据。 -->
+	<!-- 用户管理：复刻 lingmeng pages_admin/user/list.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。
+	     筛选 关键字/状态/类型/排序 + 表格（头像/余额/积分/等级/绑定渠道）+ 编辑用户（基本信息/联系方式/个人资料/权限）+ 封禁/禁言/重置密码/治理日志/批量操作，演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="用户管理" crumb="用户体系" active-module="user" active-page="/user/user">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
-			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
+			<lm-filter-card v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
 				<lm-table title="用户列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="没有找到匹配的用户，可调整筛选条件或稍后再试" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn text="治理日志" @click="openGovLogs"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:user:status" text="批量封禁" @click="batchSanction('ban')"></lm-btn></view>
-					<view class="lm-ml24"><lm-btn text="批量禁言" @click="batchSanction('mute')"></lm-btn></view>
-					<view class="lm-ml24"><lm-btn text="批量解封" @click="batchSanction('unban')"></lm-btn></view>
+					empty-text="没有找到匹配的用户，可调整筛选条件或稍后再试" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn perm="user:read" text="治理日志" @click="openGovLogs"></lm-btn>
+					<view class="lm-ml24"><lm-btn perm="user:ban" text="批量封禁" @click="batchSanction('ban')"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn perm="user:ban" text="批量禁言" @click="batchSanction('mute')"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn perm="user:ban" text="批量解封" @click="batchSanction('unban')"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 编辑用户（基本信息 / 联系方式 / 个人资料 / 权限设置）（字段整行，手机端单列） -->
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑用户' : '编辑用户'" variant="legacy">
+		<lm-form-dialog v-model="dialogOpen" title="编辑用户" variant="legacy">
 			<view class="ct-form">
 				<view class="us-hero">
 					<image v-if="mAvatar.length > 0" class="lm-avatar lm-avatar--round" :src="mAvatar" mode="aspectFill"></image>
@@ -31,7 +31,7 @@
 					</view>
 					<view class="us-hero-acts">
 						<lm-btn text="选择文件" @click="onPickAvatar"></lm-btn>
-						<lm-btn perm="lingmeng:user:clear" text="清除" @click="mAvatar = ''"></lm-btn>
+						<lm-btn perm="user:update" text="清除" @click="mAvatar = ''"></lm-btn>
 					</view>
 				</view>
 				<view class="ct-form-row">
@@ -131,7 +131,7 @@
 			</view></view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="sanctionOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn perm="lingmeng:user:status" cls="primary" :text="sanctionKind == 'ban' ? '确定封禁' : '确定禁言'" @click="onSanction"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="user:ban" cls="primary" :text="sanctionKind == 'ban' ? '确定封禁' : '确定禁言'" @click="onSanction"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 
@@ -145,11 +145,21 @@
 						<text class="lm-hint">留空则由后端生成随机密码，生成后请通过其他渠道告知用户</text>
 					</view>
 				</view></view>
+				<view class="ct-form-col ct-w100"><view class="ct-ffield">
+					<text class="ct-ffield-label">资产调整</text>
+					<view class="lm-flex-1">
+						<lm-input v-model="adjBalance" placeholder="余额调整（元，正加负减，留空不调）"></lm-input>
+						<lm-input v-model="adjPoints" placeholder="积分调整（正加负减，留空不调）"></lm-input>
+						<lm-input v-model="adjExp" placeholder="经验发放（正整数，留空不调）"></lm-input>
+						<text class="lm-hint">调整将写入余额/积分/经验流水</text>
+					</view>
+				</view></view>
 			</view></view>
 			<template v-slot:footer>
-				<lm-btn text="强制下线" @click="moreAction('offline')"></lm-btn>
-				<view class="lm-ml24"><lm-btn perm="lingmeng:user:resetPwd" text="重置密码" @click="moreAction('reset')"></lm-btn></view>
-				<view class="lm-ml24"><lm-btn perm="lingmeng:user:delete" text="删除用户" @click="moreAction('delete')"></lm-btn></view>
+				<lm-btn perm="user:update" text="调整资产" @click="onAdjust"></lm-btn>
+				<view class="lm-ml24"><lm-btn perm="user:ban" text="强制下线" @click="moreAction('offline')"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="user:update" text="重置密码" @click="moreAction('reset')"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="user:ban" text="删除用户" @click="moreAction('delete')"></lm-btn></view>
 				<view class="lm-ml24"><lm-btn cls="primary" text="关闭" @click="moreOpen = false"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
@@ -171,20 +181,32 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import { assetUrl } from '../../utils/asset.uts'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
-	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import userApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts } from '../../api/modules/user.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
+	const checkedIds = ref<string[]>([])
 
 	type Opt = { label: string, value: string }
-	const regionFormOpts: Opt[] = [
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	])
+	function regionLabel(u: UserItem): string {
+		if (u.region != null && u.region.name != null && (u.region.name as string).length > 0) return u.region.name as string
+		if (u.region_id == null || u.region_id == '0') return '平台'
+		if (!isApi) return regionName(parseInt(u.region_id))
+		for (let i: number = 0; i < regionFormOpts.value.length; i++) {
+			if (regionFormOpts.value[i].value == u.region_id) return regionFormOpts.value[i].label
+		}
+		return '区域 ' + u.region_id
 	}
 	function optLabel(opts: Opt[], v: string): string {
 		for (let i: number = 0; i < opts.length; i++) {
@@ -192,20 +214,17 @@
 		}
 		return v.length > 0 ? v : '—'
 	}
-	function numOf(s: string, dflt: number): number {
-		const n: number = parseFloat(s.trim())
-		return isNaN(n) ? dflt : n
-	}
+
 	function intOf(s: string, dflt: number): number {
 		const n: number = parseInt(s.trim())
 		return isNaN(n) ? dflt : n
 	}
 
 	const typeOpts: Opt[] = [
-		{ label: '全部类型', value: '' }, { label: '个人用户', value: 'user' },
-		{ label: '接单员', value: 'rider' }, { label: '商家', value: 'merchant' },
-		{ label: '区域管理', value: 'region_admin' }, { label: '机器人', value: 'bot' },
-		{ label: '管理员', value: 'admin' }, { label: '超管', value: 'super' }, { label: '圈主', value: 'circle_owner' }
+		{ label: '全部类型', value: '' }, { label: '个人用户', value: '0' },
+		{ label: '接单员', value: '1' }, { label: '商家', value: '2' },
+		{ label: '区域管理', value: '3' }, { label: '机器人', value: '4' },
+		{ label: '超管', value: '5' }, { label: '管理员', value: '6' }, { label: '圈主', value: '7' }
 	]
 	const statusOpts: Opt[] = [
 		{ label: '全部状态', value: '' }, { label: '正常', value: 'normal' },
@@ -216,45 +235,49 @@
 		{ label: '最近登录 ↓', value: 'login_desc' }, { label: 'ID ↓', value: 'id_desc' }, { label: 'ID ↑', value: 'id_asc' }
 	]
 	const genderOpts: Opt[] = [
-		{ label: '未知', value: 'unknown' }, { label: '男', value: 'male' }, { label: '女', value: 'female' }
+		{ label: '未知', value: '0' }, { label: '男', value: '1' }, { label: '女', value: '2' }
 	]
-	function typeLabel(t: string): string { return optLabel(typeOpts, t) }
+	function typeLabel(t: number): string { return optLabel(typeOpts, t.toString()) }
 	function statusLabel(u: UserItem): string {
-		if (u.deleted) return '已删除'
-		if (u.status == 'banned') return '封禁'
-		if (u.status == 'muted') return '禁言'
+		if (u.is_deleted) return '已删除'
+		if (u.is_banned) return '封禁'
+		if (u.is_muted) return '禁言'
 		return '正常'
 	}
 	function statusKind(u: UserItem): string {
-		if (u.deleted) return 'gray'
-		if (u.status == 'banned') return 'red'
-		if (u.status == 'muted') return 'orange'
+		if (u.is_deleted) return 'gray'
+		if (u.is_banned) return 'red'
+		if (u.is_muted) return 'orange'
 		return 'green'
 	}
 
-	// 字段对照源 UserListItem：nickname/username/avatar/type/status(ban/mute)/region_id/balance/points/level/phone/email/wechat/gender/birthday/constellation/bio/identities/bindings/created_at/last_login_at
+	// 后端真实字段（UserListItem）：type 0个人/1接单员/2商家/3区域管理/4机器人/5超管/6管理员/7圈主，gender 0未知/1男/2女
+	// email/wechat_account/bindings_text 来自绑定摘要接口，演示同结构共用
 	type UserItem = {
-		id: number, nickname: string, username: string, avatar: string, type: string,
-		status: string, regionId: number, balanceYuan: number, points: number, level: number,
-		phone: string, email: string, wechat: string, gender: string, birthday: string,
-		constellation: string, bio: string, identities: string, bindings: string,
-		school: string, createdAt: string, lastLoginAt: string, deleted: boolean
+		id: string, username: string, nickname: string, gender: number, status: number,
+		is_banned: boolean, is_muted: boolean, status_extra: any, mobile: string,
+		avatar: string, bio: string, zodiac: string, birthday: string | null,
+		background_url: string, type: number, verified_identities: string[],
+		school_name: string, is_deleted: boolean, balance: number, points: number,
+		level: number, exp: number, region_id: string | null, region: any,
+		register_date: number, last_login_date: number, register_location: any,
+		email: string, wechat_account: string, bindings_text: string
 	}
 	const store = ref<UserItem[]>([
-		{ id: 1001, nickname: '江城小亦', username: 'xiaoyi0523', avatar: '../../static/mock/photo-1.png', type: 'admin', status: 'normal', regionId: 1, balanceYuan: 1286.50, points: 8640, level: 8, phone: '138****0523', email: 'xiaoyi@example.com', wechat: 'xiaoyi_0523', gender: 'male', birthday: '2002-05-23', constellation: '双子座', bio: '武汉校园生活圈圈主，爱探店爱夜跑', identities: '学生认证', bindings: '手机 · 邮箱 · 微信', school: '武汉大学', createdAt: '2025-09-01 10:24', lastLoginAt: '2026-12-31 23:18', deleted: false },
-		{ id: 1002, nickname: '珞珈山下', username: 'luojia2024', avatar: '../../static/mock/photo-2.png', type: 'user', status: 'normal', regionId: 1, balanceYuan: 342.80, points: 5210, level: 6, phone: '159****7781', email: 'luojia@example.com', wechat: '', gender: 'female', birthday: '2004-03-12', constellation: '双鱼座', bio: '武大二手闲置管理员', identities: '学生认证', bindings: '手机 · 微信', school: '武汉大学', createdAt: '2025-09-15 09:02', lastLoginAt: '2026-12-31 21:40', deleted: false },
-		{ id: 1003, nickname: '星城吃货', username: 'xingchi', avatar: '../../static/mock/photo-3.png', type: 'user', status: 'muted', regionId: 2, balanceYuan: 88.00, points: 2130, level: 4, phone: '137****2210', email: '', wechat: 'xingchi_eat', gender: 'female', birthday: '2003-11-08', constellation: '天蝎座', bio: '长沙美食探店，湘菜重度爱好者', identities: '实名认证', bindings: '手机', school: '湖南大学', createdAt: '2025-10-03 14:55', lastLoginAt: '2026-12-30 18:12', deleted: false },
-		{ id: 1004, nickname: '光谷HR', username: 'guanggu_hr', avatar: '../../static/mock/photo-4.png', type: 'merchant', status: 'banned', regionId: 1, balanceYuan: 0, points: 640, level: 2, phone: '186****9034', email: 'hr@example.com', wechat: '', gender: 'male', birthday: '', constellation: '', bio: '兼职招聘发布者（多次违规已封禁）', identities: '实名认证', bindings: '手机 · 邮箱', school: '', createdAt: '2025-10-20 11:31', lastLoginAt: '2026-12-18 09:44', deleted: false },
-		{ id: 1005, nickname: '上岸学姐', username: 'shangan', avatar: '../../static/mock/photo-5.png', type: 'user', status: 'normal', regionId: 0, balanceYuan: 2150.00, points: 12880, level: 9, phone: '135****6607', email: 'shangan@example.com', wechat: 'shangan_xj', gender: 'female', birthday: '2001-07-19', constellation: '巨蟹座', bio: '考研互助联盟发起人', identities: '学生认证 · 校友认证', bindings: '手机 · 邮箱 · 微信', school: '华中科技大学', createdAt: '2025-08-26 08:17', lastLoginAt: '2027-01-01 00:05', deleted: false },
-		{ id: 1006, nickname: '黄河风', username: 'huanghefeng', avatar: '../../static/mock/photo-6.png', type: 'rider', status: 'normal', regionId: 3, balanceYuan: 560.35, points: 3980, level: 5, phone: '150****3345', email: '', wechat: '', gender: 'male', birthday: '2000-01-30', constellation: '水瓶座', bio: '郑州夜跑团团长，兼职接单员', identities: '实名认证', bindings: '手机', school: '郑州大学', createdAt: '2025-11-02 20:48', lastLoginAt: '2026-12-31 19:26', deleted: false },
-		{ id: 1007, nickname: '武汉区域管理员', username: 'wuhan_admin', avatar: '', type: 'region_admin', status: 'normal', regionId: 1, balanceYuan: 0, points: 0, level: 10, phone: '139****0001', email: 'wuhan@example.com', wechat: '', gender: 'unknown', birthday: '', constellation: '', bio: '武汉区域运营负责人', identities: '实名认证', bindings: '手机 · 邮箱', school: '', createdAt: '2025-08-01 09:00', lastLoginAt: '2026-12-31 22:51', deleted: false },
-		{ id: 1008, nickname: '官方助手', username: 'lingmeng_bot', avatar: '../../static/logo.png', type: 'bot', status: 'normal', regionId: 0, balanceYuan: 0, points: 0, level: 10, phone: '', email: '', wechat: '', gender: 'unknown', birthday: '', constellation: '', bio: '平台官方机器人，治理与订单通知', identities: '官方', bindings: '系统', school: '', createdAt: '2025-08-01 09:00', lastLoginAt: '2027-01-01 06:30', deleted: false },
-		{ id: 1009, nickname: '铲屎官阿橘', username: 'aju_cat', avatar: '../../static/mock/photo-7.png', type: 'user', status: 'normal', regionId: 0, balanceYuan: 126.60, points: 4760, level: 6, phone: '188****5520', email: 'aju@example.com', wechat: 'aju_cat', gender: 'female', birthday: '2005-09-09', constellation: '处女座', bio: '萌宠日常圈主，两只橘猫的铲屎官', identities: '实名认证', bindings: '手机 · 微信', school: '中南大学', createdAt: '2025-11-18 16:20', lastLoginAt: '2026-12-31 20:03', deleted: false },
-		{ id: 1010, nickname: '嵩山路少年', username: 'songshan', avatar: '../../static/mock/photo-8.png', type: 'user', status: 'normal', regionId: 3, balanceYuan: 45.20, points: 1520, level: 3, phone: '176****8890', email: '', wechat: '', gender: 'male', birthday: '2006-04-25', constellation: '金牛座', bio: '郑州校园墙投稿员', identities: '学生认证', bindings: '手机', school: '河南大学', createdAt: '2025-12-05 13:14', lastLoginAt: '2026-12-29 17:37', deleted: false },
-		{ id: 1011, nickname: '过早达人', username: 'guozao', avatar: '../../static/mock/photo-1.png', type: 'merchant', status: 'normal', regionId: 1, balanceYuan: 8930.00, points: 2240, level: 5, phone: '133****1176', email: 'guozao@example.com', wechat: 'guozao_wh', gender: 'male', birthday: '1998-12-01', constellation: '射手座', bio: '武汉美食地图，本地商家', identities: '实名认证 · 商家认证', bindings: '手机 · 邮箱 · 微信', school: '', createdAt: '2025-09-28 07:45', lastLoginAt: '2026-12-31 08:12', deleted: false },
-		{ id: 1012, nickname: '清晨瑜伽', username: 'yoga_am', avatar: '../../static/mock/photo-2.png', type: 'user', status: 'muted', regionId: 2, balanceYuan: 210.00, points: 1890, level: 4, phone: '181****4432', email: '', wechat: 'yoga_am', gender: 'female', birthday: '2002-02-14', constellation: '水瓶座', bio: '瑜伽与冥想圈主（广告刷屏禁言中）', identities: '实名认证', bindings: '手机 · 微信', school: '长沙理工大学', createdAt: '2025-12-12 06:58', lastLoginAt: '2026-12-27 06:40', deleted: false }
+		{ id: '1001', nickname: '江城小亦', username: 'xiaoyi0523', avatar: '../../static/mock/photo-1.png', type: 6, status: 0, is_banned: false, is_muted: false, region_id: '1', region: null, balance: 1286.50, points: 8640, level: 8, mobile: '138****0523', email: 'xiaoyi@example.com', wechat_account: 'xiaoyi_0523', gender: 1, birthday: '2002-05-23T00:00:00+08:00', zodiac: '双子座', bio: '武汉校园生活圈圈主，爱探店爱夜跑', verified_identities: ['学生认证'], bindings_text: '手机 · 邮箱 · 微信', school_name: '武汉大学', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1002', nickname: '珞珈山下', username: 'luojia2024', avatar: '../../static/mock/photo-2.png', type: 0, status: 0, is_banned: false, is_muted: false, region_id: '1', region: null, balance: 342.80, points: 5210, level: 6, mobile: '159****7781', email: 'luojia@example.com', wechat_account: '', gender: 2, birthday: '2004-03-12T00:00:00+08:00', zodiac: '双鱼座', bio: '武大二手闲置管理员', verified_identities: ['学生认证'], bindings_text: '手机 · 微信', school_name: '武汉大学', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1003', nickname: '星城吃货', username: 'xingchi', avatar: '../../static/mock/photo-3.png', type: 0, status: 0, is_banned: false, is_muted: true, region_id: '2', region: null, balance: 88.00, points: 2130, level: 4, mobile: '137****2210', email: '', wechat_account: 'xingchi_eat', gender: 2, birthday: '2003-11-08T00:00:00+08:00', zodiac: '天蝎座', bio: '长沙美食探店，湘菜重度爱好者', verified_identities: ['实名认证'], bindings_text: '手机', school_name: '湖南大学', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1004', nickname: '光谷HR', username: 'guanggu_hr', avatar: '../../static/mock/photo-4.png', type: 2, status: 0, is_banned: true, is_muted: false, region_id: '1', region: null, balance: 0, points: 640, level: 2, mobile: '186****9034', email: 'hr@example.com', wechat_account: '', gender: 1, birthday: null, zodiac: '', bio: '兼职招聘发布者（多次违规已封禁）', verified_identities: ['实名认证'], bindings_text: '手机 · 邮箱', school_name: '', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1005', nickname: '上岸学姐', username: 'shangan', avatar: '../../static/mock/photo-5.png', type: 0, status: 0, is_banned: false, is_muted: false, region_id: '0', region: null, balance: 2150.00, points: 12880, level: 9, mobile: '135****6607', email: 'shangan@example.com', wechat_account: 'shangan_xj', gender: 2, birthday: '2001-07-19T00:00:00+08:00', zodiac: '巨蟹座', bio: '考研互助联盟发起人', verified_identities: ['学生认证', '校友认证'], bindings_text: '手机 · 邮箱 · 微信', school_name: '华中科技大学', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1006', nickname: '黄河风', username: 'huanghefeng', avatar: '../../static/mock/photo-6.png', type: 1, status: 0, is_banned: false, is_muted: false, region_id: '3', region: null, balance: 560.35, points: 3980, level: 5, mobile: '150****3345', email: '', wechat_account: '', gender: 1, birthday: '2000-01-30T00:00:00+08:00', zodiac: '水瓶座', bio: '郑州夜跑团团长，兼职接单员', verified_identities: ['实名认证'], bindings_text: '手机', school_name: '郑州大学', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1007', nickname: '武汉区域管理员', username: 'wuhan_admin', avatar: '', type: 3, status: 0, is_banned: false, is_muted: false, region_id: '1', region: null, balance: 0, points: 0, level: 10, mobile: '139****0001', email: 'wuhan@example.com', wechat_account: '', gender: 0, birthday: null, zodiac: '', bio: '武汉区域运营负责人', verified_identities: ['实名认证'], bindings_text: '手机 · 邮箱', school_name: '', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1008', nickname: '官方助手', username: 'lingmeng_bot', avatar: '../../static/logo.png', type: 4, status: 0, is_banned: false, is_muted: false, region_id: '0', region: null, balance: 0, points: 0, level: 10, mobile: '', email: '', wechat_account: '', gender: 0, birthday: null, zodiac: '', bio: '平台官方机器人，治理与订单通知', verified_identities: ['官方'], bindings_text: '系统', school_name: '', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1009', nickname: '铲屎官阿橘', username: 'aju_cat', avatar: '../../static/mock/photo-7.png', type: 0, status: 0, is_banned: false, is_muted: false, region_id: '0', region: null, balance: 126.60, points: 4760, level: 6, mobile: '188****5520', email: 'aju@example.com', wechat_account: 'aju_cat', gender: 2, birthday: '2005-09-09T00:00:00+08:00', zodiac: '处女座', bio: '萌宠日常圈主，两只橘猫的铲屎官', verified_identities: ['实名认证'], bindings_text: '手机 · 微信', school_name: '中南大学', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1010', nickname: '嵩山路少年', username: 'songshan', avatar: '../../static/mock/photo-8.png', type: 0, status: 0, is_banned: false, is_muted: false, region_id: '3', region: null, balance: 45.20, points: 1520, level: 3, mobile: '176****8890', email: '', wechat_account: '', gender: 1, birthday: '2006-04-25T00:00:00+08:00', zodiac: '金牛座', bio: '郑州校园墙投稿员', verified_identities: ['学生认证'], bindings_text: '手机', school_name: '河南大学', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1011', nickname: '过早达人', username: 'guozao', avatar: '../../static/mock/photo-1.png', type: 2, status: 0, is_banned: false, is_muted: false, region_id: '1', region: null, balance: 8930.00, points: 2240, level: 5, mobile: '133****1176', email: 'guozao@example.com', wechat_account: 'guozao_wh', gender: 1, birthday: '1998-12-01T00:00:00+08:00', zodiac: '射手座', bio: '武汉美食地图，本地商家', verified_identities: ['实名认证', '商家认证'], bindings_text: '手机 · 邮箱 · 微信', school_name: '', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null },
+		{ id: '1012', nickname: '清晨瑜伽', username: 'yoga_am', avatar: '../../static/mock/photo-2.png', type: 0, status: 0, is_banned: false, is_muted: true, region_id: '2', region: null, balance: 210.00, points: 1890, level: 4, mobile: '181****4432', email: '', wechat_account: 'yoga_am', gender: 2, birthday: '2002-02-14T00:00:00+08:00', zodiac: '水瓶座', bio: '瑜伽与冥想圈主（广告刷屏禁言中）', verified_identities: ['实名认证'], bindings_text: '手机 · 微信', school_name: '长沙理工大学', register_date: 1793498400, last_login_date: 1793584800, is_deleted: false, exp: 0, background_url: '', status_extra: null, register_location: null }
 	])
-	function findItem(id: number): UserItem | null {
+	function findItem(id: string): UserItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -265,18 +288,14 @@
 		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
 		store.value = list
 	}
-	function removeItem(id: number): void {
+	function removeItem(id: string): void {
 		const list: UserItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id != id) list.push(store.value[i])
 		}
 		store.value = list
 	}
-	function prependItem(item: UserItem): void {
-		const list: UserItem[] = [item]
-		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
-		store.value = list
-	}
+
 
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
@@ -293,6 +312,7 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: regionFilter.value, options: [{ label: '全部区域', value: '' } as FilterOption].concat(regionFormOpts.value as FilterOption[]) },
 		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索昵称、用户名、手机号、邮箱', value: f_kw.value, options: [] as FilterOption[] },
 		{ label: '状态', key: 'status', type: 'select', placeholder: '全部状态', value: f_status.value, options: statusOpts as FilterOption[] },
 		{ label: '用户类型', key: 'type', type: 'select', placeholder: '全部类型', value: f_type.value, options: typeOpts as FilterOption[] },
@@ -316,21 +336,22 @@
 	}
 	function onQuery(): void {
 		page.value = 1
-		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个用户', icon: 'none' })
+		uni.showToast({ title: '查询完成，共 ' + (isApi ? total.value : filtered.value.length).toString() + ' 个用户', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
 
 	const filtered = computed<UserItem[]>(() => {
+		if (isApi) return store.value
 		const out: UserItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			const it: UserItem = store.value[i]
-			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			if (!rowInScope(it.region_id == null ? 0 : parseInt(it.region_id), regionFilter.value)) continue
 			const kw: string = f_kw.value.trim()
-			if (kw.length > 0 && it.nickname.indexOf(kw) < 0 && it.username.indexOf(kw) < 0 && it.phone.indexOf(kw) < 0 && it.email.indexOf(kw) < 0) continue
-			if (f_status.value == 'deleted' && !it.deleted) continue
-			if (f_status.value.length > 0 && f_status.value != 'deleted' && (it.deleted || it.status != f_status.value)) continue
-			if (f_type.value.length > 0 && it.type != f_type.value) continue
+			if (kw.length > 0 && it.nickname.indexOf(kw) < 0 && it.username.indexOf(kw) < 0 && it.mobile.indexOf(kw) < 0 && it.email.indexOf(kw) < 0) continue
+			if (f_status.value == 'deleted' && !it.is_deleted) continue
+			if (f_status.value.length > 0 && f_status.value != 'deleted' && (it.is_deleted || statusLabel(it) != optLabel(statusOpts, f_status.value))) continue
+			if (f_type.value.length > 0 && it.type.toString() != f_type.value) continue
 			out.push(it)
 		}
 		const sk: string = f_sort.value.length > 0 ? f_sort.value : 'created_desc'
@@ -339,11 +360,11 @@
 				const a: UserItem = out[j]
 				const b: UserItem = out[j + 1]
 				let swap: boolean = false
-				if (sk == 'id_desc') swap = a.id < b.id
-				else if (sk == 'id_asc') swap = a.id > b.id
-				else if (sk == 'created_asc') swap = a.createdAt > b.createdAt
-				else if (sk == 'login_desc') swap = a.lastLoginAt < b.lastLoginAt
-				else swap = a.createdAt < b.createdAt
+				if (sk == 'id_desc') swap = parseInt(a.id) < parseInt(b.id)
+				else if (sk == 'id_asc') swap = parseInt(a.id) > parseInt(b.id)
+				else if (sk == 'created_asc') swap = a.register_date > b.register_date
+				else if (sk == 'login_desc') swap = a.last_login_date < b.last_login_date
+				else swap = a.register_date < b.register_date
 				if (swap) { out[j] = b; out[j + 1] = a }
 			}
 		}
@@ -357,16 +378,16 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const it: UserItem = filtered.value[i]
 			const acts: PtAct[] = []
 			acts.push(ptLabelAct('edit', '编辑', '#377DFF'))
 			acts.push(ptLabelAct('task', '任务', '#606266'))
 			acts.push(ptLabelAct('logs', '日志', '#606266'))
-			if (it.deleted) {
+			if (it.is_deleted) {
 				acts.push(ptLabelAct('restore', '恢复', '#0E9F6E'))
-			} else if (it.status == 'banned' || it.status == 'muted') {
+			} else if (it.is_banned || it.is_muted) {
 				acts.push(ptLabelAct('unban', '解封', '#0E9F6E'))
 			} else {
 				acts.push(ptLabelAct('ban', '封禁', '#E5484D'))
@@ -375,94 +396,167 @@
 			acts.push(ptLabelAct('more', '更多', '#606266'))
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
-			out.push(ptRow(it.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
+			const row: PtRow = ptRow(it.id, [
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
 				ptPerson('user', it.nickname, '@' + it.username + ' · UID ' + it.id.toString(), it.avatar),
-				ptPill('type', typeLabel(it.type), it.type == 'admin' || it.type == 'super' ? 'orange' : (it.type == 'bot' ? 'blue' : 'gray')),
+				ptPill('type', typeLabel(it.type), it.type == 6 || it.type == 5 ? 'orange' : (it.type == 4 ? 'blue' : 'gray')),
 				ptPill('status', statusLabel(it), statusKind(it)),
-				ptCell('region', 'text', regionLabel(it.regionId)),
-				ptCell('assets', 'text', '¥' + it.balanceYuan.toFixed(2) + ' / ' + it.points.toString() + ' 分 / Lv.' + it.level.toString()),
-				ptCell('contact', 'text', (it.phone.length > 0 ? it.phone : '—') + (it.email.length > 0 ? ' · ' + it.email : '')),
-				ptCell('identity', 'text', it.identities + ' · ' + it.bindings),
-				ptCell('times', 'text', it.createdAt + ' / ' + it.lastLoginAt),
+				ptCell('region', 'text', regionLabel(it)),
+				ptCell('assets', 'text', '¥' + it.balance.toFixed(2) + ' / ' + it.points.toString() + ' 分 / Lv.' + it.level.toString()),
+				ptCell('contact', 'text', (it.mobile.length > 0 ? it.mobile : '—') + (it.email.length > 0 ? ' · ' + it.email : '')),
+				ptCell('identity', 'text', ((it.verified_identities != null && it.verified_identities.length > 0) ? it.verified_identities.join(' · ') : '未认证') + (it.school_name.length > 0 ? ' · ' + it.school_name : '')),
+				ptCell('times', 'text', fmtTime(it.register_date) + ' / ' + fmtTime(it.last_login_date)),
 				ops
-			]))
+			])
+			row.checked = checkedIds.value.indexOf(it.id) >= 0
+			out.push(row)
 		}
 		return out
 	})
+	function onToggleRow(id: string, checked: boolean): void {
+		const list: string[] = []
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] != id) list.push(checkedIds.value[i])
+		}
+		if (checked) list.push(id)
+		checkedIds.value = list
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value }
+			if (f_kw.value.trim().length > 0) params.keyword = f_kw.value.trim()
+			if (regionFilter.value.length > 0) params.region_id = regionFilter.value
+			if (f_type.value.length > 0) params.type = f_type.value
+			if (f_status.value == 'banned') params.is_banned = true
+			else if (f_status.value == 'muted') params.is_muted = true
+			else if (f_status.value == 'normal') { params.is_banned = false; params.is_muted = false }
+			const sk: string = f_sort.value.length > 0 ? f_sort.value : 'created_desc'
+			if (sk == 'created_desc') { params.order_by = 'register_date'; params.order_direction = 'desc' }
+			else if (sk == 'created_asc') { params.order_by = 'register_date'; params.order_direction = 'asc' }
+			else if (sk == 'login_desc') { params.order_by = 'last_login_date'; params.order_direction = 'desc' }
+			else if (sk == 'id_desc') { params.order_by = 'id'; params.order_direction = 'desc' }
+			else if (sk == 'id_asc') { params.order_by = 'id'; params.order_direction = 'asc' }
+			const data: any = await userApi.get('/users', params)
+			const list = rowsOf(data) as UserItem[]
+			for (let i: number = 0; i < list.length; i++) {
+				if (list[i].email == null) list[i].email = ''
+				if (list[i].wechat_account == null) list[i].wechat_account = ''
+				if (list[i].bindings_text == null) list[i].bindings_text = ''
+				if (list[i].verified_identities == null) list[i].verified_identities = []
+			}
+			store.value = list
+			total.value = totalOf(data)
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([f_kw, f_status, f_type, f_sort, regionFilter, page, pageSize], queueLoad)
+	onMounted(async () => {
+		regionFormOpts.value = await loadRegionOpts(regionFormOpts.value, '平台')
+		load()
+	})
 
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
 	const mNickname = ref('')
 	const mAvatar = ref('')
 	const mBindings = ref('')
-	const mGender = ref('unknown')
+	const mGender = ref('0')
 	const mPhone = ref('')
 	const mEmail = ref('')
 	const mWechat = ref('')
 	const mBirthday = ref('')
 	const mConstellation = ref('')
 	const mBio = ref('')
-	const mType = ref('user')
+	const mType = ref('0')
 	const mRegion = ref('0')
 	const mReason = ref('')
-	function openNew(): void {
-		editId.value = 0
-		mNickname.value = ''
-		dialogOpen.value = true
-	}
-	function openEdit(id: number): void {
+	async function openEdit(id: string): Promise<void> {
 		const it: UserItem | null = findItem(id)
 		if (it == null) return
 		editId.value = id
 		mNickname.value = it.nickname
 		mAvatar.value = it.avatar
-		mBindings.value = it.bindings + '（存有凭证 · 登录密码 / 手机验证 / 邮箱验证）'
-		mGender.value = it.gender
-		mPhone.value = it.phone
+		mBindings.value = it.bindings_text.length > 0 ? it.bindings_text : '加载中…'
+		mGender.value = it.gender.toString()
+		mPhone.value = it.mobile
 		mEmail.value = it.email
-		mWechat.value = it.wechat
-		mBirthday.value = it.birthday
-		mConstellation.value = it.constellation
+		mWechat.value = it.wechat_account
+		mBirthday.value = it.birthday != null ? it.birthday.substring(0, 10) : ''
+		mConstellation.value = it.zodiac
 		mBio.value = it.bio
-		mType.value = it.type
-		mRegion.value = it.regionId.toString()
-		mReason.value = '' 
+		mType.value = it.type.toString()
+		mRegion.value = it.region_id != null ? it.region_id : '0'
+		mReason.value = ''
 		dialogOpen.value = true
+		if (isApi) {
+			try {
+				const b: any = await userApi.get('/users/' + id + '/bindings')
+				mEmail.value = (b.email ?? '') as string
+				mWechat.value = (b.wechat_account ?? '') as string
+				mPhone.value = (b.mobile ?? mPhone.value) as string
+				const parts: string[] = []
+				const list: any[] = b.bindings != null ? b.bindings as any[] : []
+				for (let i: number = 0; i < list.length; i++) {
+					if (list[i].bound == true) parts.push((list[i].label as string) + (list[i].has_credential == true ? '（存有凭证）' : ''))
+				}
+				if (b.has_password == true) parts.push('登录密码')
+				if (b.mobile_verified == true) parts.push('手机验证')
+				if (b.email_verified == true) parts.push('邮箱验证')
+				mBindings.value = parts.length > 0 ? parts.join(' · ') : '未绑定第三方渠道'
+			} catch (e: any) { mBindings.value = '绑定信息加载失败'; toastErr(e) }
+		}
 	}
-	function onSave(): void {
-		if (mNickname.value.trim().length == 0) {
-			uni.showToast({ title: '请填写昵称', icon: 'none' })
+	async function onSave(): Promise<void> {
+		if (mNickname.value.trim().length == 0) { uni.showToast({ title: '请填写昵称', icon: 'none' }); return }
+		const it: UserItem | null = findItem(editId.value)
+		if (it == null) return
+		if (isApi) {
+			try {
+				await userApi.put('/users/' + it.id, {
+					nickname: mNickname.value.trim(), avatar: mAvatar.value,
+					mobile: mPhone.value.trim(), gender: intOf(mGender.value, 0),
+					bio: mBio.value.trim(), email: mEmail.value.trim(),
+					zodiac: mConstellation.value.trim(),
+					birthday: mBirthday.value.trim().length > 0 ? mBirthday.value.trim() : null,
+					wechat_account: mWechat.value.trim()
+				})
+				if (intOf(mType.value, it.type) != it.type) {
+					await userApi.post('/users/' + it.id + '/change-type', { user_type: intOf(mType.value, it.type), reason: mReason.value.trim() })
+				}
+				const oldRegion: string = it.region_id != null ? it.region_id : '0'
+				if (mRegion.value != oldRegion) {
+					await userApi.post('/users/' + it.id + '/change-region', { region_id: mRegion.value, reason: mReason.value.trim() })
+				}
+				dialogOpen.value = false
+				uni.showToast({ title: '已保存用户资料', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
 			return
 		}
-		if (editId.value > 0) {
-			const it: UserItem | null = findItem(editId.value)
-			if (it == null) return
-			it.nickname = mNickname.value.trim()
-			it.avatar = mAvatar.value
-			it.gender = mGender.value
-			it.phone = mPhone.value.trim()
-			it.email = mEmail.value.trim()
-			it.wechat = mWechat.value.trim()
-			it.birthday = mBirthday.value.trim()
-			it.constellation = mConstellation.value.trim()
-			it.bio = mBio.value.trim()
-			it.type = mType.value
-			it.regionId = intOf(mRegion.value, it.regionId)
-			refresh()
-			uni.showToast({ title: '已保存用户资料' + (mReason.value.trim().length > 0 ? ' · 变更原因已写入治理日志' : '') , icon: 'none' })
-		} else {
-			uni.showToast({ title: '用户由注册产生，后台不直接新建', icon: 'none' })
-		}
+		it.nickname = mNickname.value.trim(); it.avatar = mAvatar.value
+		it.gender = intOf(mGender.value, 0); it.mobile = mPhone.value.trim()
+		it.email = mEmail.value.trim(); it.wechat_account = mWechat.value.trim()
+		it.birthday = mBirthday.value.trim().length > 0 ? mBirthday.value.trim() + 'T00:00:00+08:00' : null
+		it.zodiac = mConstellation.value.trim(); it.bio = mBio.value.trim()
+		it.type = intOf(mType.value, it.type); it.region_id = mRegion.value
+		refresh()
 		dialogOpen.value = false
+		uni.showToast({ title: '已保存用户资料' + (mReason.value.trim().length > 0 ? ' · 变更原因已写入治理日志' : ''), icon: 'none' })
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const it: UserItem | null = findItem(confirmId.value)
-		const name: string = it != null ? (it.nickname) : ''
+		const name: string = it != null ? it.nickname : ''
 		if (confirmKind.value == 'delete') {
 			return { title: '删除用户', desc: '确认删除用户「' + name + '」吗？删除后可通过「恢复用户」找回。', okText: '确定删除', primary: false }
 		}
@@ -471,46 +565,57 @@
 		}
 		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
 	})
-	function askConfirm(id: number, kind: string): void {
-		confirmId.value = id
-		confirmKind.value = kind
-		confirmOpen.value = true
-	}
-	function onRowAction(id: number, key: string): void {
+	async function onRowAction(id: string, key: string): Promise<void> {
 		const it: UserItem | null = findItem(id)
 		if (it == null) return
 		if (key == 'edit') { openEdit(id); return }
-		if (key == 'task') { uni.showToast({ title: '查看「' + it.nickname + '」的任务进度（用户任务进度页）', icon: 'none' }); return }
+		if (key == 'task') { uni.navigateTo({ url: '/pages/user/user-task' }); return }
 		if (key == 'logs') { openLogs(id); return }
 		if (key == 'ban' || key == 'mute') { openSanction(id, key); return }
 		if (key == 'unban') {
-			it.status = 'normal'
-			refresh()
+			if (isApi) {
+				try {
+					if (it.is_banned) await userApi.post('/users/' + id + '/ban', { is_banned: false, reason: '' })
+					if (it.is_muted) await userApi.post('/users/' + id + '/mute', { is_muted: false, reason: '' })
+					uni.showToast({ title: '已解封 · ' + it.nickname, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			it.is_banned = false; it.is_muted = false; refresh()
 			uni.showToast({ title: '已解封 · ' + it.nickname, icon: 'none' })
 			return
 		}
 		if (key == 'restore') {
-			it.deleted = false
-			refresh()
+			if (isApi) {
+				try {
+					await userApi.post('/users/' + id + '/restore', {})
+					uni.showToast({ title: '已恢复用户 · ' + it.nickname, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			it.is_deleted = false; refresh()
 			uni.showToast({ title: '已恢复用户 · ' + it.nickname, icon: 'none' })
 			return
 		}
 		if (key == 'more') { openMore(id); return }
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		const it: UserItem | null = findItem(confirmId.value)
 		if (it == null) return
-		if (confirmKind.value == 'delete') {
-			it.deleted = true
-			refresh()
-			uni.showToast({ title: '已删除用户 · ' + it.nickname, icon: 'none' })
+		if (isApi) {
+			try {
+				if (confirmKind.value == 'delete') await userApi.post('/users/' + it.id + '/delete', { reason: '' })
+				else if (confirmKind.value == 'offline') await userApi.post('/users/' + it.id + '/force-logout', { reason: '' })
+				uni.showToast({ title: (confirmKind.value == 'delete' ? '已删除用户 · ' : '已强制下线 · ') + it.nickname, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
 			return
 		}
-		if (confirmKind.value == 'offline') {
-			uni.showToast({ title: '已强制下线 · ' + it.nickname, icon: 'none' })
-			return
-		}
+		if (confirmKind.value == 'delete') { it.is_deleted = true; refresh() }
+		uni.showToast({ title: (confirmKind.value == 'delete' ? '已删除用户 · ' : '已强制下线 · ') + it.nickname, icon: 'none' })
 	}
 
 	const assetPickerOn = ref(false)
@@ -524,74 +629,152 @@
 		{ label: '7 天', value: '7d' }, { label: '30 天', value: '30d' }, { label: '永久', value: 'forever' }
 	]
 	const sanctionOpen = ref(false)
-	const sanctionId = ref(0)
+	const sanctionId = ref('')
 	const sanctionKind = ref('ban')
 	const sReason = ref('')
 	const sDuration = ref('7d')
-	function openSanction(id: number, kind: string): void {
-		sanctionId.value = id
-		sanctionKind.value = kind
-		sReason.value = ''
-		sDuration.value = '7d'
-		sanctionOpen.value = true
+	function openSanction(id: string, kind: string): void {
+		sanctionId.value = id; sanctionKind.value = kind
+		sReason.value = ''; sDuration.value = '7d'; sanctionOpen.value = true
 	}
-	function onSanction(): void {
+	function endAtIso(): string | null {
+		if (sDuration.value == 'forever') return null
+		const days: number = intOf(sDuration.value, 7)
+		return new Date(Date.now() + days * 86400000).toISOString()
+	}
+	async function onSanction(): Promise<void> {
 		const it: UserItem | null = findItem(sanctionId.value)
 		if (it == null) return
-		it.status = sanctionKind.value == 'ban' ? 'banned' : 'muted'
-		refresh()
-		sanctionOpen.value = false
+		if (isApi) {
+			try {
+				if (sanctionKind.value == 'ban') await userApi.post('/users/' + it.id + '/ban', { is_banned: true, ban_end_at: endAtIso(), reason: sReason.value.trim() })
+				else await userApi.post('/users/' + it.id + '/mute', { is_muted: true, mute_end_at: endAtIso(), reason: sReason.value.trim() })
+				sanctionOpen.value = false
+				uni.showToast({ title: (sanctionKind.value == 'ban' ? '已封禁 · ' : '已禁言 · ') + it.nickname, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (sanctionKind.value == 'ban') it.is_banned = true
+		else it.is_muted = true
+		refresh(); sanctionOpen.value = false
 		uni.showToast({ title: (sanctionKind.value == 'ban' ? '已封禁 · ' : '已禁言 · ') + it.nickname + '（' + optLabel(durationOpts, sDuration.value) + '）', icon: 'none' })
 	}
-	function batchSanction(kind: string): void {
+	async function batchSanction(kind: string): Promise<void> {
+		if (isApi) {
+			if (checkedIds.value.length == 0) { uni.showToast({ title: '请先勾选用户', icon: 'none' }); return }
+			try {
+				const action: string = kind == 'ban' ? 'ban' : (kind == 'mute' ? 'mute' : 'unban')
+				await userApi.post('/users/batch', { ids: checkedIds.value, action: action, reason: '' })
+				uni.showToast({ title: '批量操作完成', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		let n: number = 0
 		for (let i: number = 0; i < filtered.value.length; i++) {
 			const it: UserItem = filtered.value[i]
-			if (it.deleted || it.type == 'bot') continue
-			if (kind == 'unban') { if (it.status != 'normal') { it.status = 'normal'; n++ } }
-			else { it.status = kind == 'ban' ? 'banned' : 'muted'; n++ }
+			if (checkedIds.value.length > 0 && checkedIds.value.indexOf(it.id) < 0) continue
+			if (it.is_deleted || it.type == 4) continue
+			if (kind == 'unban') { if (it.is_banned || it.is_muted) { it.is_banned = false; it.is_muted = false; n++ } }
+			else if (kind == 'ban') { it.is_banned = true; n++ }
+			else { it.is_muted = true; n++ }
 		}
 		refresh()
-		uni.showToast({ title: '批量操作完成，影响 ' + n.toString() + ' 个用户（演示按当前筛选）', icon: 'none' })
+		uni.showToast({ title: '批量操作完成，影响 ' + n.toString() + ' 个用户', icon: 'none' })
 	}
 	const moreOpen = ref(false)
-	const moreId = ref(0)
+	const moreId = ref('')
 	const moreName = ref('')
 	const newPassword = ref('')
-	function openMore(id: number): void {
+	const adjBalance = ref('')
+	const adjPoints = ref('')
+	const adjExp = ref('')
+	function openMore(id: string): void {
 		const it: UserItem | null = findItem(id)
 		if (it == null) return
-		moreId.value = id
-		moreName.value = it.nickname
-		newPassword.value = ''
+		moreId.value = id; moreName.value = it.nickname
+		newPassword.value = ''; adjBalance.value = ''; adjPoints.value = ''; adjExp.value = ''
 		moreOpen.value = true
 	}
-	function moreAction(kind: string): void {
-		moreOpen.value = false
-		if (kind == 'reset') {
-			uni.showToast({ title: newPassword.value.trim().length > 0 ? '已重置密码 · ' + moreName.value : '已生成随机密码，请通过其他渠道告知 ' + moreName.value, icon: 'none' })
+	async function onAdjust(): Promise<void> {
+		const it: UserItem | null = findItem(moreId.value)
+		if (it == null) return
+		if (adjBalance.value.trim().length == 0 && adjPoints.value.trim().length == 0 && adjExp.value.trim().length == 0) {
+			uni.showToast({ title: '请填写至少一项调整值', icon: 'none' }); return
+		}
+		if (isApi) {
+			try {
+				if (adjBalance.value.trim().length > 0) {
+					await userApi.post('/users/' + it.id + '/balance-adjust', { amount: parseFloat(adjBalance.value), title: '后台余额调整', description: '' })
+				}
+				if (adjPoints.value.trim().length > 0) {
+					await userApi.post('/users/' + it.id + '/points-adjust', { points: intOf(adjPoints.value, 0), title: '后台积分调整', description: '' })
+				}
+				if (adjExp.value.trim().length > 0) {
+					await userApi.post('/users/' + it.id + '/exp-adjust', { exp: intOf(adjExp.value, 0), title: '后台经验发放', description: '后台手动发放经验' })
+				}
+				moreOpen.value = false
+				uni.showToast({ title: '资产调整完成 · ' + it.nickname, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
 			return
 		}
-		askConfirm(moreId.value, kind)
+		if (adjBalance.value.trim().length > 0) it.balance = it.balance + parseFloat(adjBalance.value)
+		if (adjPoints.value.trim().length > 0) it.points = it.points + intOf(adjPoints.value, 0)
+		if (adjExp.value.trim().length > 0) it.exp = it.exp + intOf(adjExp.value, 0)
+		refresh(); moreOpen.value = false
+		uni.showToast({ title: '资产调整完成 · ' + it.nickname, icon: 'none' })
+	}
+	async function moreAction(kind: string): Promise<void> {
+		if (kind == 'reset') {
+			if (newPassword.value.trim().length < 6) {
+				uni.showToast({ title: '新密码至少 6 位（后端必填，不自动生成）', icon: 'none' }); return
+			}
+			if (isApi) {
+				try {
+					await userApi.post('/users/' + moreId.value + '/reset-password', { new_password: newPassword.value.trim(), reason: '' })
+					moreOpen.value = false
+					uni.showToast({ title: '已重置密码 · ' + moreName.value, icon: 'none' })
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			moreOpen.value = false
+			uni.showToast({ title: '已重置密码 · ' + moreName.value, icon: 'none' })
+			return
+		}
+		moreOpen.value = false
+		confirmId.value = moreId.value; confirmKind.value = kind; confirmOpen.value = true
 	}
 	const logsOpen = ref(false)
 	const logsTitle = ref('全局治理日志')
 	const logsState = ref('')
 	const logsLogin = ref('')
 	const logsSafe = ref('')
-	function openLogs(id: number): void {
+	async function openLogs(id: string): Promise<void> {
 		const it: UserItem | null = findItem(id)
 		if (it == null) return
 		logsTitle.value = '用户日志 — ' + it.nickname
 		logsState.value = '当前状态：' + statusLabel(it) + ' · 类型 ' + typeLabel(it.type)
-		logsLogin.value = '最近登录 ' + it.lastLoginAt + ' · 注册 ' + it.createdAt
-		logsSafe.value = '绑定渠道：' + it.bindings + '（只读 · 不含会话密钥）'
+		logsLogin.value = '最近登录 ' + fmtTime(it.last_login_date) + ' · 注册 ' + fmtTime(it.register_date)
+		logsSafe.value = '绑定渠道：' + (it.bindings_text.length > 0 ? it.bindings_text : '见编辑弹窗') + '（只读 · 不含会话密钥）'
 		logsOpen.value = true
+		if (!isApi) return
+		try {
+			const st: any = await userApi.get('/users/' + id + '/status-logs', { page: 1, page_size: 5 })
+			const lg: any = await userApi.get('/users/' + id + '/login-logs', { page: 1, page_size: 5 })
+			const sf: any = await userApi.get('/users/' + id + '/security-logs', { page: 1, page_size: 5 })
+			const sList: any[] = rowsOf(st)
+			logsState.value = '共 ' + totalOf(st).toString() + ' 条' + (sList.length > 0 ? '，最近：' + (sList[0].action as string) + ' ' + fmtTime(sList[0].created_at as number) : '')
+			const lList: any[] = rowsOf(lg)
+			logsLogin.value = '共 ' + totalOf(lg).toString() + ' 条' + (lList.length > 0 ? '，最近：' + (lList[0].login_type as string) + ' ' + fmtTime(lList[0].created_at as number) : '')
+			logsSafe.value = '安全日志共 ' + totalOf(sf).toString() + ' 条（只读 · 不含会话密钥）'
+		} catch (e: any) { toastErr(e) }
 	}
 	function openGovLogs(): void {
 		logsTitle.value = '全局治理日志'
-		logsState.value = '封禁 / 禁言 / 类型与区域变更均写入治理日志'
-		logsLogin.value = '演示数据：近 7 天治理操作 23 条'
+		logsState.value = '封禁 / 禁言 / 类型与区域变更均写入治理日志，在用户行「日志」查看单用户记录'
+		logsLogin.value = isApi ? '后端暂无全局治理日志列表接口' : '演示数据：近 7 天治理操作 23 条'
 		logsSafe.value = '强制下线、重置密码操作单独记录'
 		logsOpen.value = true
 	}

@@ -1,5 +1,85 @@
-// 用户体系接口（待对接）
-// 对照来源：灵萌 uniapp/pages_admin/utils/api/ 下 user 相关与 governance.uts、identity.uts、level.uts、membershipAdmin.uts
-// 本批只建结构占位，不写假数据；逐页对接时按页面实际调用从灵萌 admin 分包移植路径与参数。
-const userApi = {}
-export default userApi
+// 用户体系接口（批次C）：用户管理/资料审核/用户关系/用户拉黑/签到记录/用户任务进度/
+// 补签卡/任务定义/等级定义/身份认证/会员套餐/学校名录/随机头像/群聊私信/官方机器人/
+// 指定地址/收货地址/课程表三页。
+// 口径与 content.uts 一致：页面字段直接用后端真实字段名，无字段映射层；本文件只做
+// 真实请求转发，通用小工具（分页解包/时间格式化/区域下拉）复用 content.uts 并转发导出。
+// 业务路径不带 /api/v1 前缀（client 自动补）。演示模式请求层硬拦截零请求，页面按
+// isApiMode() 分流，演示数据与接口返回同结构。雪花 ID 全程字符串。
+//
+// 各页真实端点（联调核实，详见 docs/社交圈子与用户体系接口适配盘点.md）：
+// 用户 GET /users、PUT /users/:id、POST /users/:id/ban|mute|force-logout|delete|restore|
+//   reset-password|change-region|change-type|balance-adjust|points-adjust|exp-adjust、
+//   GET /users/:id/status-logs|login-logs|security-logs|bindings、POST /users/batch
+// 资料审核 GET /admin/reviews?biz_type=user_profile、GET /admin/reviews/:id、
+//   POST /admin/reviews/:id/approve|reject、DELETE /admin/reviews/:id、
+//   POST /admin/reviews/batch-delete
+// 关系 GET /follows、DELETE /follows（body follower_id+following_id）、
+//   POST /follows/batch-delete
+// 拉黑 GET /user/blocks（管理员全站/本区）、DELETE /admin/user-blocks/:id、
+//   POST /admin/user-blocks/batch-delete
+// 签到 GET /sign-ins、DELETE /sign-ins/:id、POST /sign-ins/batch-delete、
+//   POST /makeup-cards/grant
+// 用户任务 GET /user-tasks、POST /user-tasks/:user_id/complete、
+//   DELETE /user-tasks/:user_id、POST /user-tasks/batch-delete、
+//   POST /user-tasks/:user_id/reissue-reward、POST /user-tasks/batch-reissue-reward
+// 补签卡 GET /makeup-cards、/makeup-cards/stats、POST /makeup-cards/grant、
+//   DELETE /makeup-cards/:id、POST /makeup-cards/batch-delete
+// 任务定义 GET/POST /task-defs、PUT/DELETE /task-defs/:id、POST /task-defs/batch、
+//   GET /task-defs/templates、POST /task-defs/copy-to-region、
+//   GET /task-defs/outboxes|business-outboxes（及 summary）、retry|replay|archive、
+//   GET /task-defs/business-event-catalog
+// 等级 GET/POST /level-defs、PUT/DELETE /level-defs/:id、
+//   GET/POST/PUT/DELETE /region-level-privileges、POST /region-level-privileges/batch
+// 身份 GET /admin/identity-applications、GET/PUT/DELETE /admin/identity-applications/:id、
+//   POST /admin/identity-applications/batch-delete、GET /admin/identity-types、
+//   PUT /admin/identity-types/:slug、审核走 /admin/reviews/by-target 后 approve|reject
+// 会员 GET/POST /membership/plans、PUT/DELETE /membership/plans/:id、
+//   POST /membership/plans/batch-update|batch-delete
+// 学校 GET/POST /schools、GET /schools/meta|next-code、GET/PUT/DELETE /schools/:id、
+//   POST /schools/batch-delete
+// 头像 GET/POST /system/avatar-library、PUT/DELETE /system/avatar-library/:id、
+//   POST /system/avatar-library/batch-delete
+// 群聊 GET/POST /message/conversations/admin、PUT /message/conversations/admin/:id、
+//   POST /message/conversations/admin/:id/disband、
+//   GET/PUT /message/conversations/admin/platform-private-message-policy
+// 机器人 GET /message/bot-notify-configs、PUT /message/bot-notify-configs/:region_id、
+//   POST .../:region_id/init-bot|resend-welcome、DELETE .../:region_id/bot、
+//   DELETE /message/bot-notify-configs/:region_id
+// 指定地址 /user/address-sites 下 l1/l2/l3 各 GET/POST/PUT/DELETE、
+//   GET /user/address-sites/l1/:l1_id/l2、/l2/:l2_id/l3
+// 收货地址 GET /users/addresses、DELETE /users/addresses/:id、
+//   POST /users/addresses/batch-delete
+// 课程表 GET /admin/timetable/region-configs、GET/PUT/DELETE
+//   /admin/timetable/region-configs/:region_id；GET/POST /admin/timetable/terms、
+//   PUT/DELETE /admin/timetable/terms/:id、POST .../:id/make-current、
+//   PUT .../:id/periods、POST /admin/timetable/terms/copy-from；
+//   GET/POST /admin/timetable/plans、GET/PUT/DELETE /admin/timetable/plans/:id、
+//   GET/POST /admin/timetable/plans/:id/items、PUT/DELETE .../items/:item_id、
+//   POST .../publish|archive|restore-draft、POST .../imports/preview|commit、
+//   POST /admin/timetable/plans/copy-from-platform、
+//   POST /admin/timetable/plan-items/:id/adjustments、DELETE .../adjustments/:adj_id
+
+import api from '../client.uts'
+
+export { rowsOf, totalOf, errText, toastErr, fmtTime, fmtDate, toEpoch, toIso, loadRegionOpts } from './content.uts'
+export type { Opt } from './content.uts'
+
+// 通用真实调用：showError:false 由页面统一弹一处（见 api/README 约定）
+const userApi: any = {
+	get(path: string, params: any): Promise<any> {
+		return api.get(path, params, { showError: false }) as Promise<any>
+	},
+	post(path: string, body: any): Promise<any> {
+		return api.post(path, body, { showError: false }) as Promise<any>
+	},
+	put(path: string, body: any): Promise<any> {
+		return api.put(path, body, { showError: false }) as Promise<any>
+	},
+	patch(path: string, body: any): Promise<any> {
+		return api.patch(path, body, { showError: false }) as Promise<any>
+	},
+	del(path: string, body: any = null): Promise<any> {
+		return api.del(path, body, { showError: false }) as Promise<any>
+	}
+}
+export default userApi as any

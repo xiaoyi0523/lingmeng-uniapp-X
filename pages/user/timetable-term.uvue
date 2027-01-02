@@ -1,6 +1,6 @@
 <template>
-	<!-- 学期与节次：复刻 lingmeng pages_admin/timetable/term/index.uvue 业务（模拟数据，不对接接口）。
-	     第 2 步学期与节次：学期列表（当前标记/开学日周一校验/总周数）+ 新建编辑学期 + 编辑节次时间 + 从全站模板复制，操作改本地数据。 -->
+	<!-- 学期与节次：复刻 lingmeng pages_admin/timetable/term/index.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。
+	     第 2 步学期与节次：学期列表（当前标记/开学日周一校验/总周数）+ 新建编辑学期 + 编辑节次时间 + 从全站模板复制，演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="学期与节次" crumb="用户体系" active-module="user" active-page="/user/timetable-term">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
@@ -14,17 +14,17 @@
 			</lm-card>
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
-				<lm-table title="学期列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="还没有学期，请点击「新建学期」创建" :total="filtered.length" :page="page" :size="pageSize"
+				<lm-table title="学期列表" :columns="cols" :rows="rows" :selectable="false" :has-search="true"
+					empty-text="还没有学期，请点击「新建学期」创建" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn text="从全站模板复制" @click="copyOpen = true"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:timetable-term:add" cls="primary" text="新建学期" @click="openNew"></lm-btn></view>
+					<lm-btn perm="timetable.term:write" text="从全站模板复制" @click="openCopy"></lm-btn>
+					<view class="lm-ml24"><lm-btn perm="timetable.term:write" cls="primary" text="新建学期" @click="openNew"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 学期（开学日必须是周一）（字段整行，手机端单列） -->
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑学期' : '新建学期'" variant="legacy">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑学期' : '新建学期'" variant="legacy">
 			<view class="ct-form">
 
 				<view class="ct-form-row">
@@ -128,30 +128,32 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import userApi, { rowsOf, toastErr, loadRegionOpts } from '../../api/modules/user.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
 
 	type Opt = { label: string, value: string }
-	const regionFormOpts: Opt[] = [
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
-	}
-	function optLabel(opts: Opt[], v: string): string {
-		for (let i: number = 0; i < opts.length; i++) {
-			if (opts[i].value == v) return opts[i].label
+	])
+	function regionLabel(it: TermItem): string {
+		if (it.region_id == '0') return '平台'
+		if (!isApi) return regionName(parseInt(it.region_id))
+		for (let i: number = 0; i < regionFormOpts.value.length; i++) {
+			if (regionFormOpts.value[i].value == it.region_id) return regionFormOpts.value[i].label
 		}
-		return v.length > 0 ? v : '—'
+		return '区域 ' + it.region_id
 	}
-	function numOf(s: string, dflt: number): number {
-		const n: number = parseFloat(s.trim())
-		return isNaN(n) ? dflt : n
-	}
+
+
 	function intOf(s: string, dflt: number): number {
 		const n: number = parseInt(s.trim())
 		return isNaN(n) ? dflt : n
@@ -161,20 +163,37 @@
 		{ label: '全部学期', value: '' }, { label: '当前学期', value: '1' }, { label: '非当前', value: '0' }
 	]
 
-	// 字段对照源 TimetableTerm：name/start_date(周一)/weeks/is_current/region_id/periods[]
+	// 后端真实字段（TermResponse）：periods 为节次数组，start_date 为日期字符串
+	type PeriodItem = { id: string, period_no: number, start_time: string, end_time: string, label: string }
 	type TermItem = {
-		id: number, name: string, startDate: string, weeks: number, isCurrent: boolean,
-		regionId: number, periodCount: number, firstPeriod: string, logo: string
+		id: string, region_id: string, name: string, start_date: string,
+		week_count: number, is_current: boolean, status: string, plan_count: number,
+		periods: PeriodItem[], created_at: number, updated_at: number
+	}
+	function demoPeriods(count: number, firstStart: string): PeriodItem[] {
+		const out: PeriodItem[] = []
+		for (let i: number = 1; i <= count; i++) {
+			out.push({ id: i.toString(), period_no: i, start_time: i == 1 ? firstStart : '08:00', end_time: '08:45', label: '' })
+		}
+		return out
+	}
+	function demoRow(id: string, name: string, startDate: string, weeks: number, current: boolean, regionId: string, periodCount: number, firstStart: string): TermItem {
+		return {
+			id: id, region_id: regionId, name: name, start_date: startDate,
+			week_count: weeks, is_current: current, status: current ? 'current' : 'draft',
+			plan_count: 0, periods: demoPeriods(periodCount, firstStart),
+			created_at: 1793498400, updated_at: 1793498400
+		}
 	}
 	const store = ref<TermItem[]>([
-		{ id: 1, name: '2026-2027 学年第一学期', startDate: '2026-09-07', weeks: 20, isCurrent: true, regionId: 0, periodCount: 12, firstPeriod: '08:00-08:45', logo: '../../static/logo.png' },
-		{ id: 2, name: '2026-2027 学年第一学期', startDate: '2026-09-07', weeks: 18, isCurrent: true, regionId: 1, periodCount: 12, firstPeriod: '08:00-08:45', logo: '../../static/mock/logo-region-1.png' },
-		{ id: 3, name: '2026-2027 学年第二学期', startDate: '2027-03-01', weeks: 18, isCurrent: false, regionId: 1, periodCount: 12, firstPeriod: '08:00-08:45', logo: '../../static/mock/logo-region-1.png' },
-		{ id: 4, name: '2026-2027 学年第一学期', startDate: '2026-09-14', weeks: 19, isCurrent: true, regionId: 2, periodCount: 11, firstPeriod: '08:00-08:45', logo: '../../static/mock/logo-region-3.png' },
-		{ id: 5, name: '2025-2026 学年第二学期', startDate: '2026-03-02', weeks: 18, isCurrent: false, regionId: 2, periodCount: 11, firstPeriod: '08:00-08:45', logo: '../../static/mock/logo-region-3.png' },
-		{ id: 6, name: '2026-2027 学年第一学期', startDate: '2026-09-07', weeks: 20, isCurrent: false, regionId: 3, periodCount: 10, firstPeriod: '08:20-09:05', logo: '../../static/mock/logo-region-5.png' }
+		demoRow('1', '2026-2027 学年第一学期', '2026-09-07', 20, true, '0', 12, '08:00'),
+		demoRow('2', '2026-2027 学年第一学期', '2026-09-07', 18, true, '1', 12, '08:00'),
+		demoRow('3', '2026-2027 学年第二学期', '2027-03-01', 18, false, '1', 12, '08:00'),
+		demoRow('4', '2026-2027 学年第一学期', '2026-09-14', 19, true, '2', 11, '08:00'),
+		demoRow('5', '2025-2026 学年第二学期', '2026-03-02', 18, false, '2', 11, '08:00'),
+		demoRow('6', '2026-2027 学年第一学期', '2026-09-07', 20, false, '3', 10, '08:20')
 	])
-	function findItem(id: number): TermItem | null {
+	function findItem(id: string): TermItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
@@ -185,7 +204,7 @@
 		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
 		store.value = list
 	}
-	function removeItem(id: number): void {
+	function removeItem(id: string): void {
 		const list: TermItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id != id) list.push(store.value[i])
@@ -202,7 +221,7 @@
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
 	const f_kw = ref('')
 	const f_current = ref('')
-	const regionFilter = ref('')
+	const regionFilter = ref(isApi ? '0' : '')
 	const page = ref(1)
 	const pageSize = ref(20)
 	watch([f_kw, f_current, regionFilter], () => {
@@ -211,6 +230,7 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: regionFilter.value, options: [{ label: '全部区域', value: '' } as FilterOption].concat(regionFormOpts.value as FilterOption[]) },
 		{ label: '关键字', key: 'kw', type: '', placeholder: '搜索学期名称', value: f_kw.value, options: [] as FilterOption[] },
 		{ label: '当前标记', key: 'current', type: 'select', placeholder: '全部学期', value: f_current.value, options: currentOpts as FilterOption[] }
 	])
@@ -228,7 +248,7 @@
 	}
 	function onQuery(): void {
 		page.value = 1
-		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个学期', icon: 'none' })
+		uni.showToast({ title: '查询完成，共 ' + (isApi ? total.value : filtered.value.length).toString() + ' 个学期', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
@@ -237,11 +257,11 @@
 		const out: TermItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			const it: TermItem = store.value[i]
-			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			if (!rowInScope(parseInt(it.region_id), regionFilter.value)) continue
 			const kw: string = f_kw.value.trim()
 			if (kw.length > 0 && it.name.indexOf(kw) < 0) continue
-			if (f_current.value == '1' && !it.isCurrent) continue
-			if (f_current.value == '0' && it.isCurrent) continue
+			if (f_current.value == '1' && !it.is_current) continue
+			if (f_current.value == '0' && it.is_current) continue
 			out.push(it)
 		}
 
@@ -254,39 +274,64 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const it: TermItem = filtered.value[i]
 			const acts: PtAct[] = []
-			if (!it.isCurrent) acts.push(ptLabelAct('setCurrent', '设为当前', '#0E9F6E'))
+			if (!it.is_current) acts.push(ptLabelAct('setCurrent', '设为当前', '#0E9F6E'))
 			acts.push(ptLabelAct('edit', '编辑学期', '#377DFF'))
 			acts.push(ptLabelAct('periods', '编辑节次时间', '#606266'))
 			acts.push(ptLabelAct('delete', '删除', '#E5484D'))
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			out.push(ptRow(it.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
-				ptMedia('name', it.name, it.isCurrent ? '学生端正在用的学期' : '历史 / 未来学期', it.logo),
-				ptCell('region', 'text', regionLabel(it.regionId)),
-				ptCell('start', 'text', it.startDate),
-				ptCell('weeks', 'text', it.weeks.toString() + ' 周'),
-				ptCell('periods', 'text', it.periodCount.toString() + ' 节 · 第 1 节 ' + it.firstPeriod),
-				ptPill('current', it.isCurrent ? '当前' : '—', it.isCurrent ? 'green' : 'gray'),
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
+				ptMedia('name', it.name, it.is_current ? '学生端正在用的学期' : '历史 / 未来学期', ''),
+				ptCell('region', 'text', regionLabel(it)),
+				ptCell('start', 'text', it.start_date),
+				ptCell('weeks', 'text', it.week_count.toString() + ' 周'),
+				ptCell('periods', 'text', (it.periods != null ? it.periods.length : 0).toString() + ' 节' + (it.periods != null && it.periods.length > 0 ? ' · 第 1 节 ' + it.periods[0].start_time + '-' + it.periods[0].end_time : '')),
+				ptPill('current', it.is_current ? '当前' : '—', it.is_current ? 'green' : 'gray'),
 				ops
 			]))
 		}
 		return out
 	})
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = {}
+			if (regionFilter.value.length > 0) params.region_id = regionFilter.value
+			const data: any = await userApi.get('/admin/timetable/terms', params)
+			const list = rowsOf(data) as TermItem[]
+			for (let i: number = 0; i < list.length; i++) {
+				if (list[i].periods == null) list[i].periods = []
+			}
+			store.value = list
+			total.value = list.length
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([regionFilter], queueLoad)
+	onMounted(async () => {
+		regionFormOpts.value = await loadRegionOpts(regionFormOpts.value, '平台')
+		load()
+	})
 
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
 	const mName = ref('')
 	const mStart = ref('2026-09-07')
 	const mWeeks = ref('18')
 	const mRegion = ref('0')
 	const mCurrent = ref(false)
 	function openNew(): void {
-		editId.value = 0
+		editId.value = ''
 		mName.value = ''
 		mStart.value = '2026-09-07'
 		mWeeks.value = '18'
@@ -294,18 +339,18 @@
 		mCurrent.value = false
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const it: TermItem | null = findItem(id)
 		if (it == null) return
 		editId.value = id
 		mName.value = it.name
-		mStart.value = it.startDate
-		mWeeks.value = it.weeks.toString()
-		mRegion.value = it.regionId.toString()
-		mCurrent.value = it.isCurrent
+		mStart.value = it.start_date
+		mWeeks.value = it.week_count.toString()
+		mRegion.value = it.region_id
+		mCurrent.value = it.is_current
 		dialogOpen.value = true
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		if (mName.value.trim().length == 0) {
 			uni.showToast({ title: '请填写学期名称', icon: 'none' })
 			return
@@ -315,20 +360,43 @@
 			uni.showToast({ title: '总周数需在 1 到 30 之间', icon: 'none' })
 			return
 		}
-		if (editId.value > 0) {
+		if (isApi) {
+			try {
+				let termId: string = editId.value
+				if (editId.value.length > 0) {
+					await userApi.put('/admin/timetable/terms/' + editId.value, {
+						name: mName.value.trim(), start_date: mStart.value.trim(), week_count: wk
+					})
+				} else {
+					const created: any = await userApi.post('/admin/timetable/terms', {
+						region_id: mRegion.value, name: mName.value.trim(),
+						start_date: mStart.value.trim(), week_count: wk
+					})
+					termId = (created.id ?? '') as string
+				}
+				if (mCurrent.value && termId.length > 0) {
+					await userApi.post('/admin/timetable/terms/' + termId + '/make-current', {})
+				}
+				dialogOpen.value = false
+				uni.showToast({ title: '保存成功 · ' + mName.value.trim(), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const it: TermItem | null = findItem(editId.value)
 			if (it == null) return
 			it.name = mName.value.trim()
-			it.startDate = mStart.value.trim()
-			it.weeks = intOf(mWeeks.value, 18)
-			it.regionId = intOf(mRegion.value, 0)
+			it.start_date = mStart.value.trim()
+			it.week_count = wk
+			it.region_id = mRegion.value
 			if (mCurrent.value) setCurrentTerm(it.id)
-			else it.isCurrent = false
+			else it.is_current = false
 			refresh()
 			uni.showToast({ title: '已保存学期 · ' + mName.value.trim(), icon: 'none' })
 		} else {
-			const nid: number = Date.now()
-			prependItem({ id: nid, name: mName.value.trim(), startDate: mStart.value.trim(), weeks: intOf(mWeeks.value, 18), isCurrent: false, regionId: intOf(mRegion.value, 0), periodCount: 12, firstPeriod: '08:00-08:45', logo: '' })
+			const nid: string = Date.now().toString()
+			prependItem(demoRow(nid, mName.value.trim(), mStart.value.trim(), wk, false, mRegion.value, 12, '08:00'))
 			if (mCurrent.value) setCurrentTerm(nid)
 			uni.showToast({ title: '已创建学期 · ' + mName.value.trim(), icon: 'none' })
 		}
@@ -336,91 +404,172 @@
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const it: TermItem | null = findItem(confirmId.value)
-		const name: string = it != null ? (it.name) : ''
-
+		const name: string = it != null ? it.name : ''
 		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
 	})
-	function askConfirm(id: number, kind: string): void {
-		confirmId.value = id
-		confirmKind.value = kind
-		confirmOpen.value = true
-	}
-	function onRowAction(id: number, key: string): void {
+	async function onRowAction(id: string, key: string): Promise<void> {
 		const it: TermItem | null = findItem(id)
 		if (it == null) return
 		if (key == 'edit') { openEdit(id); return }
 		if (key == 'setCurrent') {
+			if (isApi) {
+				try {
+					await userApi.post('/admin/timetable/terms/' + id + '/make-current', {})
+					uni.showToast({ title: '已设为当前学期 · ' + it.name, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
 			setCurrentTerm(id)
 			uni.showToast({ title: '已设为当前学期 · ' + it.name, icon: 'none' })
 			return
 		}
 		if (key == 'periods') { openPeriods(id); return }
-		if (key == 'delete') { askConfirm(id, 'delete'); return }
+		if (key == 'delete') {
+			confirmId.value = id
+			confirmKind.value = 'delete'
+			confirmOpen.value = true
+		}
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
 		const it: TermItem | null = findItem(confirmId.value)
 		if (it == null) return
+		if (isApi) {
+			try {
+				await userApi.del('/admin/timetable/terms/' + it.id)
+				uni.showToast({ title: '已删除学期 · ' + it.name, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		removeItem(confirmId.value)
 		uni.showToast({ title: '已删除学期 · ' + it.name, icon: 'none' })
 	}
 
-	function setCurrentTerm(id: number): void {
+	function setCurrentTerm(id: string): void {
 		const target: TermItem | null = findItem(id)
 		if (target == null) return
 		for (let i: number = 0; i < store.value.length; i++) {
-			if (store.value[i].regionId == target.regionId) store.value[i].isCurrent = store.value[i].id == id
+			if (store.value[i].region_id == target.region_id) store.value[i].is_current = store.value[i].id == id
 		}
 		refresh()
 	}
 	const periodOpen = ref(false)
-	const periodId = ref(0)
+	const periodId = ref('')
 	const periodTermName = ref('')
 	const p1 = ref('08:00-08:45')
 	const p2 = ref('08:55-09:40')
 	const p3 = ref('10:00-10:45')
 	const pCount = ref('12')
-	function openPeriods(id: number): void {
+	const periodRows = ref<PeriodItem[]>([])
+	function periodText(p: PeriodItem | null, dflt: string): string {
+		return p != null ? p.start_time + '-' + p.end_time : dflt
+	}
+	function openPeriods(id: string): void {
 		const it: TermItem | null = findItem(id)
 		if (it == null) return
 		periodId.value = id
 		periodTermName.value = it.name
-		p1.value = it.firstPeriod
-		pCount.value = it.periodCount.toString()
+		periodRows.value = it.periods != null ? it.periods : []
+		p1.value = periodText(periodRows.value.length > 0 ? periodRows.value[0] : null, '08:00-08:45')
+		p2.value = periodText(periodRows.value.length > 1 ? periodRows.value[1] : null, '08:55-09:40')
+		p3.value = periodText(periodRows.value.length > 2 ? periodRows.value[2] : null, '10:00-10:45')
+		pCount.value = (periodRows.value.length > 0 ? periodRows.value.length : 12).toString()
 		periodOpen.value = true
 	}
 	function addPeriod(): void {
 		pCount.value = (intOf(pCount.value, 12) + 1).toString()
 		uni.showToast({ title: '已增加一节，共 ' + pCount.value + ' 节', icon: 'none' })
 	}
-	function onSavePeriods(): void {
-		const it: TermItem | null = findItem(periodId.value)
-		if (it != null) {
-			it.periodCount = intOf(pCount.value, 12)
-			it.firstPeriod = p1.value.trim()
-			refresh()
+	function parsePeriod(text: string, no: number, old: PeriodItem | null): PeriodItem {
+		const parts: string[] = text.split('-')
+		return {
+			id: old != null ? old.id : '', period_no: no,
+			start_time: parts.length > 0 ? parts[0].trim() : '08:00',
+			end_time: parts.length > 1 ? parts[1].trim() : '08:45',
+			label: old != null ? old.label : ''
 		}
+	}
+	async function onSavePeriods(): Promise<void> {
+		const it: TermItem | null = findItem(periodId.value)
+		if (it == null) return
+		const count: number = intOf(pCount.value, 12)
+		const periods: PeriodItem[] = []
+		for (let i: number = 1; i <= count; i++) {
+			const old: PeriodItem | null = i - 1 < periodRows.value.length ? periodRows.value[i - 1] : null
+			if (i == 1) periods.push(parsePeriod(p1.value, 1, old))
+			else if (i == 2) periods.push(parsePeriod(p2.value, 2, old))
+			else if (i == 3) periods.push(parsePeriod(p3.value, 3, old))
+			else if (old != null) periods.push(old)
+			else periods.push({ id: '', period_no: i, start_time: '08:00', end_time: '08:45', label: '' })
+		}
+		if (isApi) {
+			try {
+				const body: any[] = []
+				for (let i: number = 0; i < periods.length; i++) {
+					body.push({ period_no: periods[i].period_no, start_time: periods[i].start_time, end_time: periods[i].end_time, label: periods[i].label })
+				}
+				await userApi.put('/admin/timetable/terms/' + it.id + '/periods', { periods: body })
+				periodOpen.value = false
+				uni.showToast({ title: '节次时间已保存', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		it.periods = periods
+		refresh()
 		periodOpen.value = false
 		uni.showToast({ title: '节次时间已保存', icon: 'none' })
 	}
 	const copyOpen = ref(false)
-	const cpSource = ref('1')
+	const cpSource = ref('')
 	const cpName = ref('')
 	const cpRegion = ref('1')
-	const cpSourceOpts: Opt[] = [
-		{ label: '2026-2027 学年第一学期（平台）', value: '1' }
-	]
-	function onCopyTerm(): void {
-		const src: TermItem | null = findItem(intOf(cpSource.value, 1))
+	const cpSourceOpts = computed<Opt[]>(() => {
+		const out: Opt[] = []
+		for (let i: number = 0; i < store.value.length; i++) {
+			if (store.value[i].region_id == '0') {
+				out.push({ label: store.value[i].name + '（平台）', value: store.value[i].id })
+			}
+		}
+		return out
+	})
+	function openCopy(): void {
+		cpName.value = ''
+		cpRegion.value = regionFilter.value.length > 0 && regionFilter.value != '0' ? regionFilter.value : '1'
+		cpSource.value = cpSourceOpts.value.length > 0 ? cpSourceOpts.value[0].value : ''
+		copyOpen.value = true
+	}
+	async function onCopyTerm(): Promise<void> {
+		if (cpSource.value.length == 0) {
+			uni.showToast({ title: '暂无平台源学期可复制', icon: 'none' })
+			return
+		}
+		if (isApi) {
+			try {
+				await userApi.post('/admin/timetable/terms/copy-from', {
+					target_region_id: cpRegion.value, source_term_id: cpSource.value,
+					name: cpName.value.trim()
+				})
+				copyOpen.value = false
+				uni.showToast({ title: '已复制学期，请核对开学日', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		const src: TermItem | null = findItem(cpSource.value)
 		if (src == null) return
 		const name: string = cpName.value.trim().length > 0 ? cpName.value.trim() : src.name + '（复制）'
-		prependItem({ id: Date.now(), name: name, startDate: src.startDate, weeks: src.weeks, isCurrent: false, regionId: intOf(cpRegion.value, 1), periodCount: src.periodCount, firstPeriod: src.firstPeriod, logo: '' })
+		const row: TermItem = demoRow(Date.now().toString(), name, src.start_date, src.week_count, false, cpRegion.value, src.periods.length, src.periods.length > 0 ? src.periods[0].start_time : '08:00')
+		row.periods = src.periods
+		prependItem(row)
 		copyOpen.value = false
-		uni.showToast({ title: '已复制学期到' + regionLabel(intOf(cpRegion.value, 1)) + '，请核对开学日', icon: 'none' })
+		uni.showToast({ title: '已复制学期，请核对开学日', icon: 'none' })
 	}
 
 </script>

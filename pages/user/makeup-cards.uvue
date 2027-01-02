@@ -1,6 +1,6 @@
 <template>
-	<!-- 补签卡管理：复刻 lingmeng pages_admin/makeup-cards/grant.uvue 业务（模拟数据，不对接接口）。
-	     筛选 用户/来源/发放日期 + 表格（头像/发放数量/已消耗剩余/来源）+ 详情 + 发放补签卡（查余额/自定义来源），操作改本地数据。 -->
+	<!-- 补签卡管理：复刻 lingmeng pages_admin/makeup-cards/grant.uvue 业务（双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名）。
+	     筛选 用户/来源/发放日期/所属区域 + 表格（头像/发放数量/已消耗剩余/来源）+ 详情/删除/批量删除 + 发放补签卡（查余额/自定义来源），演示改本地数据、接口走真实写操作。 -->
 	<lm-shell title="补签卡管理" crumb="用户体系" active-module="user" active-page="/user/makeup-cards">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机端单列） -->
@@ -9,10 +9,11 @@
 			<!-- 统一表格：排序/筛选/列设置/密度/导出等功能全开，操作列固定右侧 -->
 			<lm-card cls="ct-table-card">
 				<lm-table title="发放记录列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无发放记录，向用户发放补签卡后将在此展示" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					empty-text="暂无发放记录，向用户发放补签卡后将在此展示" :total="isApi ? total : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="user.makeup_card:write" text="批量删除" @click="askBatchDelete"></lm-btn>
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:makeup-cards:execute" cls="primary" text="+ 发放补签卡" @click="openGrant"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn perm="user.makeup_card:write" cls="primary" text="+ 发放补签卡" @click="openGrant"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
@@ -25,24 +26,24 @@
 					<image v-else class="lm-avatar-ph lm-avatar-ph--round" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="lm-person-body lm-person-body--ml24">
 						<text class="lm-card-title">{{ detailItem.nickname }}</text>
-						<text class="lm-hint">@{{ detailItem.username }} · {{ regionLabel(detailItem.regionId) }}</text>
+						<text class="lm-hint">@{{ detailItem.username }} · {{ regionLabel(detailItem) }}</text>
 					</view>
 				</view>
 				<view class="ct-prev-kv">
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">发放数量</text><text class="ct-prev-v">{{ detailItem.count.toString() + ' 张' }}</text>
+						<text class="ct-prev-k">发放数量</text><text class="ct-prev-v">{{ detailItem.total.toString() + ' 张' }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">已消耗 / 剩余</text><text class="ct-prev-v">{{ detailItem.used.toString() + ' / ' + (detailItem.count - detailItem.used).toString() }}</text>
+						<text class="ct-prev-k">已消耗 / 剩余</text><text class="ct-prev-v">{{ detailItem.used.toString() + ' / ' + detailItem.remain.toString() }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
 						<text class="ct-prev-k">来源</text><text class="ct-prev-v">{{ sourceLabel(detailItem.source) }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">发放时间</text><text class="ct-prev-v">{{ detailItem.createdAt }}</text>
+						<text class="ct-prev-k">发放时间</text><text class="ct-prev-v">{{ fmtTime(detailItem.created_at) }}</text>
 					</view></view>
 					<view class="ct-prev-kv-col"><view class="ct-prev-kv-row">
-						<text class="ct-prev-k">操作人</text><text class="ct-prev-v">{{ detailItem.operator }}</text>
+						<text class="ct-prev-k">操作人</text><text class="ct-prev-v">{{ detailItem.operator_nickname.length > 0 ? detailItem.operator_nickname : (detailItem.operator_id == '0' ? '系统' : '—') }}</text>
 					</view></view>
 				</view>
 
@@ -58,7 +59,7 @@
 				<view class="ct-form-col ct-w100"><view class="ct-ffield">
 					<text class="ct-ffield-label"><text class="lm-status-danger">*</text>目标用户</text>
 					<view class="lm-flex-1">
-						<lm-input v-model="gUser" placeholder="点击选择用户（演示填昵称）"></lm-input>
+						<lm-input v-model="gUser" :placeholder="isApi ? '请输入用户 ID' : '点击选择用户（演示填昵称）'"></lm-input>
 						<text class="lm-hint">{{ gUser.trim().length > 0 ? '当前剩余：' + balanceOf(gUser.trim()).toString() + ' 张' : '选择用户后查询当前剩余' }}</text>
 					</view>
 				</view></view>
@@ -80,7 +81,7 @@
 			</view></view>
 			<template v-slot:footer>
 				<lm-btn text="取消" @click="grantOpen = false"></lm-btn>
-				<view class="lm-ml24"><lm-btn perm="lingmeng:makeup-cards:execute" cls="primary" text="确定发放" @click="onGrant"></lm-btn></view>
+				<view class="lm-ml24"><lm-btn perm="user.makeup_card:write" cls="primary" text="确定发放" @click="onGrant"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
 		<lm-confirm-dialog v-if="confirmOpen" :confirm="confirmInfo" @close="confirmOpen = false" @cancel="confirmOpen = false" @confirm="onConfirm"></lm-confirm-dialog>
@@ -88,19 +89,34 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtAct, PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPerson, ptPill, ptRow, ptThumbs } from '../../components/lm-table/types.uts'
+	import { ptCell, ptCol, ptLabelAct, ptPerson, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import userApi, { rowsOf, totalOf, toastErr, fmtTime, fmtDate, loadRegionOpts } from '../../api/modules/user.uts'
+
+	const isApi = isApiMode()
+	const total = ref(0)
+	const checkedIds = ref<string[]>([])
 
 	type Opt = { label: string, value: string }
-	const regionFormOpts: Opt[] = [
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
-	function regionLabel(regionId: number): string {
-		return regionId == 0 ? '平台' : regionName(regionId)
+	])
+	function regionLabel(it: MakeupItem): string {
+		if (it.region_id == null) return '—'
+		if (!isApi) return it.region_id == '0' ? '平台' : regionName(parseInt(it.region_id))
+		for (let i: number = 0; i < regionFormOpts.value.length; i++) {
+			if (regionFormOpts.value[i].value == it.region_id) return regionFormOpts.value[i].label
+		}
+		return it.region_id == '0' ? '平台' : '区域 ' + it.region_id
+	}
+	function operatorLabel(it: MakeupItem): string {
+		if (it.operator_nickname.length > 0) return it.operator_nickname
+		return it.operator_id == '0' ? '系统' : '—'
 	}
 	function optLabel(opts: Opt[], v: string): string {
 		for (let i: number = 0; i < opts.length; i++) {
@@ -108,10 +124,7 @@
 		}
 		return v.length > 0 ? v : '—'
 	}
-	function numOf(s: string, dflt: number): number {
-		const n: number = parseFloat(s.trim())
-		return isNaN(n) ? dflt : n
-	}
+
 	function intOf(s: string, dflt: number): number {
 		const n: number = parseInt(s.trim())
 		return isNaN(n) ? dflt : n
@@ -127,35 +140,32 @@
 		return v == s ? s : v + '（' + s + '）'
 	}
 
-	// 字段对照源 MakeupCardListItem：user.nickname/avatar/count/used/remaining/source/created_at
+	// 后端真实字段（AdminMakeupCardItem）：total/used/remain，operator_* 操作人，created_at epoch 秒
 	type MakeupItem = {
-		id: number, nickname: string, username: string, avatar: string, count: number,
-		used: number, source: string, regionId: number, createdAt: string, operator: string
+		id: string, user_id: string, nickname: string, username: string, avatar: string,
+		region_id: string | null, total: number, used: number, remain: number, source: string,
+		operator_id: string, operator_nickname: string, operator_username: string, created_at: number
 	}
 	const store = ref<MakeupItem[]>([
-		{ id: 1, nickname: '江城小亦', username: 'xiaoyi0523', avatar: '../../static/mock/photo-1.png', count: 3, used: 1, source: 'campaign_2026', regionId: 1, createdAt: '2026-12-01 10:00', operator: 'admin' },
-		{ id: 2, nickname: '星城吃货', username: 'xingchi', avatar: '../../static/mock/photo-3.png', count: 2, used: 2, source: 'support', regionId: 2, createdAt: '2026-12-05 14:22', operator: '长沙管理员' },
-		{ id: 3, nickname: '上岸学姐', username: 'shangan', avatar: '../../static/mock/photo-5.png', count: 5, used: 0, source: 'task_reward', regionId: 0, createdAt: '2026-12-10 09:15', operator: '系统' },
-		{ id: 4, nickname: '黄河风', username: 'huanghefeng', avatar: '../../static/mock/photo-6.png', count: 1, used: 1, source: 'manual', regionId: 3, createdAt: '2026-12-12 18:40', operator: '郑州管理员' },
-		{ id: 5, nickname: '铲屎官阿橘', username: 'aju_cat', avatar: '../../static/mock/photo-7.png', count: 2, used: 1, source: 'campaign_2026', regionId: 0, createdAt: '2026-12-15 11:08', operator: 'admin' },
-		{ id: 6, nickname: '珞珈山下', username: 'luojia2024', avatar: '../../static/mock/photo-2.png', count: 4, used: 3, source: 'manual', regionId: 1, createdAt: '2026-12-18 16:33', operator: '武汉管理员' },
-		{ id: 7, nickname: '嵩山路少年', username: 'songshan', avatar: '../../static/mock/photo-8.png', count: 1, used: 0, source: 'support', regionId: 3, createdAt: '2026-12-21 13:27', operator: '客服小王' },
-		{ id: 8, nickname: '清晨瑜伽', username: 'yoga_am', avatar: '../../static/mock/photo-2.png', count: 2, used: 0, source: 'campaign_2026', regionId: 2, createdAt: '2026-12-24 07:19', operator: 'admin' },
-		{ id: 9, nickname: '橘子洲头', username: 'juzizhou', avatar: '../../static/mock/photo-8.png', count: 3, used: 2, source: 'task_reward', regionId: 2, createdAt: '2026-12-27 20:51', operator: '系统' },
-		{ id: 10, nickname: '过早达人', username: 'guozao', avatar: '../../static/mock/photo-1.png', count: 2, used: 0, source: 'manual', regionId: 1, createdAt: '2026-12-30 08:44', operator: '武汉管理员' }
+		{ id: '1', user_id: '1001', nickname: '江城小亦', username: 'xiaoyi0523', avatar: '../../static/mock/photo-1.png', region_id: '1', total: 3, used: 1, remain: 2, source: 'campaign_2026', operator_id: '9001', operator_nickname: 'admin', operator_username: 'admin', created_at: 1796090400 },
+		{ id: '2', user_id: '1003', nickname: '星城吃货', username: 'xingchi', avatar: '../../static/mock/photo-3.png', region_id: '2', total: 2, used: 2, remain: 0, source: 'support', operator_id: '9002', operator_nickname: '长沙管理员', operator_username: 'cs_admin', created_at: 1796451720 },
+		{ id: '3', user_id: '1004', nickname: '上岸学姐', username: 'shangan', avatar: '../../static/mock/photo-5.png', region_id: '0', total: 5, used: 0, remain: 5, source: 'task_reward', operator_id: '0', operator_nickname: '', operator_username: '', created_at: 1796884500 },
+		{ id: '4', user_id: '1005', nickname: '黄河风', username: 'huanghefeng', avatar: '../../static/mock/photo-6.png', region_id: '3', total: 1, used: 1, remain: 0, source: 'manual', operator_id: '9003', operator_nickname: '郑州管理员', operator_username: 'zz_admin', created_at: 1797088800 },
+		{ id: '5', user_id: '1006', nickname: '铲屎官阿橘', username: 'aju_cat', avatar: '../../static/mock/photo-7.png', region_id: '0', total: 2, used: 1, remain: 1, source: 'campaign_2026', operator_id: '9001', operator_nickname: 'admin', operator_username: 'admin', created_at: 1797328080 },
+		{ id: '6', user_id: '1002', nickname: '珞珈山下', username: 'luojia2024', avatar: '../../static/mock/photo-2.png', region_id: '1', total: 4, used: 3, remain: 1, source: 'manual', operator_id: '9004', operator_nickname: '武汉管理员', operator_username: 'wh_admin', created_at: 1797587580 },
+		{ id: '7', user_id: '1007', nickname: '嵩山路少年', username: 'songshan', avatar: '../../static/mock/photo-8.png', region_id: '3', total: 1, used: 0, remain: 1, source: 'support', operator_id: '9005', operator_nickname: '客服小王', operator_username: 'kefu_wang', created_at: 1797840420 },
+		{ id: '8', user_id: '1009', nickname: '清晨瑜伽', username: 'yoga_am', avatar: '../../static/mock/photo-2.png', region_id: '2', total: 2, used: 0, remain: 2, source: 'campaign_2026', operator_id: '9001', operator_nickname: 'admin', operator_username: 'admin', created_at: 1798083540 },
+		{ id: '9', user_id: '1010', nickname: '橘子洲头', username: 'juzizhou', avatar: '../../static/mock/photo-8.png', region_id: '2', total: 3, used: 2, remain: 1, source: 'task_reward', operator_id: '0', operator_nickname: '', operator_username: '', created_at: 1798391460 },
+		{ id: '10', user_id: '1008', nickname: '过早达人', username: 'guozao', avatar: '../../static/mock/photo-1.png', region_id: '1', total: 2, used: 0, remain: 2, source: 'manual', operator_id: '9004', operator_nickname: '武汉管理员', operator_username: 'wh_admin', created_at: 1798596240 }
 	])
-	function findItem(id: number): MakeupItem | null {
+	function findItem(id: string): MakeupItem | null {
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id == id) return store.value[i]
 		}
 		return null
 	}
-	function refresh(): void {
-		const list: MakeupItem[] = []
-		for (let i: number = 0; i < store.value.length; i++) list.push(store.value[i])
-		store.value = list
-	}
-	function removeItem(id: number): void {
+
+	function removeItem(id: string): void {
 		const list: MakeupItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			if (store.value[i].id != id) list.push(store.value[i])
@@ -182,6 +192,7 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	const filterState = ref<UTSJSONObject>({})
 	const filterFields = computed<FilterField[]>(() => [
+		{ label: '所属区域', key: 'region', type: 'select', placeholder: '全部区域', value: regionFilter.value, options: [{ label: '全部区域', value: '' } as FilterOption].concat(regionFormOpts.value as FilterOption[]) },
 		{ label: '用户', key: 'kw', type: '', placeholder: '搜索用户昵称或用户名', value: f_kw.value, options: [] as FilterOption[] },
 		{ label: '来源', key: 'source', type: 'select', placeholder: '全部来源', value: f_source.value, options: sourceOpts as FilterOption[] },
 		{ label: '发放日期', key: 'date', type: 'date', placeholder: '请选择发放日期', value: f_date.value, options: [] as FilterOption[] }
@@ -202,20 +213,21 @@
 	}
 	function onQuery(): void {
 		page.value = 1
-		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条个批次', icon: 'none' })
+		uni.showToast({ title: '查询完成，共 ' + (isApi ? total.value : filtered.value.length).toString() + ' 个批次', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
 
 	const filtered = computed<MakeupItem[]>(() => {
+		if (isApi) return store.value
 		const out: MakeupItem[] = []
 		for (let i: number = 0; i < store.value.length; i++) {
 			const it: MakeupItem = store.value[i]
-			if (!rowInScope(it.regionId, regionFilter.value)) continue
+			if (!rowInScope(it.region_id != null ? parseInt(it.region_id) : 0, regionFilter.value)) continue
 			const kw: string = f_kw.value.trim()
 			if (kw.length > 0 && it.nickname.indexOf(kw) < 0 && it.username.indexOf(kw) < 0) continue
 			if (f_source.value.length > 0 && it.source != f_source.value) continue
-			if (f_date.value.length >= 10 && it.createdAt.substring(0, 10) != f_date.value.substring(0, 10)) continue
+			if (f_date.value.length >= 10 && fmtDate(it.created_at) != f_date.value.substring(0, 10)) continue
 			out.push(it)
 		}
 
@@ -228,69 +240,136 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const it: MakeupItem = filtered.value[i]
 			const acts: PtAct[] = []
 			acts.push(ptLabelAct('detail', '详情', '#377DFF'))
+			acts.push(ptLabelAct('delete', '删除', '#E5484D'))
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = acts
 			out.push(ptRow(it.id, [
-				ptCell('idx', 'text', (i + 1).toString()),
+				ptCell('idx', 'text', ((isApi ? (page.value - 1) * pageSize.value : 0) + i + 1).toString()),
 				ptPerson('user', it.nickname, '@' + it.username, it.avatar),
-				ptCell('count', 'text', it.count.toString() + ' 张'),
-				ptPill('remain', it.used.toString() + ' / ' + (it.count - it.used).toString(), it.count - it.used > 0 ? 'green' : 'gray'),
+				ptCell('count', 'text', it.total.toString() + ' 张'),
+				ptPill('remain', it.used.toString() + ' / ' + it.remain.toString(), it.remain > 0 ? 'green' : 'gray'),
 				ptCell('source', 'text', sourceLabel(it.source)),
-				ptCell('region', 'text', regionLabel(it.regionId)),
-				ptCell('created', 'text', it.createdAt),
-				ptCell('operator', 'text', it.operator),
+				ptCell('region', 'text', regionLabel(it)),
+				ptCell('created', 'text', fmtTime(it.created_at)),
+				ptCell('operator', 'text', operatorLabel(it)),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(it.id) >= 0
 		}
 		return out
 	})
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value, keyword: f_kw.value.trim(), source: f_source.value }
+			if (regionFilter.value.length > 0) params.region_id = regionFilter.value
+			if (f_date.value.length >= 10) {
+				params.date_from = f_date.value.substring(0, 10)
+				params.date_to = f_date.value.substring(0, 10)
+			}
+			const data: any = await userApi.get('/makeup-cards', params)
+			store.value = rowsOf(data) as MakeupItem[]
+			total.value = totalOf(data)
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	let loadTimer: any = null
+	function queueLoad(): void {
+		if (!isApi) return
+		if (loadTimer != null) clearTimeout(loadTimer)
+		loadTimer = setTimeout(() => { load() }, 300)
+	}
+	watch([f_kw, f_source, f_date, regionFilter, page, pageSize], queueLoad)
+	onMounted(async () => {
+		regionFormOpts.value = await loadRegionOpts(regionFormOpts.value, '平台')
+		load()
+	})
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
 
 	const detailOpen = ref(false)
-	const detailId = ref(0)
+	const detailId = ref('')
 	const detailItem = computed<MakeupItem>(() => {
 		const it: MakeupItem | null = findItem(detailId.value)
-		return it != null ? it : { id: 0, nickname: '', username: '', avatar: '', count: 0, used: 0, source: '', regionId: 0, createdAt: '', operator: '' }
+		return it != null ? it : { id: '', user_id: '', nickname: '', username: '', avatar: '', region_id: null, total: 0, used: 0, remain: 0, source: '', operator_id: '0', operator_nickname: '', operator_username: '', created_at: 0 }
 	})
-	const detailTitle = computed<string>(() => '发放详情 #' + detailItem.value.id.toString())
-	function openDetail(id: number): void {
+	const detailTitle = computed<string>(() => '发放详情 #' + detailItem.value.id)
+	function openDetail(id: string): void {
 		detailId.value = id
 		detailOpen.value = true
 	}
 
 	const confirmOpen = ref(false)
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmKind = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
+		if (confirmKind.value == 'batch') {
+			return { title: '批量删除确认', desc: '确认批量删除已选的 ' + checkedIds.value.length.toString() + ' 个发放批次吗？删除后不可恢复。', okText: '确定删除', primary: false }
+		}
 		const it: MakeupItem | null = findItem(confirmId.value)
-		const name: string = it != null ? (it.nickname) : ''
-
-		return { title: '删除确认', desc: '确认删除「' + name + '」吗？删除后不可恢复。', okText: '确定删除', primary: false }
+		const name: string = it != null ? it.nickname : ''
+		return { title: '删除确认', desc: '确认删除「' + name + '」的补签卡发放批次吗？删除后不可恢复。', okText: '确定删除', primary: false }
 	})
-	function askConfirm(id: number, kind: string): void {
-		confirmId.value = id
-		confirmKind.value = kind
+	function askBatchDelete(): void {
+		confirmKind.value = 'batch'
 		confirmOpen.value = true
 	}
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		const it: MakeupItem | null = findItem(id)
 		if (it == null) return
 		if (key == 'detail') { openDetail(id); return }
+		if (key == 'delete') {
+			confirmId.value = id
+			confirmKind.value = 'delete'
+			confirmOpen.value = true
+		}
 	}
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		confirmOpen.value = false
+		if (confirmKind.value == 'batch') {
+			if (isApi) {
+				try {
+					await userApi.post('/makeup-cards/batch-delete', { ids: checkedIds.value })
+					uni.showToast({ title: '批量删除成功', icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			for (let i: number = 0; i < checkedIds.value.length; i++) removeItem(checkedIds.value[i])
+			checkedIds.value = []
+			uni.showToast({ title: '批量删除成功', icon: 'none' })
+			return
+		}
 		const it: MakeupItem | null = findItem(confirmId.value)
 		if (it == null) return
-
+		if (isApi) {
+			try {
+				await userApi.del('/makeup-cards/' + it.id)
+				uni.showToast({ title: '删除成功', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		removeItem(confirmId.value)
+		uni.showToast({ title: '删除成功', icon: 'none' })
 	}
 
 	function onRefresh(): void {
-		refresh()
-		uni.showToast({ title: '已刷新，共 ' + filtered.value.length.toString() + ' 个发放批次', icon: 'none' })
+		if (isApi) load()
+		uni.showToast({ title: '已刷新，共 ' + (isApi ? total.value : filtered.value.length).toString() + ' 个发放批次', icon: 'none' })
 	}
 	const grantSourceOpts: Opt[] = [
 		{ label: '运营活动', value: 'campaign_2026' }, { label: '客服补偿', value: 'support' },
@@ -302,10 +381,25 @@
 	const gCount = ref('1')
 	const gSource = ref('manual')
 	const gCustom = ref('')
+	const gBalance = ref(0)
+	let balanceTimer: any = null
+	watch(gUser, () => {
+		if (!isApi) return
+		if (balanceTimer != null) clearTimeout(balanceTimer)
+		balanceTimer = setTimeout(async () => {
+			const uid: string = gUser.value.trim()
+			if (uid.length == 0) { gBalance.value = 0; return }
+			try {
+				const data: any = await userApi.get('/makeup-cards/balance', { user_id: uid })
+				gBalance.value = data != null && data.balance != null ? Number(data.balance) : 0
+			} catch (_e: any) { gBalance.value = 0 }
+		}, 400)
+	})
 	function balanceOf(nickname: string): number {
+		if (isApi) return gBalance.value
 		let n: number = 0
 		for (let i: number = 0; i < store.value.length; i++) {
-			if (store.value[i].nickname == nickname) n += store.value[i].count - store.value[i].used
+			if (store.value[i].nickname == nickname) n += store.value[i].remain
 		}
 		return n
 	}
@@ -314,12 +408,13 @@
 		gCount.value = '1'
 		gSource.value = 'manual'
 		gCustom.value = ''
+		gBalance.value = 0
 		grantOpen.value = true
 	}
-	function onGrant(): void {
+	async function onGrant(): Promise<void> {
 		const user: string = gUser.value.trim()
 		if (user.length == 0) {
-			uni.showToast({ title: '请选择目标用户', icon: 'none' })
+			uni.showToast({ title: isApi ? '请输入用户 ID' : '请选择目标用户', icon: 'none' })
 			return
 		}
 		const n: number = intOf(gCount.value, 0)
@@ -335,7 +430,16 @@
 			}
 			src = gCustom.value.trim()
 		}
-		prependItem({ id: Date.now(), nickname: user, username: '', avatar: '', count: n, used: 0, source: src, regionId: defaultRegionIdForNew(), createdAt: '刚刚', operator: 'admin' })
+		if (isApi) {
+			try {
+				await userApi.post('/makeup-cards/grant', { user_id: user, total: n, source: src })
+				grantOpen.value = false
+				uni.showToast({ title: '发放成功', icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		prependItem({ id: Date.now().toString(), user_id: '', nickname: user, username: '', avatar: '', region_id: defaultRegionIdForNew().toString(), total: n, used: 0, remain: n, source: src, operator_id: '9001', operator_nickname: 'admin', operator_username: 'admin', created_at: Math.floor(Date.now() / 1000) })
 		grantOpen.value = false
 		uni.showToast({ title: '已向 ' + user + ' 发放 ' + n.toString() + ' 张补签卡', icon: 'none' })
 	}

@@ -132,6 +132,7 @@
 	import { isApiMode } from '../../api/config.uts'
 	import aiApi, { toolCardMeta } from '../../api/modules/ai.uts'
 	import type { AssistantChatData, AssistantStreamEvent, AssistantStreamHandle, AssistantToolTrace } from '../../api/modules/ai.uts'
+	import { normalizeAgentChart } from '../../utils/agent-chart.uts'
 	import { effectiveRegionId, viewLabel } from '../../utils/scope.uts'
 	import { mockAgentSessions } from '../../api/mock/agent.uts'
 
@@ -364,6 +365,8 @@
 		}
 		const tb = blk('tool', meta.title, meta.domain + (t.target != null && String(t.target).length > 0 ? ' · ' + String(t.target) : ''), dur)
 		tb.icon = meta.icon
+		// 图表工具 chart 字段：规范化后挂卡渲染图表卡（流式 tool_done / done 对账 / 历史回放共用此处）
+		tb.chart = normalizeAgentChart(t.chart)
 		const lines: string[] = []
 		if (t.args_summary != null && String(t.args_summary).length > 0) lines.push(String(t.args_summary))
 		if (t.detail != null && String(t.detail).length > 0) lines.push(String(t.detail))
@@ -475,7 +478,8 @@
 	}
 	// 蒸汽模式下嵌套对象原地变更不触发渲染，刷新时把当前会话的消息/块逐层复制成新对象
 	function copyBlock(b: AgentBlock): AgentBlock {
-		return { kind: b.kind, icon: b.icon, title: b.title, desc: b.desc, meta: b.meta, body: b.body, code: b.code, state: b.state, add: b.add, del: b.del, percent: b.percent, ref: b.ref }
+		// chart 只读引用直传（秒表 tick 每 0.1 秒复制块，图表对象不变才不重生成 SVG）
+		return { kind: b.kind, icon: b.icon, title: b.title, desc: b.desc, meta: b.meta, body: b.body, code: b.code, state: b.state, add: b.add, del: b.del, percent: b.percent, ref: b.ref, chart: b.chart }
 	}
 	function refreshSessions(): void {
 		const next: AgentSession[] = []
@@ -849,13 +853,15 @@
 		if (rid > 0) body.region_id = rid.toString()
 		runHandle = aiApi.assistantChatStream(body, onStreamEvent)
 	}
-	// 演示模式：同样实时——模拟思考增量+工具逐个+正文流式，总耗时/工具耗时全是真实计时定格
+	// 演示模式：同样实时——模拟思考增量+工具逐个（含图表工具卡）+正文流式（含 chart 代码块），
+	// 总耗时/工具耗时全是真实计时定格
 	function demoReply(): void {
-		const thinkChunks: string[] = ['先确认目标和影响范围，', '再查待发货订单和待审笔记，', '最后核对涉及用户，避免误关正常订单。']
-		const full = '**已处理完成**，核对结果如下：\n\n| 项目 | 数量 | 状态 |\n| --- | --- | --- |\n| 待发货订单 | 128 单 | 已核对 |\n| 待审笔记 | 36 篇 | 已核对 |\n\n- 超时订单按审批结果执行\n- 优惠券已同步发放\n\n需要我继续下一步吗？'
+		const thinkChunks: string[] = ['先确认目标和影响范围，', '再查待发货订单和待审笔记，', '最后把近 7 日订单量画成图表，方便一眼看趋势。']
+		const full = '**已处理完成**，核对结果如下：\n\n| 项目 | 数量 | 状态 |\n| --- | --- | --- |\n| 待发货订单 | 128 单 | 已核对 |\n| 待审笔记 | 36 篇 | 已核对 |\n\n待发货订单状态占比：\n\n```chart\n{"chart_type":"ring","title":"待发货订单状态占比","categories":["正常待发","超时未处理","已催单"],"series":[{"name":"订单量","data":[86,23,19]}]}\n```\n\n- 超时订单按审批结果执行\n- 优惠券已同步发放\n\n需要我继续下一步吗？'
 		const toolDefs: AssistantToolTrace[] = [
-			{ round: 1, tool: 'admin_commerce', action: 'orders', status: 'done', duration_ms: 0, detail: '待发货 128 单，其中超时未处理 23 单', permission: '', scope: '', target: '待发货', args_summary: '' },
-			{ round: 1, tool: 'admin_moderate', action: 'notes', status: 'done', duration_ms: 0, detail: '待审 36 篇，疑似违规 5 篇', permission: '', scope: '', target: '待审队列', args_summary: '' }
+			{ round: 1, tool: 'admin_commerce', action: 'orders', status: 'done', duration_ms: 0, detail: '待发货 128 单，其中超时未处理 23 单', permission: '', scope: '', target: '待发货', args_summary: '', chart: null },
+			{ round: 1, tool: 'admin_moderate', action: 'notes', status: 'done', duration_ms: 0, detail: '待审 36 篇，疑似违规 5 篇', permission: '', scope: '', target: '待审队列', args_summary: '', chart: null },
+			{ round: 2, tool: 'admin_chart', action: 'render_chart', status: 'done', duration_ms: 0, detail: '近 7 日订单量柱状图已生成', permission: '', scope: '', target: '近 7 日', args_summary: '', chart: { chart_type: 'bar', title: '近 7 日订单量', categories: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'], series: [{ name: '订单量', data: [312, 356, 298, 401, 468, 529, 487] }, { name: '退款量', data: [12, 9, 15, 11, 18, 21, 16] }] } }
 		] as AssistantToolTrace[]
 		let stage = 0
 		let pos = 0

@@ -1,0 +1,78 @@
+// Agent 图表数据模型：后端图表工具在 tool_trace 项上带 chart 字段
+// { chart_type: 'bar'|'line'|'pie'|'ring', title, categories: [], series: [{ name, data: [] }] }，
+// 回复 Markdown 里 ```chart JSON 代码块同结构。两条来源共用本文件规范化校验，
+// 渲染统一走 lm-agent-chart（内复用 lm-base-chart）。校验不过返回 null，调用方降级
+// （工具卡只显文字行、Markdown 降级代码块），不拿坏数据硬画。
+export type AgentChartSeries = { name: string, data: number[] }
+export type AgentChart = {
+	chart_type: string
+	title: string
+	categories: string[]
+	series: AgentChartSeries[]
+}
+
+// 规模上限：防模型吐超长数组撑破移动端/卡死 SVG 生成，超限截断不整图作废
+const MAX_POINTS = 60
+const MAX_SERIES = 8
+
+function chartTypeOf(raw: any): string {
+	const t = raw != null ? String(raw).trim().toLowerCase() : ''
+	if (t == 'bar' || t == 'column') return 'bar'
+	if (t == 'line') return 'line'
+	if (t == 'pie') return 'pie'
+	if (t == 'ring' || t == 'donut' || t == 'doughnut') return 'ring'
+	return ''
+}
+
+function numOf(v: any): number {
+	const n = Number(v)
+	return isNaN(n) ? 0 : n
+}
+
+// 任意来源（后端 chart 字段 / Markdown JSON 解析结果）-> 规范 AgentChart；无效返回 null
+export function normalizeAgentChart(raw: any): AgentChart | null {
+	if (raw == null || typeof raw != 'object') return null
+	const type = chartTypeOf(raw.chart_type != null ? raw.chart_type : raw.type)
+	if (type.length == 0) return null
+	if (!Array.isArray(raw.series) || raw.series.length == 0) return null
+	const series: AgentChartSeries[] = []
+	for (let i: number = 0; i < raw.series.length && series.length < MAX_SERIES; i++) {
+		const s = raw.series[i]
+		if (s == null || !Array.isArray(s.data) || s.data.length == 0) continue
+		const data: number[] = []
+		for (let j: number = 0; j < s.data.length && data.length < MAX_POINTS; j++) {
+			data.push(numOf(s.data[j]))
+		}
+		series.push({ name: s.name != null ? String(s.name) : '', data: data })
+	}
+	if (series.length == 0) return null
+	const categories: string[] = []
+	if (Array.isArray(raw.categories)) {
+		for (let i: number = 0; i < raw.categories.length && categories.length < MAX_POINTS; i++) {
+			categories.push(raw.categories[i] != null ? String(raw.categories[i]) : '')
+		}
+	}
+	// 饼/环：categories 是扇区名、series[0].data 是各扇区值；总和 <= 0 画不出扇区，判无效
+	if (type == 'pie' || type == 'ring') {
+		let total = 0
+		for (let i: number = 0; i < series[0].data.length; i++) total += Math.max(0, series[0].data[i])
+		if (total <= 0) return null
+	}
+	return {
+		chart_type: type,
+		title: raw.title != null ? String(raw.title) : '',
+		categories: categories,
+		series: series
+	}
+}
+
+// Markdown ```chart 代码块正文 -> AgentChart；JSON 解析失败/结构无效返回 null（降级代码块）
+export function parseAgentChartJson(text: string): AgentChart | null {
+	const t = text.trim()
+	if (t.length == 0) return null
+	try {
+		return normalizeAgentChart(JSON.parse(t))
+	} catch (_e: any) {
+		return null
+	}
+}

@@ -1,13 +1,20 @@
 // Markdown 解析（AI 回复渲染）：块级 标题/段落/列表/引用/代码块/表格/分隔线，
 // 行内 加粗/斜体/删除线/行内代码/链接。原生节点渲染不拼 HTML，天然防 XSS；
 // 链接只放行 http/https/mailto，其余按纯文本。流式增量：未闭合标记暂按纯文本，闭合后成型。
+// ```chart JSON 代码块（与后端 chart 字段同结构）识别为 chart 块渲染图表卡，
+// 解析失败降级普通代码块（流式未写完时先显代码、闭合后成图）。
+import type { AgentChart } from './agent-chart.uts'
+import { parseAgentChartJson } from './agent-chart.uts'
+
 export type MdSeg = { kind: string, text: string, href: string }
 export type MdCell = { segs: MdSeg[] }
 export type MdBlock = {
 	kind: string, level: number, segs: MdSeg[], items: MdSeg[][],
 	rows: MdCell[][], code: string, lang: string,
 	// 表格列宽（rpx，表头与数据行共用同一组，保证列对齐）与总宽
-	colWidths: number[], tableWidth: number
+	colWidths: number[], tableWidth: number,
+	// chart 块的图表数据（kind == 'chart' 时非空）
+	chart: AgentChart | null
 }
 
 function seg(kind: string, text: string, href: string): MdSeg {
@@ -132,7 +139,7 @@ function orderedItem(line: string): string {
 }
 
 function block(kind: string): MdBlock {
-	return { kind: kind, level: 0, segs: [] as MdSeg[], items: [] as MdSeg[][], rows: [] as MdCell[][], code: '', lang: '', colWidths: [] as number[], tableWidth: 0 }
+	return { kind: kind, level: 0, segs: [] as MdSeg[], items: [] as MdSeg[][], rows: [] as MdCell[][], code: '', lang: '', colWidths: [] as number[], tableWidth: 0, chart: null }
 }
 
 // 估算文本渲染宽（rpx）：27rpx 字号下汉字约 27、ASCII/数字约 15、空格约 8。
@@ -187,6 +194,14 @@ export function parseMarkdown(src: string): MdBlock[] {
 			while (i < lines.length && !lines[i].trim().startsWith('```')) { buf.push(lines[i]); i++ }
 			if (i < lines.length) i++
 			b.code = buf.join('\n')
+			// chart 代码块：JSON 合法且结构有效才成图，否则保留代码块降级
+			if (b.lang.toLowerCase() == 'chart') {
+				const chart = parseAgentChartJson(b.code)
+				if (chart != null) {
+					b.kind = 'chart'
+					b.chart = chart
+				}
+			}
 			out.push(b)
 			continue
 		}

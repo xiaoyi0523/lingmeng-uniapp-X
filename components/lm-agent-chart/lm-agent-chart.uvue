@@ -1,0 +1,115 @@
+<template>
+	<!-- Agent 图表卡：后端图表工具 chart 字段 / Markdown ```chart 代码块共用。
+	     数据规范化走 utils/agent-chart.uts，渲染复用 lm-base-chart（标题+图例+信息框，
+	     点击反馈定版：柱/折竖虚线+圆点、饼/环扇区命中，无长方形背景块）。
+	     类型映射 bar->bar（多系列自动分组）/ line->line|multiLine / pie->pie / ring->donut；
+	     饼/环 categories 为扇区名、series[0].data 为扇区值，逐扇区拆成 BcSeries。 -->
+	<view v-if="norm != null" class="pac-root">
+		<lm-base-chart :title="cardTitle" :type="bcType" :labels="bcLabels" :series="bcSeriesList"
+			:legend="showLegend" :center-text="centerText" :center-sub="centerSub"></lm-base-chart>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { computed } from 'vue'
+	import type { AgentChart } from '../../utils/agent-chart.uts'
+	import { normalizeAgentChart } from '../../utils/agent-chart.uts'
+	import type { BcSeries } from '../lm-base-chart/types.uts'
+	import { bcSeries } from '../lm-base-chart/types.uts'
+	import { fmtCoordSmart } from '../../utils/format.uts'
+
+	// chart: AgentChart（后端 chart 字段或 Markdown 解析结果，内部再规范化兜底）
+	const props = defineProps({
+		chart: { type: Object, default: null }
+	})
+
+	// 流式回复逐 chunk 重解析 Markdown 会给新 chart 对象；内容没变时复用同一规范化结果，
+	// 避免 lm-base-chart 每 chunk 重生成 SVG/重播入场动画
+	let cachedKey = ''
+	let cachedNorm: AgentChart | null = null
+	const norm = computed<AgentChart | null>(() => {
+		if (props.chart == null) return null
+		let key = ''
+		try { key = JSON.stringify(props.chart) } catch (_e: any) { key = '' }
+		if (key.length > 0 && key == cachedKey) return cachedNorm
+		cachedKey = key
+		cachedNorm = normalizeAgentChart(props.chart)
+		return cachedNorm
+	})
+
+	const cardTitle = computed<string>(() => {
+		const c = norm.value
+		return c != null && c.title.length > 0 ? c.title : '数据图表'
+	})
+	const bcType = computed<string>(() => {
+		const c = norm.value
+		if (c == null) return 'bar'
+		if (c.chart_type == 'line') return c.series.length > 1 ? 'multiLine' : 'line'
+		if (c.chart_type == 'pie') return 'pie'
+		if (c.chart_type == 'ring') return 'donut'
+		return 'bar'
+	})
+	const bcLabels = computed<string[]>(() => {
+		const c = norm.value
+		if (c == null || c.chart_type == 'pie' || c.chart_type == 'ring') return [] as string[]
+		return c.categories
+	})
+	const bcSeriesList = computed<BcSeries[]>(() => {
+		const c = norm.value
+		if (c == null) return [] as BcSeries[]
+		if (c.chart_type == 'pie' || c.chart_type == 'ring') {
+			// 扇区拆分：categories[i] 为扇区名；categories 缺失时退 series 名（每系列一扇区）
+			const out: BcSeries[] = []
+			const vals = c.series[0].data
+			if (c.categories.length > 0) {
+				for (let i: number = 0; i < vals.length; i++) {
+					const nm = i < c.categories.length && c.categories[i].length > 0 ? c.categories[i] : '第' + (i + 1).toString() + '项'
+					out.push(bcSeries(nm, [Math.max(0, vals[i])]))
+				}
+			} else if (c.series.length > 1) {
+				for (let i: number = 0; i < c.series.length; i++) {
+					const nm = c.series[i].name.length > 0 ? c.series[i].name : '第' + (i + 1).toString() + '项'
+					out.push(bcSeries(nm, [Math.max(0, c.series[i].data[0])]))
+				}
+			} else {
+				for (let i: number = 0; i < vals.length; i++) {
+					out.push(bcSeries('第' + (i + 1).toString() + '项', [Math.max(0, vals[i])]))
+				}
+			}
+			return out
+		}
+		const out2: BcSeries[] = []
+		for (let i: number = 0; i < c.series.length; i++) {
+			const nm = c.series[i].name.length > 0 ? c.series[i].name : (c.series.length > 1 ? '系列' + (i + 1).toString() : '')
+			out2.push(bcSeries(nm, c.series[i].data))
+		}
+		return out2
+	})
+	// 图例：饼图 SVG 右侧自带扇区图例不再叠底部图例；环图底部图例显扇区名；
+	// 柱/折有系列名才显（单系列无名不挂空图例）
+	const showLegend = computed<boolean>(() => {
+		const c = norm.value
+		if (c == null || c.chart_type == 'pie') return false
+		if (c.chart_type == 'ring') return true
+		for (let i: number = 0; i < c.series.length; i++) {
+			if (c.series[i].name.length > 0) return true
+		}
+		return c.series.length > 1
+	})
+	// 环图中心显合计
+	const centerText = computed<string>(() => {
+		const c = norm.value
+		if (c == null || c.chart_type != 'ring') return ''
+		let total = 0
+		for (let i: number = 0; i < c.series[0].data.length; i++) total += Math.max(0, c.series[0].data[i])
+		return fmtCoordSmart(total)
+	})
+	const centerSub = computed<string>(() => {
+		const c = norm.value
+		return c != null && c.chart_type == 'ring' ? '合计' : ''
+	})
+</script>
+
+<style>
+	.pac-root { width: 100%; min-width: 0rpx; flex-direction: column; }
+</style>

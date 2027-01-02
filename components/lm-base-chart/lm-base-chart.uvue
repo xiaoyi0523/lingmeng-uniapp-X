@@ -18,6 +18,8 @@
 		<view class="pbc-body">
 			<view :id="plotId" class="pbc-plot" :style="plotStyle" @click="onPlotTap" @mousemove="onPlotMove" @mouseleave="onPlotLeave">
 				<image :class="'pbc-img ' + animCls" :src="src" mode="scaleToFill"></image>
+				<!-- 空数据：整图空白（无数据点，或直角坐标图全 0）时居中提示，轴线/图例保留 -->
+				<view v-if="isEmpty" class="pbc-empty"><text class="pbc-empty-t" :style="'color:' + subColor + ';'">暂无数据</text></view>
 				<view v-if="guideStyle.length > 0" class="pbc-guide" :style="guideStyle"></view>
 				<view v-if="guideHStyle.length > 0" class="pbc-guide-h" :style="guideHStyle"></view>
 				<view v-for="(m, i) in markers" :key="i" class="pbc-marker" :style="m"></view>
@@ -139,6 +141,29 @@
 			if (!isHidden(colored.value[i].name)) out.push(colored.value[i])
 		}
 		return out
+	})
+	// 空状态：无数据点一律空（图例全隐藏也算）；直角坐标图全 0 图形贴底近乎空白也算空。
+	// 环形/漏斗/雷达/仪表全 0 仍有中心值与标签可读，不叠提示
+	const isEmpty = computed<boolean>(() => {
+		const t: string = props.type
+		if (t == 'gauge') return false
+		const src: Colored[] = (t == 'candlestick' || t == 'heatmap' || t == 'treemap' || t == 'gauge') ? colored.value : visible.value
+		if (src.length == 0) return true
+		if (t == 'treemap') return src[0].items.length == 0
+		if (t == 'scatter' || t == 'candlestick' || t == 'heatmap') {
+			for (let j: number = 0; j < src.length; j++) if (src[j].points.length > 0) return false
+			return true
+		}
+		let hasPoint: boolean = false
+		for (let j: number = 0; j < src.length; j++) {
+			for (let i: number = 0; i < src[j].data.length; i++) {
+				hasPoint = true
+				if (src[j].data[i] != 0) return false
+			}
+		}
+		if (!hasPoint) return true
+		// 全 0：仅直角坐标类叠提示，其余类型保留自身 0 值呈现
+		return t != 'donut' && t != 'halfDonut' && t != 'pie' && t != 'funnel' && t != 'radar' && t != 'gauge'
 	})
 	const hasLegend = computed<boolean>(() => {
 		if (props.type == 'gauge' || props.type == 'treemap' || props.type == 'candlestick') return false
@@ -392,6 +417,8 @@
 			const m: number = niceMax(Math.max(mx, -mn))
 			return [-m, m]
 		}
+		// 全 0/空/最大值不超过 1：固定 0-1 刻度（0,0.2,…,1 不重复）
+		if (mn == 0 && mx <= 1) return [0, 1]
 		// srcStyle 步进
 		const raw: number = mx / 5
 		const pp: number = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10))
@@ -403,11 +430,14 @@
 	function gridY(g: Geom, mn: number, mx: number): string {
 		let lines: string = ''
 		let texts: string = ''
+		let prevLab: string = ''
 		for (let i: number = 0; i <= 5; i++) {
 			const v: number = mn + (mx - mn) * i / 5
 			const y: number = g.b - (v - mn) / (mx - mn) * g.ph
 			lines += 'M' + g.l.toString() + ' ' + ri(y) + 'H' + g.r.toString()
-			texts += '<text x="' + (g.l - 8).toString() + '" y="' + ri(y + 4) + '">' + fmtCoordSmart(v) + '</text>'
+			const lab: string = fmtCoordSmart(v)
+			if (lab != prevLab) texts += '<text x="' + (g.l - 8).toString() + '" y="' + ri(y + 4) + '">' + lab + '</text>'
+			prevLab = lab
 		}
 		return '<path d="' + lines + '" stroke="' + props.gridColor + '" stroke-dasharray="4 4" fill="none"/>'
 			+ '<g font-size="12" fill="' + props.subColor + '" text-anchor="end">' + texts + '</g>'
@@ -416,11 +446,14 @@
 	function gridX(g: Geom, mn: number, mx: number): string {
 		let lines: string = ''
 		let texts: string = ''
+		let prevLab: string = ''
 		for (let i: number = 0; i <= 5; i++) {
 			const v: number = mn + (mx - mn) * i / 5
 			const x: number = g.l + (v - mn) / (mx - mn) * g.pw
 			lines += 'M' + ri(x) + ' ' + g.t.toString() + 'V' + g.b.toString()
-			texts += '<text x="' + ri(x) + '" y="' + (g.b + 20).toString() + '">' + fmtCoordSmart(v) + '</text>'
+			const lab: string = fmtCoordSmart(v)
+			if (lab != prevLab) texts += '<text x="' + ri(x) + '" y="' + (g.b + 20).toString() + '">' + lab + '</text>'
+			prevLab = lab
 		}
 		return '<path d="' + lines + '" stroke="' + props.gridColor + '" stroke-dasharray="4 4" fill="none"/>'
 			+ '<g font-size="12" fill="' + props.subColor + '" text-anchor="middle">' + texts + '</g>'
@@ -639,10 +672,13 @@
 			}
 			const lmax: number = niceMax(lraw * 1.15)
 			let texts: string = ''
+			let prevLab: string = ''
 			for (let i: number = 0; i <= 5; i++) {
 				const v: number = lmax * i / 5
 				const y: number = g.b - v / lmax * g.ph
-				texts += '<text x="' + (g.r + 8).toString() + '" y="' + ri(y + 4) + '">' + fmtCoordSmart(v) + '%</text>'
+				const lab: string = fmtCoordSmart(v) + '%'
+				if (lab != prevLab) texts += '<text x="' + (g.r + 8).toString() + '" y="' + ri(y + 4) + '">' + lab + '</text>'
+				prevLab = lab
 			}
 			out += '<g font-size="12" fill="' + props.subColor + '">' + texts + '</g>'
 			if (lineSr != null) out += drawLine(linePts(g, lineSr.data, 0, lmax), lineSr.color, false, g)
@@ -1459,6 +1495,8 @@
 	.pbc-body { height: 512rpx; flex-direction: column; overflow: visible; }
 	.pbc-plot { position: relative; width: 100%; overflow: visible; }
 	.pbc-img { width: 100%; height: 100%; }
+	.pbc-empty { position: absolute; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; align-items: center; justify-content: center; pointer-events: none; }
+	.pbc-empty-t { font-size: 28rpx; color: var(--lm-text3, #909399); }
 	/* 入场动画（chartMotion entrance 时长曲线，同 lm-chart；只动 transform/clip/opacity） */
 	.pbc-in-growy { transform-origin: 50% 100%; animation: pbc-grow-y 0.62s cubic-bezier(0.34, 1.45, 0.64, 1); }
 	.pbc-in-growx { animation: pbc-grow-x 0.6s cubic-bezier(0.34, 1.45, 0.64, 1); }

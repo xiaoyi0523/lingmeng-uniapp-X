@@ -27,7 +27,7 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="券模板" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无券模板" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无券模板'" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn perm="coupon.template:create" cls="primary" text="新建模板" @click="openCreate"></lm-btn>
 					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="coupon.template:update" text="批量上架" @click="batchStatus('active')"></lm-btn></view>
@@ -43,7 +43,7 @@
 				<view class="lm-row-between">
 					<view class="lm-flex-1">
 						<text class="lm-card-title">{{ detail.name }}</text>
-						<text class="lm-hint">{{ detail.template_code }} · {{ regionLabel(detail.region_id) }}</text>
+						<text class="lm-hint">{{ detail.template_code }} · {{ regionLabel(detail.region_id, detail.region_name) }}</text>
 					</view>
 					<lm-status-pill :text="statusLabel(detail.status)" :color="statusColor(detail.status)"></lm-status-pill>
 				</view>
@@ -202,7 +202,9 @@
 	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import promotionApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts } from '../../api/modules/promotion.uts'
+	import { mockCouponTemplates } from '../../api/mock/promotion.uts'
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 	const totalCount = ref(0)
 	const checkedIds = ref<string[]>([])
 	const apiCounts = ref<any>(null)
@@ -215,7 +217,7 @@
 	// settlement_base/valid_from/valid_to/created_at，详情统计 available/locked/used/
 	// redeem_rate/new/repeat/reorder_7d/avg_order_amount_before/after/roi
 	type Tpl = {
-		id: string, template_code: string, name: string, cover: string, region_id: string,
+		id: string, template_code: string, name: string, cover: string, region_id: string, region_name: string,
 		benefit_type: string, benefit_config: any, scope_config: any, stacking_policy: string,
 		cost_bearer: string, split_rules: any, settlement_base: string,
 		total_quota: number, per_user_limit: number, issued_count: number, redeemed_count: number,
@@ -282,8 +284,9 @@
 		for (let i: number = 0; i < opts.length; i++) if (opts[i].value == v) return opts[i].label
 		return v
 	}
-	function regionLabel(region_id: string): string {
+	function regionLabel(region_id: string, region_name: string): string {
 		if (region_id == '0') return '平台'
+		if (region_name.length > 0) return region_name
 		for (let i: number = 0; i < regionOptions.value.length; i++) if (String(regionOptions.value[i].value) == region_id) return String(regionOptions.value[i].label)
 		return regionName(parseInt(region_id))
 	}
@@ -318,6 +321,7 @@
 	}
 	function norm(o: any): Tpl {
 		o.id = String(o.id); o.region_id = String(o.region_id); o.issuer_id = String(o.issuer_id); o.merchant_id = String(o.merchant_id)
+		if (o.region_name == null) o.region_name = ''
 		if (o.benefit_config == null) o.benefit_config = {}
 		if (o.scope_config == null) o.scope_config = {}
 		if (o.split_rules == null) o.split_rules = []
@@ -377,41 +381,11 @@
 	}
 	function redeemRate(t: Tpl): string {
 		if (t.issued_count <= 0) return '0'
-		return (t.redeemed_count / t.issued_count * 100).toFixed(1)
+		return Math.min(100, t.redeemed_count / t.issued_count * 100).toFixed(1)
 	}
 
-	const templates = ref<Tpl[]>(buildTemplates())
-	function buildTemplates(): Tpl[] {
-		const names: string[] = ['新人立减 5 元', '外卖 8.5 折券', '满 30 减 5', '免配送费券', '商城满 99 减 20', '阶梯满减券', '随机立减红包', '武汉夜宵券', '长沙美食券', '郑州出行券', '会员专享 9 折', '团购立减券', '闲置交易券', '组局报名券', '商家联合券', '跨年大促券'] as string[]
-		const types: string[] = ['fixed_amount', 'percent', 'threshold_fixed', 'free_delivery', 'threshold_fixed', 'tiered_threshold', 'random_amount', 'fixed_amount', 'percent', 'fixed_amount', 'percent', 'threshold_fixed', 'fixed_amount', 'free_delivery', 'threshold_fixed', 'tiered_threshold'] as string[]
-		const statuses: string[] = ['active', 'active', 'active', 'active', 'paused', 'active', 'draft', 'active', 'active', 'paused', 'active', 'ended', 'draft', 'active', 'paused', 'draft'] as string[]
-		const bearers: string[] = ['platform', 'merchant', 'split', 'platform', 'merchant', 'region_leader', 'platform', 'merchant', 'split', 'region_leader', 'platform', 'merchant', 'sponsor_user', 'platform', 'merchant', 'split'] as string[]
-		const bizs: string[] = ['', 'takeaway_order', 'takeaway_order', 'takeaway_order', 'store_order', '', '', 'takeaway_order', 'takeaway_order', '', '', '', 'idle_order', 'gathering_order', 'takeaway_order', 'store_order'] as string[]
-		const out: Tpl[] = []
-		for (let i: number = 0; i < names.length; i++) {
-			const total: number = i % 5 == 4 ? 0 : 1000 + i * 500
-			const issued: number = statuses[i] == 'draft' ? 0 : 300 + i * 180
-			const redeemed: number = Math.floor(issued * 0.58)
-			out.push({
-				id: (2001 + i).toString(), template_code: 'TPL' + (2001 + i).toString(), name: names[i],
-				cover: '../../static/mock/evidence-' + ((i % 8) + 1).toString() + '.png', region_id: (i % 4).toString(),
-				benefit_type: types[i],
-				benefit_config: { amount_fen: 500, percent_bp: 8500, max_discount_fen: types[i] == 'percent' ? 1500 : 0, threshold_fen: 3000, discount_fen: 500, tiered_thresholds: [{ threshold_fen: 3000, discount_fen: 500 }, { threshold_fen: 5000, discount_fen: 800 }, { threshold_fen: 10000, discount_fen: 2000 }], min_fen: 100, max_fen: 500, refund_policy: 'restore' },
-				scope_config: bizs[i].length > 0 ? { biz_types: [bizs[i]] } : {},
-				stacking_policy: i % 4 == 0 ? 'stackable' : 'exclusive', cost_bearer: bearers[i],
-				split_rules: bearers[i] == 'split' ? [{ bearer: 'platform', percent: 60 }, { bearer: 'merchant', percent: 40 }] : [],
-				settlement_base: 'post_discount_payable', total_quota: total, per_user_limit: 1 + (i % 3),
-				issued_count: issued, redeemed_count: redeemed,
-				budget_fen: i % 4 == 3 ? 0 : 500000 + i * 100000, used_budget_fen: redeemed * 480,
-				issuer_type: bearers[i] == 'merchant' ? 'merchant' : (bearers[i] == 'region_leader' ? 'region_leader' : 'platform'),
-				issuer_id: bearers[i] == 'merchant' ? (8800 + i).toString() : '0',
-				merchant_id: bearers[i] == 'merchant' ? (8800 + i).toString() : '0',
-				status: statuses[i], valid_from: 1796083200, valid_to: 1803772799,
-				created_at: 1795000000, updated_at: 1795000000
-			})
-		}
-		return out
-	}
+	const templates = ref<Tpl[]>(isApi ? [] as Tpl[] : mockCouponTemplates() as Tpl[])
+
 	function findTpl(id: string): Tpl | null {
 		for (let i: number = 0; i < templates.value.length; i++) if (templates.value[i].id == id) return templates.value[i]
 		return null
@@ -447,6 +421,7 @@
 	}
 	async function load(): Promise<void> {
 		if (!isApi) return
+		loading.value = true
 		try {
 			const q: any = { page: page.value, page_size: pageSize.value }
 			if (keyword.value.trim().length > 0) q.keyword = keyword.value.trim()
@@ -459,7 +434,8 @@
 			const cq: any = { scope: 'template' }
 			if (regionFilter.value.length > 0) cq.region_id = regionFilter.value
 			apiCounts.value = (await promotionApi.get('/coupon/stats/counts', cq)).counts
-		} catch (e: any) { toastErr(e) }
+		loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
 	}
 	onMounted(async () => { if (!isApi) return; regionOptions.value = await loadRegionOpts([], '全部区域'); load() })
 	function onToggleRow(id: string): void {
@@ -509,7 +485,11 @@
 			issued += r.issued_count
 			redeemed += r.redeemed_count
 		}
-		const rate: string = issued > 0 ? (redeemed / issued * 100).toFixed(1) : '0'
+		// 核销率口径：接口模式用全域计数（核销记录口径 redeemed_count / 发放 issued_count），
+		// 不能用当前页行合计（每模板发1核1会算出 100%）；演示用筛选合计。封顶 100%。
+		const rateIssued: number = isApi && apiCounts.value != null ? Number(apiCounts.value.issued_count) : (isApi ? 0 : issued)
+		const rateRedeemed: number = isApi && apiCounts.value != null ? Number(apiCounts.value.redeemed_count) : (isApi ? 0 : redeemed)
+		const rate: string = rateIssued > 0 ? Math.min(100, rateRedeemed / rateIssued * 100).toFixed(1) : '0'
 		return [
 			{ key: 'total', label: '券模板', value: (isApi && apiCounts.value != null ? Number(apiCounts.value.total) : filtered.value.length).toString(), sub: '草稿 ' + (isApi && apiCounts.value != null ? Number(apiCounts.value.draft) : draft).toString() + ' 条', icon: 'tag', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
 			{ key: 'active', label: '已上架', value: (isApi && apiCounts.value != null ? Number(apiCounts.value.active) : active).toString(), sub: '可发放/发券', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
@@ -565,7 +545,7 @@
 			ops.acts = acts
 			const row: PtRow = ptRow(r.id, [
 				ptMedia('name', r.name, r.template_code, r.cover),
-				ptPill('region', regionLabel(r.region_id), regionColor(r.region_id)),
+				ptPill('region', regionLabel(r.region_id, r.region_name), regionColor(r.region_id)),
 				benefit,
 				ptCell('bearer', 'text', bearerLabel(r.cost_bearer)),
 				ptCell('quota', 'bold', r.issued_count.toString() + '/' + (r.total_quota > 0 ? r.total_quota.toString() : '∞')),
@@ -620,8 +600,11 @@
 
 	// 详情弹窗
 	const detailOpen = ref<boolean>(false)
-	const detail = ref<Tpl>(templates.value[0])
-	const detailStats = ref<TplStats>(blankStats(templates.value[0]))
+	function blankTpl(): Tpl {
+		return { id: '0', template_code: '', name: '暂无模板', cover: '', region_id: '0', region_name: '', benefit_type: '', benefit_config: {}, scope_config: {}, stacking_policy: '', cost_bearer: '', split_rules: [], settlement_base: '', total_quota: 0, per_user_limit: 0, issued_count: 0, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: '', issuer_id: '0', merchant_id: '0', status: 'draft', valid_from: 0, valid_to: 0, created_at: 0, updated_at: 0 }
+	}
+	const detail = ref<Tpl>(templates.value.length > 0 ? templates.value[0] : blankTpl())
+	const detailStats = ref<TplStats>(blankStats(detail.value))
 
 	// 发券
 	const grantOpen = ref<boolean>(false)
@@ -816,7 +799,7 @@
 			const rid: string = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
 			const tpl: Tpl = {
 				id: (maxId + 1).toString(), template_code: 'TPL' + (maxId + 1).toString(), name: f.name.trim(),
-				cover: '../../static/mock/evidence-1.png', region_id: rid, benefit_type: f.benefit_type,
+				cover: '../../static/mock/evidence-1.png', region_id: rid, region_name: '', benefit_type: f.benefit_type,
 				benefit_config: benefit_config, scope_config: scope_config, stacking_policy: f.stacking_policy,
 				cost_bearer: f.cost_bearer, split_rules: split_rules, settlement_base: 'post_discount_payable',
 				total_quota: parseInt(f.total_quota) || 0, per_user_limit: parseInt(f.per_user_limit) || 1,

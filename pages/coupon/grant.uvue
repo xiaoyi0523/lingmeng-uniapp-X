@@ -65,7 +65,7 @@
 						<view class="lm-flex-1">
 							<text class="lm-person-name">{{ selectedTemplate.name }}（{{ selectedTemplate.template_code }}）</text>
 							<text class="lm-hint">{{ selectedTemplateSummary }}</text>
-							<text class="lm-hint">所属区域 {{ regionLabel(selectedTemplate.region_id) }} · 已发放 {{ fmtInt(selectedTemplate.issued_count) }} 张 · 剩余库存 {{ fmtInt(stockOf(selectedTemplate)) }} 张</text>
+							<text class="lm-hint">所属区域 {{ regionLabel(selectedTemplate.region_id, selectedTemplate.region_name) }} · 已发放 {{ fmtInt(selectedTemplate.issued_count) }} 张 · 剩余库存 {{ fmtInt(stockOf(selectedTemplate)) }} 张</text>
 						</view>
 					</view>
 
@@ -106,7 +106,7 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="发放记录" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无发放记录"  :total="isApi && keyword.trim().length == 0 ? totalCount : filtered.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无发放记录'"  :total="isApi && keyword.trim().length == 0 ? totalCount : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
 					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="coupon.user_coupon:write" text="批量作废" @click="batchVoid"></lm-btn></view>
@@ -121,7 +121,7 @@
 					<image v-if="u.avatar.length > 0" class="cp-user-avatar" :src="u.avatar" mode="aspectFill"></image>
 					<view class="lm-flex-1">
 						<text class="lm-person-name">{{ u.nickname }}</text>
-						<text class="lm-hint">用户编号 {{ u.id }} · {{ regionLabel(u.region_id) }} · {{ u.mobile }}</text>
+						<text class="lm-hint">用户编号 {{ u.id }} · {{ regionLabel(u.region_id, '') }} · {{ u.mobile }}</text>
 					</view>
 					<lm-status-pill :text="'可用券 ' + userCouponCount(u.id).toString() + ' 张'" color="blue"></lm-status-pill>
 				</view>
@@ -143,7 +143,9 @@
 	import { toast } from '../../utils/feedback.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import promotionApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts } from '../../api/modules/promotion.uts'
+	import { mockCouponGrantCoupons, mockCouponGrantDayLabels, mockCouponGrantRecords, mockCouponGrantRegionOptions, mockCouponGrantTemplates, mockCouponGrantUsers } from '../../api/mock/promotion.uts'
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 	const totalCount = ref(0)
 	const checkedIds = ref<string[]>([])
 	const apiCounts = ref<any>(null)
@@ -157,7 +159,7 @@
 	// random_amount 随机立减/free_delivery 免配送费；用户券状态：available 可用/locked 锁定中/
 	// used 已使用/expired 已过期/void 已作废
 	type Template = {
-		id: string, template_code: string, name: string, cover: string, region_id: string,
+		id: string, template_code: string, name: string, cover: string, region_id: string, region_name: string,
 		benefit_type: string, benefit_config: any, scope_config: any, stacking_policy: string,
 		cost_bearer: string, split_rules: any, settlement_base: string, total_quota: number,
 		per_user_limit: number, issued_count: number, redeemed_count: number, budget_fen: number,
@@ -167,7 +169,7 @@
 	type GrantUser = { id: string, username: string, nickname: string, avatar: string, mobile: string, region_id: string }
 	type UserCoupon = {
 		id: string, template_id: string, template_name: string, user_id: string, user_nickname: string,
-		user_avatar: string, region_id: string, status: string, obtained_from: string,
+		user_avatar: string, region_id: string, region_name: string, status: string, obtained_from: string,
 		granted_by: string, granted_by_name: string, benefit_type: string, benefit_config: any,
 		template_cover: string, expires_at: number, created_at: number, updated_at: number
 	}
@@ -176,65 +178,19 @@
 	type GrantRecord = {
 		id: string, template_id: string, template_name: string, template_cover: string,
 		user_id: string, user_nickname: string, user_avatar: string, count: number,
-		region_id: string, granted_by: string, granted_by_name: string,
+		region_id: string, region_name: string, granted_by: string, granted_by_name: string,
 		created_at: number, day: string, coupon_ids: string
 	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 
-	const templates = ref<Template[]>([
-		{ id: '8801', template_code: 'CPN-8801', name: '满 50 减 12', cover: '../../static/mock/evidence-1.png', region_id: '0', benefit_type: 'threshold_fixed', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'platform', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 80196, per_user_limit: 1, issued_count: 31986, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8802', template_code: 'CPN-8802', name: '新客立减 8 元', cover: '../../static/mock/evidence-2.png', region_id: '1', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'region_leader', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 37142, per_user_limit: 1, issued_count: 15602, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8803', template_code: 'CPN-8803', name: '满 80 减 20', cover: '../../static/mock/evidence-3.png', region_id: '2', benefit_type: 'threshold_fixed', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'split', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 31405, per_user_limit: 1, issued_count: 12475, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8804', template_code: 'CPN-8804', name: '回归立减 10 元', cover: '../../static/mock/evidence-4.png', region_id: '3', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'platform', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 12938, per_user_limit: 1, issued_count: 4318, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8805', template_code: 'CPN-8805', name: '同款满 100 减 25', cover: '../../static/mock/evidence-5.png', region_id: '0', benefit_type: 'threshold_fixed', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'split', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 24710, per_user_limit: 1, issued_count: 9230, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8806', template_code: 'CPN-8806', name: '评价返 5 元券', cover: '../../static/mock/evidence-6.png', region_id: '1', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'merchant', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 23086, per_user_limit: 1, issued_count: 10246, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8807', template_code: 'CPN-8807', name: '年货满 199 减 40', cover: '../../static/mock/evidence-7.png', region_id: '0', benefit_type: 'threshold_fixed', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'platform', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 30000, per_user_limit: 1, issued_count: 0, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8808', template_code: 'CPN-8808', name: '分享得 6 元券', cover: '../../static/mock/evidence-8.png', region_id: '2', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'platform', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 14612, per_user_limit: 1, issued_count: 4972, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8811', template_code: 'CPN-8811', name: '周末免配送费', cover: '../../static/mock/evidence-3.png', region_id: '1', benefit_type: 'free_delivery', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'region_leader', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 50446, per_user_limit: 1, issued_count: 22036, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8813', template_code: 'CPN-8813', name: '会员专享 9 折', cover: '../../static/mock/evidence-4.png', region_id: '0', benefit_type: 'percent', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'platform', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 34287, per_user_limit: 1, issued_count: 14427, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8814', template_code: 'CPN-8814', name: '评价返 3 元券', cover: '', region_id: '3', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'merchant', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 8000, per_user_limit: 1, issued_count: 0, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 },
-		{ id: '8815', template_code: 'CPN-8815', name: '邀请立减 7 元', cover: '../../static/mock/evidence-6.png', region_id: '1', benefit_type: 'random_amount', benefit_config: { amount_fen: 500, threshold_fen: 5000, discount_fen: 1200, percent_bp: 9000, max_discount_fen: 3000, min_fen: 100, max_fen: 700 }, scope_config: {}, stacking_policy: 'exclusive', cost_bearer: 'sponsor_user', split_rules: [], settlement_base: 'post_discount_payable', total_quota: 12302, per_user_limit: 1, issued_count: 4882, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: 'platform', issuer_id: '0', merchant_id: '0', status: 'active', valid_from: 1796083200, valid_to: 1803772799, created_at: 1795000000, updated_at: 1795000000 }
-	])
+	const templates = ref<Template[]>(isApi ? [] as Template[] : mockCouponGrantTemplates() as Template[])
 
-	const users = ref<GrantUser[]>([
-		{ id: '10086', username: '', nickname: '江边散步的人', avatar: '../../static/mock/evidence-1.png', region_id: '1', mobile: '138****2048' },
-		{ id: '10087', username: '', nickname: '长沙夜宵王', avatar: '../../static/mock/evidence-2.png', region_id: '2', mobile: '139****3072' },
-		{ id: '10088', username: '', nickname: '郑州老饕', avatar: '../../static/mock/evidence-3.png', region_id: '3', mobile: '137****4096' },
-		{ id: '10089', username: '', nickname: '平台体验官', avatar: '../../static/mock/evidence-4.png', region_id: '0', mobile: '136****5120' },
-		{ id: '10090', username: '', nickname: '武昌鱼粉丝', avatar: '../../static/mock/evidence-5.png', region_id: '1', mobile: '135****6144' },
-		{ id: '10091', username: '', nickname: '岳麓山茶客', avatar: '../../static/mock/evidence-6.png', region_id: '2', mobile: '134****7168' },
-		{ id: '10092', username: '', nickname: '二七塔常客', avatar: '', region_id: '3', mobile: '133****8192' },
-		{ id: '10093', username: '', nickname: '光谷程序员', avatar: '../../static/mock/evidence-8.png', region_id: '1', mobile: '132****9216' }
-	])
+	const users = ref<GrantUser[]>(isApi ? [] as GrantUser[] : mockCouponGrantUsers() as GrantUser[])
 
-	const coupons = ref<UserCoupon[]>([
-		{ id: '90001', template_id: '8801', template_name: '新客立减 8 元', user_id: '10086', user_nickname: '', user_avatar: '', region_id: '0', status: 'available', obtained_from: 'admin_grant', granted_by: '1', granted_by_name: 'admin', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500 }, template_cover: '../../static/mock/evidence-2.png', expires_at: 1803772799, created_at: 1798000000, updated_at: 1798000000 },
-		{ id: '90002', template_id: '8801', template_name: '周末免配送费', user_id: '10086', user_nickname: '', user_avatar: '', region_id: '0', status: 'available', obtained_from: 'admin_grant', granted_by: '1', granted_by_name: 'admin', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500 }, template_cover: '../../static/mock/evidence-3.png', expires_at: 1803772799, created_at: 1798000000, updated_at: 1798000000 },
-		{ id: '90003', template_id: '8801', template_name: '满 80 减 20', user_id: '10087', user_nickname: '', user_avatar: '', region_id: '0', status: 'available', obtained_from: 'admin_grant', granted_by: '1', granted_by_name: 'admin', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500 }, template_cover: '../../static/mock/evidence-3.png', expires_at: 1803772799, created_at: 1798000000, updated_at: 1798000000 },
-		{ id: '90004', template_id: '8801', template_name: '回归立减 10 元', user_id: '10088', user_nickname: '', user_avatar: '', region_id: '0', status: 'available', obtained_from: 'admin_grant', granted_by: '1', granted_by_name: 'admin', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500 }, template_cover: '../../static/mock/evidence-4.png', expires_at: 1803772799, created_at: 1798000000, updated_at: 1798000000 },
-		{ id: '90005', template_id: '8801', template_name: '会员专享 9 折', user_id: '10089', user_nickname: '', user_avatar: '', region_id: '0', status: 'available', obtained_from: 'admin_grant', granted_by: '1', granted_by_name: 'admin', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500 }, template_cover: '../../static/mock/evidence-4.png', expires_at: 1803772799, created_at: 1798000000, updated_at: 1798000000 },
-		{ id: '90006', template_id: '8801', template_name: '评价返 5 元券', user_id: '10090', user_nickname: '', user_avatar: '', region_id: '0', status: 'available', obtained_from: 'admin_grant', granted_by: '1', granted_by_name: 'admin', benefit_type: 'fixed_amount', benefit_config: { amount_fen: 500 }, template_cover: '../../static/mock/evidence-6.png', expires_at: 1803772799, created_at: 1798000000, updated_at: 1798000000 }
-	])
+	const coupons = ref<UserCoupon[]>(isApi ? [] as UserCoupon[] : mockCouponGrantCoupons() as UserCoupon[])
 
-	const records = ref<GrantRecord[]>([
-		{ id: '401', template_id: '8801', template_name: '满 50 减 12', template_cover: '../../static/mock/evidence-1.png', user_id: '10089', user_nickname: '平台体验官', user_avatar: '../../static/mock/evidence-4.png', count: 5, region_id: '0', granted_by: '1', granted_by_name: 'admin', created_at: 1799000000, day: '01-01', coupon_ids: '90101~90105' },
-		{ id: '402', template_id: '8802', template_name: '新客立减 8 元', template_cover: '../../static/mock/evidence-2.png', user_id: '10086', user_nickname: '江边散步的人', user_avatar: '../../static/mock/evidence-1.png', count: 3, region_id: '1', granted_by: '1', granted_by_name: '武汉管理员', created_at: 1799000000, day: '01-01', coupon_ids: '90096~90098' },
-		{ id: '403', template_id: '8803', template_name: '满 80 减 20', template_cover: '../../static/mock/evidence-3.png', user_id: '10087', user_nickname: '长沙夜宵王', user_avatar: '../../static/mock/evidence-2.png', count: 2, region_id: '2', granted_by: '1', granted_by_name: '长沙管理员', created_at: 1799000000, day: '12-31', coupon_ids: '90091~90092' },
-		{ id: '404', template_id: '8804', template_name: '回归立减 10 元', template_cover: '../../static/mock/evidence-4.png', user_id: '10088', user_nickname: '郑州老饕', user_avatar: '../../static/mock/evidence-3.png', count: 4, region_id: '3', granted_by: '1', granted_by_name: '郑州管理员', created_at: 1799000000, day: '12-31', coupon_ids: '90086~90089' },
-		{ id: '405', template_id: '8813', template_name: '会员专享 9 折', template_cover: '../../static/mock/evidence-4.png', user_id: '10089', user_nickname: '平台体验官', user_avatar: '../../static/mock/evidence-4.png', count: 10, region_id: '0', granted_by: '1', granted_by_name: 'admin', created_at: 1799000000, day: '12-31', coupon_ids: '90076~90085' },
-		{ id: '406', template_id: '8811', template_name: '周末免配送费', template_cover: '../../static/mock/evidence-3.png', user_id: '10090', user_nickname: '武昌鱼粉丝', user_avatar: '../../static/mock/evidence-5.png', count: 6, region_id: '1', granted_by: '1', granted_by_name: '武汉管理员', created_at: 1799000000, day: '12-30', coupon_ids: '90069~90074' },
-		{ id: '407', template_id: '8808', template_name: '分享得 6 元券', template_cover: '../../static/mock/evidence-8.png', user_id: '10091', user_nickname: '岳麓山茶客', user_avatar: '../../static/mock/evidence-6.png', count: 8, region_id: '2', granted_by: '1', granted_by_name: '长沙管理员', created_at: 1799000000, day: '12-30', coupon_ids: '90060~90067' },
-		{ id: '408', template_id: '8814', template_name: '评价返 3 元券', template_cover: '', user_id: '10092', user_nickname: '二七塔常客', user_avatar: '', count: 1, region_id: '3', granted_by: '1', granted_by_name: '郑州管理员', created_at: 1799000000, day: '12-29', coupon_ids: '90059' },
-		{ id: '409', template_id: '8805', template_name: '同款满 100 减 25', template_cover: '../../static/mock/evidence-5.png', user_id: '10089', user_nickname: '平台体验官', user_avatar: '../../static/mock/evidence-4.png', count: 12, region_id: '0', granted_by: '1', granted_by_name: 'admin', created_at: 1799000000, day: '12-29', coupon_ids: '90046~90057' },
-		{ id: '410', template_id: '8806', template_name: '评价返 5 元券', template_cover: '../../static/mock/evidence-6.png', user_id: '10093', user_nickname: '光谷程序员', user_avatar: '../../static/mock/evidence-8.png', count: 2, region_id: '1', granted_by: '1', granted_by_name: '武汉管理员', created_at: 1799000000, day: '12-28', coupon_ids: '90043~90044' },
-		{ id: '411', template_id: '8803', template_name: '满 80 减 20', template_cover: '../../static/mock/evidence-3.png', user_id: '10087', user_nickname: '长沙夜宵王', user_avatar: '../../static/mock/evidence-2.png', count: 5, region_id: '2', granted_by: '1', granted_by_name: '长沙管理员', created_at: 1799000000, day: '12-28', coupon_ids: '90037~90041' },
-		{ id: '412', template_id: '8804', template_name: '回归立减 10 元', template_cover: '../../static/mock/evidence-4.png', user_id: '10088', user_nickname: '郑州老饕', user_avatar: '../../static/mock/evidence-3.png', count: 3, region_id: '3', granted_by: '1', granted_by_name: '郑州管理员', created_at: 1799000000, day: '12-27', coupon_ids: '90033~90035' },
-		{ id: '413', template_id: '8807', template_name: '年货满 199 减 40', template_cover: '../../static/mock/evidence-7.png', user_id: '10089', user_nickname: '平台体验官', user_avatar: '../../static/mock/evidence-4.png', count: 20, region_id: '0', granted_by: '1', granted_by_name: 'admin', created_at: 1799000000, day: '12-27', coupon_ids: '90012~90031' },
-		{ id: '414', template_id: '8815', template_name: '邀请立减 7 元', template_cover: '../../static/mock/evidence-6.png', user_id: '10086', user_nickname: '江边散步的人', user_avatar: '../../static/mock/evidence-1.png', count: 4, region_id: '1', granted_by: '1', granted_by_name: '武汉管理员', created_at: 1799000000, day: '12-26', coupon_ids: '90007~90010' },
-		{ id: '415', template_id: '8808', template_name: '分享得 6 元券', template_cover: '../../static/mock/evidence-8.png', user_id: '10091', user_nickname: '岳麓山茶客', user_avatar: '../../static/mock/evidence-6.png', count: 6, region_id: '2', granted_by: '1', granted_by_name: '长沙管理员', created_at: 1799000000, day: '12-26', coupon_ids: '90000~90005' },
-		{ id: '416', template_id: '8811', template_name: '周末免配送费', template_cover: '../../static/mock/evidence-3.png', user_id: '10090', user_nickname: '武昌鱼粉丝', user_avatar: '../../static/mock/evidence-5.png', count: 3, region_id: '1', granted_by: '1', granted_by_name: '武汉管理员', created_at: 1799000000, day: '12-26', coupon_ids: '89996~89998' }
-	])
+	const records = ref<GrantRecord[]>(isApi ? [] as GrantRecord[] : mockCouponGrantRecords() as GrantRecord[])
 
 	function benefitTypeLabel(v: string): string {
 		if (v == 'fixed_amount') return '立减券 / 无门槛'
@@ -261,8 +217,9 @@
 		if (v == 'void') return '已作废'
 		return v
 	}
-	function regionLabel(region_id: string): string {
+	function regionLabel(region_id: string, region_name: string): string {
 		if (region_id == '0') return '平台'
+		if (region_name.length > 0) return region_name
 		for (let i: number = 0; i < regionOptions.value.length; i++) if (String(regionOptions.value[i].value) == region_id) return String(regionOptions.value[i].label)
 		return regionName(parseInt(region_id))
 	}
@@ -300,7 +257,7 @@
 		return {
 			id: uc.id, template_id: uc.template_id, template_name: uc.template_name, template_cover: uc.template_cover,
 			user_id: uc.user_id, user_nickname: uc.user_nickname, user_avatar: uc.user_avatar, count: 1,
-			region_id: uc.region_id, granted_by: uc.granted_by, granted_by_name: uc.granted_by_name,
+			region_id: uc.region_id, region_name: uc.region_name, granted_by: uc.granted_by, granted_by_name: uc.granted_by_name,
 			created_at: uc.created_at, day: day, coupon_ids: uc.id
 		}
 	}
@@ -318,12 +275,8 @@
 		return n
 	}
 
-	const regionOptions = ref<SelOpt[]>([
-		{ label: '全部区域', value: '' }, { label: '平台', value: '0' },
-		{ label: '武汉区域', value: '1' }, { label: '长沙区域', value: '2' },
-		{ label: '郑州区域', value: '3' }
-	] as SelOpt[])
-	const dayLabels: string[] = ['12-26', '12-27', '12-28', '12-29', '12-30', '12-31', '01-01'] as string[]
+	const regionOptions = ref<SelOpt[]>(isApi ? [] as SelOpt[] : mockCouponGrantRegionOptions() as SelOpt[])
+	const dayLabels: string[] = isApi ? [] as string[] : mockCouponGrantDayLabels() as string[]
 
 	// 发放表单（对照源 regionId/selectedTemplateId/userId/count/resultText）
 	const regionFilter = ref('')
@@ -347,7 +300,8 @@
 	const selectedTemplate = computed<Template>(() => {
 		const t: Template | null = findTemplate(selectedTemplateId.value)
 		if (t != null) return t
-		return templates.value[0]
+		if (templates.value.length > 0) return templates.value[0]
+		return { id: '0', template_code: '', name: '暂无模板', cover: '', region_id: '0', region_name: '', benefit_type: '', benefit_config: {}, scope_config: {}, stacking_policy: '', cost_bearer: '', split_rules: [], settlement_base: '', total_quota: 0, per_user_limit: 0, issued_count: 0, redeemed_count: 0, budget_fen: 0, used_budget_fen: 0, issuer_type: '', issuer_id: '0', merchant_id: '0', status: 'draft', valid_from: 0, valid_to: 0, created_at: 0, updated_at: 0 }
 	})
 	const selectedTemplateSummary = computed<string>(() => {
 		if (!hasTemplate.value) return ''
@@ -413,6 +367,7 @@
 	}
 	async function load(): Promise<void> {
 		if (!isApi) return
+		loading.value = true
 		try {
 			const q: any = { obtained_from: 'admin_grant', page: page.value, page_size: pageSize.value }
 			if (recordRegionFilter.value.length > 0) q.region_id = recordRegionFilter.value
@@ -422,7 +377,8 @@
 			records.value = out; totalCount.value = totalOf(data)
 			apiCounts.value = (await promotionApi.get('/coupon/stats/counts', { scope: 'grant' })).counts
 			apiTrend.value = await promotionApi.get('/coupon/stats/trend', { days: 7 })
-		} catch (e: any) { toastErr(e) }
+		loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
 	}
 	onMounted(async () => {
 		if (!isApi) return
@@ -462,7 +418,7 @@
 		const newCoupons: UserCoupon[] = []; const ids: string[] = []
 		for (let i: number = 0; i < c; i++) {
 			maxCouponId++; ids.push(maxCouponId.toString())
-			newCoupons.push({ id: maxCouponId.toString(), template_id: t.id, template_name: t.name, user_id: userId.value, user_nickname: '', user_avatar: '', region_id: t.region_id, status: 'available', obtained_from: 'admin_grant', granted_by: '1', granted_by_name: 'admin', benefit_type: t.benefit_type, benefit_config: t.benefit_config, template_cover: t.cover, expires_at: t.valid_to, created_at: Math.floor(Date.now() / 1000), updated_at: Math.floor(Date.now() / 1000) })
+			newCoupons.push({ id: maxCouponId.toString(), template_id: t.id, template_name: t.name, user_id: userId.value, user_nickname: '', user_avatar: '', region_id: t.region_id, region_name: t.region_name, status: 'available', obtained_from: 'admin_grant', granted_by: '1', granted_by_name: 'admin', benefit_type: t.benefit_type, benefit_config: t.benefit_config, template_cover: t.cover, expires_at: t.valid_to, created_at: Math.floor(Date.now() / 1000), updated_at: Math.floor(Date.now() / 1000) })
 		}
 		coupons.value = newCoupons.concat(coupons.value)
 		t.issued_count += c
@@ -474,7 +430,7 @@
 		const nowSec: number = Math.floor(Date.now() / 1000)
 		const d: Date = new Date(nowSec * 1000)
 		const day: string = ((d.getMonth() + 1) < 10 ? '0' : '') + (d.getMonth() + 1).toString() + '-' + (d.getDate() < 10 ? '0' : '') + d.getDate().toString()
-		const record: GrantRecord = { id: (maxRecordId + 1).toString(), template_id: t.id, template_name: t.name, template_cover: t.cover, user_id: userId.value, user_nickname: userName, user_avatar: userAvatar, count: c, region_id: t.region_id, granted_by: '1', granted_by_name: 'admin', created_at: nowSec, day: day, coupon_ids: c == 1 ? ids[0] : ids[0] + '~' + ids[ids.length - 1] }
+		const record: GrantRecord = { id: (maxRecordId + 1).toString(), template_id: t.id, template_name: t.name, template_cover: t.cover, user_id: userId.value, user_nickname: userName, user_avatar: userAvatar, count: c, region_id: t.region_id, region_name: t.region_name, granted_by: '1', granted_by_name: 'admin', created_at: nowSec, day: day, coupon_ids: c == 1 ? ids[0] : ids[0] + '~' + ids[ids.length - 1] }
 		records.value = [record].concat(records.value)
 		resultText.value = '已向用户 ' + userId.value + ' 发放 ' + c.toString() + ' 张（券 ID：' + ids.join(', ') + '）'
 		page.value = 1
@@ -552,11 +508,11 @@
 		] as StatCard[]
 	})
 	const chartLabels = computed<string[]>(() => {
-		if (isApi && apiTrend.value != null && apiTrend.value.labels != null) return apiTrend.value.labels as string[]
+		if (isApi) return apiTrend.value != null && apiTrend.value.labels != null ? apiTrend.value.labels as string[] : [] as string[]
 		return dayLabels
 	})
 	const chartData = computed<number[]>(() => {
-		if (isApi && apiTrend.value != null && apiTrend.value.issued != null) return apiTrend.value.issued as number[]
+		if (isApi) return apiTrend.value != null && apiTrend.value.issued != null ? apiTrend.value.issued as number[] : [] as number[]
 		const out: number[] = [0, 0, 0, 0, 0, 0, 0] as number[]
 		for (let i: number = 0; i < records.value.length; i++) {
 			const idx: number = dayLabels.indexOf(records.value[i].day)
@@ -580,7 +536,7 @@
 			const row: PtRow = ptRow(r.id, [
 				ptMedia('template', r.template_name, '模板编号 ' + r.template_id, r.template_cover),
 				ptPerson('user', r.user_nickname, '用户编号 ' + r.user_id, r.user_avatar),
-				ptPill('region', regionLabel(r.region_id), r.region_id == '0' ? 'blue' : 'green'),
+				ptPill('region', regionLabel(r.region_id, r.region_name), r.region_id == '0' ? 'blue' : 'green'),
 				ptCell('count', 'bold', r.count.toString() + ' 张'),
 				ptCell('couponIds', 'mono', r.coupon_ids),
 				ptCell('operator', 'text', r.granted_by_name),

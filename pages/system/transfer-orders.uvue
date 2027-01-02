@@ -21,7 +21,7 @@
 					empty-text="暂无转账单，可调整筛选条件或新建转账" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn v-if="checkedIds.length > 0" text="批量撤销" @click="batchCancel"></lm-btn>
-					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<lm-btn text="刷新" :loading="loading" @click="onRefresh"></lm-btn>
 					<view class="lm-ml24"><lm-btn cls="primary" text="+ 新建转账" @click="openCreate"></lm-btn></view>
 				</lm-table>
 			</lm-card>
@@ -137,8 +137,10 @@
 	import type { FilterOption, SelOpt } from '../../utils/types.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import systemApi, { rowsOf, totalOf, toastErr, fmtTime } from '../../api/modules/system.uts'
+	import { mockTransferOrdersItems, mockTransferOrdersUsers } from '../../api/mock/system.uts'
 
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 	const checkedIds = ref<string[]>([])
 	const totalCount = ref(0)
 	type Stats = { total: number, success_amount_fen: number, waiting: number, failed: number }
@@ -159,26 +161,11 @@
 	type DemoUser = { id: string, nickname: string, avatar: string }
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 
-	const users = ref<DemoUser[]>([
-		{ id: '10086', nickname: '江滩散步者', avatar: '' },
-		{ id: '2048', nickname: '长沙米粉君', avatar: '' },
-		{ id: '3315', nickname: '郑州烩面侠', avatar: '' },
-		{ id: '4096', nickname: '平台运营号', avatar: '' },
-		{ id: '5120', nickname: '武汉热干面', avatar: '' }
-	])
+	const users = ref<DemoUser[]>(isApi ? [] as DemoUser[] : mockTransferOrdersUsers() as DemoUser[])
 	function ord(id: string, channel: string, amount_fen: number, out_bill_no: string, state: string, target_user_id: string, target_nickname: string, recipient_info: string, remark: string, package_info: string, created_at: number): Order {
 		return { id: id, operator_id: '1', target_user_id: target_user_id, target_nickname: target_nickname, target_avatar: '', channel: channel, amount_fen: amount_fen, recipient_info: recipient_info, out_bill_no: out_bill_no, provider_bill_no: '', state: state, package_info: package_info, remark: remark, fail_reason: state == 'failed' ? '渠道返回失败' : '', created_at: created_at, updated_at: created_at }
 	}
-	const items = ref<Order[]>([
-		ord('101', 'wechat', 50000, 'AT202701010101', 'success', '10086', '江滩散步者', '', '活动奖励', '', 1798764720),
-		ord('102', 'alipay', 12800, 'AT202701010102', 'processing', '2048', '长沙米粉君', '13800002048', '商家结算补差', '', 1798767780),
-		ord('103', 'wechat', 9900, 'AT202701010103', 'wait_user_confirm', '5120', '武汉热干面', '', '退款补偿', 'package_info=mch-transfer-103-8f3a', 1798770060),
-		ord('104', 'wechat', 20000, 'AT202612311104', 'pending', '3315', '郑州烩面侠', '', '圈主激励', '', 1798739880),
-		ord('105', 'alipay', 6600, 'AT202612311105', 'failed', '4096', '平台运营号', 'ops@lingmeng.example', '测试出款', '', 1798735320),
-		ord('106', 'wechat', 30000, 'AT202612301106', 'cancelled', '10086', '江滩散步者', '', '重复发起已撤销', '', 1798644300),
-		ord('107', 'alipay', 88000, 'AT202612301107', 'success', '2048', '长沙米粉君', '13800002048', '月度结算', '', 1798636200),
-		ord('108', 'wechat', 1500, 'AT202612291108', 'success', '3315', '郑州烩面侠', '', '签到奖励', '', 1798516440)
-	])
+	const items = ref<Order[]>(isApi ? [] as Order[] : mockTransferOrdersItems() as Order[])
 	function normOrder(r: any): Order {
 		const o: any = r
 		o.id = String(o.id); o.operator_id = String(o.operator_id); o.target_user_id = String(o.target_user_id)
@@ -284,6 +271,7 @@
 	function onSize(s: number): void { pageSize.value = s; page.value = 1; if (isApi) load() }
 	async function load(): Promise<void> {
 		if (!isApi) return
+		loading.value = isApi
 		try {
 			const params: any = { page: page.value, page_size: pageSize.value }
 			if (stateFilter.value.length > 0) params.state = stateFilter.value
@@ -295,16 +283,20 @@
 			items.value = out
 			totalCount.value = totalOf(data)
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	async function loadStats(): Promise<void> {
 		if (!isApi) return
+		loading.value = isApi
 		try {
 			const data: any = await systemApi.get('/admin/transfer-orders/stats', {})
 			if (data != null) stats.value = data as Stats
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	async function loadUsers(): Promise<void> {
 		if (!isApi) return
+		loading.value = isApi
 		try {
 			const data: any = await systemApi.get('/users', { page: 1, page_size: 100 })
 			const list: any[] = rowsOf(data)
@@ -315,8 +307,13 @@
 			}
 			if (out.length > 0) users.value = out
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
-	async function loadAll(): Promise<void> { await load(); await loadStats() }
+	async function loadAll(): Promise<void> {
+		loading.value = isApi
+		await load(); await loadStats()
+		loading.value = false
+	}
 	onMounted(() => { loadAll(); loadUsers() })
 
 	const filtered = computed<Order[]>(() => {
@@ -402,7 +399,7 @@
 
 	// 查单：推进本地状态模拟渠道结果（待处理→处理中→成功，待确认保持等待用户）
 	const detailOpen = ref(false)
-	const detailId = ref('101')
+	const detailId = ref(isApi ? '' : '101')
 	const detailItem = computed<Order | null>(() => {
 		const r: Order | null = findItem(detailId.value)
 		if (r != null) return r

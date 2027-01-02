@@ -20,7 +20,7 @@
 			<view class="ct-row nt-stats">
 				<view v-for="k in statCards" :key="k.key" class="ct-col ct-w33s">
 					<lm-card>
-						<lm-stat-card variant="inline-sm" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
+						<lm-stat-card variant="inline-sm" :label="k.label" :value="loading ? '—' : k.value" :sub="loading ? '加载中' : k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card>
 					</lm-card>
 				</view>
 			</view>
@@ -178,7 +178,7 @@
 				<view v-for="d in deviceItems" :key="d.id" class="lm-person lm-person--mb16">
 					<view class="lm-person-body">
 						<text class="lm-person-name">{{ providerLabel(d.provider) }} · {{ platformLabel(d.platform) }}</text>
-						<text class="lm-hint lm-hint--mt4">用户 {{ d.user_nickname.length > 0 ? d.user_nickname : d.user_id }} · 尾号 {{ d.token_tail }} · 最近 {{ fmtTimeAny(d.last_seen_at) }} · {{ regionLabel(d.region_id) }}</text>
+						<text class="lm-hint lm-hint--mt4">用户 {{ d.user_nickname.length > 0 ? d.user_nickname : d.user_id }} · 尾号 {{ d.token_tail }} · 最近 {{ fmtTimeAny(d.last_seen_at) }} · {{ d.region_name.length > 0 ? d.region_name : regionLabel(d.region_id) }}</text>
 					</view>
 					<view class="nt-device-del" @click="removeDeviceToken(d.id)">
 						<lm-icon name="trash" :size="17" color="#E5484D"></lm-icon>
@@ -196,7 +196,10 @@
 	import { regionName } from '../../utils/scope.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import noticeApi, { rowsOf, toastErr, fmtTimeAny } from '../../api/modules/notice.uts'
+	import { mockMobilePushDefaults, mockMobilePushDevices, mockMobilePushProviders } from '../../api/mock/notification.uts'
 	const isApi = isApiMode()
+	// 接口模式初始空+加载态：演示种子只在演示模式注入，统计未返回显示 —
+	const loading = ref(isApi)
 
 	// 字段对照源 mobile-push-providers.uvue 与 mobilePushLabels.uts：
 	// provider(unipush/apns/fcm/huawei/honor/xiaomi/oppo/vivo/meizu)/enabled/
@@ -217,48 +220,27 @@
 	}
 	type DeviceItem = {
 		id: string, user_id: string, user_nickname: string, provider: string, platform: string,
-		token_tail: string, app_version: string, last_seen_at: any, region_id: string
+		token_tail: string, app_version: string, last_seen_at: any, region_id: string, region_name: string
 	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 
 	function fv(key: string, value: string): FieldVal { return { key: key, value: value } }
 
-	const providers = ref<ProviderItem[]>([
-		{ provider: 'unipush', platform: 'all', title: 'UniPush 2.0（推荐）', description: '客户端上报设备标识后，服务端附带离线厂商参数下发，覆盖主流安卓厂商与苹果。', maturity_label: '推荐通道', config_source: 'db', enabled: true, configured: true, updated_at: 1798626000, remark: '个推后台与打包应用标识保持一致，密钥 2026 年 12 月轮换过一次', credentials: [fv('app_id', 'uni-app-8f3k2'), fv('app_key', 'ak-7d2f9c1e'), fv('master_secret', 'ms-4b8a6d3f9e2c')], client_hints: [fv('dcloud_appid', '__UNI__LM001'), fv('getui_appid', 'getui-8f3k2')], cred_fields: [] as FieldDef[], hint_fields: [] as FieldDef[] },
-		{ provider: 'apns', platform: 'ios', title: '苹果 APNs 直连', description: '需自行集成原生 SDK 并上报设备令牌，认证密钥为苹果推送密钥文件内容。', maturity_label: '高级选项', config_source: 'db', enabled: false, configured: true, updated_at: 1797559320, remark: '生产与沙箱共用同一密钥编号', credentials: [fv('key_id', 'ABC123DEFG'), fv('team_id', 'TEAM987XYZ'), fv('bundle_id', 'com.lingmeng.app'), fv('auth_key_p8', '-----BEGIN PRIVATE KEY-----模拟密钥内容-----END PRIVATE KEY-----'), fv('production', '是')], client_hints: [fv('client_app_id', 'com.lingmeng.app')], cred_fields: [] as FieldDef[], hint_fields: [] as FieldDef[] },
-		{ provider: 'fcm', platform: 'android', title: '谷歌 FCM 直连', description: '使用服务账号密钥走 HTTP v1 接口，旧版服务器密钥已停用。', maturity_label: '高级选项', config_source: 'env', enabled: false, configured: false, updated_at: null, remark: '', credentials: [fv('project_id', ''), fv('service_account_json', '')], client_hints: [fv('client_app_id', '')], cred_fields: [] as FieldDef[], hint_fields: [] as FieldDef[] },
-		{ provider: 'huawei', platform: 'all', title: '华为推送直连', description: '需在华为开发者后台开通推送服务，消息分类影响厂商限流策略。', maturity_label: '高级选项', config_source: 'db', enabled: true, configured: true, updated_at: 1798162860, remark: '即时通讯类消息分类填 IM', credentials: [fv('client_id', 'hw-client-102938'), fv('client_secret', 'hw-secret-8d7c6b'), fv('package_name', 'com.lingmeng.app'), fv('category', 'IM')], client_hints: [], cred_fields: [] as FieldDef[], hint_fields: [] as FieldDef[] },
-		{ provider: 'honor', platform: 'all', title: '荣耀推送直连', description: '荣耀设备独立通道，需在荣耀开发者后台开通并集成原生 SDK。', maturity_label: '高级选项', config_source: 'db', enabled: false, configured: false, updated_at: null, remark: '', credentials: [fv('client_id', ''), fv('client_secret', ''), fv('package_name', 'com.lingmeng.app')], client_hints: [], cred_fields: [] as FieldDef[], hint_fields: [] as FieldDef[] },
-		{ provider: 'xiaomi', platform: 'all', title: '小米推送直连', description: '通知渠道编号未填可能影响到达率，请与客户端渠道保持一致。', maturity_label: '高级选项', config_source: 'db', enabled: true, configured: true, updated_at: 1797945300, remark: '', credentials: [fv('app_id', 'mi-2882303761'), fv('app_secret', 'mi-secret-5f4e3d'), fv('package_name', 'com.lingmeng.app'), fv('channel_id', 'lingmeng_default')], client_hints: [], cred_fields: [] as FieldDef[], hint_fields: [] as FieldDef[] },
-		{ provider: 'oppo', platform: 'all', title: 'OPPO 推送直连', description: '需在 OPPO 开放平台开通推送，运营类消息有每日条数限制。', maturity_label: '高级选项', config_source: 'db', enabled: false, configured: true, updated_at: 1796884200, remark: '等待原生 SDK 集成后再启用', credentials: [fv('app_key', 'oppo-key-9a8b7c'), fv('master_secret', 'oppo-master-6d5e4f'), fv('package_name', 'com.lingmeng.app'), fv('channel_id', 'lingmeng_default')], client_hints: [], cred_fields: [] as FieldDef[], hint_fields: [] as FieldDef[] },
-		{ provider: 'vivo', platform: 'all', title: 'vivo 推送直连', description: '消息分类填系统或运营，默认运营类，系统类需单独申请。', maturity_label: '高级选项', config_source: 'db', enabled: false, configured: false, updated_at: null, remark: '', credentials: [fv('app_id', ''), fv('app_key', ''), fv('app_secret', ''), fv('classification', '运营')], client_hints: [], cred_fields: [] as FieldDef[], hint_fields: [] as FieldDef[] },
-		{ provider: 'meizu', platform: 'all', title: '魅族推送直连', description: '魅族设备量较少，一般由 UniPush 离线参数覆盖即可。', maturity_label: '高级选项', config_source: 'env', enabled: false, configured: false, updated_at: null, remark: '', credentials: [fv('app_id', ''), fv('app_key', ''), fv('master_secret', '')], client_hints: [], cred_fields: [] as FieldDef[], hint_fields: [] as FieldDef[] }
-	])
+	const providers = ref<ProviderItem[]>(isApi ? [] as ProviderItem[] : mockMobilePushProviders() as ProviderItem[])
 
-	const devices = ref<DeviceItem[]>([
-		{ id: '1', user_nickname: '', user_id: '100238', provider: 'unipush', platform: 'android', token_tail: '8f3k', last_seen_at: 1798722600, app_version: '', region_id: '1' },
-		{ id: '2', user_nickname: '', user_id: '100238', provider: 'huawei', platform: 'harmony', token_tail: '2c9a', last_seen_at: 1798721280, app_version: '', region_id: '1' },
-		{ id: '3', user_nickname: '', user_id: '100512', provider: 'unipush', platform: 'ios', token_tail: '7d1e', last_seen_at: 1798716120, app_version: '', region_id: '1' },
-		{ id: '4', user_nickname: '', user_id: '100601', provider: 'xiaomi', platform: 'android', token_tail: '5b6f', last_seen_at: 1798714620, app_version: '', region_id: '2' },
-		{ id: '5', user_nickname: '', user_id: '100601', provider: 'unipush', platform: 'android', token_tail: '9a0c', last_seen_at: 1798714620, app_version: '', region_id: '2' },
-		{ id: '6', user_nickname: '', user_id: '100429', provider: 'apns', platform: 'ios', token_tail: '3e8d', last_seen_at: 1798640040, app_version: '', region_id: '2' },
-		{ id: '7', user_nickname: '', user_id: '100720', provider: 'unipush', platform: 'android', token_tail: '6f2b', last_seen_at: 1798635780, app_version: '', region_id: '3' },
-		{ id: '8', user_nickname: '', user_id: '100902', provider: 'oppo', platform: 'android', token_tail: '1a4e', last_seen_at: 1798533600, app_version: '', region_id: '2' },
-		{ id: '9', user_nickname: '', user_id: '100118', provider: 'unipush', platform: 'ios', token_tail: '0d7c', last_seen_at: 1798514760, app_version: '', region_id: '1' },
-		{ id: '10', user_nickname: '', user_id: '100855', provider: 'vivo', platform: 'android', token_tail: '4c5a', last_seen_at: 1798420680, app_version: '', region_id: '3' }
-	])
+	const devices = ref<DeviceItem[]>(isApi ? [] as DeviceItem[] : mockMobilePushDevices() as DeviceItem[])
 
 	const activeProvider = ref('unipush')
-	const formEnabled = ref(true)
+	const formEnabled = ref(!isApi)
 	const formRemark = ref('')
 	const credVals = ref<FieldVal[]>([])
 	const hintVals = ref<FieldVal[]>([])
-	const productionOn = ref(true)
-	const testUserId = ref('100238')
+	const productionOn = ref(!isApi)
+	const testUserId = ref(isApi ? '' : String(mockMobilePushDefaults().testUserId))
 	const testTitle = ref('')
 	const testResult = ref('')
-	const deviceUserId = ref('100238')
-	const deviceQueried = ref(true)
+	const deviceUserId = ref(isApi ? '' : String(mockMobilePushDefaults().deviceUserId))
+	const deviceQueried = ref(!isApi)
 
 	function fd(key: string, label: string, hint: string, secret: boolean, longText: boolean): FieldDef {
 		return { key: key, label: label, hint: hint, secret: secret, longText: longText }
@@ -363,6 +345,7 @@
 	}
 	async function load(): Promise<void> {
 		if (!isApi) return
+		loading.value = true
 		try {
 			const cat: any = await noticeApi.get('/notifications/mobile-push/catalog', {})
 			const prov: any = await noticeApi.get('/notifications/mobile-push/providers', {})
@@ -392,13 +375,15 @@
 				applyProviderForm(activeProvider.value)
 			}
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	onMounted(() => { load() })
+	const emptyProvider: ProviderItem = { provider: '', platform: '', title: isApi ? '加载中…' : '', description: '', maturity_label: '', config_source: '', enabled: false, configured: false, updated_at: null, remark: '', credentials: [] as FieldVal[], client_hints: [] as FieldVal[], cred_fields: [] as FieldDef[], hint_fields: [] as FieldDef[] } as ProviderItem
 	const activeItem = computed<ProviderItem>(() => {
 		for (let i: number = 0; i < providers.value.length; i++) {
 			if (providers.value[i].provider == activeProvider.value) return providers.value[i]
 		}
-		return providers.value[0]
+		return providers.value.length > 0 ? providers.value[0] : emptyProvider
 	})
 	function valsConfigured(vals: FieldVal[], defs: FieldDef[]): boolean {
 		for (let i: number = 0; i < defs.length; i++) {
@@ -533,7 +518,8 @@
 	}
 	function regionLabel(regionId: string): string {
 		const n = parseInt(regionId)
-		return isNaN(n) || n == 0 ? '平台' : regionName(n)
+		if (isNaN(n) || n == 0) return '平台'
+		return isApi ? '指定区域' : regionName(n)
 	}
 	function copyField(label: string, value: string): void {
 		if (value.trim().length == 0) {
@@ -668,7 +654,8 @@
 						provider: String(o.provider), platform: String(o.platform),
 						token_tail: o.token_tail != null ? String(o.token_tail) : '',
 						app_version: o.app_version != null ? String(o.app_version) : '',
-						last_seen_at: o.last_seen_at, region_id: String(o.region_id != null ? o.region_id : '0')
+						last_seen_at: o.last_seen_at, region_id: String(o.region_id != null ? o.region_id : '0'),
+						region_name: o.region_name != null ? String(o.region_name) : ''
 					} as DeviceItem)
 				}
 				devices.value = out

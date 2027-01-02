@@ -19,7 +19,7 @@
 				<view class="lm-card-head">
 					<lm-seg v-model="activeTab" :options="tabOptions"></lm-seg>
 					<view class="lm-btn-row">
-						<view class="lm-ml16"><lm-btn text="刷新" @click="onRefresh"></lm-btn></view>
+						<view class="lm-ml16"><lm-btn text="刷新" :loading="loading" @click="onRefresh"></lm-btn></view>
 					</view>
 				</view>
 				<text class="sy-tabs-hint">{{ tabHint }}</text>
@@ -32,7 +32,7 @@
 					empty-text="暂无 MCP Key，用户创建 Key 后将在此展示" :total="isApi ? keyTotal : filteredKeys.length" :page="page" :size="pageSize"
 					@action="onKeyAction" @toggle="onToggleKey" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn v-if="checkedKeyIds.length > 0" perm="system.mcp:write" text="批量吊销" @click="batchRevoke"></lm-btn>
-					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<lm-btn text="刷新" :loading="loading" @click="onRefresh"></lm-btn>
 				</lm-table>
 			</lm-card>
 
@@ -40,7 +40,7 @@
 				<lm-table title="调用日志" :columns="logCols" :rows="logRows" :selectable="true" :has-search="true"
 					empty-text="暂无调用日志，MCP 工具调用后将在此记录" :total="isApi ? logTotal : filteredLogs.length" :page="page" :size="pageSize"
 					@action="onLogAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<lm-btn text="刷新" :loading="loading" @click="onRefresh"></lm-btn>
 				</lm-table>
 			</lm-card>
 
@@ -50,7 +50,7 @@
 					@action="onPolicyAction" @toggle="onTogglePolicy" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn v-if="checkedPolicyNames.length > 0" perm="system.mcp:write" text="批量启用" @click="batchPolicy(true)"></lm-btn>
 					<lm-btn v-if="checkedPolicyNames.length > 0" perm="system.mcp:write" text="批量禁用" @click="batchPolicy(false)"></lm-btn>
-					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
+					<lm-btn text="刷新" :loading="loading" @click="onRefresh"></lm-btn>
 				</lm-table>
 			</lm-card>
 		</view>
@@ -146,13 +146,15 @@
 	import systemApi, { rowsOf, totalOf, toastErr, fmtTime, fmtDate } from '../../api/modules/system.uts'
 
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 	const keyTotal = ref(0)
 	const logTotal = ref(0)
 	const checkedKeyIds = ref<string[]>([])
 	const checkedPolicyNames = ref<string[]>([])
 	type McpStatus = { enabled: boolean, path: string, tool_count: number, tool_count_full: number, tool_count_catalog: number, facade_count: number }
-	const mcpStatus = ref<McpStatus>({ enabled: true, path: '/api/v1/mcp', tool_count: 8, tool_count_full: 8, tool_count_catalog: 8, facade_count: 6 })
+	const mcpStatus = ref<McpStatus>(isApi ? mockMcpMcpStatusEmpty() as McpStatus : mockMcpMcpStatus() as McpStatus)
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
+	import { mockMcpKeys, mockMcpLogs, mockMcpMcpStatus, mockMcpMcpStatusEmpty, mockMcpPolicies } from '../../api/mock/system.uts'
 
 	// 字段为后端真实名：状态 enabled/path/tool_count/tool_count_full/tool_count_catalog/facade_count；
 	// Key id/name/key_prefix/scopes[]/status(1启用/0停用/2已吊销)/last_used_at/expires_at/
@@ -179,45 +181,11 @@
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 
-	function keyItem(id: string, name: string, key_prefix: string, nickname: string, user_id: string, status: number, scopes: string, last_used_at: number, expires_at: number): KeyItem {
-		return { id: id, name: name, key_prefix: key_prefix, scopes: scopes.split(', '), status: status, last_used_at: last_used_at, expires_at: expires_at, created_at: 1793672640, user_id: user_id, username: '', nickname: nickname, user_type: 6 }
-	}
-	const keys = ref<KeyItem[]>([
-		keyItem('1', '运营助手', 'lm_mcp_8f3a…', '萧亦', '10001', 1, 'note:read, order:read, user:read', 1798738200, 1814400000),
-		keyItem('2', '内容巡检', 'lm_mcp_41bc…', '巡检管理员', '10086', 1, 'note:read, report:write', 1798725720, 1806537600),
-		keyItem('3', '数据导出脚本', 'lm_mcp_77d0…', '数据同学', '10120', 0, 'order:read, finance:read', 1798182900, 1800057600),
-		keyItem('4', '客服机器人', 'lm_mcp_c902…', '客服管理员', '10233', 1, 'user:read, coupon:write', 1798712580, 0),
-		keyItem('5', '旧版调试 Key', 'lm_mcp_0a1e…', '萧亦', '10001', 2, 'note:read', 1795009860, 1796083200),
-		keyItem('6', '活动运营', 'lm_mcp_5e66…', '活动管理员', '10310', 1, 'activity:write, note:read', 1798650420, 1811808000),
-		keyItem('7', '只读审计', 'lm_mcp_b318…', '审计账号', '10402', 1, 'log:read, user:read', 1798688760, 1830297600),
-		keyItem('8', '商城运营', 'lm_mcp_9d54…', '商城运营', '10518', 0, 'mall:write, order:read', 1798477140, 1803772800)
-	])
-	function logItem(id: string, tool_name: string, action: string, status: string, risk_level: string, user_id: string, key_id: string, ip: string, created_at: number, reason: string, input_summary: string, output_summary: string, error_message: string): LogItem {
-		return { id: id, tool_name: tool_name, action: action, status: status, risk_level: risk_level, user_id: user_id, key_id: key_id, ip: ip, created_at: created_at, reason: reason, input_summary: input_summary, output_summary: output_summary, error_message: error_message }
-	}
-	const logs = ref<LogItem[]>([
-		logItem('1', 'note.search', 'search', 'success', 'low', '10001', '1', '113.57.**.**', 1798738224, '', 'keyword=武汉美食 page=1', '返回 20 条笔记', ''),
-		logItem('2', 'order.refund', 'refund', 'rejected', 'high', '10086', '2', '27.18.**.**', 1798725731, '用户投诉商品破损', 'order_id=88213 amount=59.00', '', '策略要求 confirm，未提供确认标记'),
-		logItem('3', 'user.ban', 'ban', 'success', 'critical', '10001', '1', '113.57.**.**', 1798719940, '多次发布引流内容', 'user_id=20931 days=7', '已封禁 7 天', ''),
-		logItem('4', 'coupon.issue', 'issue', 'failed', 'medium', '10233', '4', '175.6.**.**', 1798712638, '活动补偿', 'coupon_id=512 count=100', '', '优惠券库存不足'),
-		logItem('5', 'report.handle', 'handle', 'success', 'medium', '10086', '2', '27.18.**.**', 1798700162, '', 'report_id=7712 result=remove', '举报已处理，内容下架', ''),
-		logItem('6', 'finance.export', 'export', 'rejected', 'high', '10120', '3', '58.48.**.**', 1798655927, '', 'month=2026-12', '', 'Key 已停用'),
-		logItem('7', 'activity.create', 'create', 'success', 'low', '10310', '6', '125.46.**.**', 1798650439, '', 'title=跨年组局', '活动已创建，编号 904', ''),
-		logItem('8', 'mall.product_update', 'update', 'failed', 'medium', '10518', '8', '27.18.**.**', 1798477173, '调整库存', 'product_id=331 stock=0', '', '商品正在参加拼团，不可下架')
-	])
-	function policy(tool_name: string, description: string, enabled: boolean, risk: string, rr: boolean, rc: boolean, scopes: string, remark: string): PolicyItem {
-		return { tool_name: tool_name, description: description, action: 'write', default_risk: risk, effective_risk: risk, require_scopes: scopes.split(', '), enabled: enabled, require_reason: rr, require_confirm: rc, remark: remark }
-	}
-	const policies = ref<PolicyItem[]>([
-		policy('note.search', '搜索笔记列表', true, 'low', false, false, 'note:read', ''),
-		policy('note.delete', '删除笔记', true, 'high', true, true, 'note:write', '高危操作双确认'),
-		policy('order.refund', '订单退款', true, 'high', true, true, 'order:write', ''),
-		policy('user.ban', '封禁用户', true, 'critical', true, true, 'user:write', '仅超级管理员'),
-		policy('coupon.issue', '发放优惠券', true, 'medium', true, false, 'coupon:write', ''),
-		policy('finance.export', '导出财务数据', false, 'high', true, true, 'finance:read', '暂未开放'),
-		policy('report.handle', '处理举报', true, 'medium', false, false, 'report:write', ''),
-		policy('activity.create', '创建组局活动', true, 'low', false, false, 'activity:write', '')
-	])
+	const keys = ref<KeyItem[]>(isApi ? [] as KeyItem[] : mockMcpKeys() as KeyItem[])
+
+	const logs = ref<LogItem[]>(isApi ? [] as LogItem[] : mockMcpLogs() as LogItem[])
+
+	const policies = ref<PolicyItem[]>(isApi ? [] as PolicyItem[] : mockMcpPolicies() as PolicyItem[])
 	function normKey(r: any): KeyItem { const o: any = r; o.id = String(o.id); o.user_id = String(o.user_id); if (o.scopes == null) o.scopes = []; if (o.nickname == null) o.nickname = ''; if (o.username == null) o.username = ''; if (o.last_used_at == null) o.last_used_at = 0; if (o.expires_at == null) o.expires_at = 0; return o as KeyItem }
 	function normLog(r: any): LogItem { const o: any = r; o.id = String(o.id); o.key_id = String(o.key_id); o.user_id = String(o.user_id); const fs: string[] = ['tool_name', 'reason', 'input_summary', 'output_summary', 'error_message', 'ip']; for (let i: number = 0; i < fs.length; i++) { if (o[fs[i]] == null) o[fs[i]] = '' } return o as LogItem }
 	function normPolicy(r: any): PolicyItem { const o: any = r; if (o.require_scopes == null) o.require_scopes = []; if (o.remark == null) o.remark = ''; if (o.description == null) o.description = ''; return o as PolicyItem }
@@ -347,12 +315,15 @@
 	function onPage(p: number): void { page.value = p; if (isApi && activeTab.value != 'policies') loadTab() }
 	function onSize(s: number): void { pageSize.value = s; page.value = 1; if (isApi && activeTab.value != 'policies') loadTab() }
 	async function loadStatus(): Promise<void> {
+		loading.value = isApi
 		try {
 			const data: any = await systemApi.get('/mcp/status', {})
 			if (data != null) mcpStatus.value = data as McpStatus
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	async function loadKeys(): Promise<void> {
+		loading.value = isApi
 		try {
 			const params: any = { page: page.value, page_size: pageSize.value }
 			if (keyStatus.value.length > 0) params.status = keyStatus.value
@@ -364,8 +335,10 @@
 			keys.value = out
 			keyTotal.value = totalOf(data)
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	async function loadLogs(): Promise<void> {
+		loading.value = isApi
 		try {
 			const params: any = { page: page.value, page_size: pageSize.value }
 			if (logStatus.value.length > 0) params.status = logStatus.value
@@ -377,8 +350,10 @@
 			logs.value = out
 			logTotal.value = totalOf(data)
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	async function loadPolicies(): Promise<void> {
+		loading.value = isApi
 		try {
 			const data: any = await systemApi.getLong('/admin/mcp/tool-policies', {})
 			const list: any[] = data != null && data.items != null ? data.items as any[] : rowsOf(data)
@@ -386,17 +361,22 @@
 			for (let i: number = 0; i < list.length; i++) out.push(normPolicy(list[i]))
 			policies.value = out
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	async function loadTab(): Promise<void> {
 		if (!isApi) return
+		loading.value = isApi
 		if (activeTab.value == 'keys') await loadKeys()
 		else if (activeTab.value == 'logs') await loadLogs()
 		else await loadPolicies()
+		loading.value = false
 	}
 	async function loadAll(): Promise<void> {
 		if (!isApi) return
+		loading.value = isApi
 		await loadStatus()
 		await loadTab()
+		loading.value = false
 	}
 	onMounted(() => { loadAll() })
 

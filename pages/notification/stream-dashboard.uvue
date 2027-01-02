@@ -10,13 +10,13 @@
 			<lm-filter-card scope-filter v-if="searchBarOn" :fields="filterFields" :state="filterState" :expandable="false" @change="onFilterChange" @reset="onReset" @query="onQuery"></lm-filter-card>
 			<view class="ct-row lm-mb8">
 				<view v-for="k in statCards" :key="k.key" class="ct-col nt-w20">
-					<lm-card><lm-stat-card variant="inline" :label="k.label" :value="k.value" :sub="k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card></lm-card>
+					<lm-card><lm-stat-card variant="inline" :label="k.label" :value="(loading || (isApi && apiTotals == null)) ? '—' : k.value" :sub="(loading || (isApi && apiTotals == null)) ? '加载中' : k.sub" :icon="k.icon" :color="k.color" :bg="k.bg"></lm-stat-card></lm-card>
 				</view>
 			</view>
 			<text class="nt-hint">今日回调 {{ callbacksToday }} 次 · 各区域启用状态、今日事件量、回调成功率与 WS 在线数</text>
 			<lm-card cls="ct-table-card">
 				<lm-table title="按区域" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无区域数据" :total="filtered.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无区域数据'" :total="filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
 				</lm-table>
@@ -67,9 +67,12 @@
 	import { regionName, rowInScope } from '../../utils/scope.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import noticeApi, { toastErr } from '../../api/modules/notice.uts'
+	import { mockStreamDashboardDefaults, mockStreamDashboardItems } from '../../api/mock/notification.uts'
 	const isApi = isApiMode()
-	const ws_online_endpoints = ref(20)
-	const ws_running = ref(true)
+	// 接口模式初始空+加载态：演示种子只在演示模式注入，统计未返回显示 —
+	const loading = ref(isApi)
+	const ws_online_endpoints = ref(isApi ? 0 : Number(mockStreamDashboardDefaults().wsOnlineEndpoints))
+	const ws_running = ref(!isApi)
 	const apiTotals = ref<any>(null)
 
 	type RegionRow = {
@@ -86,18 +89,14 @@
 	function formatRate(v: number): string { return v <= 0 ? '-' : v.toFixed(1) + '%' }
 
 	// 演示区域行：平台+三区域（与接口 regions 同结构）
-	const items = ref<RegionRow[]>([
-		{ region_id: '0', region_name: '平台', enabled: true, has_custom_config: true, endpoint_count: 8, events_today: 1716, callbacks_today: 1242, callback_success_rate: 98.1, dlq_pending: 3 },
-		{ region_id: '1', region_name: '武汉区域', enabled: true, has_custom_config: true, endpoint_count: 12, events_today: 4285, callbacks_today: 3577, callback_success_rate: 97.4, dlq_pending: 8 },
-		{ region_id: '2', region_name: '长沙区域', enabled: true, has_custom_config: true, endpoint_count: 7, events_today: 2094, callbacks_today: 1628, callback_success_rate: 98.6, dlq_pending: 1 },
-		{ region_id: '3', region_name: '郑州区域', enabled: true, has_custom_config: true, endpoint_count: 4, events_today: 1107, callbacks_today: 965, callback_success_rate: 98.2, dlq_pending: 0 }
-	])
+	const items = ref<RegionRow[]>(isApi ? [] as RegionRow[] : mockStreamDashboardItems() as RegionRow[])
 	function findItem(id: string): RegionRow | null {
 		for (let i: number = 0; i < items.value.length; i++) if (items.value[i].region_id == id) return items.value[i]
 		return null
 	}
 	async function load(): Promise<void> {
 		if (!isApi) return
+		loading.value = true
 		try {
 			const data: any = await noticeApi.get('/admin/open-stream/overview', {})
 			ws_online_endpoints.value = Number(data.ws_online_endpoints != null ? data.ws_online_endpoints : 0)
@@ -119,6 +118,7 @@
 			}
 			items.value = out
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	onMounted(() => { load() })
 
@@ -152,7 +152,7 @@
 			const r: RegionRow = items.value[i]
 			if (statusFilter.value == 'enabled' && !r.enabled) continue
 			if (statusFilter.value == 'disabled' && r.enabled) continue
-			if (!rowInScope(parseInt(r.region_id), regionFilter.value)) continue
+			if (!(isApi ? (regionFilter.value.length == 0 || r.region_id == regionFilter.value) : rowInScope(parseInt(r.region_id), regionFilter.value))) continue
 			out.push(r)
 		}
 		return out
@@ -225,9 +225,10 @@
 
 	const detailOpen = ref(false)
 	const detailId = ref('0')
+	const emptyRow: RegionRow = { region_id: '0', region_name: '', enabled: false, has_custom_config: false, endpoint_count: 0, events_today: 0, callbacks_today: 0, callback_success_rate: 0, dlq_pending: 0 } as RegionRow
 	const detailItem = computed<RegionRow>(() => {
 		const r: RegionRow | null = findItem(detailId.value)
-		return r != null ? r : items.value[0]
+		return r != null ? r : (items.value.length > 0 ? items.value[0] : emptyRow)
 	})
 	const detailTitle = computed<string>(() => '区域推送详情 · ' + regionLabel(detailItem.value))
 	function onRowAction(id: string, key: string): void {

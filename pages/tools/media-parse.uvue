@@ -66,7 +66,7 @@
 				<lm-card cls="lm-pad-card lm-pad-card--mb32">
 					<view class="mp-card-head">
 						<text class="mp-card-title mp-card-title-row">运行总览</text>
-						<lm-btn text="刷新" @click="refreshStatus"></lm-btn>
+						<lm-btn text="刷新" :loading="loading" @click="refreshStatus"></lm-btn>
 					</view>
 					<view class="ct-form-row">
 						<view class="ct-form-col ct-w33"><view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">运行状态</text><text class="lm-kv-v">{{ runtimeLabel }}</text></view></view>
@@ -308,8 +308,10 @@
 	import { isApiMode } from '../../api/config.uts'
 	import systemApi, { toastErr } from '../../api/modules/system.uts'
 	import { loadAllRegions } from '../../api/modules/region.uts'
+	import { mockMediaParseAdConfigs, mockMediaParseAdConfigsEmpty, mockMediaParseAdScopeOptions, mockMediaParseCacheItems, mockMediaParseStatus, mockMediaParseUsageItems, mockToolsMediaParseResult } from '../../api/mock/tools.uts'
 
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 
 	// 字段对照源 media-parse/index.uvue + helpers.uts：平台/类型/文件 kind/缓存来源/
 	// 安装阶段/凭证阶段的中文映射照 helpers 口径内联；状态、缓存、用量、广告配置均为
@@ -421,31 +423,7 @@
 		if (t.indexOf('weixin') >= 0 || t.indexOf('视频号') >= 0) return '视频号'
 		return '抖音'
 	}
-	function mockResult(platform: string): ParseResult {
-		const isNote: boolean = platform == '小红书'
-		const files: MediaFile[] = []
-		const warnings: string[] = []
-		if (downloadEnabled.value) {
-			if (isNote) {
-				files.push({ kind: 'image', url: 'https://cdn.example.com/media-parse/xhs-01.jpg', public_url: '../../static/mock/photo-2.png', quality: '', size: 1258291, width: 1080, height: 1440 } as MediaFile)
-				files.push({ kind: 'image', url: 'https://cdn.example.com/media-parse/xhs-02.jpg', public_url: '../../static/mock/photo-3.png', quality: '', size: 1003520, width: 1080, height: 1440 } as MediaFile)
-				files.push({ kind: 'live', url: 'https://cdn.example.com/media-parse/xhs-live.mp4', public_url: '../../static/mock/photo-4.png', quality: '', size: 2516582, width: 720, height: 960 } as MediaFile)
-			} else {
-				files.push({ kind: 'video', url: 'https://cdn.example.com/media-parse/video-01.mp4', public_url: '', quality: '', size: 19503513, width: 1080, height: 1920 } as MediaFile)
-				files.push({ kind: 'cover', url: 'https://cdn.example.com/media-parse/cover-01.jpg', public_url: '../../static/mock/photo-5.png', quality: '', size: 245760, width: 0, height: 0 } as MediaFile)
-			}
-		} else {
-			warnings.push('未开启下载转存，本次只返回标题等信息，不返回媒体文件')
-		}
-		return {
-			platform: platform, content_id: 'demo', type: isNote ? 'image' : 'video',
-			title: isNote ? '武汉过早地图：这 5 家热干面值得排队' : '江边晚风与城市灯火，延时摄影全记录',
-			author: isNote ? '过早达人' : '江边散步', hashtags: [] as string[],
-			files: files, elapsed_ms: bypassCache.value ? 3700 : 400, warnings: warnings,
-			cached: !bypassCache.value, cache_ttl_seconds: 3600,
-			cache_source: bypassCache.value ? '' : 'proxy'
-		} as ParseResult
-	}
+
 	async function runParse(): Promise<void> {
 		if (parsing.value) return
 		if (inputURL.value.trim().length == 0) {
@@ -481,7 +459,7 @@
 			return
 		}
 		setTimeout(() => {
-			result.value = mockResult(platform)
+			result.value = mockToolsMediaParseResult(platform, downloadEnabled.value, bypassCache.value) as ParseResult
 			hasResult.value = true
 			parsing.value = false
 			bumpUsage(platform, true)
@@ -495,13 +473,14 @@
 	}
 
 	// ===== 管理页签：运行总览 =====
-	const svcEnabled = ref(true)
-	const svcRunning = ref(true)
-	const svcHealthy = ref(true)
-	const svcPort = ref('17345')
-	const svcPid = ref('12864')
-	const svcVersion = ref('v2.4.1')
-	const svcWorkDir = ref('/data/lingmeng/media-parse')
+	const demoMediaParseStatus: any = mockMediaParseStatus()
+	const svcEnabled = ref(isApi ? false : demoMediaParseStatus.svcEnabled)
+	const svcRunning = ref(isApi ? false : demoMediaParseStatus.svcRunning)
+	const svcHealthy = ref(isApi ? false : demoMediaParseStatus.svcHealthy)
+	const svcPort = ref(isApi ? '' : demoMediaParseStatus.svcPort)
+	const svcPid = ref(isApi ? '' : demoMediaParseStatus.svcPid)
+	const svcVersion = ref(isApi ? '' : demoMediaParseStatus.svcVersion)
+	const svcWorkDir = ref(isApi ? '' : demoMediaParseStatus.svcWorkDir)
 	const lastError = ref('')
 	const controlling = ref(false)
 	const runtimeLabel = computed<string>(() => {
@@ -512,6 +491,7 @@
 	})
 	async function loadStatus(showToast: boolean): Promise<void> {
 		if (!isApi) return
+		loading.value = isApi
 		try {
 			const st: any = await systemApi.get('/admin/media-parse/status', null)
 			svcEnabled.value = st.enabled == true
@@ -555,6 +535,7 @@
 			if (showToast) toast('已刷新运行状态')
 			schedulePoll()
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	let pollTimer: any = null
 	function schedulePoll(): void {
@@ -611,12 +592,12 @@
 	}
 
 	// ===== 管理页签：运行环境 / 抖音凭证 =====
-	const depsReady = ref(true)
-	const cookieReady = ref(true)
-	const cookieMintedAt = ref('2027-01-01 05:42')
+	const depsReady = ref(isApi ? false : demoMediaParseStatus.depsReady)
+	const cookieReady = ref(isApi ? false : demoMediaParseStatus.cookieReady)
+	const cookieMintedAt = ref(isApi ? '' : demoMediaParseStatus.cookieMintedAt)
 	const installRunning = ref(false)
-	const installPercent = ref(100)
-	const installPhase = ref('done')
+	const installPercent = ref(isApi ? 0 : demoMediaParseStatus.installPercent)
+	const installPhase = ref(isApi ? 'idle' : demoMediaParseStatus.installPhase)
 	const installOutput = ref('')
 	const showInstallProgress = computed<boolean>(() => installRunning.value || !depsReady.value)
 	const installPhaseLabel = computed<string>(() => {
@@ -717,9 +698,9 @@
 	}
 
 	// ===== 管理页签：电报配置 / 服务设置 =====
-	const tgConfigured = ref(true)
-	const tgHashSaved = ref(true)
-	const tgApiID = ref('28641057')
+	const tgConfigured = ref(isApi ? false : demoMediaParseStatus.tgConfigured)
+	const tgHashSaved = ref(isApi ? false : demoMediaParseStatus.tgHashSaved)
+	const tgApiID = ref(isApi ? '' : demoMediaParseStatus.tgApiID)
 	const tgApiHash = ref('')
 	const tgPhone = ref('')
 	const tgClearHash = ref(false)
@@ -797,16 +778,7 @@
 	// ===== 缓存页签 =====
 	const proxyCountApi = ref(-1)
 	const diskCountApi = ref(-1)
-	const cacheItems = ref<CacheItem[]>([
-		{ key: 'demo-1', source: 'proxy', url: 'https://v.douyin.com/example01/', platform: '抖音', title: '江边晚风与城市灯火，延时摄影全记录', author: '江边散步', type: 'video', file_count: 2, download: true, preview_url: '../../static/mock/photo-1.png', created_at: '2027-01-02 08:00:00', expire_at: '', remaining_seconds: 2520 },
-		{ key: 'demo-2', source: 'disk', url: 'https://www.xiaohongshu.com/explore/example02', platform: '小红书', title: '武汉过早地图：这 5 家热干面值得排队', author: '过早达人', type: 'video', file_count: 9, download: true, preview_url: '../../static/mock/photo-2.png', created_at: '2027-01-02 08:00:00', expire_at: '', remaining_seconds: 10800 },
-		{ key: 'demo-3', source: 'proxy', url: 'https://v.kuaishou.com/example03', platform: '快手', title: '夜市摊主的拿手绝活，颠勺功夫看呆了', author: '星城吃货', type: 'video', file_count: 2, download: true, preview_url: '../../static/mock/photo-3.png', created_at: '2027-01-02 08:00:00', expire_at: '', remaining_seconds: 1080 },
-		{ key: 'demo-4', source: 'disk', url: 'https://www.bilibili.com/video/example04', platform: '哔哩哔哩', title: '长江大桥日出航拍，云海翻涌', author: '黄河风', type: 'video', file_count: 3, download: true, preview_url: '../../static/mock/photo-4.png', created_at: '2027-01-02 08:00:00', expire_at: '', remaining_seconds: 86400 },
-		{ key: 'demo-5', source: 'proxy', url: 'https://www.xiaohongshu.com/explore/example05', platform: '小红书', title: '橘猫的周末日常，睡姿大赏', author: '铲屎官阿橘', type: 'video', file_count: 6, download: true, preview_url: '../../static/mock/photo-5.png', created_at: '2027-01-02 08:00:00', expire_at: '', remaining_seconds: 3300 },
-		{ key: 'demo-6', source: 'disk', url: 'https://v.douyin.com/example06/', platform: '抖音', title: '东湖绿道骑行攻略，新手友好路线', author: '橙子汽水', type: 'video', file_count: 2, download: true, preview_url: '../../static/mock/photo-6.png', created_at: '2027-01-02 08:00:00', expire_at: '', remaining_seconds: 7200 },
-		{ key: 'demo-7', source: 'proxy', url: 'https://channels.weixin.qq.com/example07', platform: '视频号', title: '老武汉的清晨，码头边的烟火气', author: '江边散步', type: 'video', file_count: 2, download: true, preview_url: '../../static/mock/photo-7.png', created_at: '2027-01-02 08:00:00', expire_at: '', remaining_seconds: 1560 },
-		{ key: 'demo-8', source: 'disk', url: 'https://t.me/example/128', platform: '电报', title: '频道精选：城市夜景合集', author: '频道管理员', type: 'video', file_count: 12, download: true, preview_url: '../../static/mock/photo-8.png', created_at: '2027-01-02 08:00:00', expire_at: '', remaining_seconds: 18000 }
-	])
+	const cacheItems = ref<CacheItem[]>(isApi ? [] as CacheItem[] : mockMediaParseCacheItems() as CacheItem[])
 	const proxyCacheCount = computed<number>(() => {
 		if (isApi && proxyCountApi.value >= 0) return proxyCountApi.value
 		let n: number = 0
@@ -819,7 +791,7 @@
 		if (isApi && diskCountApi.value >= 0) return diskCountApi.value
 		return cacheItems.value.length - proxyCacheCount.value
 	})
-	const cacheTTL = ref(3600)
+	const cacheTTL = ref(isApi ? 0 : demoMediaParseStatus.cacheTTL)
 	const cacheTTLInput = ref('3600')
 	const savingCacheTTL = ref(false)
 	const cacheTTLLabel = computed<string>(() => {
@@ -853,6 +825,7 @@
 	}
 	async function loadCache(showToast: boolean): Promise<void> {
 		if (!isApi) return
+		loading.value = isApi
 		try {
 			const data: any = await systemApi.get('/admin/media-parse/cache', null)
 			cacheItems.value = (data.items != null ? data.items : []) as CacheItem[]
@@ -864,6 +837,7 @@
 			}
 			if (showToast) toast('已刷新缓存列表')
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	function refreshCache(): void {
 		if (isApi) loadCache(true)
@@ -970,15 +944,7 @@
 
 	// ===== 用量页签 =====
 	const usageSinceLabel = ref('最近 24 小时')
-	const usageItems = ref<UsageItem[]>([
-		{ platform: '抖音', total: 486, success: 461, failed: 25 },
-		{ platform: '小红书', total: 352, success: 338, failed: 14 },
-		{ platform: '快手', total: 129, success: 118, failed: 11 },
-		{ platform: '哔哩哔哩', total: 87, success: 84, failed: 3 },
-		{ platform: '视频号', total: 64, success: 57, failed: 7 },
-		{ platform: '电报', total: 41, success: 39, failed: 2 },
-		{ platform: '油管', total: 23, success: 21, failed: 2 }
-	])
+	const usageItems = ref<UsageItem[]>(isApi ? [] as UsageItem[] : mockMediaParseUsageItems() as UsageItem[])
 	const usageTotal = computed<number>(() => {
 		let n: number = 0
 		for (let i: number = 0; i < usageItems.value.length; i++) n += usageItems.value[i].total
@@ -1019,12 +985,14 @@
 	}
 	async function loadUsage(showToast: boolean): Promise<void> {
 		if (!isApi) return
+		loading.value = isApi
 		try {
 			const data: any = await systemApi.get('/admin/media-parse/usage', { hours: 24 })
 			usageItems.value = (data.items != null ? data.items : []) as UsageItem[]
 			if (data.since_hours != null) usageSinceLabel.value = '最近 ' + data.since_hours.toString() + ' 小时'
 			if (showToast) toast('已刷新用量数据')
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	function refreshUsage(): void {
 		if (isApi) loadUsage(true)
@@ -1033,10 +1001,7 @@
 
 	// ===== 激励广告页签（平台/区域配置完全独立，各范围独立保存） =====
 	const adScope = ref('0')
-	const adScopeOptions = ref<SegOpt[]>([
-		{ label: '平台配置', value: '0' }, { label: '武汉区域', value: '1' },
-		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	] as SegOpt[])
+	const adScopeOptions = ref<SegOpt[]>(isApi ? [] as SegOpt[] : mockMediaParseAdScopeOptions() as SegOpt[])
 	function emptyAdForm(region_id: string): AdForm {
 		return {
 			configured: false, region_id: region_id, source: 'none', inherited: false,
@@ -1044,12 +1009,7 @@
 			required_watches: '1', free_days: '1'
 		} as AdForm
 	}
-	const adConfigs = ref<any>({
-		'0': { configured: true, region_id: '0', source: 'platform', inherited: false, has_override: false, enabled: true, ad_unit_id: 'adunit-example0001', required_watches: '1', free_days: '1' },
-		'1': { configured: true, region_id: '1', source: 'region', inherited: false, has_override: true, enabled: false, ad_unit_id: '', required_watches: '2', free_days: '3' },
-		'2': emptyAdForm('2'),
-		'3': emptyAdForm('3')
-	})
+	const adConfigs = ref<any>(isApi ? mockMediaParseAdConfigsEmpty() as any : mockMediaParseAdConfigs() as any)
 	function cloneAdForm(scope: string): AdForm {
 		const raw: any = adConfigs.value[scope]
 		if (raw == null) return emptyAdForm(scope)
@@ -1064,6 +1024,7 @@
 	}
 	const adForm = ref<AdForm>(cloneAdForm('0'))
 	async function loadAdConfig(scope: string): Promise<void> {
+		loading.value = isApi
 		if (!isApi) {
 			adForm.value = cloneAdForm(scope)
 			return
@@ -1073,6 +1034,7 @@
 			adConfigs.value[scope] = data
 			adForm.value = cloneAdForm(scope)
 		} catch (e: any) { toastErr(e) }
+		loading.value = false
 	}
 	watch(adScope, (scope: string) => {
 		loadAdConfig(scope)

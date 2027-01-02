@@ -145,8 +145,10 @@
 	import type { FilterOption, SelOpt } from '../../utils/types.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import systemApi, { toastErr } from '../../api/modules/system.uts'
+	import { mockSchemaGovernanceItems, mockSchemaGovernanceMeta, mockSchemaGovernanceMigrations } from '../../api/mock/system.uts'
 
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 
 	// 字段为后端真实名：漂移 scope/table/kind/object/expected/actual/severity/
 	// repairable/estimated_risk/hint，行 id 为后端 ItemKey（kind:table[:object]）；
@@ -188,33 +190,8 @@
 	const plannedDDLs = ref<string[]>([])
 	const selectedIds = ref<string[]>([])
 
-	function drift(kind: string, table: string, object: string, severity: string, scope: string, estimated_risk: string, hint: string): Drift {
-		const id: string = (kind == 'missing_table' || kind == 'extra_table') ? kind + ':' + table : kind + ':' + table + ':' + object
-		return { id: id, scope: scope, table: table, kind: kind, object: object, severity: severity, repairable: true, estimated_risk: estimated_risk, hint: hint }
-	}
-	const items = ref<Drift[]>([
-		drift('missing_column', 'notes', 'video_cover_url varchar(512)', 'error', 'primary', '低', '笔记视频封面列未创建，发布视频笔记会报错'),
-		drift('missing_index', 'orders', 'idx_orders_region_created', 'warn', 'primary', '低', '区域订单列表走全表扫描'),
-		drift('column_type_mismatch', 'users', 'balance_fen int → bigint', 'error', 'primary', '中', '余额字段类型与期望不一致，需开启允许改列类型'),
-		drift('missing_table', 'note_video_views', '', 'error', 'primary', '低', '视频播放统计表未创建'),
-		drift('extra_table', 'legacy_posts_backup_2025', '', 'warn', 'primary', '高', '多余表，删除后数据无法恢复，请确认已无用'),
-		drift('missing_column', 'mall_orders', 'refund_fen bigint default 0', 'error', 'primary', '低', '商城退款金额列缺失，售后退款会卡住'),
-		drift('extra_column', 'circles', 'old_notice_text', 'warn', 'primary', '高', '多余列，删除后该列数据无法恢复'),
-		drift('missing_foreign_key', 'circle_members', 'fk_circle_members_circle', 'warn', 'primary', '中', '圈子成员外键缺失，可能产生孤儿数据'),
-		drift('missing_index', 'notes_2026_12', 'idx_notes_shard_author', 'warn', 'shard', '低', '分表作者索引缺失'),
-		drift('missing_column', 'takeaway_orders', 'rider_tip_fen bigint default 0', 'error', 'multidb', '低', '外卖骑手小费列缺失'),
-		drift('extra_foreign_key', 'groupbuy_orders', 'fk_groupbuy_legacy_user', 'warn', 'multidb', '中', '多余外键指向旧用户表'),
-		drift('column_type_mismatch', 'wallets', 'frozen_fen int → bigint', 'error', 'multidb', '中', '冻结金额类型不一致，需开启允许改列类型')
-	])
-	const migrations = ref<Migration[]>([
-		{ version: 2026120101, filename: '2026120101_create_notes_video.sql', path: '', pending: false },
-		{ version: 2026120501, filename: '2026120501_mall_refund_fen.sql', path: '', pending: false },
-		{ version: 2026121201, filename: '2026121201_smart_heat_agents.sql', path: '', pending: false },
-		{ version: 2026122001, filename: '2026122001_region_config_independent.sql', path: '', pending: false },
-		{ version: 2026122801, filename: '2026122801_note_video_views.sql', path: '', pending: true },
-		{ version: 2026123101, filename: '2026123101_mall_favorites.sql', path: '', pending: true },
-		{ version: 2027010101, filename: '2027010101_transfer_orders.sql', path: '', pending: true }
-	])
+	const items = ref<Drift[]>(isApi ? [] as Drift[] : mockSchemaGovernanceItems() as Drift[])
+	const migrations = ref<Migration[]>(isApi ? [] as Migration[] : mockSchemaGovernanceMigrations() as Migration[])
 	function normDrift(r: any): Drift {
 		const o: any = r
 		if (o.object == null) o.object = ''
@@ -232,7 +209,8 @@
 		selectedIds.value = auto
 	}
 	if (isApi) { items.value = []; migrations.value = [] }
-	const configVersion = ref('2026122001')
+	const demoSchemaGovernanceMeta: any = mockSchemaGovernanceMeta()
+	const configVersion = ref(isApi ? '' : demoSchemaGovernanceMeta.configVersion)
 	const dirty = ref(false)
 	const dirtyHint = ref('')
 	const migFilter = ref('all')
@@ -406,6 +384,7 @@
 	const progressVisible = computed<boolean>(() => checking.value || repairing.value || progressPercent.value > 0)
 
 	async function runCheck(): Promise<void> {
+		loading.value = isApi
 		if (checking.value || repairing.value) return
 		if (isApi) {
 			checking.value = true
@@ -455,6 +434,7 @@
 			progressMessage.value = '检查完成：' + scopeLabel(scope.value) + '共 ' + filtered.value.length.toString() + ' 项漂移，已自动勾选 ' + auto.length.toString() + ' 项安全可修复'
 			uni.showToast({ title: '结构检查完成，共 ' + filtered.value.length.toString() + ' 项漂移', icon: 'none' })
 		}, 1050)
+		loading.value = false
 	}
 	function toggleAllRepairable(): void {
 		const keys: string[] = []
@@ -671,6 +651,7 @@
 		migPage.value = 1
 	}
 	async function loadMigration(withSchemaCheck: boolean): Promise<void> {
+		loading.value = isApi
 		if (isApi) {
 			migProgressTitle.value = withSchemaCheck ? '刷新并检查结构' : '刷新迁移状态'
 			migProgressMessage.value = '正在刷新迁移状态…'
@@ -709,6 +690,7 @@
 				(withSchemaCheck ? '，结构漂移 ' + items.value.length.toString() + ' 项' : '')
 			uni.showToast({ title: withSchemaCheck ? '已刷新并检查结构' : '已刷新迁移状态', icon: 'none' })
 		}, 500)
+		loading.value = false
 	}
 	async function runMigrationUp(): Promise<void> {
 		if (isApi) {

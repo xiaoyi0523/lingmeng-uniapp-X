@@ -103,8 +103,10 @@
 	import { isApiMode } from '../../api/config.uts'
 	import promotionApi, { rowsOf, toastErr } from '../../api/modules/promotion.uts'
 	import { loadAllRegions, mergeConfigRows, copyConfigFromPlatform, deleteRegionConfig } from '../../api/modules/region.uts'
+	import { mockCouponRegionConfigRegionIds, mockCouponRegionConfigs } from '../../api/mock/promotion.uts'
 
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 	const apiRegions = ref<any[]>([])
 
 	// 字段为后端 RegionConfigResponse 真实名；页面展示 24 个开关，余下后端字段随行保留并原样提交
@@ -205,26 +207,9 @@
 		for (let i: number = 0; i < DEFS.length; i++) if (o[DEFS[i].key] == true) n++
 		return n
 	}
-	function seed(region_id: string, toggles: boolean[], perOrder: string, maxDiscount: string, minPayable: string, maxSingle: string, maxBudget: string): Cfg {
-		const c: Cfg = defaultCfg(region_id)
-		c.configured = true
-		c.id = '900' + region_id
-		const o: any = c
-		for (let i: number = 0; i < DEFS.length; i++) o[DEFS[i].key] = toggles[i]
-		c.max_coupons_per_order = perOrder
-		c.max_discount_fen_per_order = maxDiscount
-		c.min_payable_fen_per_order = minPayable
-		c.max_single_coupon_amount_fen = maxSingle
-		c.max_template_budget_fen = maxBudget
-		return c
-	}
-	const configs = ref<(Cfg | null)[]>([
-		seed('0', [true, true, true, true, true, true, true, true, true, true, true, false, true, true, true, true, true, true, true, true, true, true, true, true] as boolean[], '3', '500000', '1', '100000', '0'),
-		seed('1', [true, true, true, true, false, true, true, true, true, false, true, false, true, true, true, false, true, true, true, false, true, true, false, true] as boolean[], '2', '20000', '1', '10000', '5000000'),
-		seed('2', [true, true, false, true, false, true, false, true, true, false, false, false, true, false, true, false, false, true, false, false, true, false, false, false] as boolean[], '1', '10000', '100', '5000', '2000000'),
-		null
-	] as (Cfg | null)[])
-	const configRegionIds = ref<string[]>(['0', '1', '2', '3'] as string[])
+
+	const configs = ref<(Cfg | null)[]>(isApi ? [] as (Cfg | null)[] : mockCouponRegionConfigs() as (Cfg | null)[])
+	const configRegionIds = ref<string[]>(isApi ? [] as string[] : mockCouponRegionConfigRegionIds() as string[])
 
 	const eff0: number = effectiveRegionId()
 	const selScope = ref<string>((eff0 > 0 ? eff0 : 0).toString())
@@ -262,16 +247,18 @@
 	})
 	const scopeLabel = computed<string>(() => regionLabel(selRegion.value))
 	const scopeStateText = computed<string>(() => {
+		if (loading.value) return '加载中…'
 		if (!configured.value) return scopeLabel.value + ' · 未配置（内置默认关）'
 		return scopeLabel.value + (form.value.enabled ? ' · 营销券已启用' : ' · 营销券已关闭')
 	})
 	const scopeHint = computed<string>(() => {
+		if (loading.value) return '正在加载区域配置…'
 		if (!configured.value) return scopeLabel.value + '尚未单独配置，当前为内置默认关，不使用平台配置；修改后保存即写入本区配置，也可从平台复制一份再改。'
 		if (selRegion.value == '0') return '平台配置只管平台范围，不会下发或回退到各区域；区域未配置时为内置默认关。'
 		return scopeLabel.value + '配置与平台完全独立，保存只写入本区域，不影响平台与其他区域。'
 	})
 
-	const form = ref<Cfg>(cloneCfg(configs.value[configIndex(selRegion.value)] != null ? configs.value[configIndex(selRegion.value)] as Cfg : defaultCfg(selRegion.value)))
+	const form = ref<Cfg>(cloneCfg(!isApi && configIndex(selRegion.value) >= 0 && configs.value[configIndex(selRegion.value)] != null ? configs.value[configIndex(selRegion.value)] as Cfg : defaultCfg(selRegion.value)))
 	const snapshot = ref<string>(JSON.stringify(form.value))
 	const dirty = computed<boolean>(() => JSON.stringify(form.value) != snapshot.value)
 
@@ -283,6 +270,7 @@
 	}
 	async function loadAll(): Promise<void> {
 		if (!isApi) return
+		loading.value = true
 		try {
 			apiRegions.value = await loadAllRegions()
 			const data: any = await promotionApi.get('/coupon/region-configs', {})
@@ -303,7 +291,8 @@
 			configRegionIds.value = ids
 			if (configIndex(selScope.value) < 0) selScope.value = '0'
 			loadForm()
-		} catch (e: any) { toastErr(e) }
+		loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
 	}
 	onMounted(() => { loadAll() })
 	function onScopeChange(v: string): void {

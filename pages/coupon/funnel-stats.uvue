@@ -102,12 +102,14 @@
 	// 选中即按该活动/模板占比重算），另加日期档与运营看板口径一致。
 	import { ref, computed, onMounted } from 'vue'
 	import { fmtInt } from '../../utils/format.uts'
-	import { regionFilterOptions, regionName } from '../../utils/scope.uts'
+	import { regionName } from '../../utils/scope.uts'
 	import type { FilterOption } from '../../utils/types.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import promotionApi, { rowsOf, toastErr, loadRegionOpts } from '../../api/modules/promotion.uts'
+	import { mockCouponFunnelBase, mockCouponFunnelCampaignOptions, mockCouponFunnelCampaignSeeds, mockCouponFunnelRegionOptions, mockCouponFunnelTemplateOptions } from '../../api/mock/promotion.uts'
 
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 	const apiFunnel = ref<any>(null)
 	const apiCampaigns = ref<any[]>([])
 
@@ -127,54 +129,36 @@
 	const C_DANGER: string = '#E5484D'
 	const C_INFO: string = '#7C5CD6'
 
+	// 演示基准（全部区域/活动/模板近 90 天口径）；接口模式 scaled 恒 0，不展示演示值
+	const demoBase: any = mockCouponFunnelBase()
 	const regionFilter = ref('')
 	const campaignFilter = ref('')
 	const templateFilter = ref('')
 	const dateTab = ref('d90')
-	const regionOpts = ref<FilterOption[]>(regionFilterOptions() as FilterOption[])
-	const campaignOpts = ref<FilterOption[]>([
-		{ label: '全部活动', value: '' },
-		{ label: '新客首单立减（活动 301）', value: '301' },
-		{ label: '周末外卖节（活动 302）', value: '302' },
-		{ label: '商城满减日（活动 303）', value: '303' },
-		{ label: '会员专享券包（活动 304）', value: '304' },
-	] as FilterOption[])
-	const templateOpts = ref<FilterOption[]>([
-		{ label: '全部模板', value: '' },
-		{ label: '满30减8（模板 1001）', value: '1001' },
-		{ label: '满100减20（模板 1002）', value: '1002' },
-		{ label: '免配送费（模板 1003）', value: '1003' },
-		{ label: '九折券（模板 1004）', value: '1004' },
-	] as FilterOption[])
+	const regionOpts = ref<FilterOption[]>(isApi ? [] as FilterOption[] : mockCouponFunnelRegionOptions() as FilterOption[])
+	const campaignOpts = ref<FilterOption[]>(isApi ? [{ label: '全部活动', value: '' }] as FilterOption[] : mockCouponFunnelCampaignOptions() as FilterOption[])
+	const templateOpts = ref<FilterOption[]>(isApi ? [{ label: '全部模板', value: '' }] as FilterOption[] : mockCouponFunnelTemplateOptions() as FilterOption[])
 	const dateTabs: SegOpt[] = [{ label: '近7天', value: 'd7' }, { label: '近30天', value: 'd30' }, { label: '近90天', value: 'd90' }]
 
 	function regionFactorOf(v: string): number {
-		if (v == '0') return 0.44
-		if (v == '1') return 0.27
-		if (v == '2') return 0.17
-		if (v == '3') return 0.12
-		return 1
+		const f: any = demoBase.regionFactors[v]
+		return f != null ? Number(f) : 1
 	}
 	function campaignFactorOf(v: string): number {
-		if (v == '301') return 0.38
-		if (v == '302') return 0.27
-		if (v == '303') return 0.21
-		if (v == '304') return 0.14
-		return 1
+		const f: any = demoBase.campaignFactors[v]
+		return f != null ? Number(f) : 1
 	}
 	function templateFactorOf(v: string): number {
-		if (v == '1001') return 0.34
-		if (v == '1002') return 0.26
-		if (v == '1003') return 0.22
-		if (v == '1004') return 0.18
-		return 1
+		const f: any = demoBase.templateFactors[v]
+		return f != null ? Number(f) : 1
 	}
 	const factor = computed<number>(() => {
-		const d: number = dateTab.value == 'd7' ? 0.16 : dateTab.value == 'd30' ? 0.52 : 1
+		const d: number = dateTab.value == 'd7' ? Number(demoBase.dateFactors.d7) : dateTab.value == 'd30' ? Number(demoBase.dateFactors.d30) : 1
 		return regionFactorOf(regionFilter.value) * campaignFactorOf(campaignFilter.value) * templateFactorOf(templateFilter.value) * d
 	})
 	const dateRangeText = computed<string>(() => dateTab.value == 'd7' ? '近7天' : dateTab.value == 'd30' ? '近30天' : '近90天')
 	const scopeText = computed<string>(() => {
+		if (loading.value) return '加载中…'
 		let s: string = '全部区域'
 		if (regionFilter.value.length > 0) {
 			s = regionName(parseInt(regionFilter.value))
@@ -188,26 +172,25 @@
 	})
 
 	// 基准值 = 全部区域/活动/模板近 90 天口径，与运营看板漏斗一致
-	function scaled(base: number): number { return Math.round(base * factor.value) }
-	function pctText(rate: number): string { return (rate * 100).toFixed(1) + '%' }
-	const impressions = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.impressions) : scaled(2864000))
-	const clicks = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.clicks) : scaled(912480))
-	const claims = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.claims) : scaled(486320))
-	const locks = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.locks) : scaled(348920))
-	const redeems = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.redeems) : scaled(312480))
-	const rollbacks = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.rollbacks) : scaled(1246))
-	const discountFen = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.discount_fen) : scaled(684250000))
+	function scaled(base: number): number { return isApi ? 0 : Math.round(base * factor.value) }
+	// 各阶埋点口径不同（后台发放不经曝光/领取），转化率封顶 100%
+	function pctText(rate: number): string { return (Math.min(1, Math.max(0, rate)) * 100).toFixed(1) + '%' }
+	const impressions = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.impressions) : scaled(Number(demoBase.impressions)))
+	const clicks = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.clicks) : scaled(Number(demoBase.clicks)))
+	const claims = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.claims) : scaled(Number(demoBase.claims)))
+	const locks = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.locks) : scaled(Number(demoBase.locks)))
+	const redeems = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.redeems) : scaled(Number(demoBase.redeems)))
+	const rollbacks = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.rollbacks) : scaled(Number(demoBase.rollbacks)))
+	const discountFen = computed<number>(() => isApi && apiFunnel.value != null ? Number(apiFunnel.value.discount_fen) : scaled(Number(demoBase.discountFen)))
 	const claimRate = computed<number>(() => impressions.value > 0 ? claims.value / impressions.value : 0)
 	const redeemRate = computed<number>(() => claims.value > 0 ? redeems.value / claims.value : 0)
 	const roi = computed<number>(() => {
-		if (isApi && apiFunnel.value != null) return Number(apiFunnel.value.roi)
-		let v: number = 4.86
-		if (campaignFilter.value == '301') v = 5.42
-		if (campaignFilter.value == '302') v = 4.68
-		if (campaignFilter.value == '303') v = 4.21
-		if (campaignFilter.value == '304') v = 5.96
-		if (regionFilter.value == '1') v = v * 1.06
-		if (regionFilter.value == '3') v = v * 0.92
+		if (isApi) return apiFunnel.value != null ? Number(apiFunnel.value.roi) : 0
+		let v: number = Number(demoBase.roi)
+		const byCampaign: any = demoBase.roiByCampaign[campaignFilter.value]
+		if (byCampaign != null) v = Number(byCampaign)
+		if (regionFilter.value == '1') v = v * Number(demoBase.roiWuhanFactor)
+		if (regionFilter.value == '3') v = v * Number(demoBase.roiZhengzhouFactor)
 		return v
 	})
 
@@ -236,7 +219,7 @@
 		const keys: string[] = ['impressions', 'clicks', 'claims', 'locks', 'redeems']
 		const out: Stage[] = []
 		for (let i: number = 0; i < vals.length; i++) {
-			const share: number = vals[0] > 0 ? vals[i] / vals[0] * 100 : 0
+			const share: number = vals[0] > 0 ? Math.min(100, vals[i] / vals[0] * 100) : 0
 			const conv: string = i == 0 ? '占比 100%' : '上阶转化 ' + pctText(vals[i - 1] > 0 ? vals[i] / vals[i - 1] : 0)
 			out.push({
 				key: keys[i], label: names[i], value: vals[i],
@@ -253,9 +236,9 @@
 	})
 	const stageLabels: string[] = ['曝光', '点击', '领取', '锁券', '核销']
 	const rateRows = computed((): RateRow[] => [
-		{ label: '领券率', value: pctText(claimRate.value), pct: Math.round(claimRate.value * 100), color: C_WARNING, sub: '领取 / 曝光，反映券面吸引力与曝光位质量' },
-		{ label: '核销率', value: pctText(redeemRate.value), pct: Math.round(redeemRate.value * 100), color: C_SUCCESS, sub: '核销 / 领取，反映门槛与有效期设置是否合理' },
-		{ label: '锁券核销率', value: pctText(locks.value > 0 ? redeems.value / locks.value : 0), pct: Math.round((locks.value > 0 ? redeems.value / locks.value : 0) * 100), color: C_PRIMARY, sub: '核销 / 锁券，未核销部分多为下单未支付释放' },
+		{ label: '领券率', value: pctText(claimRate.value), pct: Math.min(100, Math.round(claimRate.value * 100)), color: C_WARNING, sub: '领取 / 曝光，反映券面吸引力与曝光位质量' },
+		{ label: '核销率', value: pctText(redeemRate.value), pct: Math.min(100, Math.round(redeemRate.value * 100)), color: C_SUCCESS, sub: '核销 / 领取，反映门槛与有效期设置是否合理' },
+		{ label: '锁券核销率', value: pctText(locks.value > 0 ? redeems.value / locks.value : 0), pct: Math.min(100, Math.round((locks.value > 0 ? redeems.value / locks.value : 0) * 100)), color: C_PRIMARY, sub: '核销 / 锁券，未核销部分多为下单未支付释放' },
 	] as RateRow[])
 
 	// 活动拆分随区域/模板/日期重算，活动自身占比固定（下钻时上方漏斗按该活动收敛）
@@ -277,21 +260,20 @@
 			}
 			return out
 		}
-		const ids: string[] = ['301', '302', '303', '304']
-		const names: string[] = ['新客首单立减', '周末外卖节', '商城满减日', '会员专享券包']
-		const rois: string[] = ['5.42', '4.68', '4.21', '5.96']
-		const d: number = dateTab.value == 'd7' ? 0.16 : dateTab.value == 'd30' ? 0.52 : 1
+		const seeds: any[] = mockCouponFunnelCampaignSeeds()
+		const d: number = dateTab.value == 'd7' ? Number(demoBase.dateFactors.d7) : dateTab.value == 'd30' ? Number(demoBase.dateFactors.d30) : 1
 		const baseF: number = regionFactorOf(regionFilter.value) * templateFactorOf(templateFilter.value) * d
 		const out: CampaignRow[] = []
-		for (let i: number = 0; i < ids.length; i++) {
-			const f: number = baseF * campaignFactorOf(ids[i])
+		for (let i: number = 0; i < seeds.length; i++) {
+			const sid: string = String(seeds[i].id)
+			const f: number = baseF * campaignFactorOf(sid)
 			out.push({
-				id: ids[i], name: names[i] + '（活动 ' + ids[i] + '）',
-				impressions: fmtInt(Math.round(2864000 * f)),
-				claims: fmtInt(Math.round(486320 * f)),
-				redeems: fmtInt(Math.round(312480 * f)),
-				roi: rois[i],
-				pct: Math.round(campaignFactorOf(ids[i]) / 0.38 * 100)
+				id: sid, name: String(seeds[i].name) + '（活动 ' + sid + '）',
+				impressions: fmtInt(Math.round(Number(demoBase.impressions) * f)),
+				claims: fmtInt(Math.round(Number(demoBase.claims) * f)),
+				redeems: fmtInt(Math.round(Number(demoBase.redeems) * f)),
+				roi: String(seeds[i].roi),
+				pct: Math.round(campaignFactorOf(sid) / campaignFactorOf('301') * 100)
 			})
 		}
 		return out
@@ -306,6 +288,7 @@
 	}
 	async function loadAll(): Promise<void> {
 		if (!isApi) return
+		loading.value = true
 		try {
 			const q: any = { date_from: dateStr(daysOf() - 1), date_to: dateStr(0) }
 			if (regionFilter.value.length > 0) q.region_id = regionFilter.value
@@ -316,7 +299,8 @@
 			if (regionFilter.value.length > 0) cq.region_id = regionFilter.value
 			if (templateFilter.value.length > 0) cq.template_id = templateFilter.value
 			apiCampaigns.value = rowsOf(await promotionApi.get('/coupon/stats/funnel/campaigns', cq))
-		} catch (e: any) { toastErr(e) }
+		loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
 	}
 	onMounted(async () => {
 		if (!isApi) return

@@ -19,7 +19,7 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="抽奖活动" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无抽奖活动" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无抽奖活动'" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn v-if="checkedIds.length > 0" perm="lottery:write" text="批量发布" @click="batchAction('batch-publish')"></lm-btn>
 					<lm-btn v-if="checkedIds.length > 0" perm="lottery:write" text="批量删除" @click="batchAction('batch-delete')"></lm-btn>
@@ -325,12 +325,14 @@
 	import promotionApi, { rowsOf, totalOf, toastErr, fmtTime, loadRegionOpts } from '../../api/modules/promotion.uts'
 
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 	const checkedIds = ref<string[]>([])
 	const totalCount = ref(0)
 	const counts = ref<any>(null)
 	const regionOpts = ref<FilterOption[]>([])
 	import type { FilterOption } from '../../utils/types.uts'
 	import { canSeeRegionId, regionName } from '../../utils/scope.uts'
+	import { mockLotteryListItems, mockLotteryParticipantNames, mockLotteryWinners } from '../../api/mock/promotion.uts'
 
 	// 字段对照源 lottery/list.uvue：scope_type/scope_id/sponsor_type/cover/title/draw_method/draw_time/
 	// entry_fee_type/entry_fee/min_participants/max_participants/max_wins_per_user/description/rules/
@@ -359,25 +361,8 @@
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 	type SelOpt = { label: string, value: string }
 
-	function prize(id: number, name: string, type: string, value: string, qty: string, sort: string, desc: string): Prize {
-		return { id: id.toString(), lottery_id: '0', name: name, description: desc, image: '../../static/mock/evidence-' + ((id - 1) % 8 + 1).toString() + '.png', prize_type: type, prize_type_text: '', prize_value: value, prize_value_text: '', quantity: qty, won_count: 0, stock_text: '', sort_order: sort }
-	}
-	function mk(id: number, title: string, scope_type: string, scope_id: string, status: string, participants: number, draw_time: string, entry_fee_type: string, fee: string, desc: string): Lottery {
-		return {
-			id: id.toString(), title: title, description: desc, cover: '../../static/mock/evidence-' + ((id - 1) % 8 + 1).toString() + '.png',
-			scope_type: scope_type, scope_id: scope_id, sponsor_type: '', sponsor_id: '0', status: status, status_text: '',
-			entry_fee_text: '', draw_method: id % 2 == 0 ? 'auto' : 'manual', draw_time: draw_time,
-			entry_fee_type: entry_fee_type, entry_fee: fee, min_participants: '10', max_participants: '0',
-			max_wins_per_user: '1', rules: '每人每天可参与一次，开奖后 7 天内领取，逾期视为放弃。',
-			participant_count: participants, created_by: '0', created_at: 1798737240, updated_at: 1798737240,
-			scope_summary: null,
-			prizes: [
-				prize(id * 10 + 1, '一等奖 · 500 积分', 'points', '500', '3', '1', '积分直接发放到账户'),
-				prize(id * 10 + 2, '二等奖 · 10 元余额', 'balance', '1000', '20', '2', '余额发放到钱包'),
-				prize(id * 10 + 3, '三等奖 · 限定周边礼包', 'physical', '99', '5', '3', '实物邮寄或到店核销')
-			] as Prize[]
-		}
-	}
+
+
 	function normPrize(r: any): Prize {
 		const o: any = r
 		o.id = String(o.id); o.lottery_id = String(o.lottery_id)
@@ -386,9 +371,20 @@
 		if (o.image == null) o.image = ''
 		return o as Prize
 	}
+	// 已过开奖时间仍 published 的派生文案：手动待手动开奖、自动开奖逾期（与后端 status_text 同口径，
+	// 旧后端返回“待开奖”时前端覆盖，避免已到期还显示待开奖）
+	function derivedStatusText(status: string, draw_method: string, drawEpochSec: number): string {
+		if (status != 'published' || drawEpochSec <= 0) return ''
+		if (drawEpochSec > Math.floor(Date.now() / 1000)) return ''
+		return draw_method == 'manual' ? '待手动开奖' : '开奖逾期'
+	}
 	function norm(r: any): Lottery {
 		const o: any = r
 		o.id = String(o.id); o.scope_id = String(o.scope_id); o.sponsor_id = String(o.sponsor_id); o.created_by = String(o.created_by)
+		const drawEpoch: number = o.draw_time != null ? Number(o.draw_time) : 0
+		const derived: string = derivedStatusText(String(o.status), String(o.draw_method), drawEpoch > 100000000000 ? Math.floor(drawEpoch / 1000) : drawEpoch)
+		if (derived.length > 0) o.status_text = derived
+		if (o.status_text == null) o.status_text = ''
 		o.draw_time = o.draw_time != null ? fmtTime(Number(o.draw_time)) : ''
 		o.entry_fee = String(o.entry_fee); o.min_participants = String(o.min_participants)
 		o.max_participants = String(o.max_participants); o.max_wins_per_user = String(o.max_wins_per_user)
@@ -413,24 +409,7 @@
 		if (o.address_snapshot === undefined) o.address_snapshot = null
 		return o as Winner
 	}
-	const list = ref<Lottery[]>([
-		mk(16, '元旦全站幸运大抽奖', 'platform', '', 'published', 3286, '2027-01-02 20:00:00', 'points', '10', '全站用户参与，积分抽大奖'),
-		mk(15, '武汉江滩跨年抽奖', 'region', '1', 'drawing', 1542, '2027-01-01 21:00:00', 'points', '5', '武汉区域专属，江滩活动联动'),
-		mk(14, '长沙美食探店抽奖', 'region', '2', 'published', 987, '2027-01-03 19:30:00', 'balance', '1', '探店笔记互动抽霸王餐'),
-		mk(13, '郑州商都文创抽奖', 'region', '3', 'draft', 0, '2027-01-05 20:00:00', 'points', '20', '文创周边礼包抽奖，待发布'),
-		mk(12, '夜跑圈子新年抽奖', 'circle', '101', 'published', 456, '2027-01-02 22:00:00', 'points', '0', '圈子成员专属运动装备抽奖'),
-		mk(11, '冬日暖心话题抽奖', 'topic', '201', 'completed', 2103, '2026-12-28 20:00:00', 'points', '10', '话题互动抽奖，已开奖'),
-		mk(10, '平台新人见面礼抽奖', 'platform', '', 'completed', 5620, '2026-12-25 20:00:00', 'points', '0', '新用户注册后可参与一次'),
-		mk(9, '武汉大学城迎新抽奖', 'region', '1', 'completed', 876, '2026-12-24 19:00:00', 'balance', '2', '大学城商家联合赞助'),
-		mk(8, '长沙五一商圈抽奖', 'region', '2', 'cancelled', 234, '2026-12-23 20:00:00', 'points', '15', '商家档期冲突已取消'),
-		mk(7, '摄影圈子年度抽奖', 'circle', '102', 'draft', 0, '2027-01-10 20:00:00', 'points', '50', '年度作品评选联动抽奖'),
-		mk(6, '郑州夜市吃货抽奖', 'region', '3', 'published', 654, '2027-01-04 21:30:00', 'points', '5', '夜市摊主联合赞助小吃券'),
-		mk(5, '全站周年庆抽奖', 'platform', '', 'draft', 0, '2027-01-15 20:00:00', 'balance', '5', '周年庆大奖筹备中'),
-		mk(4, '武汉樱花季预热抽奖', 'region', '1', 'published', 1120, '2027-01-06 20:00:00', 'points', '10', '樱花季门票与周边抽奖'),
-		mk(3, '长沙橘子洲摄影抽奖', 'topic', '202', 'drawing', 789, '2027-01-01 22:30:00', 'points', '10', '摄影话题投稿抽奖'),
-		mk(2, '郑州地铁沿线抽奖', 'region', '3', 'completed', 1432, '2026-12-20 20:00:00', 'points', '5', '地铁沿线商家优惠抽奖'),
-		mk(1, '平台双十二返场抽奖', 'platform', '', 'completed', 8934, '2026-12-12 20:00:00', 'balance', '3', '双十二返场福利抽奖')
-	])
+	const list = ref<Lottery[]>(isApi ? [] as Lottery[] : mockLotteryListItems() as Lottery[])
 	function winner(id: number, lottery_id: number, name: string, prize_name: string, prize_type: string, status_text: string, can_verify: boolean, can_ship: boolean): Winner {
 		return {
 			id: id.toString(), lottery_id: lottery_id.toString(), prize_id: '0', user_id: (22000 + id).toString(), nickname: name,
@@ -443,20 +422,7 @@
 			claimed_at: 1798646520, created_at: 1798646520
 		}
 	}
-	const winners = ref<Winner[]>([
-		winner(1, 11, '冬日暖阳', '一等奖 · 500 积分', 'points', '已发放', false, false),
-		winner(2, 11, '江边散步的人', '三等奖 · 限定周边礼包', 'physical', '待核销', true, false),
-		winner(3, 11, '热干面加蛋', '三等奖 · 限定周边礼包', 'physical', '待发货', false, true),
-		winner(4, 11, '茶颜爱好者', '二等奖 · 10 元余额', 'balance', '已发放', false, false),
-		winner(5, 11, '夜市小王子', '三等奖 · 限定周边礼包', 'physical', '待发货', false, true),
-		winner(6, 11, '东湖骑行者', '一等奖 · 500 积分', 'points', '已发放', false, false),
-		winner(7, 10, '刚注册的新人', '二等奖 · 10 元余额', 'balance', '已发放', false, false),
-		winner(8, 10, '幸运锦鲤本鲤', '三等奖 · 限定周边礼包', 'physical', '待核销', true, false),
-		winner(9, 9, '湖大研一新生', '三等奖 · 限定周边礼包', 'physical', '待发货', false, true),
-		winner(10, 2, '地铁通勤族', '一等奖 · 500 积分', 'points', '已发放', false, false),
-		winner(11, 1, '双十二剁手党', '三等奖 · 限定周边礼包', 'physical', '已发货 · 顺丰 SF123456789', false, false),
-		winner(12, 1, '尾款人小李', '二等奖 · 10 元余额', 'balance', '已发放', false, false)
-	])
+	const winners = ref<Winner[]>(isApi ? [] as Winner[] : mockLotteryWinners() as Winner[])
 	function refresh(): void {
 		const out: Lottery[] = []
 		for (let i: number = 0; i < list.value.length; i++) out.push(list.value[i])
@@ -607,6 +573,7 @@
 	}
 	async function load(): Promise<void> {
 		if (!isApi) return
+		loading.value = true
 		try {
 			const params: any = { page: page.value, page_size: pageSize.value }
 			if (keyword.value.trim().length > 0) params.keyword = keyword.value.trim()
@@ -621,7 +588,8 @@
 			for (let i: number = 0; i < rows.length; i++) out.push(norm(rows[i]))
 			list.value = out
 			totalCount.value = totalOf(data)
-		} catch (e: any) { toastErr(e) }
+		loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
 	}
 	async function loadCounts(): Promise<void> {
 		if (!isApi) return
@@ -781,7 +749,7 @@
 				ptMedia('title', r.title, scopeSummary(r), r.cover),
 				ptCell('fee', 'text', feeLabel(r)),
 				ptCell('participants', 'bold', r.participant_count.toString()),
-				ptPill('status', r.status_text.length > 0 ? r.status_text : statusLabel(r.status), statusColor(r.status)),
+				ptPill('status', r.status_text.length > 0 ? r.status_text : statusLabel(r.status), r.status_text == '开奖逾期' ? 'red' : (r.status_text == '待手动开奖' ? 'orange' : statusColor(r.status))),
 				ptCell('drawTime', 'text', r.draw_time),
 				ptCell('desc', 'text', r.description),
 				ptCell('updated', 'text', fmtTime(r.updated_at)),
@@ -1120,11 +1088,7 @@
 			}
 		})
 	}
-	const participantNames: string[] = [
-		'江滩夜跑阿凯', '长沙嗦粉君', '郑州二七塔下', '光谷程序员老周', '岳麓山下读书人',
-		'黄河路夜市摊主', '东湖绿道骑行队', '橘子洲头看日落', '中原万达逛吃团', '梅溪湖遛娃团',
-		'昙华林文创店', '商都遗址讲解员', '五一广场人从众', '汉口江滩放风筝', '二七广场花店'
-	] as string[]
+	const participantNames: string[] = isApi ? [] as string[] : mockLotteryParticipantNames() as string[]
 	function handleDraw(r: Lottery): void {
 		const minP: number = parseInt(r.min_participants)
 		if (!isNaN(minP) && r.participant_count < minP) {

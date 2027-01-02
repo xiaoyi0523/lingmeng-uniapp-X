@@ -1463,6 +1463,7 @@
 	const layoutClosing = ref<boolean>(false)
 	const tpSecClosing = ref<boolean>(false)
 	let popTimer: number = 0
+	let winGeomTimer: number = 0
 	let drawerTimer: number = 0
 	let ctxTimer: number = 0
 	let searchTimer: number = 0
@@ -2524,11 +2525,20 @@
 	// 页签横滚：scroll-view direction=horizontal + scroll-left 把当前页签滚入可见（uni-app x 正确方法，
 	// 不能靠 overflow-x:auto，蒸汽模式下 view 默认 overflow hidden 且 chip 会被 flex 压缩）
 	// 内层行显式宽度：scroll-view 子 view 宽度被容器锁死时 chip 溢出被裁、无可滚内容，
-	// 按 chip 构成估宽（内距40+图标28+间距14+字宽约27/字+关闭钮44+chip间距16，rpx）
+	// 按 chip 构成估宽并留余量（内距40+图标28+间距14+字宽约27/字+关闭钮44+chip间距16
+	// +边框4，旧估算短名时比实际窄、末签被裁）；行左右各留 8rpx 内距（.tab-row），
+	// 首签不贴滚动容器左缘、边框/阴影不被裁
+	const TAB_INSET: number = 8
+	function tabChipW(name: string, pinned: boolean): number {
+		return 150 + name.length * 27 + (pinned ? -44 : 0)
+	}
+	function pageChipW(name: string): number {
+		return 108 + name.length * 27
+	}
 	const tabRowStyle = computed<string>(() => {
-		let w = 0
+		let w = TAB_INSET * 2
 		for (let i = 0; i < tabs.value.length; i++) {
-			w += 142 + tabs.value[i].name.length * 27 + (tabs.value[i].pinned ? -44 : 0)
+			w += tabChipW(tabs.value[i].name, tabs.value[i].pinned)
 		}
 		return 'width:' + w.toString() + 'rpx;'
 	})
@@ -2542,10 +2552,10 @@
 		return 'width:' + w.toString() + 'rpx;'
 	})
 	const pageRowStyle = computed<string>(() => {
-		let w = 0
+		let w = TAB_INSET * 2
 		const cps = currentPages.value
 		for (let i = 0; i < cps.length; i++) {
-			w += 98 + cps[i].name.length * 27
+			w += pageChipW(cps[i].name)
 		}
 		return 'width:' + w.toString() + 'rpx;'
 	})
@@ -2553,29 +2563,42 @@
 	const pageScrollLeft = ref<number>(0)
 	// scroll-left 单位 px：rpx 估算偏移换算 px = rpx * 窗宽/750（App/Web 一致；
 	// scroll-into-view 在 Web zoom 封顶下会少滚 zoom 倍，故不用）
+	// 滚动定位对齐页签边界：最小滚动量向上取到某个页签起点（不越过当前签起点），
+	// 左缘不再把某个页签切成半截；不溢出/当前签在首屏时归零，首签完整可见
+	function snapTabScroll(starts: number[], activeOff: number, target: number): number {
+		if (target <= 0) return 0
+		for (let i: number = 0; i < starts.length; i++) {
+			if (starts[i] >= target && starts[i] <= activeOff) return starts[i]
+		}
+		return activeOff
+	}
 	function scrollActiveTab(): void {
 		let off = 0
 		let chipW = 0
+		const starts: number[] = []
 		for (let i = 0; i < tabs.value.length; i++) {
-			const w = 142 + tabs.value[i].name.length * 27 + (tabs.value[i].pinned ? -44 : 0)
+			const w = tabChipW(tabs.value[i].name, tabs.value[i].pinned)
+			starts.push(off)
 			if (tabs.value[i].path == curActivePage.value) { chipW = w; break }
 			off += w
 		}
 		const sideW = tier.value == 'phone' ? 0 : leftWinW.value
 		const toolsW = tier.value == 'phone' ? 56 : 96
-		// spacer 后补的 16px 间距占滚动容器宽，滚入计算同步扣除
+		// spacer 后补的 16px 间距占滚动容器宽，滚入计算同步扣除；行左内距计入当前签位置
 		const contRpx = Math.max(200, (winW.value - sideW - (sideW > 0 ? 16 : 0) - toolsW) * 2)
-		const targetRpx = Math.max(0, off + chipW + 16 - contRpx)
+		const targetRpx = chipW == 0 ? 0 : snapTabScroll(starts, off, TAB_INSET + off + chipW + 16 - contRpx)
 		let poff = 0
 		let pchipW = 0
+		const pstarts: number[] = []
 		const cps = currentPages.value
 		for (let i = 0; i < cps.length; i++) {
-			const w = 98 + cps[i].name.length * 27
+			const w = pageChipW(cps[i].name)
+			pstarts.push(poff)
 			if (cps[i].path == curActivePage.value) { pchipW = w; break }
 			poff += w
 		}
 		const pContRpx = Math.max(200, (winW.value - 64) * 2)
-		const pTargetRpx = Math.max(0, poff + pchipW + 16 - pContRpx)
+		const pTargetRpx = pchipW == 0 ? 0 : snapTabScroll(pstarts, poff, TAB_INSET + poff + pchipW + 16 - pContRpx)
 		setTimeout((): void => {
 			tabScrollLeft.value = targetRpx * winW.value / 750
 			pageScrollLeft.value = pTargetRpx * winW.value / 750
@@ -3609,7 +3632,7 @@
 	.avatar-name { font-size: 28rpx; font-weight: 600; }
 	.role-pill { font-size: 22rpx; border-radius: var(--lm-r5, 16rpx); padding-top: 4rpx; padding-bottom: 4rpx; padding-left: 14rpx; padding-right: 14rpx; margin-top: 8rpx; }
 	.tab-scroll { flex: 1; min-width: 0rpx; height: 80rpx; }
-	.tab-row { flex-direction: row; align-items: center; flex-shrink: 0; height: 80rpx; }
+	.tab-row { flex-direction: row; align-items: center; flex-shrink: 0; height: 80rpx; padding-left: 8rpx; padding-right: 8rpx; box-sizing: border-box; }
 	.tab-chip { margin-right: 16rpx; padding-right: 20rpx; flex-shrink: 0; }
 	.tool-btn { width: 64rpx; height: 64rpx; align-items: center; justify-content: center; flex-shrink: 0; }
 	.pop-mask { position: fixed; left: 0rpx; top: 0rpx; right: 0rpx; bottom: 0rpx; z-index: 36; }

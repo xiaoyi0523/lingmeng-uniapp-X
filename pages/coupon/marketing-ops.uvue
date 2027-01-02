@@ -31,7 +31,7 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table :title="activeTabLabel" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					:empty-text="'暂无' + activeTabLabel"  :total="isApi && keyword.trim().length == 0 ? totalCount : filteredCount" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无' + activeTabLabel"  :total="isApi && keyword.trim().length == 0 ? totalCount : filteredCount" :page="page" :size="pageSize"
 					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn perm="coupon.marketing:write" cls="primary" :text="'新建' + activeTabLabel" @click="openCreate"></lm-btn>
 					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="coupon.marketing:write" text="批量启用" @click="batchEnabled(true)"></lm-btn></view>
@@ -156,7 +156,9 @@
 	import { effectiveRegionId, regionName, rowInScope } from '../../utils/scope.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import promotionApi, { rowsOf, totalOf, toastErr, loadRegionOpts } from '../../api/modules/promotion.uts'
+	import { mockCouponMarketingAudiences, mockCouponMarketingNotifs, mockCouponMarketingQuotas, mockCouponMarketingRisks, mockCouponMarketingTriggers } from '../../api/mock/promotion.uts'
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 	const totalCount = ref(0)
 	const checkedIds = ref<string[]>([])
 	const apiCounts = ref<any>(null)
@@ -167,11 +169,11 @@
 	// template_id/limit_per_user/cooldown_hours；配额 pool_code/source_scene/template_id/
 	// total_quota/issued_count/redeemed_count；通知 event_type/notify_channel/template_id/title/
 	// content/before_expire_minutes；风控 scene/hit_action/max_claim_per_user_day/device/ip
-	type Audience = { id: string, region_id: string, code: string, name: string, segment_type: string, rule_json: any, refresh_mode: string, user_count: number, enabled: boolean, created_at: number, updated_at: number }
-	type Trigger = { id: string, region_id: string, name: string, trigger_event: string, condition_json: any, action_type: string, template_id: string, template_name: string, campaign_id: string, limit_per_user: number, cooldown_hours: number, enabled: boolean, created_at: number, updated_at: number }
-	type Quota = { id: string, template_id: string, template_name: string, region_id: string, campaign_id: string, pool_code: string, source_scene: string, total_quota: number, issued_count: number, locked_count: number, redeemed_count: number, enabled: boolean, created_at: number, updated_at: number }
-	type Notif = { id: string, region_id: string, event_type: string, template_id: string, scene: string, notify_channel: string, before_expire_minutes: number, title: string, content: string, enabled: boolean, created_at: number, updated_at: number }
-	type Risk = { id: string, region_id: string, scene: string, max_claim_per_device: number, max_claim_per_ip: number, max_claim_per_user_day: number, max_redeem_per_merchant_day: number, min_account_age_days: number, require_student_auth: boolean, require_phone_verified: boolean, hit_action: string, enabled: boolean, created_at: number, updated_at: number }
+	type Audience = { id: string, region_id: string, region_name: string, code: string, name: string, segment_type: string, rule_json: any, refresh_mode: string, user_count: number, enabled: boolean, created_at: number, updated_at: number }
+	type Trigger = { id: string, region_id: string, region_name: string, name: string, trigger_event: string, condition_json: any, action_type: string, template_id: string, template_name: string, campaign_id: string, limit_per_user: number, cooldown_hours: number, enabled: boolean, created_at: number, updated_at: number }
+	type Quota = { id: string, template_id: string, template_name: string, region_id: string, region_name: string, campaign_id: string, pool_code: string, source_scene: string, total_quota: number, issued_count: number, locked_count: number, redeemed_count: number, enabled: boolean, created_at: number, updated_at: number }
+	type Notif = { id: string, region_id: string, region_name: string, event_type: string, template_id: string, template_name: string, scene: string, notify_channel: string, before_expire_minutes: number, title: string, content: string, enabled: boolean, created_at: number, updated_at: number }
+	type Risk = { id: string, region_id: string, region_name: string, scene: string, max_claim_per_device: number, max_claim_per_ip: number, max_claim_per_user_day: number, max_redeem_per_merchant_day: number, min_account_age_days: number, require_student_auth: boolean, require_phone_verified: boolean, hit_action: string, enabled: boolean, created_at: number, updated_at: number }
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type SelOpt = { label: string, value: string }
 	type FormState = {
@@ -226,8 +228,9 @@
 		for (let i: number = 0; i < opts.length; i++) if (opts[i].value == v) return opts[i].label
 		return v
 	}
-	function regionLabel(region_id: string): string {
+	function regionLabel(region_id: string, region_name: string): string {
 		if (region_id == '0') return '平台'
+		if (region_name.length > 0) return region_name
 		for (let i: number = 0; i < regionOptions.value.length; i++) if (String(regionOptions.value[i].value) == region_id) return String(regionOptions.value[i].label)
 		return regionName(parseInt(region_id))
 	}
@@ -245,6 +248,7 @@
 		if (o.template_id != null) o.template_id = String(o.template_id)
 		if (o.campaign_id != null) o.campaign_id = String(o.campaign_id)
 		if (o.template_name == null) o.template_name = ''
+		if (o.region_name == null) o.region_name = ''
 		return o
 	}
 	function endpoint(): string {
@@ -256,83 +260,16 @@
 	}
 
 	// 模拟数据：五页签各 16 条，归属平台/武汉/长沙/郑州混排
-	const audiences = ref<Audience[]>(buildAudiences())
-	const triggers = ref<Trigger[]>(buildTriggers())
-	const quotas = ref<Quota[]>(buildQuotas())
-	const notifs = ref<Notif[]>(buildNotifs())
-	const risks = ref<Risk[]>(buildRisks())
-	function buildAudiences(): Audience[] {
-		const names: string[] = ['新用户分群', '高频下单客', '沉默召回客', '外卖夜宵党', '商城年货客', '会员临期客', '首单未付客', '圈子活跃客', '团购拼单客', '闲置买卖客', '活动组局客', '商家粉丝群', '学生认证客', '宝妈精选客', '上班族午餐客', '周末出游客'] as string[]
-		const out: Audience[] = []
-		for (let i: number = 0; i < names.length; i++) {
-			out.push({
-				id: (i + 1).toString(), region_id: (i % 4).toString(), code: 'seg_' + (1001 + i).toString(), name: names[i],
-				segment_type: i % 3 == 0 ? 'builtin' : 'custom', rule_json: {},
-				refresh_mode: i % 3 == 0 ? 'realtime' : (i % 3 == 1 ? 'daily' : 'manual'),
-				user_count: 1200 + i * 1370, enabled: true, created_at: 1795000000, updated_at: 1795000000
-			})
-		}
-		return out
-	}
-	function buildTriggers(): Trigger[] {
-		const names: string[] = ['首单完成发券', '支付成功返券', '复购三单奖励', '领券后加赠', '任务完成奖励', '周末下单返券', '夜宵时段发券', '新商家首单券', '会员日自动发券', '沉默用户唤醒', '团购成团返券', '闲置成交奖励', '组局报名发券', '商城满额返券', '评价完成发券', '生日当月发券'] as string[]
-		const events: string[] = ['order.completed', 'order.paid', 'order.reordered', 'coupon.claimed', 'user.task.reward_claimed'] as string[]
-		const out: Trigger[] = []
-		for (let i: number = 0; i < names.length; i++) {
-			out.push({
-				id: (i + 1).toString(), region_id: (i % 4).toString(), name: names[i], trigger_event: events[i % events.length],
-				condition_json: {}, action_type: i % 5 == 4 ? 'notify_coupon' : 'grant_coupon',
-				template_id: (2001 + i).toString(), template_name: '模板' + (2001 + i).toString(), campaign_id: '0',
-				limit_per_user: 1 + (i % 3), cooldown_hours: (i % 4) * 12, enabled: true, created_at: 1795000000, updated_at: 1795000000
-			})
-		}
-		return out
-	}
-	function buildQuotas(): Quota[] {
-		const pools: string[] = ['领券中心', '首页弹窗', '活动页专区', '商家联合池', '会员专享池', '新客礼包池', '节日大促池', '圈子福利池', '团购专享池', '夜宵时段池', '商城年货池', '召回短信池', '任务奖励池', '直播间池', '线下扫码池', '客服补偿池'] as string[]
-		const out: Quota[] = []
-		for (let i: number = 0; i < pools.length; i++) {
-			const total: number = 500 + i * 250
-			const issued: number = Math.floor(total * (30 + (i % 6) * 10) / 100)
-			out.push({
-				id: (i + 1).toString(), region_id: (i % 4).toString(), pool_code: pools[i], source_scene: i % 2 == 0 ? '领券中心' : '活动页',
-				template_id: (2001 + (i % 8)).toString(), template_name: '模板' + (2001 + (i % 8)).toString(), campaign_id: '0',
-				total_quota: total, issued_count: issued, locked_count: 0, redeemed_count: Math.floor(issued * 0.62), enabled: true, created_at: 1795000000, updated_at: 1795000000
-			})
-		}
-		return out
-	}
-	function buildNotifs(): Notif[] {
-		const titles: string[] = ['优惠券到账', '券即将过期提醒', '新客券包到账', '会员专享券到账', '活动券到账', '商家券到账', '团购券到账', '夜宵券到账', '年货券到账', '召回券到账', '任务奖励券到账', '生日券到账', '组局券到账', '闲置券到账', '商城券到账', '补偿券到账'] as string[]
-		const out: Notif[] = []
-		for (let i: number = 0; i < titles.length; i++) {
-			const expiring: boolean = i % 2 == 1
-			out.push({
-				id: (i + 1).toString(), region_id: (i % 4).toString(),
-				event_type: expiring ? 'coupon.expiring' : 'coupon.claimed', scene: '',
-				notify_channel: i % 3 == 0 ? 'push' : 'in_app',
-				template_id: i % 4 == 0 ? '0' : (2001 + i).toString(),
-				title: titles[i],
-				content: expiring ? '您的优惠券即将过期，记得及时使用' : '您已获得一张优惠券，下单时可抵扣',
-				before_expire_minutes: expiring ? 1440 : 0, enabled: true, created_at: 1795000000, updated_at: 1795000000
-			})
-		}
-		return out
-	}
-	function buildRisks(): Risk[] {
-		const scenes: string[] = ['claim', 'redeem', 'gift', 'purchase', 'merchant_issue'] as string[]
-		const out: Risk[] = []
-		for (let i: number = 0; i < 16; i++) {
-			out.push({
-				id: (i + 1).toString(), region_id: (i % 4).toString(), scene: scenes[i % scenes.length],
-				hit_action: i % 3 == 0 ? 'reject' : (i % 3 == 1 ? 'freeze' : 'audit'),
-				max_claim_per_user_day: 3 + (i % 5), max_claim_per_device: 2 + (i % 4), max_claim_per_ip: 8 + (i % 6) * 2,
-				max_redeem_per_merchant_day: 50, min_account_age_days: 0, require_student_auth: false, require_phone_verified: true,
-				enabled: true, created_at: 1795000000, updated_at: 1795000000
-			})
-		}
-		return out
-	}
+	const audiences = ref<Audience[]>(isApi ? [] as Audience[] : mockCouponMarketingAudiences() as Audience[])
+	const triggers = ref<Trigger[]>(isApi ? [] as Trigger[] : mockCouponMarketingTriggers() as Trigger[])
+	const quotas = ref<Quota[]>(isApi ? [] as Quota[] : mockCouponMarketingQuotas() as Quota[])
+	const notifs = ref<Notif[]>(isApi ? [] as Notif[] : mockCouponMarketingNotifs() as Notif[])
+	const risks = ref<Risk[]>(isApi ? [] as Risk[] : mockCouponMarketingRisks() as Risk[])
+
+
+
+
+
 
 	const activeTab = ref<string>('audience')
 	const activeTabLabel = computed<string>(() => optLabel(tabOptions, activeTab.value))
@@ -352,6 +289,7 @@
 	}
 	async function load(): Promise<void> {
 		if (!isApi) return
+		loading.value = true
 		try {
 			const q: any = {}
 			if (activeTab.value == 'audience' || activeTab.value == 'trigger') { q.page = page.value; q.page_size = pageSize.value }
@@ -370,7 +308,8 @@
 			const cq: any = { scope: 'marketing' }
 			if (regionFilter.value.length > 0) cq.region_id = regionFilter.value
 			apiCounts.value = (await promotionApi.get('/coupon/stats/counts', cq)).counts
-		} catch (e: any) { toastErr(e) }
+		loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
 	}
 	onMounted(async () => { if (!isApi) return; regionOptions.value = await loadRegionOpts([], '全部区域'); load() })
 	function onToggleRow(id: string): void {
@@ -538,7 +477,7 @@
 		const out: number[] = []
 		for (let i: number = 0; i < labels.length; i++) out.push(0)
 		const bump = (region_id: string): void => {
-			const label: string = regionLabel(region_id)
+			const label: string = regionLabel(region_id, '')
 			for (let i: number = 0; i < labels.length; i++) if (labels[i] == label) out[i] = out[i] + 1
 		}
 		if (activeTab.value == 'audience') for (let i: number = 0; i < fAudiences.value.length; i++) bump(fAudiences.value[i].region_id)
@@ -580,7 +519,7 @@
 				const r: Audience = fAudiences.value[i]
 				const row: PtRow = ptRow(r.id, [
 					mainCell('name', r.name, r.code),
-					ptPill('region', regionLabel(r.region_id), regionColor(r.region_id)),
+					ptPill('region', regionLabel(r.region_id, r.region_name), regionColor(r.region_id)),
 					ptCell('meta', 'text', (r.segment_type == 'builtin' ? '内置分群' : '自定义规则') + ' · ' + optLabel(refreshOptions, r.refresh_mode)),
 					ptCell('users', 'bold', r.user_count.toString()),
 					opsCell()
@@ -593,7 +532,7 @@
 				const r: Trigger = fTriggers.value[i]
 				const row: PtRow = ptRow(r.id, [
 					mainCell('name', r.name, optLabel(triggerActionOptions, r.action_type)),
-					ptPill('region', regionLabel(r.region_id), regionColor(r.region_id)),
+					ptPill('region', regionLabel(r.region_id, r.region_name), regionColor(r.region_id)),
 					ptCell('event', 'text', optLabel(triggerEventOptions, r.trigger_event)),
 					ptCell('template', 'text', r.template_name.length > 0 ? r.template_name : '模板编号 ' + r.template_id),
 					ptCell('limit', 'text', '单用户 ' + r.limit_per_user.toString() + ' · 冷却 ' + r.cooldown_hours.toString() + ' 小时'),
@@ -607,7 +546,7 @@
 				const r: Quota = fQuotas.value[i]
 				const row: PtRow = ptRow(r.id, [
 					mainCell('pool', r.pool_code, r.source_scene.length > 0 ? r.source_scene : '—'),
-					ptPill('region', regionLabel(r.region_id), regionColor(r.region_id)),
+					ptPill('region', regionLabel(r.region_id, r.region_name), regionColor(r.region_id)),
 					ptCell('template', 'text', r.template_name.length > 0 ? r.template_name : '模板编号 ' + r.template_id),
 					ptCell('quota', 'bold', r.issued_count.toString() + '/' + r.total_quota.toString()),
 					ptCell('redeemed', 'text', r.redeemed_count.toString()),
@@ -621,8 +560,8 @@
 				const r: Notif = fNotifs.value[i]
 				const row: PtRow = ptRow(r.id, [
 					mainCell('title', r.title, optLabel(notifyEventOptions, r.event_type) + ' · ' + optLabel(notifyChannelOptions, r.notify_channel)),
-					ptPill('region', regionLabel(r.region_id), regionColor(r.region_id)),
-					ptCell('tpl', 'text', r.template_id != '0' && r.template_id.length > 0 ? '模板编号 ' + r.template_id : '全局规则'),
+					ptPill('region', regionLabel(r.region_id, r.region_name), regionColor(r.region_id)),
+					ptCell('tpl', 'text', r.template_name.length > 0 ? r.template_name : (r.template_id != '0' && r.template_id.length > 0 ? '模板编号 ' + r.template_id : '全局规则')),
 					ptCell('expire', 'text', r.before_expire_minutes > 0 ? '提前 ' + r.before_expire_minutes.toString() + ' 分钟' : '—'),
 					opsCell()
 				])
@@ -634,7 +573,7 @@
 				const r: Risk = fRisks.value[i]
 				const row: PtRow = ptRow(r.id, [
 					mainCell('scene', optLabel(riskSceneOptions, r.scene), '命中动作 ' + optLabel(riskActionOptions, r.hit_action)),
-					ptPill('region', regionLabel(r.region_id), regionColor(r.region_id)),
+					ptPill('region', regionLabel(r.region_id, r.region_name), regionColor(r.region_id)),
 					ptCell('limits', 'text', '用户日领 ' + r.max_claim_per_user_day.toString() + ' · 设备 ' + r.max_claim_per_device.toString() + ' · IP ' + r.max_claim_per_ip.toString()),
 					opsCell()
 				])
@@ -751,9 +690,9 @@
 			for (let i: number = 0; i < keys.length; i++) if (keys[i] != 'region_id') r[keys[i]] = body[keys[i]]
 			setCurList(list.slice())
 		} else {
-			body.id = nextId(list); body.enabled = true; body.created_at = Math.floor(Date.now() / 1000); body.updated_at = body.created_at
+			body.id = nextId(list); body.region_name = ''; body.enabled = true; body.created_at = Math.floor(Date.now() / 1000); body.updated_at = body.created_at
 			if (activeTab.value == 'audience') body.user_count = 0
-			if (activeTab.value == 'trigger') body.template_name = '模板' + body.template_id
+			if (activeTab.value == 'trigger' || activeTab.value == 'notification') body.template_name = body.template_id == '0' ? '' : '模板' + body.template_id
 			if (activeTab.value == 'quota') { body.region_id = rid; body.template_name = '模板' + body.template_id; body.issued_count = 0; body.locked_count = 0; body.redeemed_count = 0 }
 			setCurList([body].concat(list))
 		}

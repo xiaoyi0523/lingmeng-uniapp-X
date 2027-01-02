@@ -24,7 +24,7 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="券包商品" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无券包商品" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
+					:empty-text="loading ? '加载中…' : '暂无券包商品'" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
 					<lm-btn perm="coupon.product:create" cls="primary" text="新建券包" @click="openCreate"></lm-btn>
 					<view v-if="checkedIds.length > 0" class="lm-ml16"><lm-btn perm="coupon.product:update" text="批量上架" @click="batchStatus('active')"></lm-btn></view>
@@ -82,7 +82,9 @@
 	import { defaultRegionIdForNew, regionName, rowInScope } from '../../utils/scope.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import promotionApi, { rowsOf, totalOf, toastErr, loadRegionOpts } from '../../api/modules/promotion.uts'
+	import { mockCouponProducts } from '../../api/mock/promotion.uts'
 	const isApi = isApiMode()
+	const loading = ref<boolean>(isApi)
 	const totalCount = ref(0)
 	const checkedIds = ref<string[]>([])
 	const apiCounts = ref<any>(null)
@@ -92,7 +94,7 @@
 	// price_fen/original_price_fen/stock/sold_count/limit_per_user/status/region_id
 	type ProductItem = { template_id: string, count: number, sort_order: number }
 	type Product = {
-		id: string, name: string, cover: string, description: string, region_id: string, merchant_id: string,
+		id: string, name: string, cover: string, description: string, region_id: string, region_name: string, merchant_id: string,
 		product_type: string, display_tag: string, template_id: string, template_name: string,
 		coupon_count: number, original_price_fen: number, price_fen: number, limit_per_user: number,
 		stock: number, sold_count: number, status: string, sort_order: number,
@@ -110,8 +112,9 @@
 		{ label: '上架', value: 'active' }, { label: '暂停', value: 'paused' }, { label: '下架', value: 'ended' }
 	] as SelOpt[]
 
-	function regionLabel(region_id: string): string {
+	function regionLabel(region_id: string, region_name: string): string {
 		if (region_id == '0') return '平台'
+		if (region_name.length > 0) return region_name
 		for (let i: number = 0; i < regionOptions.value.length; i++) if (String(regionOptions.value[i].value) == region_id) return String(regionOptions.value[i].label)
 		return regionName(parseInt(region_id))
 	}
@@ -121,6 +124,43 @@
 		if (r.items != null) for (let i: number = 0; i < r.items.length; i++) parts.push(r.items[i].template_id + ':' + r.items[i].count.toString())
 		return parts.join(',')
 	}
+	function fenYuan(fen: number): string { return (fen / 100).toFixed(2) }
+	function statusLabel(s: string): string {
+		if (s == 'draft') return '草稿'
+		if (s == 'active') return '上架'
+		if (s == 'paused') return '暂停'
+		if (s == 'ended') return '下架'
+		return s
+	}
+	function statusColor(s: string): string {
+		if (s == 'active') return 'green'
+		if (s == 'paused') return 'orange'
+		if (s == 'ended') return 'red'
+		return 'gray'
+	}
+	// 接口行归一：真实字段原样使用，仅补空值与雪花 ID 字符串化，演示种子同结构
+	function norm(o: any): Product {
+		o.id = String(o.id); o.region_id = String(o.region_id); o.merchant_id = String(o.merchant_id); o.template_id = String(o.template_id)
+		if (o.region_name == null) o.region_name = ''
+		if (o.cover == null) o.cover = ''
+		if (o.description == null) o.description = ''
+		if (o.product_type == null) o.product_type = ''
+		if (o.display_tag == null) o.display_tag = ''
+		if (o.template_name == null) o.template_name = ''
+		if (o.valid_from == null) o.valid_from = 0
+		if (o.valid_to == null) o.valid_to = 0
+		const items: ProductItem[] = []
+		const raw: any[] = o.items != null ? o.items as any[] : [] as any[]
+		for (let i: number = 0; i < raw.length; i++) {
+			items.push({ template_id: String(raw[i].template_id), count: Number(raw[i].count), sort_order: Number(raw[i].sort_order) })
+		}
+		o.items = items
+		return o as Product
+	}
+	// 演示种子（接口模式初始为空，见 products 定义）：单券包与组合包混排
+
+	const products = ref<Product[]>(isApi ? [] as Product[] : mockCouponProducts() as Product[])
+	// 组合项解析：模板编号:数量，逗号分隔，非法段跳过，返回组合明细
 	function parseItems(text: string): ProductItem[] {
 		const out: ProductItem[] = []
 		const parts: string[] = text.trim().split(',')
@@ -129,15 +169,7 @@
 			if (kv[0].trim().length == 0) continue
 			const cnt: number = kv.length > 1 ? parseInt(kv[1]) : 1
 			if (isNaN(cnt) || cnt <= 0) continue
-			out.push({
-				id: (3001 + i).toString(), name: names[i], cover: '../../static/mock/evidence-' + ((i % 8) + 1).toString() + '.png',
-				description: '', region_id: (i % 4).toString(), merchant_id: '0', product_type: combo ? 'bundle' : 'single', display_tag: '',
-				template_id: combo ? '0' : (2001 + i).toString(), template_name: combo ? '组合包' : '模板' + (2001 + i).toString(),
-				coupon_count: combo ? 3 : 1 + (i % 2), original_price_fen: 1990 + i * 300, price_fen: 990 + i * 200,
-				limit_per_user: 1 + (i % 3), stock: stock, sold_count: statuses[i] == 'draft' ? 0 : 80 + i * 45,
-				status: statuses[i], sort_order: i, valid_from: 0, valid_to: 0, created_at: 1798675200, updated_at: 1798675200,
-				items: combo ? [{ template_id: '2001', count: 2, sort_order: 0 }, { template_id: '2002', count: 1, sort_order: 1 }] as ProductItem[] : [] as ProductItem[]
-			})
+			out.push({ template_id: kv[0].trim(), count: cnt, sort_order: out.length })
 		}
 		return out
 	}
@@ -176,6 +208,7 @@
 	}
 	async function load(): Promise<void> {
 		if (!isApi) return
+		loading.value = true
 		try {
 			const q: any = { page: page.value, page_size: pageSize.value }
 			if (statusFilter.value.length > 0) q.status = statusFilter.value
@@ -187,7 +220,8 @@
 			const cq: any = { scope: 'product' }
 			if (regionFilter.value.length > 0) cq.region_id = regionFilter.value
 			apiCounts.value = (await promotionApi.get('/coupon/stats/counts', cq)).counts
-		} catch (e: any) { toastErr(e) }
+		loading.value = false
+		} catch (e: any) { toastErr(e); loading.value = false }
 	}
 	onMounted(async () => { if (!isApi) return; regionOptions.value = await loadRegionOpts([], '全部区域'); load() })
 	function onToggleRow(id: string): void {
@@ -296,7 +330,7 @@
 			ops.acts = acts
 			const row: PtRow = ptRow(r.id, [
 				ptMedia('name', r.name, r.template_name.length > 0 ? r.template_name : (r.template_id != '0' ? r.template_id : '组合包'), r.cover),
-				ptPill('region', regionLabel(r.region_id), regionColor(r.region_id)),
+				ptPill('region', regionLabel(r.region_id, r.region_name), regionColor(r.region_id)),
 				price, count,
 				ptCell('stock', 'bold', r.sold_count.toString() + '/' + (r.stock > 0 ? r.stock.toString() : '∞')),
 				ptCell('limit', 'text', r.limit_per_user.toString() + ' 份'),
@@ -402,7 +436,7 @@
 			for (let i: number = 0; i < products.value.length; i++) if (parseInt(products.value[i].id) > maxId) maxId = parseInt(products.value[i].id)
 			const rid: string = regionFilter.value.length > 0 ? regionFilter.value : defaultRegionIdForNew().toString()
 			const p: Product = {
-				id: (maxId + 1).toString(), name: f.name.trim(), cover: '../../static/mock/evidence-2.png', description: '', region_id: rid, merchant_id: '0',
+				id: (maxId + 1).toString(), name: f.name.trim(), cover: '../../static/mock/evidence-2.png', description: '', region_id: rid, region_name: '', merchant_id: '0',
 				product_type: isCombo ? 'bundle' : 'single', display_tag: '',
 				template_id: isCombo ? '0' : (f.template_id.trim().length > 0 ? f.template_id.trim() : '0'),
 				template_name: isCombo ? '组合包' : (f.template_id.trim().length > 0 ? '模板' + f.template_id.trim() : '组合包'),

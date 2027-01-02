@@ -226,7 +226,8 @@
 	const input = ref('')
 	// 一轮回复运行中：发送按钮变停止按钮、防重复发送（演示/接口同一口径）
 	const sending = ref<boolean>(false)
-	const model = ref('deepseek-flash')
+	// 模型选择：''=场景路由默认（AI中台 admin_assistant_chat 路由），手动选 provider|model 覆盖本次对话
+	const model = ref('')
 	// 技能选择：value 为技能 ID 字符串，'' 表示不使用技能；接口模式拉真实已安装列表
 	const skill = ref('')
 	const msgScrollTop = ref(999999)
@@ -234,12 +235,31 @@
 	let stickBottom = true
 	let maxScrollTop = 0
 	let scrollSeq = 0
-	const modelOpts: SelOpt[] = [
-		{ label: 'DeepSeek Flash', value: 'deepseek-flash' },
-		{ label: 'DeepSeek Pro', value: 'deepseek-pro' },
-		{ label: 'Kimi K2', value: 'kimi-k2' },
-		{ label: 'GLM 4.6', value: 'glm-4.6' }
-	]
+	const modelOpts = ref<SelOpt[]>([
+		{ label: '场景路由默认', value: '' },
+		{ label: 'DeepSeek', value: 'g-deepseek', group: true },
+		{ label: 'DeepSeek Flash', value: 'deepseek|deepseek-flash' },
+		{ label: 'DeepSeek Pro', value: 'deepseek|deepseek-pro' }
+	])
+	// 接口模式拉全部启用供应商及模型（分组）+场景路由默认，手动选择覆盖本次
+	async function loadModels(): Promise<void> {
+		try {
+			const data: any = await aiApi.assistantModels()
+			if (data == null) return
+			const defLabel = data.default_model != null && String(data.default_model).length > 0
+				? '场景路由默认 · ' + String(data.default_provider) + '/' + String(data.default_model) : '场景路由默认'
+			const out: SelOpt[] = [{ label: defLabel, value: '' }]
+			const provs: any[] = Array.isArray(data.providers) ? data.providers : []
+			for (let i: number = 0; i < provs.length; i++) {
+				out.push({ label: String(provs[i].display_name), value: 'g-' + String(provs[i].provider), group: true })
+				const ms: any[] = Array.isArray(provs[i].models) ? provs[i].models : []
+				for (let j: number = 0; j < ms.length; j++) {
+					out.push({ label: String(ms[j].name) + (ms[j].is_default == true ? '（场景默认）' : ''), value: String(provs[i].provider) + '|' + String(ms[j].model_id) })
+				}
+			}
+			modelOpts.value = out
+		} catch (_e: any) { }
+	}
 	function skillOptions(rows: any[]): SelOpt[] {
 		const out: SelOpt[] = []
 		for (let i: number = 0; i < rows.length; i++) {
@@ -285,8 +305,8 @@
 	const curTitle = computed<string>(() => curSession.value.title)
 	const curMsgs = computed<AgentMsg[]>(() => curSession.value.msgs)
 	const modelLabel = computed<string>(() => {
-		for (let i: number = 0; i < modelOpts.length; i++) {
-			if (modelOpts[i].value == model.value) return modelOpts[i].label
+		for (let i: number = 0; i < modelOpts.value.length; i++) {
+			if (modelOpts.value[i].value == model.value) return modelOpts.value[i].label
 		}
 		return model.value
 	})
@@ -465,7 +485,7 @@
 	}
 	onMounted((): void => {
 		settleBottom()
-		if (isApiMode()) { void loadConversations(); void refreshContext(); void loadSkills() }
+		if (isApiMode()) { void loadConversations(); void refreshContext(); void loadSkills(); void loadModels() }
 		else if (skillOpts.value.length > 1) skill.value = skillOpts.value[0].value
 	})
 	function fmtConvTime(iso: string): string {
@@ -1086,6 +1106,7 @@
 		}
 		const body: any = { message: text, history: history }
 		if (skill.value != '') body.skill_id = skill.value
+		if (model.value.includes('|')) { const pm = model.value.split('|'); body.provider = pm[0]; body.model = pm[1] }
 		if (!selId.value.startsWith('local-')) body.conversation_id = selId.value
 		const rid = effectiveRegionId()
 		if (rid > 0) body.region_id = rid.toString()

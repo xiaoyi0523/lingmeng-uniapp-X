@@ -1,14 +1,13 @@
 <template>
 	<!-- AI Agent 工具调用过程模板：照 LmDesk AgentProcess/AgentToolCard 拿来适配 lm 风格。
-	     运行中「执行过程」默认展开；跑完折叠为「用时 X · 已调用 N 个工具」点开展开。
+	     运行中「执行过程」默认展开、思考 body 实时可见、秒表走字；跑完自动折叠为
+	     「用时 X · 已调用 N 个工具」点开展开（用户手动展开过/待审批/报错不强折）。
 	     块类型：上下文注入/技能调用/思考/业务工具卡（订单/笔记/用户/圈子/优惠券/设置/审核）/审批/操作回执/审核日志/设置变更/报错/进度/引用来源。
 	     事件：approve(index) reject(index) retry(index) -->
 	<view class="pap-root">
-		<view class="pap-head" @click="expanded = !expanded">
-			<text v-if="status == 'running'" class="pap-head-t">执行过程</text>
-			<text v-else class="pap-head-t">{{ '用时 ' + duration }}</text>
-			<text v-if="status == 'running'" class="pap-head-meta">{{ '用时 ' + duration }}</text>
-			<text v-else class="pap-head-meta">{{ '已调用 ' + toolCount.toString() + ' 个工具' }}</text>
+		<view class="pap-head" @click="toggleHead">
+			<text class="pap-head-t">{{ headTitle }}</text>
+			<text class="pap-head-meta">{{ headMeta }}</text>
 			<view :class="expanded ? 'pap-chev pap-chev-open' : 'pap-chev'">
 				<lm-icon name="chevD" :size="15" color="#909399"></lm-icon>
 			</view>
@@ -30,16 +29,16 @@
 				</view>
 				<!-- 思考中 / 思考过程 -->
 				<view v-else-if="b.kind == 'thinking'" class="pap-col">
-					<view class="pap-line" @click="toggle(i)">
+					<view class="pap-line" @click="toggleThink(i, b)">
 						<view v-if="b.state == 'running'" class="pap-spin"></view>
 						<lm-icon v-else name="sparkles" :size="15" color="#909399"></lm-icon>
 						<text class="pap-line-t">{{ b.state == 'running' ? '思考中' : '思考过程' }}</text>
-						<text class="pap-line-meta">{{ b.meta }}</text>
-						<view :class="isOpen(i) ? 'pap-chev pap-chev-open' : 'pap-chev'">
+						<text v-if="b.meta.length > 0" class="pap-line-meta">{{ '· ' + b.meta }}</text>
+						<view :class="isThinkOpen(i, b) ? 'pap-chev pap-chev-open' : 'pap-chev'">
 							<lm-icon name="chevR" :size="14" color="#909399"></lm-icon>
 						</view>
 					</view>
-					<text v-if="isOpen(i) && b.body.length > 0" class="pap-think-body">{{ b.body }}</text>
+					<text v-if="isThinkOpen(i, b) && b.body.length > 0" class="pap-think-body">{{ b.body }}</text>
 				</view>
 				<!-- 工具卡：订单 / 笔记 / 用户 / 圈子 / 优惠券 / 设置 / 审核 -->
 				<view v-else-if="b.kind == 'tool'" class="pap-col">
@@ -137,9 +136,11 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, computed } from 'vue'
+	import { ref, computed, watch } from 'vue'
 	import type { AgentBlock } from './types.uts'
 
+	// status: running 运行中（秒表走字）/ done 完成 / stopped 已停止 / error 执行失败
+	// duration: 页面格式化好的用时文案（如「3.2 秒」或「3.2 秒 · 模型名」），无真实用时传空串不冒充
 	const props = defineProps({
 		status: { type: String, default: 'done' },
 		duration: { type: String, default: '' },
@@ -147,9 +148,13 @@
 	})
 	const emit = defineEmits(['approve', 'reject', 'retry'])
 
-	// LmDesk 行为：运行中默认展开，跑完折叠为「用时 X」点开展开
-	const expanded = ref<boolean>(props.status == 'running')
+	// LmDesk 行为：运行中默认展开实时看思考/工具，跑完自动折叠为「用时 X」点开展开；
+	// 用户手动点过过程头（展开或收起）后不再强折；待审批/报错卡在里面时不自动折叠免得藏住
+	const expanded = ref<boolean>(props.status == 'running' || props.status == 'error' || props.status == 'stopped')
+	const headTouched = ref<boolean>(false)
 	const openIdx = ref<number[]>([])
+	// 思考块 running 时默认展开 body 实时滚动可见，用户点过收起的记在这里
+	const thinkClosedIdx = ref<number[]>([])
 
 	const blockList = computed<AgentBlock[]>(() => props.blocks as AgentBlock[])
 	const toolCount = computed<number>(() => {
@@ -160,7 +165,36 @@
 		}
 		return n
 	})
+	const headTitle = computed<string>(() => {
+		if (props.status == 'running') return '执行过程'
+		if (props.status == 'stopped') return '已停止'
+		if (props.status == 'error') return '执行失败'
+		if (props.duration.length == 0) return '执行过程'
+		// duration 以数字开头是真实用时（可带模型名）；只有模型名时不冒充用时
+		const c = props.duration.charAt(0)
+		return c >= '0' && c <= '9' ? '用时 ' + props.duration : props.duration
+	})
+	const headMeta = computed<string>(() => {
+		if (props.status == 'running') return props.duration.length > 0 ? '用时 ' + props.duration : ''
+		const tools = '已调用 ' + toolCount.value.toString() + ' 个工具'
+		if ((props.status == 'stopped' || props.status == 'error') && props.duration.length > 0) return '用时 ' + props.duration + ' · ' + tools
+		return tools
+	})
 
+	watch((): string => props.status, (v: string): void => {
+		if (v == 'running') { expanded.value = true; return }
+		if (v != 'done' || headTouched.value) return
+		for (let i: number = 0; i < blockList.value.length; i++) {
+			const b = blockList.value[i]
+			if (b.kind == 'error') return
+			if (b.kind == 'approval' && b.state.length == 0) return
+		}
+		expanded.value = false
+	})
+	function toggleHead(): void {
+		headTouched.value = true
+		expanded.value = !expanded.value
+	}
 	function isOpen(i: number): boolean {
 		return openIdx.value.includes(i)
 	}
@@ -172,6 +206,19 @@
 		}
 		if (!found) next.push(i)
 		openIdx.value = next
+	}
+	function isThinkOpen(i: number, b: AgentBlock): boolean {
+		if (openIdx.value.includes(i)) return true
+		return b.state == 'running' && !thinkClosedIdx.value.includes(i)
+	}
+	function toggleThink(i: number, b: AgentBlock): void {
+		if (isThinkOpen(i, b)) {
+			openIdx.value = openIdx.value.filter((x: number): boolean => x != i)
+			if (!thinkClosedIdx.value.includes(i)) { const n = thinkClosedIdx.value.slice(); n.push(i); thinkClosedIdx.value = n }
+		} else {
+			thinkClosedIdx.value = thinkClosedIdx.value.filter((x: number): boolean => x != i)
+			if (!openIdx.value.includes(i)) { const n = openIdx.value.slice(); n.push(i); openIdx.value = n }
+		}
 	}
 	function sourceList(b: AgentBlock): string[] {
 		if (b.body.length == 0) return [] as string[]

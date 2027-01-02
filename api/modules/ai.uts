@@ -35,12 +35,14 @@
 //   （平台计划 region_id=0 可建，平台/区域配置完全独立无兜底）
 // 对照来源：灵萌 uniapp/pages_admin/utils/api/ai.uts（assistantChat/Confirm/Cancel）
 // 后端：POST /api/v1/admin/ai-assistant/chat（非流式，一轮返回 content+tool_trace+pending_action）
+//       POST /api/v1/admin/ai-assistant/chat/stream（SSE 流式：reasoning/content 增量+tool_start/tool_done+done）
 //       POST /api/v1/admin/ai-assistant/actions/:id/confirm|cancel
 //       GET  /api/v1/admin/ai-assistant/audits
 // 管理员工具集（admintools，工具型 AI 23 工具 99 action 的管理员层）：5 工具 46 action
 // admin_overview / admin_users / admin_commerce / admin_moderate / admin_system，逐 action 卡片映射见 toolCardMeta
 import apiClient from '../client.uts'
-import { isApiMode } from '../config.uts'
+import { isApiMode, getHttpBaseUrl, API_PATH_PREFIX } from '../config.uts'
+import { getToken, refreshAccessToken } from '../auth.uts'
 
 export { rowsOf, totalOf, errText, toastErr, fmtTime, fmtDate, toEpoch, toIso, loadRegionOpts } from './content.uts'
 export type { Opt } from './content.uts'
@@ -125,7 +127,22 @@ export type AssistantChatData = {
 	model: string
 	usage: any
 	call_log_id: string
+	elapsed_ms: number
 }
+
+// 流式事件（POST /admin/ai-assistant/chat/stream，SSE data: JSON，字段直接后端真实名）：
+// start / reasoning（reasoning_content 增量）/ content（content 增量）/
+// tool_start / tool_done（tool_trace 单条）/ done（response 为完整 AssistantChatData）/ error
+export type AssistantStreamEvent = {
+	type: string
+	elapsed_ms: number
+	reasoning_content: string
+	content: string
+	tool_trace: AssistantToolTrace | null
+	response: AssistantChatData | null
+	error: string
+}
+export type AssistantStreamHandle = { abort: () => void }
 
 // 工具模板卡片元数据：后端工具名/action -> 中文标题、图标、业务域
 // 未知工具/action 如实显示原名，不编造
@@ -161,6 +178,169 @@ export function toolCardMeta(tool: string, action: string): { title: string, ico
 	return { title: title, icon: icon, domain: domain }
 }
 
+// 运营助手流式对话：WEB 用 fetch + ReadableStream 增量解析 SSE（跨 chunk 半行缓冲、
+// 多行 data 累积），AbortController 可中止；非 WEB / 流式不可用（无 fetch/ReadableStream、
+// 接口 404/405/501 未上线）降级旧 assistantChat 并把结果转成 done 事件。
+// 网络中断 / 服务端 error 事件统一转 error 事件（已中止不发事件，页面自行定格「已停止」）。
+// 演示模式零请求由页面分流，本函数只在接口模式调用。
+export function assistantChatStream(body: any, onEvent: (ev: AssistantStreamEvent) => void): AssistantStreamHandle {
+	const startedAt = Date.now()
+	let aborted = false
+	let finished = false
+	let controller: any = null
+
+	function emit(raw: any): void {
+		if (aborted || finished || raw == null) return
+		const type = raw.type != null ? String(raw.type) : ''
+		if (type.length == 0) return
+		const ev: AssistantStreamEvent = {
+			type: type,
+			elapsed_ms: raw.elapsed_ms != null ? Number(raw.elapsed_ms) : 0,
+			reasoning_content: raw.reasoning_content != null ? String(raw.reasoning_content) : '',
+			content: raw.content != null ? String(raw.content) : '',
+			tool_trace: raw.tool_trace != null ? raw.tool_trace as AssistantToolTrace : null,
+			response: raw.response != null ? raw.response as AssistantChatData : null,
+			error: raw.error != null ? String(raw.error) : ''
+		}
+		if (type == 'done' || type == 'error') finished = true
+		onEvent(ev)
+	}
+	function emitError(message: string): void {
+		emit({ type: 'error', error: message, elapsed_ms: Date.now() - startedAt })
+	}
+	// 降级：旧非流式接口一轮返回，转 start + done（失败转 error）；中止后结果直接丢弃
+	function fallback(): void {
+		emit({ type: 'start', elapsed_ms: 0 })
+		apiClient.post('/admin/ai-assistant/chat', body, { timeoutTier: 'long' }).then((data: any): void => {
+			const elapsed = data != null && data.elapsed_ms != null && Number(data.elapsed_ms) > 0 ? Number(data.elapsed_ms) : Date.now() - startedAt
+			emit({ type: 'done', elapsed_ms: elapsed, response: data })
+		}).catch((e: any): void => {
+			emitError(e != null && e.message != null && String(e.message).length > 0 ? String(e.message) : '请求失败')
+		})
+	}
+
+	// #ifdef WEB
+	let webStarted = false
+	try {
+		const w: any = window as any
+		if (w.fetch != null && w.AbortController != null && w.TextDecoder != null) {
+			webStarted = true
+			controller = new w.AbortController()
+			void runWebStream(w)
+		}
+	} catch (_e: any) { webStarted = false }
+	if (!webStarted) fallback()
+	// #endif
+	// #ifndef WEB
+	fallback()
+	// #endif
+
+	async function runWebStream(w: any): Promise<void> {
+		const url = getHttpBaseUrl() + API_PATH_PREFIX + '/admin/ai-assistant/chat/stream'
+		let retried401 = false
+		while (true) {
+			let res: any = null
+			try {
+				const headers: any = { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' }
+				const token = getToken()
+				if (token.length > 0) headers['Authorization'] = 'Bearer ' + token
+				res = await w.fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: controller.signal })
+			} catch (_e: any) {
+				if (!aborted) emitError('网络连接失败，请检查后端服务')
+				return
+			}
+			if (aborted) return
+			// 流式接口未上线：降级旧接口（尚未执行任何工具，无重复执行风险）
+			if (res.status == 404 || res.status == 405 || res.status == 501) { fallback(); return }
+			if (res.status == 401 && !retried401) {
+				retried401 = true
+				const ok = await refreshAccessToken()
+				if (aborted) return
+				if (ok) continue
+				emitError('登录已过期，请重新登录')
+				return
+			}
+			if (!res.ok) {
+				let msg = '请求失败（HTTP ' + String(res.status) + '）'
+				try {
+					const txt = await res.text()
+					const parsed: any = JSON.parse(String(txt))
+					if (parsed != null && parsed.message != null && String(parsed.message).length > 0) msg = String(parsed.message)
+				} catch (_e2: any) {}
+				if (!aborted) emitError(msg)
+				return
+			}
+			if (res.body == null || res.body.getReader == null) { fallback(); return }
+			await readSse(w, res)
+			return
+		}
+	}
+
+	async function readSse(w: any, res: any): Promise<void> {
+		const reader: any = res.body.getReader()
+		const decoder: any = new w.TextDecoder('utf-8')
+		let buf = ''
+		let pendingData = ''
+		// 单行处理：data: 行优先按完整 JSON 立即派发（后端单行事件），
+		// 解析失败说明是多行 data 累积，等后续行/空行拼齐再派发
+		function handleLine(line: string): void {
+			let s = line
+			if (s.endsWith('\r')) s = s.substring(0, s.length - 1)
+			if (s.length == 0) {
+				if (pendingData.length > 0) {
+					try { emit(JSON.parse(pendingData)) } catch (_e: any) {}
+					pendingData = ''
+				}
+				return
+			}
+			if (!s.startsWith('data:')) return
+			const payload = s.substring(5).trim()
+			if (payload.length == 0 || payload == '[DONE]') return
+			const candidate = pendingData.length > 0 ? pendingData + '\n' + payload : payload
+			try {
+				const parsed: any = JSON.parse(candidate)
+				pendingData = ''
+				emit(parsed)
+			} catch (_e: any) {
+				pendingData = candidate
+			}
+		}
+		try {
+			while (true) {
+				const chunk: any = await reader.read()
+				if (aborted) return
+				if (chunk.done) break
+				buf += decoder.decode(chunk.value, { stream: true }) as string
+				let idx = buf.indexOf('\n')
+				while (idx >= 0) {
+					handleLine(buf.substring(0, idx))
+					buf = buf.substring(idx + 1)
+					idx = buf.indexOf('\n')
+				}
+			}
+			buf += decoder.decode() as string
+			if (buf.length > 0) handleLine(buf)
+			if (pendingData.length > 0) {
+				try { emit(JSON.parse(pendingData)) } catch (_e: any) {}
+				pendingData = ''
+			}
+		} catch (_e: any) {
+			if (!aborted) emitError('连接已断开，未收到完整回复')
+			return
+		}
+		if (!aborted && !finished) emitError('连接已断开，未收到完整回复')
+	}
+
+	return {
+		abort: (): void => {
+			aborted = true
+			if (controller != null) {
+				try { controller.abort() } catch (_e: any) {}
+			}
+		}
+	} as AssistantStreamHandle
+}
+
 const aiApi: any = {
 	// 通用真实调用：showError:false 由页面统一弹一处
 	get(path: string, params: any): Promise<any> {
@@ -184,6 +364,10 @@ const aiApi: any = {
 	},
 	assistantChat(body: any): Promise<AssistantChatData> {
 		return apiClient.post('/admin/ai-assistant/chat', body, { timeoutTier: 'long' }) as Promise<AssistantChatData>
+	},
+	// 流式对话：事件回调 + 返回中止句柄（实现见上方 assistantChatStream）
+	assistantChatStream(body: any, onEvent: (ev: AssistantStreamEvent) => void): AssistantStreamHandle {
+		return assistantChatStream(body, onEvent)
 	},
 	assistantActionConfirm(id: string): Promise<any> {
 		return apiClient.post('/admin/ai-assistant/actions/' + encodeURIComponent(id) + '/confirm', {})

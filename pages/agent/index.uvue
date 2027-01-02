@@ -110,8 +110,8 @@
 								<text class="ag-tool-chip-t">工具</text>
 							</view>
 							<view class="lm-flex-1"></view>
-							<view :class="input.trim().length > 0 ? 'ag-send-btn' : 'ag-send-btn ag-send-btn-off'" @click="onSend">
-								<lm-icon name="send" :size="19" color="#FFFFFF"></lm-icon>
+							<view :class="sending || input.trim().length > 0 ? 'ag-send-btn' : 'ag-send-btn ag-send-btn-off'" @click="onSend">
+								<lm-icon :name="sending ? 'stop' : 'send'" :size="19" color="#FFFFFF"></lm-icon>
 							</view>
 						</view>
 					</view>
@@ -131,7 +131,7 @@
 	import { useWindow } from '../../utils/use-window.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import aiApi, { toolCardMeta } from '../../api/modules/ai.uts'
-	import type { AssistantChatData } from '../../api/modules/ai.uts'
+	import type { AssistantChatData, AssistantStreamEvent, AssistantStreamHandle, AssistantToolTrace } from '../../api/modules/ai.uts'
 	import { effectiveRegionId, viewLabel } from '../../utils/scope.uts'
 	import { mockAgentSessions } from '../../api/mock/agent.uts'
 
@@ -186,11 +186,13 @@
 	const windowState = useWindow()
 	const isNarrow = computed<boolean>(() => windowState.winW.value < 768)
 	const isTablet = computed<boolean>(() => windowState.winW.value >= 768 && windowState.winW.value <= 1180)
-	onUnmounted((): void => { stopStream() })
+	onUnmounted((): void => { abortRun() })
 
 	const selId = ref(isApiMode() ? 'local-new' : '1')
 	const kw = ref('')
 	const input = ref('')
+	// 一轮回复运行中：发送按钮变停止按钮、防重复发送（演示/接口同一口径）
+	const sending = ref<boolean>(false)
 	const model = ref('deepseek-flash')
 	const skill = ref('ops')
 	const msgScrollTop = ref(999999)
@@ -321,7 +323,7 @@
 				if (m.role == 'user') {
 					msgs.push({ me: true, text: String(m.content), time: fmtConvTime(String(m.created_at)), status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] })
 				} else {
-					msgs.push({ me: false, text: String(m.content), time: fmtConvTime(String(m.created_at)), status: 'done', duration: m.model != null ? String(m.model) : '', streaming: false, blocks: historyBlocks(m) })
+					msgs.push({ me: false, text: String(m.content), time: fmtConvTime(String(m.created_at)), status: 'done', duration: historyDuration(m), streaming: false, blocks: historyBlocks(m) })
 				}
 			}
 			const next: AgentSession[] = []
@@ -333,6 +335,13 @@
 			settleBottom()
 		} catch (e: any) { toast('会话加载失败：' + errText(e)) }
 	}
+	// 历史用时：duration_ms 真实耗时（+model）；旧数据无 duration_ms 只显 model，不冒充用时
+	function historyDuration(m: any): string {
+		const parts: string[] = []
+		if (m.duration_ms != null && Number(m.duration_ms) > 0) parts.push(fmtElapsed(Number(m.duration_ms)))
+		if (m.model != null && String(m.model).length > 0) parts.push(String(m.model))
+		return parts.join(' · ')
+	}
 	function historyBlocks(m: any): AgentBlock[] {
 		const blocks: AgentBlock[] = []
 		if (m.reasoning_content != null && String(m.reasoning_content).length > 0) {
@@ -342,19 +351,36 @@
 		}
 		const trace: any[] = Array.isArray(m.tool_trace) ? m.tool_trace : []
 		for (let i: number = 0; i < trace.length; i++) {
-			const t = trace[i]
-			const meta = toolCardMeta(String(t.tool), t.action != null ? String(t.action) : '')
-			const tb = blk('tool', meta.title, meta.domain + (t.target != null && String(t.target).length > 0 ? ' · ' + String(t.target) : ''), t.duration_ms != null && Number(t.duration_ms) > 0 ? (Number(t.duration_ms) / 1000).toFixed(1) + ' 秒' : '—')
-			tb.icon = meta.icon
-			const lines: string[] = []
-			if (t.args_summary != null && String(t.args_summary).length > 0) lines.push(String(t.args_summary))
-			if (t.detail != null && String(t.detail).length > 0) lines.push(String(t.detail))
-			tb.code = lines.join('\n')
-			blocks.push(tb)
+			blocks.push(traceBlock(trace[i] as AssistantToolTrace))
 		}
 		return blocks
 	}
+	// 工具轨迹单条 -> 模板卡（流式 tool_done / done 对账 / 历史回放共用，字段直接后端真实名）
+	function traceBlock(t: AssistantToolTrace): AgentBlock {
+		const meta = toolCardMeta(t.tool != null ? String(t.tool) : '', t.action != null ? String(t.action) : '')
+		const dur = t.duration_ms != null && Number(t.duration_ms) > 0 ? fmtElapsed(Number(t.duration_ms)) : '—'
+		if (t.status == 'error' || t.status == 'failed') {
+			return blk('error', meta.title + '失败', t.detail != null && String(t.detail).length > 0 ? String(t.detail) : '工具执行失败', dur)
+		}
+		const tb = blk('tool', meta.title, meta.domain + (t.target != null && String(t.target).length > 0 ? ' · ' + String(t.target) : ''), dur)
+		tb.icon = meta.icon
+		const lines: string[] = []
+		if (t.args_summary != null && String(t.args_summary).length > 0) lines.push(String(t.args_summary))
+		if (t.detail != null && String(t.detail).length > 0) lines.push(String(t.detail))
+		if (t.scope != null && String(t.scope).length > 0) lines.push('范围：' + String(t.scope))
+		tb.code = lines.join('\n')
+		return tb
+	}
+	// 毫秒 -> 用时文案：0.1 秒粒度，满分钟带分
+	function fmtElapsed(ms: number): string {
+		if (ms < 60000) return (ms / 1000).toFixed(1) + ' 秒'
+		const m = Math.floor(ms / 60000)
+		const s = ((ms % 60000) / 1000).toFixed(1)
+		return m.toString() + ' 分 ' + s + ' 秒'
+	}
 	async function deleteSession(id: string): Promise<void> {
+		// 正在运行的会话被删：先中止本轮，避免快照写回已删会话
+		if (run != null && run.sessionId == id && sending.value) stopRun()
 		if (isApiMode() && !id.startsWith('local-')) {
 			try { await aiApi.assistantConversationDelete(id) } catch (e: any) { toast('删除失败：' + errText(e)); return }
 		}
@@ -422,25 +448,30 @@
 		if (e != null && e.message != null && String(e.message).length > 0) return String(e.message)
 		return '请求失败'
 	}
+	// 报错卡重试：摘掉失败的那条回复，用上一条用户消息原地重跑（不重复追加用户消息）
 	function onRetry(mi: number, bi: number): void {
-		if (isApiMode()) {
-			const msgs = realMsgs()
-			for (let i: number = msgs.length - 1; i >= 0; i--) {
-				if (msgs[i].me) { sendText(msgs[i].text); return }
-			}
-			return
+		if (sending.value) return
+		const msgs = realMsgs()
+		let userText = ''
+		for (let i: number = msgs.length - 1; i >= 0; i--) {
+			if (msgs[i].me) { userText = msgs[i].text; break }
 		}
-		toast('正在重试连接（演示）')
+		if (userText.length == 0) return
+		if (mi == msgs.length - 1 && !msgs[mi].me) {
+			msgs.splice(mi, 1)
+			refreshSessions()
+			startRun(userText)
+		} else {
+			sendText(userText)
+		}
 	}
 	function onSend(): void {
+		// 运行中发送按钮是停止按钮
+		if (sending.value) { stopRun(); return }
 		const text = input.value.trim()
 		if (text.length == 0) return
 		input.value = ''
 		sendText(text)
-	}
-	let streamTimer = 0
-	function stopStream(): void {
-		if (streamTimer != 0) { clearTimeout(streamTimer); streamTimer = 0 }
 	}
 	// 蒸汽模式下嵌套对象原地变更不触发渲染，刷新时把当前会话的消息/块逐层复制成新对象
 	function copyBlock(b: AgentBlock): AgentBlock {
@@ -468,185 +499,414 @@
 		}
 		return sessions.value[0].msgs
 	}
-	// 流式输出：工具过程先逐步出现，正文再逐字渲染（带闪烁光标），贴底时跟随滚动
-	function streamReply(): void {
-		const full = '**已处理完成**，核对结果如下：\n\n| 项目 | 数量 | 状态 |\n| --- | --- | --- |\n| 待发货订单 | 128 单 | 已核对 |\n| 待审笔记 | 36 篇 | 已核对 |\n\n- 超时订单按审批结果执行\n- 优惠券已同步发放\n\n需要我继续下一步吗？'
-		let stage = 0
-		let pos = 0
-		stopStream()
-		const tick = (): void => {
-			// refreshSessions 会复制消息对象，每 tick 取当前会话里最新那条再改
-			const msgs = realMsgs()
-			const cur = msgs[msgs.length - 1]
-			stage++
-			if (stage == 14) {
-				const th = cur.blocks[0]
-				th.state = ''
-				th.meta = '0.8 秒 · 点开看思考'
-				th.body = '先确认目标和影响范围，再选工具执行，最后把结果汇总。'
-				const t1 = blk('tool', '正在查订单', '订单管理 · 待发货', '执行中')
-				t1.icon = 'package'
-				t1.state = 'running'
-				cur.blocks = [th, t1]
-				refreshSessions()
-			} else if (stage == 26) {
-				const th = cur.blocks[0]
-				const t1 = blk('tool', '查订单', '订单管理 · 待发货', '128 单 · 0.4 秒')
-				t1.icon = 'package'
-				t1.code = '待发货 128 单，其中超时未处理 23 单'
-				const t2 = blk('tool', '审核笔记', '笔记审核 · 待审队列', '36 篇 · 0.2 秒')
-				t2.icon = 'book'
-				t2.code = '待审 36 篇，疑似违规 5 篇'
-				cur.blocks = [th, t1, t2]
-				cur.streaming = true
-				refreshSessions()
-			} else if (stage > 26) {
-				pos += 2
-				if (pos >= full.length) {
-					cur.text = full
-					cur.streaming = false
-					cur.status = 'done'
-					cur.duration = '1.6 秒'
-					refreshSessions()
-					if (stickBottom) scrollToBottom(false)
-					return
-				}
-				cur.text = full.substring(0, pos)
-				refreshSessions()
+	// ===== 本轮运行引擎（接口 SSE 流式 / 演示模拟共用同一事件管线）=====
+	// canonical 状态放 run 里（非响应式），每次变更 snapshotRun() 只复制目标会话+目标消息+其块
+	// 写回 sessions 触发蒸汽模式渲染；秒表 0.1 秒 tick 只改 duration/思考 meta/运行中工具卡 meta，
+	// 复制量 O(当前会话消息数+本轮块数)，不全量复制所有会话，长会话也不卡。
+	type RunState = {
+		sessionId: string
+		msgIdx: number
+		userText: string
+		startedAt: number
+		status: string
+		duration: string
+		text: string
+		streaming: boolean
+		blocks: AgentBlock[]
+		thinkIdx: number
+		thinkStartedAt: number
+		thinkElapsedMs: number
+		toolStartedAt: Map<string, number>
+		finished: boolean
+	}
+	let run: RunState | null = null
+	let runTimer = 0
+	let runHandle: AssistantStreamHandle | null = null
+	let demoTimer = 0
+
+	function snapshotRun(): void {
+		if (run == null) return
+		const r = run
+		const next: AgentSession[] = []
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			const sess = sessions.value[i]
+			if (sess.id != r.sessionId) { next.push(sess); continue }
+			const msgs2: AgentMsg[] = []
+			for (let j: number = 0; j < sess.msgs.length; j++) {
+				if (j != r.msgIdx) { msgs2.push(sess.msgs[j]); continue }
+				const blocks2: AgentBlock[] = []
+				for (let k: number = 0; k < r.blocks.length; k++) blocks2.push(copyBlock(r.blocks[k]))
+				msgs2.push({ me: false, text: r.text, time: '刚刚', status: r.status, duration: r.duration, streaming: r.streaming, blocks: blocks2 })
 			}
-			if (stickBottom) scrollToBottom(false)
-			streamTimer = setTimeout(tick, 50)
+			next.push({ id: sess.id, title: sess.title, desc: sess.desc, time: sess.time, msgs: msgs2 })
 		}
-		streamTimer = setTimeout(tick, 50)
+		sessions.value = next
+	}
+	function runScroll(): void {
+		if (run != null && selId.value == run.sessionId && stickBottom) scrollToBottom(false)
+	}
+	function thinkBlock(): AgentBlock | null {
+		if (run == null || run.thinkIdx < 0 || run.thinkIdx >= run.blocks.length) return null
+		return run.blocks[run.thinkIdx]
+	}
+	// 思考结束定格：meta 显真实思考时长（本地计时，服务端无单独思考耗时字段）
+	function freezeThinking(): void {
+		if (run == null) return
+		const th = thinkBlock()
+		if (th == null || th.state != 'running') return
+		th.state = ''
+		if (run.thinkElapsedMs <= 0) run.thinkElapsedMs = Date.now() - run.thinkStartedAt
+		th.meta = fmtElapsed(run.thinkElapsedMs) + ' · 点开看思考'
+	}
+	function resumeThinking(): void {
+		if (run == null) return
+		const th = thinkBlock()
+		if (th == null || th.state == 'running') return
+		th.state = 'running'
+		run.thinkStartedAt = Date.now() - run.thinkElapsedMs
+		th.meta = fmtElapsed(run.thinkElapsedMs)
+	}
+	// 秒表：过程头用时 + 思考块 meta + 运行中工具卡耗时同步 0.1 秒走字
+	function tickRun(): void {
+		if (run == null || run.finished) return
+		const now = Date.now()
+		run.duration = fmtElapsed(now - run.startedAt)
+		const th = thinkBlock()
+		if (th != null && th.state == 'running') {
+			run.thinkElapsedMs = now - run.thinkStartedAt
+			th.meta = fmtElapsed(run.thinkElapsedMs)
+		}
+		for (let i: number = 0; i < run.blocks.length; i++) {
+			const b = run.blocks[i]
+			if (b.kind == 'tool' && b.state == 'running') {
+				const t0 = run.toolStartedAt.get(b.ref)
+				if (t0 != null) b.meta = '执行中 · ' + fmtElapsed(now - t0)
+			}
+		}
+		snapshotRun()
+	}
+	function toolKey(t: AssistantToolTrace): string {
+		return String(t.round != null ? t.round : 0) + '|' + String(t.tool) + '|' + String(t.action != null ? t.action : '')
+	}
+	function onToolStart(t: AssistantToolTrace): void {
+		if (run == null) return
+		freezeThinking()
+		const meta = toolCardMeta(String(t.tool), t.action != null ? String(t.action) : '')
+		const tb = blk('tool', meta.title, meta.domain + (t.target != null && String(t.target).length > 0 ? ' · ' + String(t.target) : ''), '执行中 · 0.0 秒')
+		tb.icon = meta.icon
+		tb.state = 'running'
+		tb.ref = toolKey(t)
+		if (t.args_summary != null && String(t.args_summary).length > 0) tb.code = String(t.args_summary)
+		run.toolStartedAt.set(tb.ref, Date.now())
+		run.blocks.push(tb)
+		snapshotRun()
+		runScroll()
+	}
+	function onToolDone(t: AssistantToolTrace): void {
+		if (run == null) return
+		// 耗时定格后端真实 duration_ms；后端没给（0/缺失）才用本地实测，不写死假数
+		const key = toolKey(t)
+		const t0 = run.toolStartedAt.get(key)
+		const trace: AssistantToolTrace = { ...t } as AssistantToolTrace
+		if ((trace.duration_ms == null || Number(trace.duration_ms) <= 0) && t0 != null) {
+			trace.duration_ms = Date.now() - t0
+		}
+		run.toolStartedAt.delete(key)
+		const done = traceBlock(trace)
+		done.ref = key
+		let replaced = false
+		for (let i: number = run.blocks.length - 1; i >= 0; i--) {
+			if (run.blocks[i].kind == 'tool' && run.blocks[i].state == 'running' && run.blocks[i].ref == key) {
+				run.blocks[i] = done
+				replaced = true
+				break
+			}
+		}
+		if (!replaced) run.blocks.push(done)
+		snapshotRun()
+		runScroll()
+	}
+	// 流式事件统一入口：接口 SSE 与演示模拟都走这里，渲染口径一致
+	function onStreamEvent(ev: AssistantStreamEvent): void {
+		if (run == null || run.finished) return
+		if (ev.type == 'reasoning') {
+			if (ev.reasoning_content.length == 0) return
+			resumeThinking()
+			const th = thinkBlock()
+			if (th != null) th.body = th.body + ev.reasoning_content
+			snapshotRun()
+			runScroll()
+		} else if (ev.type == 'content') {
+			if (ev.content.length == 0) return
+			freezeThinking()
+			run.text = run.text + ev.content
+			run.streaming = true
+			snapshotRun()
+			runScroll()
+		} else if (ev.type == 'tool_start') {
+			if (ev.tool_trace != null) onToolStart(ev.tool_trace)
+		} else if (ev.type == 'tool_done') {
+			if (ev.tool_trace != null) onToolDone(ev.tool_trace)
+		} else if (ev.type == 'done') {
+			finishRun(ev.response, ev.elapsed_ms)
+		} else if (ev.type == 'error') {
+			failRun(ev.error.length > 0 ? ev.error : '请求失败', ev.elapsed_ms)
+		}
+	}
+	function endRunTimers(): void {
+		if (runTimer != 0) { clearInterval(runTimer); runTimer = 0 }
+		if (demoTimer != 0) { clearTimeout(demoTimer); demoTimer = 0 }
+		runHandle = null
+		sending.value = false
+	}
+	// done 定格：总耗时服务端 elapsed_ms 优先（其次 response.elapsed_ms，再本地计时）
+	function finishRun(data: AssistantChatData | null, elapsedMs: number): void {
+		if (run == null || run.finished) return
+		const r = run
+		r.finished = true
+		endRunTimers()
+		let totalMs = elapsedMs > 0 ? elapsedMs : 0
+		if (totalMs <= 0 && data != null && data.elapsed_ms != null && Number(data.elapsed_ms) > 0) totalMs = Number(data.elapsed_ms)
+		if (totalMs <= 0) totalMs = Date.now() - r.startedAt
+		r.duration = fmtElapsed(totalMs)
+		if (data != null && data.model != null && data.model.length > 0) r.duration = r.duration + ' · ' + data.model
+		r.status = 'done'
+		r.streaming = false
+		if (data != null && data.content != null && data.content.length > 0) r.text = data.content
+		if (r.text.length == 0) r.text = '（模型未返回文本）'
+		// 上下文范围以服务端 scope 为准
+		if (data != null && data.scope != null && data.scope.length > 0 && r.blocks.length > 0 && r.blocks[0].kind == 'context') {
+			r.blocks[0].desc = data.scope
+		}
+		// 思考全文以服务端 reasoning_content 为准（增量可能有缺口时补齐）
+		const th = thinkBlock()
+		if (th != null && data != null && data.reasoning_content != null && data.reasoning_content.length > th.body.length) {
+			th.body = data.reasoning_content
+		}
+		const trace: AssistantToolTrace[] = data != null && data.tool_trace != null ? data.tool_trace : [] as AssistantToolTrace[]
+		if (th != null && th.body.length == 0 && trace.length > 0) {
+			th.body = '本轮调用了 ' + trace.length.toString() + ' 次工具，过程见下方工具卡片。'
+		}
+		freezeThinking()
+		// 无思考内容也无工具的纯聊天：撤掉空思考块，过程只剩上下文
+		if (th != null && th.body.length == 0 && trace.length == 0) {
+			r.blocks.splice(r.thinkIdx, 1)
+			r.thinkIdx = -1
+		}
+		// 工具卡与服务端 tool_trace 对账：整段重建（位置不变，耗时全是真实 duration_ms；
+		// 降级非流式时没有 tool_start/done 事件，靠这里一次性补齐）
+		if (trace.length > 0) {
+			const head: AgentBlock[] = []
+			const tail: AgentBlock[] = []
+			for (let i: number = 0; i < r.blocks.length; i++) {
+				const b = r.blocks[i]
+				if (b.kind == 'context' || b.kind == 'thinking') head.push(b)
+				else if (b.kind != 'tool' && b.kind != 'error') tail.push(b)
+			}
+			const rebuilt: AgentBlock[] = []
+			for (let i: number = 0; i < head.length; i++) rebuilt.push(head[i])
+			for (let i: number = 0; i < trace.length; i++) rebuilt.push(traceBlock(trace[i]))
+			for (let i: number = 0; i < tail.length; i++) rebuilt.push(tail[i])
+			r.blocks = rebuilt
+			r.thinkIdx = -1
+			for (let i: number = 0; i < rebuilt.length; i++) {
+				if (rebuilt[i].kind == 'thinking') { r.thinkIdx = i; break }
+			}
+		}
+		// 待审批卡 + 引用来源按 done response 补齐
+		if (data != null && data.pending_action != null) {
+			const pa = data.pending_action
+			const ap = blk('approval', '', pa.summary != null && pa.summary.length > 0 ? pa.summary : pa.title, '')
+			ap.ref = pa.id
+			const lines: string[] = []
+			if (pa.title != null && pa.title.length > 0) lines.push(pa.title)
+			const details = pa.details != null ? pa.details : []
+			for (let i: number = 0; i < details.length; i++) lines.push(details[i].label + '：' + details[i].value)
+			if (pa.expires_at != null && pa.expires_at.length > 0) lines.push('过期时间：' + pa.expires_at)
+			ap.code = lines.join('\n')
+			r.blocks.push(ap)
+		}
+		if (trace.length > 0) {
+			const names: string[] = []
+			for (let i: number = 0; i < trace.length; i++) {
+				const n = toolCardMeta(trace[i].tool, '').domain
+				if (!names.includes(n)) names.push(n)
+			}
+			const src = blk('sources', '', '', '')
+			src.body = names.join('|')
+			r.blocks.push(src)
+		}
+		snapshotRun()
+		// 首轮落库后会话 ID/标题以服务端为准，并刷新历史列表
+		if (data != null && data.conversation_id != null && data.conversation_id.length > 0 && data.conversation_id != r.sessionId) {
+			const oldId = r.sessionId
+			const nextS: AgentSession[] = []
+			for (let i: number = 0; i < sessions.value.length; i++) {
+				const it = sessions.value[i]
+				nextS.push(it.id == oldId ? { id: data.conversation_id, title: r.userText.length > 20 ? r.userText.substring(0, 20) + '…' : r.userText, desc: '刚刚', time: '刚刚', msgs: it.msgs } : it)
+			}
+			sessions.value = nextS
+			if (selId.value == oldId) selId.value = data.conversation_id
+			r.sessionId = data.conversation_id
+			void loadConversations()
+		}
+		runScroll()
+	}
+	// 失败/断开：错误卡 + 已用时定格 + 重试（过程不自动折叠，错误卡直接可见）
+	function failRun(message: string, elapsedMs: number): void {
+		if (run == null || run.finished) return
+		const r = run
+		r.finished = true
+		endRunTimers()
+		r.status = 'error'
+		r.streaming = false
+		r.duration = fmtElapsed(elapsedMs > 0 ? elapsedMs : Date.now() - r.startedAt)
+		freezeThinking()
+		for (let i: number = 0; i < r.blocks.length; i++) {
+			if (r.blocks[i].kind == 'tool' && r.blocks[i].state == 'running') {
+				r.blocks[i].state = ''
+				r.blocks[i].meta = '未完成'
+			}
+		}
+		const desc = isApiMode() ? message + '（接口模式真实请求，检查登录与后端）' : message
+		r.blocks.push(blk('error', '请求失败', desc, r.duration))
+		snapshotRun()
+		runScroll()
+	}
+	// 停止按钮：中止请求/演示模拟，状态定格「已停止 · 用时 X」，已生成内容保留
+	function stopRun(): void {
+		if (run == null || run.finished) return
+		const r = run
+		r.finished = true
+		if (runHandle != null) runHandle.abort()
+		endRunTimers()
+		r.status = 'stopped'
+		r.streaming = false
+		r.duration = fmtElapsed(Date.now() - r.startedAt)
+		freezeThinking()
+		for (let i: number = 0; i < r.blocks.length; i++) {
+			if (r.blocks[i].kind == 'tool' && r.blocks[i].state == 'running') {
+				r.blocks[i].state = ''
+				r.blocks[i].meta = '已停止'
+			}
+		}
+		snapshotRun()
+		runScroll()
+	}
+	// 页面卸载：静默中止，不写状态
+	function abortRun(): void {
+		if (runHandle != null) runHandle.abort()
+		endRunTimers()
+		if (run != null) run.finished = true
 	}
 	function sendText(text: string): void {
+		if (sending.value) return
 		const msgs = realMsgs()
 		msgs.push({ me: true, text: text, time: '刚刚', status: 'done', duration: '', streaming: false, blocks: [] as AgentBlock[] })
-		const th = blk('thinking', '', '', '正在规划执行步骤')
-		th.state = 'running'
-		const runMsg: AgentMsg = { me: false, text: '', time: '刚刚', status: 'running', duration: '0.8 秒', streaming: false, blocks: [th] }
-		msgs.push(runMsg)
 		refreshSessions()
-		settleBottom()
-		if (isApiMode()) { void apiReply(text) } else { streamReply() }
+		startRun(text)
 	}
-	// 接口模式：后端非流式一轮返回，工具轨迹渲染模板卡片，正文模拟打字
-	async function apiReply(text: string): Promise<void> {
-		const started = Date.now()
-		try {
-			const history: any[] = []
-			const msgs0 = realMsgs()
-			for (let i: number = 0; i < msgs0.length - 2; i++) {
-				if (msgs0[i].text.length > 0) history.push({ role: msgs0[i].me ? 'user' : 'assistant', content: msgs0[i].text })
-			}
-			const body: any = { message: text, history: history }
-			if (!selId.value.startsWith('local-')) body.conversation_id = selId.value
-			const rid = effectiveRegionId()
-			if (rid > 0) body.region_id = rid.toString()
-			const data: AssistantChatData = await aiApi.assistantChat(body)
-			const msgs = realMsgs()
-			const cur = msgs[msgs.length - 1]
-			const blocks: AgentBlock[] = []
-			const ctx = blk('context', '', (data.scope != null && data.scope.length > 0 ? data.scope : viewLabel()), '')
-			blocks.push(ctx)
-			// AI 思考过程：后端 reasoning_content 折叠区展示；无思考链时用工具轮次说明
-			const th = blk('thinking', '', '', '点开看思考')
-			if (data.reasoning_content != null && data.reasoning_content.length > 0) {
-				th.body = data.reasoning_content
-			} else if (data.tool_trace != null && data.tool_trace.length > 0) {
-				th.body = '本轮调用了 ' + data.tool_trace.length.toString() + ' 次工具，过程见下方工具卡片。'
-			}
-			if (th.body.length > 0) blocks.push(th)
-			const trace = data.tool_trace != null ? data.tool_trace : []
-			for (let i: number = 0; i < trace.length; i++) {
-				const t = trace[i]
-				const meta = toolCardMeta(t.tool, t.action != null ? t.action : '')
-				const dur = t.duration_ms != null && t.duration_ms > 0 ? (t.duration_ms / 1000).toFixed(1) + ' 秒' : '—'
-				if (t.status == 'error' || t.status == 'failed') {
-					const eb = blk('error', meta.title + '失败', t.detail != null && t.detail.length > 0 ? t.detail : '工具执行失败', '')
-					blocks.push(eb)
-				} else {
-					const tb = blk('tool', meta.title, meta.domain + (t.target != null && t.target.length > 0 ? ' · ' + t.target : ''), dur)
-					tb.icon = meta.icon
-					const lines: string[] = []
-					if (t.args_summary != null && t.args_summary.length > 0) lines.push(t.args_summary)
-					if (t.detail != null && t.detail.length > 0) lines.push(t.detail)
-					if (t.scope != null && t.scope.length > 0) lines.push('范围：' + t.scope)
-					tb.code = lines.join('\n')
-					blocks.push(tb)
-				}
-			}
-			if (data.pending_action != null) {
-				const pa = data.pending_action
-				const ap = blk('approval', '', pa.summary != null && pa.summary.length > 0 ? pa.summary : pa.title, '')
-				ap.ref = pa.id
-				const lines: string[] = []
-				if (pa.title != null && pa.title.length > 0) lines.push(pa.title)
-				const details = pa.details != null ? pa.details : []
-				for (let i: number = 0; i < details.length; i++) lines.push(details[i].label + '：' + details[i].value)
-				if (pa.expires_at != null && pa.expires_at.length > 0) lines.push('过期时间：' + pa.expires_at)
-				ap.code = lines.join('\n')
-				blocks.push(ap)
-			}
-			if (trace.length > 0) {
-				const names: string[] = []
-				for (let i: number = 0; i < trace.length; i++) {
-					const n = toolCardMeta(trace[i].tool, '').domain
-					if (!names.includes(n)) names.push(n)
-				}
-				const src = blk('sources', '', '', '')
-				src.body = names.join('|')
-				blocks.push(src)
-			}
-			cur.blocks = blocks
-			// 首轮落库后会话 ID/标题以服务端为准，并刷新历史列表
-			if (data.conversation_id != null && data.conversation_id.length > 0 && data.conversation_id != selId.value) {
-				const oldId = selId.value
-				const nextS: AgentSession[] = []
-				for (let i: number = 0; i < sessions.value.length; i++) {
-					const it = sessions.value[i]
-					nextS.push(it.id == oldId ? { id: data.conversation_id, title: text.length > 20 ? text.substring(0, 20) + '…' : text, desc: '刚刚', time: '刚刚', msgs: it.msgs } : it)
-				}
-				sessions.value = nextS
-				selId.value = data.conversation_id
-				void loadConversations()
-			}
-			cur.duration = ((Date.now() - started) / 1000).toFixed(1) + ' 秒'
-			if (data.model != null && data.model.length > 0) cur.duration = cur.duration + ' · ' + data.model
-			refreshSessions()
-			typeAnswer(data.content != null && data.content.length > 0 ? data.content : '（模型未返回文本）')
-		} catch (e: any) {
-			const msgs = realMsgs()
-			const cur = msgs[msgs.length - 1]
-			cur.blocks = [blk('error', '请求失败', errText(e) + '（接口模式真实请求，检查登录与后端）', '')]
-			cur.status = 'done'
-			cur.duration = ((Date.now() - started) / 1000).toFixed(1) + ' 秒'
-			refreshSessions()
-			if (stickBottom) scrollToBottom(false)
+	// 发送后立即：思考块 running 展开 + 秒表起跑，事件增量往里填
+	function startRun(text: string): void {
+		if (sending.value) return
+		const msgs = realMsgs()
+		const ctx = blk('context', '', isApiMode() ? viewLabel() : '演示模式', '')
+		const th = blk('thinking', '', '', '0.0 秒')
+		th.state = 'running'
+		msgs.push({ me: false, text: '', time: '刚刚', status: 'running', duration: '0.0 秒', streaming: false, blocks: [ctx, th] })
+		refreshSessions()
+		run = {
+			sessionId: selId.value,
+			msgIdx: msgs.length - 1,
+			userText: text,
+			startedAt: Date.now(),
+			status: 'running',
+			duration: '0.0 秒',
+			text: '',
+			streaming: false,
+			blocks: [copyBlock(ctx), copyBlock(th)],
+			thinkIdx: 1,
+			thinkStartedAt: Date.now(),
+			thinkElapsedMs: 0,
+			toolStartedAt: new Map<string, number>(),
+			finished: false
 		}
+		sending.value = true
+		runTimer = setInterval(tickRun, 100)
+		settleBottom()
+		if (isApiMode()) { apiReplyStream(text) } else { demoReply() }
 	}
-	function typeAnswer(full: string): void {
+	// 接口模式：SSE 流式（降级逻辑在 ai.uts assistantChatStream 内），演示模式零请求不进这里
+	function apiReplyStream(text: string): void {
+		const history: any[] = []
+		const msgs0 = realMsgs()
+		for (let i: number = 0; i < msgs0.length - 2; i++) {
+			if (msgs0[i].text.length > 0) history.push({ role: msgs0[i].me ? 'user' : 'assistant', content: msgs0[i].text })
+		}
+		const body: any = { message: text, history: history }
+		if (!selId.value.startsWith('local-')) body.conversation_id = selId.value
+		const rid = effectiveRegionId()
+		if (rid > 0) body.region_id = rid.toString()
+		runHandle = aiApi.assistantChatStream(body, onStreamEvent)
+	}
+	// 演示模式：同样实时——模拟思考增量+工具逐个+正文流式，总耗时/工具耗时全是真实计时定格
+	function demoReply(): void {
+		const thinkChunks: string[] = ['先确认目标和影响范围，', '再查待发货订单和待审笔记，', '最后核对涉及用户，避免误关正常订单。']
+		const full = '**已处理完成**，核对结果如下：\n\n| 项目 | 数量 | 状态 |\n| --- | --- | --- |\n| 待发货订单 | 128 单 | 已核对 |\n| 待审笔记 | 36 篇 | 已核对 |\n\n- 超时订单按审批结果执行\n- 优惠券已同步发放\n\n需要我继续下一步吗？'
+		const toolDefs: AssistantToolTrace[] = [
+			{ round: 1, tool: 'admin_commerce', action: 'orders', status: 'done', duration_ms: 0, detail: '待发货 128 单，其中超时未处理 23 单', permission: '', scope: '', target: '待发货', args_summary: '' },
+			{ round: 1, tool: 'admin_moderate', action: 'notes', status: 'done', duration_ms: 0, detail: '待审 36 篇，疑似违规 5 篇', permission: '', scope: '', target: '待审队列', args_summary: '' }
+		] as AssistantToolTrace[]
+		let stage = 0
 		let pos = 0
-		stopStream()
-		const tick = (): void => {
-			const msgs = realMsgs()
-			const cur = msgs[msgs.length - 1]
-			pos += 3
-			if (pos >= full.length) {
-				cur.text = full
-				cur.streaming = false
-				cur.status = 'done'
-				refreshSessions()
-				if (stickBottom) scrollToBottom(false)
+		let toolIdx = 0
+		let toolStartedAt = 0
+		const measuredMs: number[] = []
+		const step = (): void => {
+			if (run == null || run.finished) return
+			if (stage < thinkChunks.length) {
+				onStreamEvent({ type: 'reasoning', elapsed_ms: 0, reasoning_content: thinkChunks[stage], content: '', tool_trace: null, response: null, error: '' } as AssistantStreamEvent)
+				stage++
+				demoTimer = setTimeout(step, 420)
 				return
 			}
-			cur.text = full.substring(0, pos)
-			cur.streaming = true
-			refreshSessions()
-			if (stickBottom) scrollToBottom(false)
-			streamTimer = setTimeout(tick, 30)
+			if (toolIdx < toolDefs.length) {
+				const t = toolDefs[toolIdx]
+				if (toolStartedAt == 0) {
+					toolStartedAt = Date.now()
+					onStreamEvent({ type: 'tool_start', elapsed_ms: 0, reasoning_content: '', content: '', tool_trace: t, response: null, error: '' } as AssistantStreamEvent)
+					demoTimer = setTimeout(step, 650)
+					return
+				}
+				// 工具耗时 = 本次模拟实际执行时长，实测写入 duration_ms，不写死
+				const tookMs = Date.now() - toolStartedAt
+				measuredMs.push(tookMs)
+				const doneTrace: AssistantToolTrace = { ...t, duration_ms: tookMs } as AssistantToolTrace
+				toolStartedAt = 0
+				toolIdx++
+				onStreamEvent({ type: 'tool_done', elapsed_ms: 0, reasoning_content: '', content: '', tool_trace: doneTrace, response: null, error: '' } as AssistantStreamEvent)
+				demoTimer = setTimeout(step, 260)
+				return
+			}
+			if (pos < full.length) {
+				const next = Math.min(full.length, pos + 8)
+				onStreamEvent({ type: 'content', elapsed_ms: 0, reasoning_content: '', content: full.substring(pos, next), tool_trace: null, response: null, error: '' } as AssistantStreamEvent)
+				pos = next
+				demoTimer = setTimeout(step, 50)
+				return
+			}
+			const resp: AssistantChatData = {
+				conversation_id: '', content: full, reasoning_content: thinkChunks.join(''),
+				tool_mode: '', tool_rounds: 1, tool_trace: toolDefs, scope: '演示模式', scope_region_id: '',
+				granted_tools: [] as string[], pending_action: null, model: '', usage: null, call_log_id: '', elapsed_ms: 0
+			} as AssistantChatData
+			// done 对账的 tool_trace 带上每张卡实测的 duration_ms，与卡上定格值一致
+			for (let i: number = 0; i < toolDefs.length && i < measuredMs.length; i++) {
+				toolDefs[i].duration_ms = measuredMs[i]
+			}
+			onStreamEvent({ type: 'done', elapsed_ms: 0, reasoning_content: '', content: '', tool_trace: null, response: resp, error: '' } as AssistantStreamEvent)
 		}
-		streamTimer = setTimeout(tick, 30)
+		demoTimer = setTimeout(step, 350)
 	}
 </script>
 

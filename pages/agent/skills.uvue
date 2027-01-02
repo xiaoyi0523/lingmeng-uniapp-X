@@ -3,23 +3,29 @@
 	     GitHub 链接安装入口在此。双模式：演示 mock 零请求，接口模式接真实接口，字段后端真实名 -->
 	<lm-shell title="技能面板" crumb="AI" active-module="agent" active-page="/agent/skills">
 		<view class="ct-page">
-			<view class="ct-row">
+			<view class="ct-row sk-stats">
 				<view class="ct-col ct-w25"><lm-stat-card variant="workflow" label="工具" :value="toolCount.toString()" sub="管理员工具集" icon="tool" color="#377DFF"></lm-stat-card></view>
 				<view class="ct-col ct-w25"><lm-stat-card variant="workflow" label="动作" :value="actionCount.toString()" :sub="'已发放 ' + grantedCount.toString()" icon="zap" color="#13DEB9"></lm-stat-card></view>
 				<view class="ct-col ct-w25"><lm-stat-card variant="workflow" label="已安装技能" :value="skills.length.toString()" :sub="'启用中 ' + enabledCount.toString()" icon="sparkles" color="#FFAE1F"></lm-stat-card></view>
 				<view class="ct-col ct-w25"><lm-stat-card variant="workflow" label="GitHub 技能" :value="githubCount.toString()" sub="链接安装" icon="git" color="#FA896B"></lm-stat-card></view>
 			</view>
 
-			<lm-card>
+			<lm-card cls="sk-card">
 				<text class="lm-sec-title">从 GitHub 安装技能</text>
 				<text class="lm-hint lm-hint--mt6">粘贴仓库或 SKILL.md 链接，安装到服务器本地 static/skills 隔离空间，只保存指令文本供 Agent 遵循，不执行技能包代码；写操作仍走审批</text>
 				<view class="sk-install-row">
 					<view class="lm-flex-1"><lm-input v-model="installUrl" placeholder="https://github.com/owner/repo 或 .../blob/main/SKILL.md"></lm-input></view>
 					<view class="lm-ml16"><lm-btn perm="ai.assistant:execute" cls="primary" :text="installing ? '安装中' : '安装'" :loading="installing" @click="doInstall"></lm-btn></view>
 				</view>
+				<view class="sk-install-row">
+					<view class="lm-flex-1"><lm-input v-model="mirrorPrefix" placeholder="GitHub 镜像前缀（可选），如 https://gh-proxy.example.com/"></lm-input></view>
+					<view class="lm-ml16"><lm-btn perm="ai.assistant:execute" text="保存镜像" :loading="mirrorSaving" @click="saveMirror"></lm-btn></view>
+				</view>
+				<text class="lm-hint lm-hint--mt6">配置后安装先走镜像拉取，失败自动回退直连；留空保存即清除</text>
+				<lm-terminal v-if="installOutput.length > 0" class="sk-terminal" title="技能安装" :height="420" :readonly="true" :running="installing" :output="installOutput"></lm-terminal>
 			</lm-card>
 
-			<lm-card>
+			<lm-card cls="sk-card">
 				<view class="lm-row-center">
 					<text class="lm-sec-title">已安装技能</text>
 					<view class="lm-flex-1"></view>
@@ -44,7 +50,7 @@
 				</view>
 			</lm-card>
 
-			<lm-card>
+			<lm-card cls="sk-card">
 				<text class="lm-sec-title">系统工具</text>
 				<text class="lm-hint lm-hint--mt6">Agent 可调用的全部工具与动作，发放状态按当前账号权限</text>
 				<lm-empty v-if="!loading && tools.length == 0" text="暂无工具数据"></lm-empty>
@@ -73,7 +79,7 @@
 	import { ref, computed, onMounted } from 'vue'
 	import { toast } from '../../utils/feedback.uts'
 	import { isApiMode } from '../../api/config.uts'
-	import aiApi from '../../api/modules/ai.uts'
+	import aiApi, { assistantSkillInstallStream } from '../../api/modules/ai.uts'
 	import { mockAgentSkills, mockAgentTools } from '../../api/mock/agent.uts'
 
 	type Skill = { id: string, name: string, title: string, description: string, source_type: string, source_url: string, local_path: string, enabled: boolean }
@@ -84,6 +90,9 @@
 	const loading = ref<boolean>(false)
 	const installing = ref<boolean>(false)
 	const installUrl = ref('')
+	const mirrorPrefix = ref('')
+	const mirrorSaving = ref<boolean>(false)
+	const installOutput = ref('')
 	const skills = ref<Skill[]>([])
 	const tools = ref<Tool[]>([])
 	const toolCount = ref<number>(0)
@@ -131,6 +140,7 @@
 		}
 		loading.value = true
 		try {
+			try { const m: any = await aiApi.assistantSkillMirror(); mirrorPrefix.value = String(m?.mirror_prefix ?? '') } catch (_e: any) {}
 			const sdata: any = await aiApi.assistantSkills()
 			skills.value = normSkills(Array.isArray(sdata) ? sdata : [])
 			normTools(await aiApi.assistantTools())
@@ -143,17 +153,41 @@
 	async function doInstall(): Promise<void> {
 		const url = installUrl.value.trim()
 		if (url.length == 0) { toast('请粘贴 GitHub 链接'); return }
-		if (!isApi) { toast('演示模式不真实安装，接口模式可用'); return }
+		installOutput.value = '$ install ' + url + '\n'
+		if (!isApi) {
+			installOutput.value += '演示模式不真实安装，接口模式可用\n'
+			toast('演示模式不真实安装，接口模式可用')
+			return
+		}
 		installing.value = true
+		assistantSkillInstallStream(url, (ev: any): void => {
+			if (ev.type == 'log') {
+				installOutput.value += String(ev.message ?? '') + '\n'
+			} else if (ev.type == 'done') {
+				installing.value = false
+				const item: any = ev.item
+				installOutput.value += '✓ 已安装技能「' + String(item?.title ?? item?.name ?? '') + '」\n'
+				toast('已安装技能「' + String(item?.title ?? item?.name ?? '') + '」')
+				installUrl.value = ''
+				void loadAll()
+			} else if (ev.type == 'error') {
+				installing.value = false
+				installOutput.value += '✗ 安装失败：' + String(ev.error ?? '') + '\n'
+				toast('安装失败：' + String(ev.error ?? ''))
+			}
+		})
+	}
+	async function saveMirror(): Promise<void> {
+		if (!isApi) { toast('演示模式不保存，接口模式可用'); return }
+		mirrorSaving.value = true
 		try {
-			const item: any = await aiApi.assistantSkillInstall(url)
-			toast('已安装技能「' + String(item?.title ?? item?.name ?? '') + '」')
-			installUrl.value = ''
-			await loadAll()
+			const m: any = await aiApi.assistantSkillMirrorSave(mirrorPrefix.value.trim())
+			mirrorPrefix.value = String(m?.mirror_prefix ?? '')
+			toast(mirrorPrefix.value.length > 0 ? '镜像源已保存' : '镜像源已清除')
 		} catch (e: any) {
-			toast('安装失败：' + String(e?.message ?? e))
+			toast('保存失败：' + String(e?.message ?? e))
 		} finally {
-			installing.value = false
+			mirrorSaving.value = false
 		}
 	}
 	async function toggleSkill(s: Skill): Promise<void> {
@@ -196,6 +230,9 @@
 <style>
 	@import '../content/content.css';
 	@import '../../styles/lm-common.css';
+	.sk-stats { margin-bottom: 32rpx; }
+	.sk-card { margin-bottom: 32rpx; padding: var(--lm-pad, 40rpx); }
+	.sk-terminal { margin-top: 24rpx; }
 	.sk-install-row { flex-direction: row; align-items: center; margin-top: 24rpx; }
 	.sk-row { flex-direction: row; align-items: center; padding: 24rpx 0; border-bottom-width: 1rpx; border-bottom-style: solid; border-bottom-color: var(--lm-border, #EBEEF5); }
 	.sk-name-row { flex-direction: row; align-items: center; }

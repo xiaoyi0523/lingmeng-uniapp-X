@@ -170,6 +170,10 @@ export type AssistantStreamEvent = {
 	tool_trace: AssistantToolTrace | null
 	response: AssistantChatData | null
 	error: string
+	// 技能安装流式事件（log/done）附加字段
+	stage?: string
+	message?: string
+	item?: any
 }
 export type AssistantStreamHandle = { abort: () => void }
 
@@ -294,7 +298,10 @@ function assistantStream(path: string, body: any, onEvent: (ev: AssistantStreamE
 			content: raw.content != null ? String(raw.content) : '',
 			tool_trace: raw.tool_trace != null ? raw.tool_trace as AssistantToolTrace : null,
 			response: raw.response != null ? raw.response as AssistantChatData : null,
-			error: raw.error != null ? String(raw.error) : ''
+			error: raw.error != null ? String(raw.error) : '',
+			stage: raw.stage != null ? String(raw.stage) : '',
+			message: raw.message != null ? String(raw.message) : '',
+			item: raw.item != null ? raw.item : null
 		}
 		if (type == 'done' || type == 'error') finished = true
 		onEvent(ev)
@@ -534,6 +541,12 @@ const aiApi: any = {
 	assistantSkillInstall(url: string): Promise<any> {
 		return apiClient.post('/admin/ai-assistant/skills/install', { url: url }, { timeoutTier: 'long' }) as Promise<any>
 	},
+	assistantSkillMirror(): Promise<any> {
+		return apiClient.get('/admin/ai-assistant/skills/mirror', {}, { showError: false }) as Promise<any>
+	},
+	assistantSkillMirrorSave(prefix: string): Promise<any> {
+		return apiClient.put('/admin/ai-assistant/skills/mirror', { mirror_prefix: prefix }) as Promise<any>
+	},
 	assistantSkillUpdate(id: string, enabled: boolean): Promise<any> {
 		return apiClient.patch('/admin/ai-assistant/skills/' + encodeURIComponent(id), { enabled: enabled }) as Promise<any>
 	},
@@ -543,5 +556,16 @@ const aiApi: any = {
 	assistantTools(): Promise<any> {
 		return apiClient.get('/admin/ai-assistant/tools', {}, { showError: false }) as Promise<any>
 	}
+}
+
+// 技能安装流式：SSE log 事件逐阶段喂终端，done 带 item；降级旧 install 接口
+export function assistantSkillInstallStream(url: string, onEvent: (ev: AssistantStreamEvent) => void): AssistantStreamHandle {
+	return assistantStream('/admin/ai-assistant/skills/install-stream', { url: url }, onEvent,
+		(emit: StreamEmit, emitError: (message: string) => void, startedAt: number): void => {
+			emit({ type: 'log', stage: 'fetch', message: '拉取 ' + url })
+			apiClient.post('/admin/ai-assistant/skills/install', { url: url }, { timeoutTier: 'long' }).then((data: any): void => {
+				emit({ type: 'done', elapsed_ms: Date.now() - startedAt, item: data })
+			}).catch((e: any): void => { emitError(streamErrText(e)) })
+		})
 }
 export default aiApi as any

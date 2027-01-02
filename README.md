@@ -250,7 +250,7 @@ location / {
 
 ## 说明
 
-- 双模式：默认演示模式（全模拟数据、零请求、演示账号登录）；接口模式走真实请求层与真实登录。切换只改 `api/config.uts` 的 `DEFAULT_APP_MODE` 重新部署，或运行时 URL `?mode=api` / storage `lm_app_mode` 覆盖，详见 `api/README.md`
+- 双模式：演示站默认演示模式（全模拟数据、零请求、演示账号登录）；后端内嵌部署版 `/admin` 运行时按路径判定恒默认接口模式且同域，旧 storage demo 不盖过。演示站可用 URL `?mode=api` / storage `lm_app_mode` 覆盖，详见 `api/README.md`
 - 已对接：登录主链路、区域列表/详情、文件上传；其余页面接口模式下仍为演示数据，逐页对接中
 - AI Agent 的流式输出为前端模拟，未接真实模型
 - 已验证 Web 蒸汽模式手机与桌面视口；App 真机字节码、小程序端未经完整验证

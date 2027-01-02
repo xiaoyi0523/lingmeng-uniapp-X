@@ -10,19 +10,46 @@
 //   resolveApiPath 自动补前缀（已带前缀不重复补）。
 
 // 双模式：demo 演示模式（全模拟数据、零请求、演示账号登录）/ api 接口模式（真实请求、真实登录）
-// 部署切换只改这一行 DEFAULT_APP_MODE；运行时可用 storage lm_app_mode 或 URL ?mode=api|demo 覆盖（联调免改代码）
+// DEFAULT_APP_MODE 是演示站（GitHub Pages/本地预览）的默认值。
+// 部署版判定：Web 路径为 /admin 或 /admin/*（后端 static/admin 内嵌部署）时恒默认 api
+// 且接口走同域，浏览器里旧的 storage lm_app_mode=demo 不得盖过部署默认——
+// 2027-01-03 实测打包时漏改临时 DEFAULT_APP_MODE、产物默认 demo 导致 /admin 进演示模式，
+// 故部署判定放运行时按路径识别，不再只靠打包时临时改配置。
+// 部署版显式 ?mode=demo|api 仅本次会话有效（内存覆盖、不落 storage，刷新回 api）；
+// 非部署版运行时可用 storage lm_app_mode 或 URL ?mode=api|demo 覆盖（联调免改代码）。
 export type AppMode = 'demo' | 'api'
 export const DEFAULT_APP_MODE: AppMode = 'demo'
 const MODE_STORAGE_KEY = 'lm_app_mode'
+// 部署版显式 ?mode= 的会话级覆盖（不落 storage，防旧 demo 长期盖住部署默认）
+let sessionModeOverride: string = ''
+export function isDeployedAdmin(): boolean {
+	// #ifdef WEB
+	try {
+		const p = window.location.pathname
+		return p == '/admin' || p.startsWith('/admin/')
+	} catch (_e: any) { return false }
+	// #endif
+	return false
+}
 export function getAppMode(): AppMode {
 	try {
 		// #ifdef WEB
 		const q = new URLSearchParams(window.location.search).get('mode')
 		if (q == 'api' || q == 'demo') {
-			// 写入 storage 保留：登录 reLaunch 丢查询串后不回落默认模式
-			try { uni.setStorageSync(MODE_STORAGE_KEY, q) } catch (_e2: any) {}
+			if (isDeployedAdmin()) {
+				// 部署版只记会话覆盖：登录 reLaunch 丢查询串后仍生效，刷新回默认 api
+				sessionModeOverride = q
+			} else {
+				// 写入 storage 保留：登录 reLaunch 丢查询串后不回落默认模式
+				try { uni.setStorageSync(MODE_STORAGE_KEY, q) } catch (_e2: any) {}
+			}
 			return q as AppMode
 		}
+		if (sessionModeOverride == 'api' || sessionModeOverride == 'demo') {
+			return sessionModeOverride as AppMode
+		}
+		// 部署版忽略旧 storage：默认 api，不被历史 demo 盖过
+		if (isDeployedAdmin()) return 'api'
 		// #endif
 		const saved = uni.getStorageSync(MODE_STORAGE_KEY) as string
 		if (saved == 'api' || saved == 'demo') return saved as AppMode
@@ -33,8 +60,18 @@ export function isApiMode(): boolean { return getAppMode() == 'api' }
 export function isDemoMode(): boolean { return getAppMode() == 'demo' }
 export function setAppMode(mode: string): AppMode {
 	try {
-		if (mode == 'api' || mode == 'demo') uni.setStorageSync(MODE_STORAGE_KEY, mode)
-		else uni.removeStorageSync(MODE_STORAGE_KEY)
+		if (mode == 'api' || mode == 'demo') {
+			if (isDeployedAdmin()) {
+				// 部署版不落 storage 并清掉旧值，避免下次刷新又被旧 demo 盖住
+				sessionModeOverride = mode
+				try { uni.removeStorageSync(MODE_STORAGE_KEY) } catch (_e2: any) {}
+			} else {
+				uni.setStorageSync(MODE_STORAGE_KEY, mode)
+			}
+		} else {
+			sessionModeOverride = ''
+			uni.removeStorageSync(MODE_STORAGE_KEY)
+		}
 	} catch (_e: any) {}
 	return getAppMode()
 }
@@ -49,8 +86,14 @@ export const PROD_API_BASE = 'https://xiaoyi.lmxiaoyi.cn'
 
 const STORAGE_KEY = 'lm_api_base'
 
-// 读取当前生效的后端 origin：storage 覆盖优先，其次默认值
+// 读取当前生效的后端 origin：部署版（/admin）恒同域，不被旧 lm_api_base 盖过；
+// 非部署版 storage 覆盖优先，其次默认值
 export function getHttpBaseUrl(): string {
+	// #ifdef WEB
+	if (isDeployedAdmin()) {
+		try { return window.location.origin } catch (_e0: any) {}
+	}
+	// #endif
 	try {
 		const saved = uni.getStorageSync(STORAGE_KEY) as string
 		if (saved != null && String(saved).trim().length > 0) {

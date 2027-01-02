@@ -48,9 +48,9 @@ api/
 | 请求 | 零请求（请求层硬拦截） | 真实请求（baseURL/token/401 刷新/统一解包） |
 | 登录 | 演示账号预填（super/123456 等） | 真实账号+后端验证码，可切演示账号兜底 |
 
-切换方式（优先级 URL > storage > 配置默认值）：
-1. 部署定版：改 `api/config.uts` 的 `DEFAULT_APP_MODE` 为 `'demo'` 或 `'api'` 后重新部署（GitHub Pages 现为 demo）。
-2. 运行时覆盖：URL 加 `?mode=api` / `?mode=demo`，或 storage 写 `lm_app_mode`（`setAppMode('api')`），刷新生效，联调免改代码。模式参数会写入 storage 保留，登录 `reLaunch` 丢查询串也不回落。
+切换方式：
+1. 部署版（后端内嵌 `/admin`）：运行时按路径判定，恒默认 api 且接口同域，浏览器旧 storage `lm_app_mode=demo` 不盖过；显式 `?mode=demo` 仅本次会话有效、刷新回 api。打包只需临时改 manifest base 为 `/admin/`，不再靠临时改 `DEFAULT_APP_MODE`（漏改曾导致 /admin 进演示模式）。
+2. 演示站（GitHub Pages/本地，默认 demo）：URL 加 `?mode=api` / `?mode=demo`，或 storage 写 `lm_app_mode`（`setAppMode('api')`），刷新生效，联调免改代码。模式参数会写入 storage 保留，登录 `reLaunch` 丢查询串也不回落。
 3. 开发直达（仅本地/内网预览主机，生产域名无效）：`?dev=1` 演示免登录直达，可带 `&page=/pages/xxx` 指定目标页；`?mode=api&token=<令牌>` 携带 token 直接进入走真实接口，token 无效 401 回登录页。详见根 README「开发直达参数」。
 4. 后端地址：默认测试服 80 反代 18000，storage `lm_api_base` 覆盖（见 config.uts）。
 

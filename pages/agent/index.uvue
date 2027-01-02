@@ -90,7 +90,34 @@
 
 				<!-- 输入区：居中大圆角输入框 -->
 				<view class="ag-composer-wrap">
+					<view v-if="ctxOpen" class="ag-ctx-mask" @click="ctxOpen = false"></view>
 					<view class="ag-composer">
+						<!-- 上下文用量面板：点发送按钮左侧圆圈展开，锚定输入框右上 -->
+						<view v-if="ctxOpen" class="ag-ctx-panel">
+							<view class="ag-ctx-head">
+								<text class="ag-ctx-title">上下文用量</text>
+								<text v-if="ctx.model.length > 0" class="ag-ctx-model">{{ ctx.model }}</text>
+								<view class="lm-flex-1"></view>
+								<text v-if="ctx.compressed" class="ag-ctx-chip ag-ctx-chip-warn">已压缩</text>
+								<text v-else class="ag-ctx-chip">未压缩</text>
+							</view>
+							<view class="ag-ctx-total">
+								<text class="ag-ctx-used" :style="'color:' + ctxColor + ';'">{{ fmtTokens(ctx.estimated_tokens) }}</text>
+								<text class="ag-ctx-limit">{{ ' / ' + fmtTokens(ctx.context_limit_tokens) + ' tokens' }}</text>
+								<view class="lm-flex-1"></view>
+								<text class="ag-ctx-pct" :style="'color:' + ctxColor + ';'">{{ ctxPctText }}</text>
+							</view>
+							<view class="ag-ctx-track"><view class="ag-ctx-bar" :style="'width:' + ctxBarPct.toString() + '%;background-color:' + ctxColor + ';'"></view></view>
+							<view v-for="row in ctxRows" :key="row.label" class="ag-ctx-row">
+								<text class="ag-ctx-row-label">{{ row.label }}</text>
+								<view class="ag-ctx-row-track"><view class="ag-ctx-row-bar" :style="'width:' + row.pct.toString() + '%;background-color:' + row.color + ';'"></view></view>
+								<text class="ag-ctx-row-val">{{ fmtTokens(row.tokens) }}</text>
+							</view>
+							<view class="ag-ctx-foot">
+								<text class="ag-ctx-foot-t">{{ '共 ' + ctx.message_count.toString() + ' 条消息' }}</text>
+								<text v-if="!apiMode" class="ag-ctx-foot-t">演示估算</text>
+							</view>
+						</view>
 						<view class="ag-input-box">
 							<lm-textarea v-model="input" placeholder="描述要做的事，Agent 会调用工具完成…" :rows="2" :height="52" :bare="true"></lm-textarea>
 						</view>
@@ -110,6 +137,11 @@
 								<text class="ag-tool-chip-t">工具</text>
 							</view>
 							<view class="lm-flex-1"></view>
+							<!-- 上下文进度圆圈：占比=usage_ratio，颜色随占比变，点击看明细 -->
+							<view class="ag-ctx-ring" @click="toggleCtx">
+								<image class="ag-ctx-ring-img" :src="ctxRingSrc" mode="aspectFit"></image>
+								<text class="ag-ctx-ring-t" :style="'color:' + ctxColor + ';'">{{ ctxPctText }}</text>
+							</view>
 							<view :class="sending || input.trim().length > 0 ? 'ag-send-btn' : 'ag-send-btn ag-send-btn-off'" @click="onSend">
 								<lm-icon :name="sending ? 'stop' : 'send'" :size="19" color="#FFFFFF"></lm-icon>
 							</view>
@@ -131,7 +163,7 @@
 	import { useWindow } from '../../utils/use-window.uts'
 	import { isApiMode } from '../../api/config.uts'
 	import aiApi, { toolCardMeta } from '../../api/modules/ai.uts'
-	import type { AssistantChatData, AssistantStreamEvent, AssistantStreamHandle, AssistantToolTrace } from '../../api/modules/ai.uts'
+	import type { AssistantChatData, AssistantContextUsage, AssistantStreamEvent, AssistantStreamHandle, AssistantToolTrace } from '../../api/modules/ai.uts'
 	import { normalizeAgentChart } from '../../utils/agent-chart.uts'
 	import { effectiveRegionId, viewLabel } from '../../utils/scope.uts'
 	import { mockAgentSessions } from '../../api/mock/agent.uts'
@@ -246,6 +278,146 @@
 		}
 		return model.value
 	})
+	const apiMode = isApiMode()
+
+	// ===== 上下文用量（发送按钮左侧进度圆圈 + 明细面板）=====
+	// 接口模式：进页/切会话拉 GET context，每轮 done 优先用 response.context_usage；
+	// 演示模式：按本地消息估算（系统+工具定义基数 + 各类文本折算），随消息自动变
+	const ctxOpen = ref<boolean>(false)
+	const ctxApi = ref<AssistantContextUsage | null>(null)
+	let ctxReqSeq = 0
+	function normalizeCtx(raw: any): AssistantContextUsage | null {
+		if (raw == null) return null
+		const num = (v: any): number => v != null && Number(v) > 0 ? Number(v) : 0
+		const est = num(raw.estimated_tokens)
+		const limit = num(raw.context_limit_tokens)
+		let ratio = raw.usage_ratio != null ? Number(raw.usage_ratio) : 0
+		if (!(ratio > 0) && limit > 0) ratio = est / limit
+		if (ratio < 0) ratio = 0
+		if (ratio > 1) ratio = 1
+		return {
+			message_count: num(raw.message_count), estimated_tokens: est, context_limit_tokens: limit,
+			usage_ratio: ratio, user_tokens: num(raw.user_tokens), assistant_tokens: num(raw.assistant_tokens),
+			reasoning_tokens: num(raw.reasoning_tokens), tool_result_tokens: num(raw.tool_result_tokens),
+			compressed: raw.compressed == true, model: raw.model != null ? String(raw.model) : ''
+		}
+	}
+	// 文本折算 token：汉字约 1 字 1 token，其余约 4 字 1 token（演示估算口径）
+	function estTokens(text: string): number {
+		let n = 0
+		for (let i: number = 0; i < text.length; i++) {
+			n += text.charCodeAt(i) > 255 ? 1 : 0.25
+		}
+		return Math.ceil(n)
+	}
+	const ctxDemo = computed<AssistantContextUsage>(() => {
+		let user = 0
+		let assistant = 0
+		let reasoning = 0
+		let tool = 0
+		let count = 0
+		const msgs = curSession.value.msgs
+		for (let i: number = 0; i < msgs.length; i++) {
+			const m = msgs[i]
+			if (m.text.length > 0) count++
+			if (m.me) { user += estTokens(m.text); continue }
+			assistant += estTokens(m.text)
+			for (let j: number = 0; j < m.blocks.length; j++) {
+				const b = m.blocks[j]
+				if (b.kind == 'thinking') reasoning += estTokens(b.body)
+				else if (b.kind == 'tool' || b.kind == 'error' || b.kind == 'approval') tool += estTokens(b.desc + b.code + b.body)
+			}
+		}
+		// 基数 = 系统提示 + 管理员工具定义（17 工具约 190 action 的 schema 本身就占一截）
+		const base = 9600
+		const limit = 64000
+		const est = base + user + assistant + reasoning + tool
+		return {
+			message_count: count, estimated_tokens: est, context_limit_tokens: limit,
+			usage_ratio: Math.min(1, est / limit), user_tokens: user, assistant_tokens: assistant,
+			reasoning_tokens: reasoning, tool_result_tokens: tool, compressed: false, model: modelLabel.value
+		}
+	})
+	const ctx = computed<AssistantContextUsage>(() => {
+		if (!apiMode) return ctxDemo.value
+		if (ctxApi.value != null) return ctxApi.value
+		return {
+			message_count: 0, estimated_tokens: 0, context_limit_tokens: 0, usage_ratio: 0,
+			user_tokens: 0, assistant_tokens: 0, reasoning_tokens: 0, tool_result_tokens: 0,
+			compressed: false, model: ''
+		}
+	})
+	const ctxColor = computed<string>(() => {
+		const r = ctx.value.usage_ratio
+		if (r > 0.85) return '#FA5150'
+		if (r >= 0.6) return '#E6A23C'
+		return '#377DFF'
+	})
+	const ctxPctText = computed<string>(() => {
+		const pct = ctx.value.usage_ratio * 100
+		return (pct > 0 && pct < 10 ? pct.toFixed(1) : Math.round(pct).toString()) + '%'
+	})
+	const ctxBarPct = computed<number>(() => Math.round(ctx.value.usage_ratio * 1000) / 10)
+	// 圆圈 SVG data-URI（同 lm-ring 做法）：轨道 + 占比弧，颜色随占比变
+	const ctxRingSrc = computed<string>(() => {
+		const c = 2 * Math.PI * 26
+		const dash = (ctx.value.usage_ratio * c).toFixed(1) + ' ' + c.toFixed(1)
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+			+ '<g transform="rotate(-90 32 32)">'
+			+ '<circle cx="32" cy="32" r="26" fill="none" stroke="#E6EAEB" stroke-width="7"/>'
+			+ '<circle cx="32" cy="32" r="26" fill="none" stroke="' + ctxColor.value + '" stroke-width="7" stroke-linecap="round" stroke-dasharray="' + dash + '"/>'
+			+ '</g></svg>'
+		let out = svg.split('#').join('%23')
+		out = out.split('<').join('%3C')
+		out = out.split('>').join('%3E')
+		out = out.split('"').join('%22')
+		out = out.split(' ').join('%20')
+		return 'data:image/svg+xml;charset=utf-8,' + out
+	})
+	type CtxRow = { label: string, tokens: number, pct: number, color: string }
+	const ctxRows = computed<CtxRow[]>(() => {
+		const c = ctx.value
+		// 条长按四类合计算构成（estimated 含系统/工具定义基数，按它算四条全贴零看不出构成）
+		const sum = c.user_tokens + c.assistant_tokens + c.reasoning_tokens + c.tool_result_tokens
+		const denom = sum > 0 ? sum : 1
+		const mk = (label: string, tokens: number, color: string): CtxRow => {
+			return { label: label, tokens: tokens, pct: Math.min(100, Math.round(tokens / denom * 1000) / 10), color: color }
+		}
+		return [
+			mk('用户消息', c.user_tokens, '#377DFF'),
+			mk('助手回复', c.assistant_tokens, '#13DEB9'),
+			mk('思考过程', c.reasoning_tokens, '#B7791F'),
+			mk('工具结果', c.tool_result_tokens, '#909399')
+		]
+	})
+	function fmtTokens(n: number): string {
+		if (n >= 1000000) return (n / 1000000).toFixed(2) + 'M'
+		if (n >= 1000) return (n / 1000).toFixed(1) + 'k'
+		return Math.round(n).toString()
+	}
+	function toggleCtx(): void {
+		ctxOpen.value = !ctxOpen.value
+		if (ctxOpen.value && apiMode) void refreshContext()
+	}
+	// 接口模式拉上下文用量（切会话竞态用序号丢弃过期响应）；失败静默保留旧值不打扰
+	async function refreshContext(): Promise<void> {
+		if (!apiMode) return
+		const seq = ++ctxReqSeq
+		const id = selId.value.startsWith('local-') ? '' : selId.value
+		try {
+			const data: any = await aiApi.assistantContext(id)
+			if (seq != ctxReqSeq) return
+			const usage = normalizeCtx(data)
+			if (usage != null) ctxApi.value = usage
+		} catch (_e: any) { }
+	}
+	// 每轮 done：优先 response.context_usage，没有再拉 context 接口
+	function applyDoneContext(data: AssistantChatData | null): void {
+		if (!apiMode) return
+		const usage = data != null ? normalizeCtx(data.context_usage) : null
+		if (usage != null) { ctxReqSeq++; ctxApi.value = usage; return }
+		void refreshContext()
+	}
 
 	// 滚到最新消息：scroll-top 每次换值才触发（同值不滚），用递增大值钳制到底部。
 	// 关键时序：必须在 DOM 更新后（nextTick）再下滚指令——旧实现与 snapshot 同步发出，
@@ -281,7 +453,7 @@
 	}
 	onMounted((): void => {
 		settleBottom()
-		if (isApiMode()) void loadConversations()
+		if (isApiMode()) { void loadConversations(); void refreshContext() }
 	})
 	function fmtConvTime(iso: string): string {
 		if (iso == null || iso.length < 16) return ''
@@ -319,6 +491,8 @@
 		selId.value = id
 		closeSide()
 		settleBottom()
+		ctxApi.value = null
+		void refreshContext()
 		if (!isApiMode() || id.startsWith('local-')) return
 		const sess = curSession.value
 		if (sess.msgs.length > 0) return
@@ -400,7 +574,7 @@
 		}
 		if (next.length == 0) next.push({ id: 'local-new', title: '新会话', desc: '描述要做的事开始', time: '刚刚', msgs: [welcomeMsg()] })
 		sessions.value = next
-		if (selId.value == id) selId.value = next[0].id
+		if (selId.value == id) { selId.value = next[0].id; ctxApi.value = null; void refreshContext() }
 		toast('会话已删除')
 	}
 	function newSession(): void {
@@ -414,45 +588,35 @@
 		selId.value = id
 		closeSide()
 		settleBottom()
+		ctxApi.value = null
+		void refreshContext()
 	}
-	function setBlockState(mi: number, bi: number, state: string): void {
+	// 审批续轮：批准/拒绝后以新一轮 AI 回复流式渲染（思考/工具卡/正文/计时复用 run 引擎），
+	// 审批卡先置「已批准 · 执行中/拒绝处理中」，本轮 done 后定格「已执行/已拒绝」；
+	// 失败/停止回退等待审批可重试（后端对重复审批应自行拦截）
+	type ApprovalRef = { mi: number, bi: number, id: string, approve: boolean, desc: string }
+	function onApprove(mi: number, bi: number): void { startApproval(mi, bi, true) }
+	function onReject(mi: number, bi: number): void { startApproval(mi, bi, false) }
+	function startApproval(mi: number, bi: number, approve: boolean): void {
+		if (sending.value) { toast('上一轮还在执行，等它跑完再审批'); return }
 		const msgs = realMsgs()
-		if (mi < 0 || mi >= msgs.length) return
-		const blocks = msgs[mi].blocks
-		if (bi < 0 || bi >= blocks.length) return
-		blocks[bi].state = state
-		refreshSessions()
+		if (mi < 0 || mi >= msgs.length || bi < 0 || bi >= msgs[mi].blocks.length) return
+		const block = msgs[mi].blocks[bi]
+		if (block.kind != 'approval' || block.state.length > 0) return
+		if (apiMode && block.ref.length == 0) { toast('审批单号缺失，无法提交'); return }
+		startRun('', { mi: mi, bi: bi, id: block.ref, approve: approve, desc: block.desc } as ApprovalRef)
 	}
-	function blockRef(mi: number, bi: number): string {
-		const msgs = realMsgs()
-		if (mi < 0 || mi >= msgs.length || bi < 0 || bi >= msgs[mi].blocks.length) return ''
-		return msgs[mi].blocks[bi].ref
-	}
-	async function onApprove(mi: number, bi: number): Promise<void> {
-		const id = blockRef(mi, bi)
-		if (isApiMode() && id.length > 0) {
-			try {
-				const res: any = await aiApi.assistantActionConfirm(id)
-				setBlockState(mi, bi, 'approved')
-				toast(res != null && res.message != null ? String(res.message) : '已批准并执行')
-			} catch (e: any) { toast('批准失败：' + errText(e)) }
-			return
+	// 审批卡状态写回所属会话（用户中途切走也写对会话，切回即见定格状态）
+	function setApprovalState(sessionId: string, mi: number, bi: number, state: string): void {
+		for (let i: number = 0; i < sessions.value.length; i++) {
+			const sess = sessions.value[i]
+			if (sess.id != sessionId) continue
+			if (mi >= 0 && mi < sess.msgs.length && bi >= 0 && bi < sess.msgs[mi].blocks.length) {
+				sess.msgs[mi].blocks[bi].state = state
+			}
+			break
 		}
-		setBlockState(mi, bi, 'approved')
-		toast('已批准，开始执行（演示）')
-	}
-	async function onReject(mi: number, bi: number): Promise<void> {
-		const id = blockRef(mi, bi)
-		if (isApiMode() && id.length > 0) {
-			try {
-				await aiApi.assistantActionCancel(id)
-				setBlockState(mi, bi, 'rejected')
-				toast('已拒绝，该操作不会执行')
-			} catch (e: any) { toast('拒绝失败：' + errText(e)) }
-			return
-		}
-		setBlockState(mi, bi, 'rejected')
-		toast('已拒绝，该操作不会执行')
+		if (selId.value == sessionId) refreshSessions()
 	}
 	function errText(e: any): string {
 		if (e != null && e.message != null && String(e.message).length > 0) return String(e.message)
@@ -462,6 +626,14 @@
 	function onRetry(mi: number, bi: number): void {
 		if (sending.value) return
 		const msgs = realMsgs()
+		// 审批续轮失败重试：摘掉失败回复，重新走 approve-stream/reject-stream
+		if (run != null && run.approval != null && mi == run.msgIdx && mi == msgs.length - 1) {
+			const ap = run.approval
+			msgs.splice(mi, 1)
+			refreshSessions()
+			startRun('', ap)
+			return
+		}
 		let userText = ''
 		for (let i: number = msgs.length - 1; i >= 0; i--) {
 			if (msgs[i].me) { userText = msgs[i].text; break }
@@ -470,7 +642,7 @@
 		if (mi == msgs.length - 1 && !msgs[mi].me) {
 			msgs.splice(mi, 1)
 			refreshSessions()
-			startRun(userText)
+			startRun(userText, null)
 		} else {
 			sendText(userText)
 		}
@@ -530,6 +702,8 @@
 		thinkElapsedMs: number
 		toolStartedAt: Map<string, number>
 		finished: boolean
+		// 审批续轮时指向原审批卡（普通对话轮为 null）
+		approval: ApprovalRef | null
 	}
 	let run: RunState | null = null
 	let batchTimer = 0
@@ -756,13 +930,19 @@
 			r.blocks.push(src)
 		}
 		snapshotRun()
+		// 审批续轮 done：审批卡定格已执行/已拒绝；上下文用量随 done 刷新
+		if (r.approval != null) {
+			setApprovalState(r.sessionId, r.approval.mi, r.approval.bi, r.approval.approve ? 'approved' : 'rejected')
+		}
+		applyDoneContext(data)
 		// 首轮落库后会话 ID/标题以服务端为准，并刷新历史列表
 		if (data != null && data.conversation_id != null && data.conversation_id.length > 0 && data.conversation_id != r.sessionId) {
 			const oldId = r.sessionId
 			const nextS: AgentSession[] = []
 			for (let i: number = 0; i < sessions.value.length; i++) {
 				const it = sessions.value[i]
-				nextS.push(it.id == oldId ? { id: data.conversation_id, title: r.userText.length > 20 ? r.userText.substring(0, 20) + '…' : r.userText, desc: '刚刚', time: '刚刚', msgs: it.msgs } : it)
+				const title = r.userText.length == 0 ? it.title : (r.userText.length > 20 ? r.userText.substring(0, 20) + '…' : r.userText)
+				nextS.push(it.id == oldId ? { id: data.conversation_id, title: title, desc: '刚刚', time: '刚刚', msgs: it.msgs } : it)
 			}
 			sessions.value = nextS
 			if (selId.value == oldId) selId.value = data.conversation_id
@@ -794,6 +974,8 @@
 		const desc = isApiMode() ? message + '（接口模式真实请求，检查登录与后端）' : message
 		r.blocks.push(blk('error', '请求失败', desc, r.duration))
 		flushSnapshot()
+		// 审批续轮失败：审批卡回退等待审批，错误卡重试可重新提交
+		if (r.approval != null) setApprovalState(r.sessionId, r.approval.mi, r.approval.bi, '')
 	}
 	// 停止按钮：中止请求/演示模拟，状态定格「已停止 · 用时 X」，已生成内容保留
 	function stopRun(): void {
@@ -813,6 +995,7 @@
 			}
 		}
 		flushSnapshot()
+		if (r.approval != null) setApprovalState(r.sessionId, r.approval.mi, r.approval.bi, '')
 	}
 	// 页面卸载：静默中止，不写状态
 	function abortRun(): void {
@@ -825,13 +1008,20 @@
 		const msgs = realMsgs()
 		msgs.push({ me: true, text: text, time: '刚刚', status: 'done', duration: '', streaming: false, startedAt: 0, blocks: [] as AgentBlock[] })
 		refreshSessions()
-		startRun(text)
+		startRun(text, null)
 	}
-	// 发送后立即：思考块 running 展开 + 秒表起跑，事件增量往里填
-	function startRun(text: string): void {
+	// 发送后立即：思考块 running 展开 + 秒表起跑，事件增量往里填。
+	// approval 非空 = 审批续轮：不追加用户消息，审批卡先置执行中，响应即新一轮回复
+	function startRun(text: string, approval: ApprovalRef | null): void {
 		if (sending.value) return
 		const msgs = realMsgs()
-		const ctx = blk('context', '', isApiMode() ? viewLabel() : '演示模式', '')
+		if (approval != null && approval.mi < msgs.length && approval.bi < msgs[approval.mi].blocks.length) {
+			msgs[approval.mi].blocks[approval.bi].state = approval.approve ? 'executing' : 'rejecting'
+		}
+		const ctxDesc = approval != null
+			? (approval.approve ? '审批已批准 · 继续执行' : '审批已拒绝 · 汇报处理')
+			: (isApiMode() ? viewLabel() : '演示模式')
+		const ctx = blk('context', '', ctxDesc, '')
 		const th = blk('thinking', '', '', '0.0 秒')
 		th.state = 'running'
 		const runStartedAt = Date.now()
@@ -852,11 +1042,24 @@
 			thinkStartedAt: runStartedAt,
 			thinkElapsedMs: 0,
 			toolStartedAt: new Map<string, number>(),
-			finished: false
+			finished: false,
+			approval: approval
 		}
 		sending.value = true
 		settleBottom()
-		if (isApiMode()) { apiReplyStream(text) } else { demoReply() }
+		if (isApiMode()) {
+			if (approval != null) { apiApprovalStream(approval) } else { apiReplyStream(text) }
+		} else if (approval != null) { demoApprovalReply(approval) } else { demoReply(text) }
+	}
+	// 接口模式审批续轮：approve-stream/reject-stream，body {conversation_id, region_id}
+	function apiApprovalStream(approval: ApprovalRef): void {
+		const body: any = {}
+		if (!selId.value.startsWith('local-')) body.conversation_id = selId.value
+		const rid = effectiveRegionId()
+		if (rid > 0) body.region_id = rid.toString()
+		runHandle = approval.approve
+			? aiApi.assistantActionApproveStream(approval.id, body, onStreamEvent)
+			: aiApi.assistantActionRejectStream(approval.id, body, onStreamEvent)
 	}
 	// 接口模式：SSE 流式（降级逻辑在 ai.uts assistantChatStream 内），演示模式零请求不进这里
 	function apiReplyStream(text: string): void {
@@ -871,16 +1074,46 @@
 		if (rid > 0) body.region_id = rid.toString()
 		runHandle = aiApi.assistantChatStream(body, onStreamEvent)
 	}
-	// 演示模式：同样实时——模拟思考增量+工具逐个（含图表工具卡）+正文流式（含 chart 代码块），
-	// 总耗时/工具耗时全是真实计时定格
-	function demoReply(): void {
+	// 演示模式普通轮：思考增量+工具逐个（含图表工具卡）+正文流式（含 chart 代码块）；
+	// 指令含危险操作（关单/发券）时 done 带 pending_action 生成审批卡，走审批续轮演示
+	function demoReply(text: string): void {
+		const risky = text.includes('关掉') || text.includes('关闭') || text.includes('优惠券') || text.includes('发一张')
 		const thinkChunks: string[] = ['先确认目标和影响范围，', '再查待发货订单和待审笔记，', '最后把近 7 日订单量画成图表，方便一眼看趋势。']
-		const full = '**已处理完成**，核对结果如下：\n\n| 项目 | 数量 | 状态 |\n| --- | --- | --- |\n| 待发货订单 | 128 单 | 已核对 |\n| 待审笔记 | 36 篇 | 已核对 |\n\n待发货订单状态占比：\n\n```chart\n{"chart_type":"ring","title":"待发货订单状态占比","categories":["正常待发","超时未处理","已催单"],"series":[{"name":"订单量","data":[86,23,19]}]}\n```\n\n- 超时订单按审批结果执行\n- 优惠券已同步发放\n\n需要我继续下一步吗？'
+		const ending = risky
+			? '\n\n其中关闭超时订单与发放优惠券属于危险操作，已生成审批卡，批准后我再执行。'
+			: '\n\n- 超时订单按审批结果执行\n- 优惠券已同步发放\n\n需要我继续下一步吗？'
+		const full = '**已核对完成**，结果如下：\n\n| 项目 | 数量 | 状态 |\n| --- | --- | --- |\n| 待发货订单 | 128 单 | 已核对 |\n| 待审笔记 | 36 篇 | 已核对 |\n\n待发货订单状态占比：\n\n```chart\n{"chart_type":"ring","title":"待发货订单状态占比","categories":["正常待发","超时未处理","已催单"],"series":[{"name":"订单量","data":[86,23,19]}]}\n```' + ending
 		const toolDefs: AssistantToolTrace[] = [
 			{ round: 1, tool: 'admin_commerce', action: 'orders', status: 'done', duration_ms: 0, detail: '待发货 128 单，其中超时未处理 23 单', permission: '', scope: '', target: '待发货', args_summary: '', chart: null },
 			{ round: 1, tool: 'admin_moderate', action: 'notes', status: 'done', duration_ms: 0, detail: '待审 36 篇，疑似违规 5 篇', permission: '', scope: '', target: '待审队列', args_summary: '', chart: null },
 			{ round: 2, tool: 'admin_chart', action: 'render_chart', status: 'done', duration_ms: 0, detail: '近 7 日订单量柱状图已生成', permission: '', scope: '', target: '近 7 日', args_summary: '', chart: { chart_type: 'bar', title: '近 7 日订单量', categories: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'], series: [{ name: '订单量', data: [312, 356, 298, 401, 468, 529, 487] }, { name: '退款量', data: [12, 9, 15, 11, 18, 21, 16] }] } }
 		] as AssistantToolTrace[]
+		const pending: any = risky ? {
+			id: 'demo-' + Date.now().toString(), tool: 'admin_operate', action: 'coupon_issue',
+			title: '批量关闭超时订单并发券',
+			summary: '批量关闭 23 单超时订单，并给 41 位用户各发一张 10 元优惠券',
+			details: [{ label: '关闭订单', value: '23 单' }, { label: '发放优惠券', value: '41 张 · 10 元 · 有效期 7 天' }],
+			expires_at: '', replaced_summary: ''
+		} : null
+		demoStream(thinkChunks, toolDefs, full, pending)
+	}
+	// 演示模式审批续轮：批准后 AI 流式执行汇报（思考+工具卡+正文），拒绝则汇报未执行
+	function demoApprovalReply(approval: ApprovalRef): void {
+		if (approval.approve) {
+			const thinkChunks: string[] = ['已收到批准，开始执行审批操作，', '执行后逐项核对结果再汇报。']
+			const toolDefs: AssistantToolTrace[] = [
+				{ round: 1, tool: 'admin_operate', action: 'coupon_issue', status: 'done', duration_ms: 0, detail: '执行完成：' + approval.desc, permission: '', scope: '', target: '审批操作', args_summary: approval.desc, chart: null }
+			] as AssistantToolTrace[]
+			const full = '**已执行完成**\n\n' + approval.desc + '\n\n执行结果已核对无误，相关用户会收到通知。'
+			demoStream(thinkChunks, toolDefs, full, null)
+		} else {
+			const thinkChunks: string[] = ['已收到拒绝，', '不执行该操作，也不动任何数据。']
+			const full = '已按你的决定取消该操作，未做任何变更。\n\n需要换个方案处理时再告诉我。'
+			demoStream(thinkChunks, [] as AssistantToolTrace[], full, null)
+		}
+	}
+	// 演示流式引擎：思考增量→工具逐个（耗时实测）→正文逐字→done（可带待审批卡）
+	function demoStream(thinkChunks: string[], toolDefs: AssistantToolTrace[], full: string, pending: any): void {
 		let stage = 0
 		let pos = 0
 		let toolIdx = 0
@@ -922,7 +1155,7 @@
 			const resp: AssistantChatData = {
 				conversation_id: '', content: full, reasoning_content: thinkChunks.join(''),
 				tool_mode: '', tool_rounds: 1, tool_trace: toolDefs, scope: '演示模式', scope_region_id: '',
-				granted_tools: [] as string[], pending_action: null, model: '', usage: null, call_log_id: '', elapsed_ms: 0
+				granted_tools: [] as string[], pending_action: pending, model: '', usage: null, call_log_id: '', elapsed_ms: 0, context_usage: null
 			} as AssistantChatData
 			// done 对账的 tool_trace 带上每张卡实测的 duration_ms，与卡上定格值一致
 			for (let i: number = 0; i < toolDefs.length && i < measuredMs.length; i++) {

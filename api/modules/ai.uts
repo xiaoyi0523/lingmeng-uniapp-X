@@ -36,7 +36,11 @@
 // 对照来源：灵萌 uniapp/pages_admin/utils/api/ai.uts（assistantChat/Confirm/Cancel）
 // 后端：POST /api/v1/admin/ai-assistant/chat（非流式，一轮返回 content+tool_trace+pending_action）
 //       POST /api/v1/admin/ai-assistant/chat/stream（SSE 流式：reasoning/content 增量+tool_start/tool_done+done）
-//       POST /api/v1/admin/ai-assistant/actions/:id/confirm|cancel
+//       POST /api/v1/admin/ai-assistant/actions/:id/confirm|cancel（旧接口，流式未上线时降级用）
+//       POST /api/v1/admin/ai-assistant/actions/:id/approve-stream|reject-stream
+//            body {conversation_id, region_id}，SSE 事件同 chat/stream，响应即新一轮 AI 回复
+//       GET  /api/v1/admin/ai-assistant/context?conversation_id= 上下文用量（done response
+//            亦带 context_usage 同结构）
 //       GET  /api/v1/admin/ai-assistant/audits
 // 管理员工具集（admintools 管理员层）：17 工具约 190 action，覆盖后台全功能域
 // 只读 13：admin_overview/admin_users/admin_content/admin_commerce/admin_reviews/admin_ai/
@@ -123,6 +127,19 @@ export type AssistantPendingAction = {
 	expires_at: string
 	replaced_summary: string
 }
+// 上下文用量：GET /admin/ai-assistant/context 与 done response.context_usage 同结构
+export type AssistantContextUsage = {
+	message_count: number
+	estimated_tokens: number
+	context_limit_tokens: number
+	usage_ratio: number
+	user_tokens: number
+	assistant_tokens: number
+	reasoning_tokens: number
+	tool_result_tokens: number
+	compressed: boolean
+	model: string
+}
 export type AssistantChatData = {
 	conversation_id: string
 	content: string
@@ -138,6 +155,8 @@ export type AssistantChatData = {
 	usage: any
 	call_log_id: string
 	elapsed_ms: number
+	// 本轮结束后的上下文用量（旧后端不带，页面规范化兜底后改拉 context 接口）
+	context_usage: AssistantContextUsage | null
 }
 
 // 流式事件（POST /admin/ai-assistant/chat/stream，SSE data: JSON，字段直接后端真实名）：
@@ -250,12 +269,15 @@ export function toolCardMeta(tool: string, action: string): { title: string, ico
 	return { title: title, icon: icon, domain: domain }
 }
 
-// 运营助手流式对话：WEB 用 fetch + ReadableStream 增量解析 SSE（跨 chunk 半行缓冲、
-// 多行 data 累积），AbortController 可中止；非 WEB / 流式不可用（无 fetch/ReadableStream、
-// 接口 404/405/501 未上线）降级旧 assistantChat 并把结果转成 done 事件。
+// 运营助手流式请求（对话 chat/stream 与审批 approve-stream/reject-stream 共用）：
+// WEB 用 fetch + ReadableStream 增量解析 SSE（跨 chunk 半行缓冲、多行 data 累积），
+// AbortController 可中止；非 WEB / 流式不可用（无 fetch/ReadableStream、接口
+// 404/405/501 未上线）走 fallbackFn 降级旧接口并把结果转成 done 事件。
 // 网络中断 / 服务端 error 事件统一转 error 事件（已中止不发事件，页面自行定格「已停止」）。
 // 演示模式零请求由页面分流，本函数只在接口模式调用。
-export function assistantChatStream(body: any, onEvent: (ev: AssistantStreamEvent) => void): AssistantStreamHandle {
+type StreamEmit = (raw: any) => void
+function assistantStream(path: string, body: any, onEvent: (ev: AssistantStreamEvent) => void,
+	fallbackFn: (emit: StreamEmit, emitError: (message: string) => void, startedAt: number) => void): AssistantStreamHandle {
 	const startedAt = Date.now()
 	let aborted = false
 	let finished = false
@@ -283,12 +305,7 @@ export function assistantChatStream(body: any, onEvent: (ev: AssistantStreamEven
 	// 降级：旧非流式接口一轮返回，转 start + done（失败转 error）；中止后结果直接丢弃
 	function fallback(): void {
 		emit({ type: 'start', elapsed_ms: 0 })
-		apiClient.post('/admin/ai-assistant/chat', body, { timeoutTier: 'long' }).then((data: any): void => {
-			const elapsed = data != null && data.elapsed_ms != null && Number(data.elapsed_ms) > 0 ? Number(data.elapsed_ms) : Date.now() - startedAt
-			emit({ type: 'done', elapsed_ms: elapsed, response: data })
-		}).catch((e: any): void => {
-			emitError(e != null && e.message != null && String(e.message).length > 0 ? String(e.message) : '请求失败')
-		})
+		fallbackFn(emit, emitError, startedAt)
 	}
 
 	// #ifdef WEB
@@ -308,7 +325,7 @@ export function assistantChatStream(body: any, onEvent: (ev: AssistantStreamEven
 	// #endif
 
 	async function runWebStream(w: any): Promise<void> {
-		const url = getHttpBaseUrl() + API_PATH_PREFIX + '/admin/ai-assistant/chat/stream'
+		const url = getHttpBaseUrl() + API_PATH_PREFIX + path
 		let retried401 = false
 		while (true) {
 			let res: any = null
@@ -413,6 +430,42 @@ export function assistantChatStream(body: any, onEvent: (ev: AssistantStreamEven
 	} as AssistantStreamHandle
 }
 
+function streamErrText(e: any): string {
+	return e != null && e.message != null && String(e.message).length > 0 ? String(e.message) : '请求失败'
+}
+// 流式对话：降级旧 assistantChat 一轮返回转 done
+export function assistantChatStream(body: any, onEvent: (ev: AssistantStreamEvent) => void): AssistantStreamHandle {
+	return assistantStream('/admin/ai-assistant/chat/stream', body, onEvent,
+		(emit: StreamEmit, emitError: (message: string) => void, startedAt: number): void => {
+			apiClient.post('/admin/ai-assistant/chat', body, { timeoutTier: 'long' }).then((data: any): void => {
+				const elapsed = data != null && data.elapsed_ms != null && Number(data.elapsed_ms) > 0 ? Number(data.elapsed_ms) : Date.now() - startedAt
+				emit({ type: 'done', elapsed_ms: elapsed, response: data })
+			}).catch((e: any): void => { emitError(streamErrText(e)) })
+		})
+}
+// 审批续轮流式：批准/拒绝后后端执行并以新一轮 AI 回复流式返回（事件同 chat/stream）；
+// 流式接口未上线时降级旧 confirm/cancel，执行回执文案转 done 正文（无工具轨迹不冒充）
+export function assistantActionStream(id: string, approve: boolean, body: any, onEvent: (ev: AssistantStreamEvent) => void): AssistantStreamHandle {
+	const seg = approve ? 'approve-stream' : 'reject-stream'
+	return assistantStream('/admin/ai-assistant/actions/' + encodeURIComponent(id) + '/' + seg, body, onEvent,
+		(emit: StreamEmit, emitError: (message: string) => void, startedAt: number): void => {
+			const legacy = approve ? 'confirm' : 'cancel'
+			apiClient.post('/admin/ai-assistant/actions/' + encodeURIComponent(id) + '/' + legacy, {}, { timeoutTier: 'long' }).then((data: any): void => {
+				const msg = data != null && data.message != null && String(data.message).length > 0
+					? String(data.message) : (approve ? '已批准并执行' : '已拒绝，该操作不会执行')
+				emit({
+					type: 'done', elapsed_ms: Date.now() - startedAt,
+					response: {
+						conversation_id: body != null && body.conversation_id != null ? String(body.conversation_id) : '',
+						content: msg, reasoning_content: '', tool_mode: '', tool_rounds: 0,
+						tool_trace: [] as any[], scope: '', scope_region_id: '', granted_tools: [] as string[],
+						pending_action: null, model: '', usage: null, call_log_id: '', elapsed_ms: 0, context_usage: null
+					}
+				})
+			}).catch((e: any): void => { emitError(streamErrText(e)) })
+		})
+}
+
 const aiApi: any = {
 	// 通用真实调用：showError:false 由页面统一弹一处
 	get(path: string, params: any): Promise<any> {
@@ -446,6 +499,17 @@ const aiApi: any = {
 	},
 	assistantActionCancel(id: string): Promise<any> {
 		return apiClient.post('/admin/ai-assistant/actions/' + encodeURIComponent(id) + '/cancel', {})
+	},
+	// 审批续轮流式：body {conversation_id, region_id}，事件同 chat/stream
+	assistantActionApproveStream(id: string, body: any, onEvent: (ev: AssistantStreamEvent) => void): AssistantStreamHandle {
+		return assistantActionStream(id, true, body, onEvent)
+	},
+	assistantActionRejectStream(id: string, body: any, onEvent: (ev: AssistantStreamEvent) => void): AssistantStreamHandle {
+		return assistantActionStream(id, false, body, onEvent)
+	},
+	// 上下文用量：conversation_id 为空查新会话口径（模型上限等），失败由页面静默保留旧值
+	assistantContext(conversationId: string): Promise<any> {
+		return apiClient.get('/admin/ai-assistant/context', { conversation_id: conversationId }, { showError: false }) as Promise<any>
 	},
 	assistantAudits(params?: any): Promise<any> {
 		return apiClient.get('/admin/ai-assistant/audits', params || {})

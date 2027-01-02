@@ -1,4 +1,4 @@
-// 系统/工具接口（批次A 链接解析先行对接）：页面字段直接用后端真实字段名，
+// 系统/工具接口（批次A 链接解析 + 批次C 系统设置 12 页对接）：页面字段直接用后端真实字段名，
 // 无字段映射层；本文件只做真实请求转发，通用小工具复用 content.uts 并转发导出。
 // 业务路径不带 /api/v1 前缀（client 自动补）。演示模式请求层硬拦截零请求，
 // 页面按 isApiMode() 分流，演示数据与接口返回同结构。雪花 ID 全程字符串。
@@ -20,8 +20,37 @@
 // 用量 GET /admin/media-parse/usage?hours=（since_hours/total/success/failed/items）
 // 激励广告 GET/PUT/DELETE /admin/media-parse/ad-config/:region_id
 //   （configured/region_id/source/enabled/ad_unit_id/required_watches/free_days）
+//
+// 系统设置 12 页真实端点（批次C 联调核实，全平台级无区域维度）：
+// 系统配置 GET/PUT /system/configs、GET /system/configs/media-deps、
+//   POST /system/configs/storage-test|amap-test|ip-location-test|sms-test|
+//   wechat-token-refresh|alipay-fund-overview（system.config:read/write）
+// 全局违禁词 GET/POST /system/forbidden-words、PUT/DELETE /:id、POST /:id/reset-hits、
+//   GET /system/forbidden-words/stats、POST /batch-delete|batch-update|batch-reset-hits、
+//   GET/PUT /system/forbidden-word-settings（system.forbidden_word:read/write）
+// MCP GET /mcp/status、GET /admin/mcp/keys、POST /admin/mcp/keys/:id/revoke、
+//   POST /admin/mcp/keys/batch-revoke、GET /admin/mcp/call-logs、
+//   GET/PUT /admin/mcp/tool-policies、POST /admin/mcp/tool-policies/batch-update（system.mcp:read/write）
+// 网站信息 GET/PUT /system/site-config（system.site:write）、GET /system/rich-text-documents
+// 我的模块 GET /system/license/owned-modules、GET /system/license/status、
+//   POST /system/license/sync-remote（system.config:read/write）
+// 邮箱配置 GET/PUT /system/email-config、POST /system/email-config/test（system.email:read/write/test）
+// 公众号 /system/wechat-official-account/*（overview/server-config/fans/messages/
+//   auto-replies/menu/tags/mass-send/materials/publish/datacube，system.wechat_oa:read/write）
+// 小程序上传 /system/mp-weixin/*（status/settings/install-ci/upload-zip/upload-key/
+//   upload-logo/logo/preview-qrcode/preview/upload，system.mp_weixin:read/update）
+// 系统缓存 GET /system/redis-cache?keyword=、GET /preview?key=、DELETE ?key=、
+//   POST /batch-delete、DELETE /all?confirm=true（system.cache:read/write）
+// 库表治理 GET /system/schema/check|repairable-summary、POST /system/schema/repair、
+//   GET /system/schema/jobs/:id、GET /system/migrations/version|status、
+//   POST /system/migrations/up|down（system.schema:read/write）
+// 数据库同步 GET /system/data-admin/tables、POST search|update-preview|update-execute|
+//   replace-preview|replace-execute（system.data_admin:read/update/write）
+// 超级管理员转账 GET/POST /admin/transfer-orders、GET /:id、POST /:id/query|cancel、
+//   POST /batch-cancel（仅超级管理员，无权限码）
 
 import api from '../client.uts'
+import type { UploadOptions } from '../types.uts'
 
 export { rowsOf, totalOf, errText, toastErr, fmtTime, fmtDate, toEpoch, toIso, loadRegionOpts } from './content.uts'
 export type { Opt } from './content.uts'
@@ -42,6 +71,29 @@ const systemApi: any = {
 	},
 	del(path: string, body: any = null): Promise<any> {
 		return api.del(path, body, { showError: false }) as Promise<any>
+	},
+	// 长任务（库表检查/修复预演、数据同步预演、公众号同步、MCP 策略全量）走 long 超时分级
+	getLong(path: string, params: any): Promise<any> {
+		return api.get(path, params, { showError: false, timeoutTier: 'long' }) as Promise<any>
+	},
+	postLong(path: string, body: any): Promise<any> {
+		return api.post(path, body, { showError: false, timeoutTier: 'long' }) as Promise<any>
+	},
+	putLong(path: string, body: any): Promise<any> {
+		return api.put(path, body, { showError: false, timeoutTier: 'long' }) as Promise<any>
+	},
+	// multipart 上传（小程序 zip/密钥/logo、公众号素材）：字段名与 formData 由页面按后端约定传，
+	// upload 返回 {statusCode,data:统一响应体}，此处解包到 data，业务错误抛 message 由页面承接
+	upload(path: string, filePath: string, name: string, formData: any): Promise<any> {
+		const opts: UploadOptions = { name: name, formData: formData, showError: false } as UploadOptions
+		return (api.upload(path, filePath, opts) as Promise<any>).then((res: any): any => {
+			const body: any = res != null ? res.data : null
+			if (body != null && body.code != null && Number(body.code) != 0 && Number(body.code) != 200) {
+				throw new Error(body.message != null && String(body.message).length > 0 ? String(body.message) : '上传失败')
+			}
+			if (body != null && body.data !== undefined) return body.data
+			return body
+		})
 	}
 }
 export default systemApi as any

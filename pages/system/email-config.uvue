@@ -2,7 +2,7 @@
 	<!-- 邮箱配置：复刻 lingmeng admin system/email-config.uvue 业务（发信开关、
 	     SMTP 服务器主机/端口/加密方式/用户名/密码、发件人名称与邮箱、
 	     发送测试邮件、系统信息配置 ID/创建时间/更新时间、保存确认），
-	     UI 用 Pro X 组件重构，全模拟数据不接接口，保存与测试真实作用于本地数据，
+	     UI 用 Pro X 组件重构；双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名，
 	     密码掩码且留空不修改。本页为平台全局配置，不随区域切换，
 	     区域无独立邮箱配置、不做兜底继承 -->
 	<lm-shell title="邮箱配置" crumb="系统设置" active-module="settings" active-page="/system/email-config">
@@ -12,7 +12,7 @@
 					<text class="lm-desc-lg lm-flex-mr">全局 SMTP 发信参数；密码仅存储哈希，界面不显示明文</text>
 					<view class="lm-btn-row">
 						<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-						<view class="lm-ml16"><lm-btn cls="primary" text="保存配置" @click="askSave"></lm-btn></view>
+						<view class="lm-ml16"><lm-btn perm="system.email:write" cls="primary" text="保存配置" @click="askSave"></lm-btn></view>
 					</view>
 				</view>
 				<view class="lm-wrap-row lm-mt24">
@@ -102,7 +102,7 @@
 						</view>
 					</view>
 					<view class="lm-btn-row sy-acts-end">
-						<lm-btn cls="primary" text="保存配置" @click="askSave"></lm-btn>
+						<lm-btn perm="system.email:write" cls="primary" text="保存配置" @click="askSave"></lm-btn>
 					</view>
 				</view>
 			</lm-card>
@@ -123,7 +123,7 @@
 					</view>
 					<text v-if="testResult.length > 0" class="sy-result">{{ testResult }}</text>
 					<view class="lm-btn-row sy-acts-end">
-						<lm-btn perm="lingmeng:system-email-config:execute" cls="primary" text="发送测试邮件" @click="sendTest"></lm-btn>
+						<lm-btn perm="system.email:test" cls="primary" text="发送测试邮件" @click="sendTest"></lm-btn>
 					</view>
 				</view>
 			</lm-card>
@@ -132,7 +132,7 @@
 				<text class="lm-card-title">系统信息</text>
 				<view class="sy-kv-row">
 					<text class="sy-kv-k">配置 ID</text>
-					<text class="sy-kv-v">{{ metaId > 0 ? metaId.toString() : '-' }}</text>
+					<text class="sy-kv-v">{{ metaId.length > 0 ? metaId : '-' }}</text>
 				</view>
 				<view class="sy-kv-row">
 					<text class="sy-kv-k">创建时间</text>
@@ -150,29 +150,36 @@
 </template>
 
 <script setup lang="uts">
-	import { ref } from 'vue'
+	import { ref, onMounted } from 'vue'
 	import type { ConfirmInfo } from '../../utils/types.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import systemApi, { toastErr, fmtTime } from '../../api/modules/system.uts'
 
-	// 字段对照源 email-config.uvue 与 EmailConfigDetailResponse：
-	// id/enabled/smtp_host/smtp_port/encryption(none/ssl/starttls)/smtp_username/
-	// smtp_password_set/from_name/from_address/created_at/updated_at；测试收件人 to
+	const isApi = isApiMode()
+	// 字段为后端真实名（EmailConfigDetailResponse）：id/enabled/smtp_host/smtp_port/
+	// encryption(none/ssl/starttls)/smtp_username/smtp_password_set/from_name/
+	// from_address/created_at/updated_at（epoch 秒）；更新另含 smtp_password（留空不改），
+	// 测试发送 body {to}。演示数据与接口返回同结构。
 	type EncryptionOpt = { label: string, value: string }
-	type SavedConfig = {
-		enabled: boolean, host: string, port: string, encryption: string,
-		username: string, fromName: string, fromAddress: string
+	type EmailConfig = {
+		id: string, enabled: boolean, smtp_host: string, smtp_port: number,
+		smtp_username: string, smtp_password_set: boolean, from_address: string,
+		from_name: string, encryption: string, created_at: number, updated_at: number
 	}
 
 	const encryptionTabs: EncryptionOpt[] = [
 		{ label: '无 (none)', value: 'none' }, { label: 'SSL', value: 'ssl' }, { label: 'STARTTLS', value: 'starttls' }
 	]
 	// 已保存快照：刷新回填、测试邮件以保存值为准（对照源保存后再测）
-	const saved = ref<SavedConfig>({
-		enabled: true, host: 'smtp.exmail.qq.com', port: '465', encryption: 'ssl',
-		username: 'noreply@lingmeng.example', fromName: '灵萌', fromAddress: 'noreply@lingmeng.example'
+	const saved = ref<EmailConfig>({
+		id: '1', enabled: true, smtp_host: 'smtp.exmail.qq.com', smtp_port: 465,
+		smtp_username: 'noreply@lingmeng.example', smtp_password_set: true,
+		from_address: 'noreply@lingmeng.example', from_name: '灵萌', encryption: 'ssl',
+		created_at: 1793672640, updated_at: 1798642800
 	})
-	const metaId = ref(1)
-	const createdAt = ref('2026-11-03 10:24:00')
-	const updatedAt = ref('2026-12-30 18:20:00')
+	const metaId = ref('1')
+	const createdAt = ref(fmtTime(1793672640))
+	const updatedAt = ref(fmtTime(1798642800))
 	const passwordSet = ref(true)
 	const formEnabled = ref(true)
 	const formHost = ref('smtp.exmail.qq.com')
@@ -199,17 +206,34 @@
 		const n: number = parseInt(s)
 		return isNaN(n) ? -1 : n
 	}
+	function applyConfig(c: EmailConfig): void {
+		saved.value = c
+		metaId.value = String(c.id)
+		createdAt.value = c.created_at > 0 ? fmtTime(c.created_at) : ''
+		updatedAt.value = c.updated_at > 0 ? fmtTime(c.updated_at) : ''
+		passwordSet.value = c.smtp_password_set
+		fillFromSaved()
+	}
 	function fillFromSaved(): void {
 		formEnabled.value = saved.value.enabled
-		formHost.value = saved.value.host
-		formPort.value = saved.value.port
-		formEncryption.value = saved.value.encryption
-		formUsername.value = saved.value.username
+		formHost.value = saved.value.smtp_host
+		formPort.value = saved.value.smtp_port > 0 ? saved.value.smtp_port.toString() : ''
+		formEncryption.value = saved.value.encryption.length > 0 ? saved.value.encryption : 'none'
+		formUsername.value = saved.value.smtp_username
 		formPassword.value = ''
-		formFromName.value = saved.value.fromName
-		formFromAddress.value = saved.value.fromAddress
+		formFromName.value = saved.value.from_name
+		formFromAddress.value = saved.value.from_address
 	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await systemApi.get('/system/email-config', {})
+			if (data != null) applyConfig(data as EmailConfig)
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
 	function onRefresh(): void {
+		if (isApi) { load(); return }
 		fillFromSaved()
 		uni.showToast({ title: '已刷新邮箱配置', icon: 'none' })
 	}
@@ -220,25 +244,39 @@
 		}
 		confirmOpen.value = true
 	}
-	function onConfirmSave(): void {
+	async function onConfirmSave(): Promise<void> {
 		confirmOpen.value = false
 		const port: number = parsePort()
-		saved.value = {
-			enabled: formEnabled.value,
-			host: formHost.value.trim(),
-			port: port > 0 ? port.toString() : '',
-			encryption: formEncryption.value,
-			username: formUsername.value.trim(),
-			fromName: formFromName.value.trim(),
-			fromAddress: formFromAddress.value.trim()
+		if (isApi) {
+			try {
+				const body: any = {
+					enabled: formEnabled.value, smtp_host: formHost.value.trim(),
+					smtp_port: port, encryption: formEncryption.value,
+					smtp_username: formUsername.value.trim(),
+					from_name: formFromName.value.trim(), from_address: formFromAddress.value.trim()
+				}
+				if (formPassword.value.length > 0) body.smtp_password = formPassword.value
+				const data: any = await systemApi.put('/system/email-config', body)
+				if (data != null && data.id != null) applyConfig(data as EmailConfig)
+				else await load()
+				uni.showToast({ title: '配置已保存', icon: 'none' })
+			} catch (e: any) { toastErr(e) }
+			return
 		}
-		if (formPassword.value.length > 0) passwordSet.value = true
-		formPassword.value = ''
-		updatedAt.value = '2027-01-01 08:56:00'
+		saved.value = {
+			id: saved.value.id, enabled: formEnabled.value, smtp_host: formHost.value.trim(),
+			smtp_port: port, encryption: formEncryption.value,
+			smtp_username: formUsername.value.trim(),
+			smtp_password_set: passwordSet.value || formPassword.value.length > 0,
+			from_name: formFromName.value.trim(), from_address: formFromAddress.value.trim(),
+			created_at: saved.value.created_at, updated_at: Math.floor(Date.now() / 1000)
+		}
+		passwordSet.value = saved.value.smtp_password_set
+		updatedAt.value = fmtTime(saved.value.updated_at)
 		fillFromSaved()
 		uni.showToast({ title: '配置已保存', icon: 'none' })
 	}
-	function sendTest(): void {
+	async function sendTest(): Promise<void> {
 		const to: string = testTo.value.trim()
 		if (to.length == 0) {
 			uni.showToast({ title: '请输入收件人邮箱', icon: 'none' })
@@ -248,17 +286,29 @@
 			uni.showToast({ title: '收件人邮箱格式不正确', icon: 'none' })
 			return
 		}
+		if (isApi) {
+			// 真实发送由后端按已保存配置执行；失败原因原样承接展示
+			try {
+				await systemApi.postLong('/system/email-config/test', { to: to })
+				testResult.value = '已发送测试邮件到 ' + to + '，请查收确认 SMTP 可用。'
+				uni.showToast({ title: '已发送测试邮件', icon: 'none' })
+			} catch (e: any) {
+				testResult.value = '测试未发送：' + (e != null && e.message != null ? String(e.message) : '请求失败')
+				toastErr(e)
+			}
+			return
+		}
 		if (!saved.value.enabled) {
 			testResult.value = '测试未发送：SMTP 当前已关闭，请先启用并保存配置。'
 			uni.showToast({ title: 'SMTP 已关闭，无法发送测试邮件', icon: 'none' })
 			return
 		}
-		if (saved.value.host.length == 0 || saved.value.fromAddress.length == 0) {
+		if (saved.value.smtp_host.length == 0 || saved.value.from_address.length == 0) {
 			testResult.value = '测试未发送：已保存配置缺少主机或发件邮箱，请补全后保存再测。'
 			uni.showToast({ title: 'SMTP 配置不完整', icon: 'none' })
 			return
 		}
-		testResult.value = '已发送测试邮件到 ' + to + '，经 ' + saved.value.host + ':' + saved.value.port + '（' + saved.value.encryption + '）发信。'
+		testResult.value = '已发送测试邮件到 ' + to + '，经 ' + saved.value.smtp_host + ':' + saved.value.smtp_port.toString() + '（' + saved.value.encryption + '）发信。'
 		uni.showToast({ title: '已发送测试邮件', icon: 'none' })
 	}
 </script>

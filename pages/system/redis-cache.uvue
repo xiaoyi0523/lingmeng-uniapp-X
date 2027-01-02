@@ -1,7 +1,7 @@
 <template>
 	<!-- 系统缓存：移植 lingmeng admin system/redis-cache.uvue（按关键词搜索应用前缀下的键、
 	     含值预览开关、键类型/存活/长度/值预览、内容预览弹窗、删除单键、一键清理全部），
-	     UI 用 lm 组件重构，全模拟数据不接接口，删除/清理/刷新真实作用于本地数据 -->
+	     UI 用 lm 组件重构；双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名 -->
 	<lm-shell title="系统缓存" crumb="系统设置" active-module="settings" active-page="/system/redis-cache">
 		<view class="ct-page">
 			<view class="ct-row lm-mb8">
@@ -17,7 +17,7 @@
 				<view class="lm-card-head">
 					<text class="lm-card-title lm-card-title--w700 lm-card-title--mr24">缓存键浏览</text>
 					<view class="lm-btn-row">
-						<lm-btn perm="lingmeng:system-redis-cache:clear" text="一键清理" @click="askFlush"></lm-btn>
+						<lm-btn perm="system.cache:write" text="一键清理" @click="askFlush"></lm-btn>
 						<view class="lm-ml16"><lm-btn cls="primary" text="刷新" @click="onRefresh"></lm-btn></view>
 					</view>
 				</view>
@@ -38,9 +38,9 @@
 			<lm-card cls="ct-table-card">
 				<lm-table title="缓存键" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
 					:empty-text="hasSearched ? '暂无键，调整关键词后重新搜索' : '请输入关键词搜索，键数量较多时需输入键名关键词后再搜索'"
-					:total="filtered.length" :page="page" :size="pageSize"
+					:total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @toggle="onToggle" @toggle-all="onToggleAll" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn perm="lingmeng:system-redis-cache:delete" text="批量删除" @click="askBatchDelete"></lm-btn>
+					<lm-btn perm="system.cache:write" text="批量删除" @click="askBatchDelete"></lm-btn>
 					<view class="lm-ml24"><lm-btn cls="primary" text="搜索" @click="onQuery"></lm-btn></view>
 				</lm-table>
 			</lm-card>
@@ -48,16 +48,16 @@
 
 		<!-- 缓存内容预览（对照源弹窗：键/类型/存活时间/内容） -->
 		<lm-form-dialog v-model="previewOpen" title="缓存内容预览" variant="legacy" :wide="true">
-			<view class="ct-form">
+			<view v-if="previewItem != null" class="ct-form">
 				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">键</text><text class="lm-kv-v sy-mono">{{ previewItem.key }}</text></view>
 				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">类型</text><text class="lm-kv-v">{{ typeLabel(previewItem.type) }}</text></view>
-				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">存活时间</text><text class="lm-kv-v">{{ ttlText(previewItem.ttlSec) }}</text></view>
-				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">长度</text><text class="lm-kv-v">{{ previewItem.valueLen.toString() }}</text></view>
+				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">存活时间</text><text class="lm-kv-v">{{ ttlText(previewItem.ttl_sec) }}</text></view>
+				<view class="lm-kv"><text class="lm-kv-k lm-kv-k--w180">长度</text><text class="lm-kv-v">{{ previewItem.value_len.toString() }}</text></view>
 				<text class="sy-sec-title">内容</text>
 				<view class="sy-code"><text class="sy-code-t">{{ previewItem.payload }}</text></view>
 			</view>
 			<template v-slot:footer>
-				<lm-btn perm="lingmeng:system-redis-cache:delete" text="删除该键" @click="askDelete(previewItem.id)"></lm-btn>
+				<lm-btn v-if="previewItem != null" perm="system.cache:write" text="删除该键" @click="askDelete(previewItem.key)"></lm-btn>
 				<view class="lm-ml24"><lm-btn cls="primary" text="关闭" @click="previewOpen = false"></lm-btn></view>
 			</template>
 		</lm-form-dialog>
@@ -74,47 +74,53 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptAct, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptActPerm, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import systemApi, { rowsOf, totalOf, toastErr } from '../../api/modules/system.uts'
+
+	const isApi = isApiMode()
+	const totalCount = ref(0)
 	import type { FilterOption } from '../../utils/types.uts'
 
-	// 字段对照源 system/redis-cache.uvue：prefix/key/type/ttl_sec/value_len/value_preview/payload；平台级无区域维度
+	// 字段为后端真实名：列表 prefix/list(key/type/ttl_sec/value_len/value_preview/extra)，
+	// 预览 key/type/ttl_sec/payload；平台级无区域维度。行 id 即键名 key。
 	type CacheKey = {
-		id: number, key: string, type: string, ttlSec: number, valueLen: number,
-		preview: string, payload: string
+		key: string, type: string, ttl_sec: number, value_len: number,
+		value_preview: string, extra: string, payload: string
 	}
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 
 	const cachePrefix = ref('lm:')
 	const items = ref<CacheKey[]>([
-		{ id: 1, key: 'lm:config:site', type: 'string', ttlSec: -1, valueLen: 1842, preview: '{"name":"灵萌","version":"2.1.7"}', payload: '{\n  "name": "灵萌",\n  "version": "2.1.7",\n  "maintenance": false\n}' },
-		{ id: 2, key: 'lm:session:u10086', type: 'hash', ttlSec: 6420, valueLen: 6, preview: 'user_id=10086', payload: 'user_id: 10086\nlogin_at: 2027-01-01 07:12\ndevice: iPhone' },
-		{ id: 3, key: 'lm:note:hot', type: 'zset', ttlSec: 298, valueLen: 120, preview: 'note:8841 score 9821.5', payload: 'note:8841  9821.5\nnote:8790  9102.0\nnote:8702  8644.5' },
-		{ id: 4, key: 'lm:rate:login:ip', type: 'string', ttlSec: 412, valueLen: 2, preview: '3', payload: '3' },
-		{ id: 5, key: 'lm:queue:notify', type: 'list', ttlSec: -1, valueLen: 37, preview: 'notify:comment:5521', payload: 'notify:comment:5521\nnotify:order_paid:5522\nnotify:coupon:5523' },
-		{ id: 6, key: 'lm:circle:members:42', type: 'set', ttlSec: 86400, valueLen: 1286, preview: '10086, 10092, 10117 …', payload: '10086\n10092\n10117\n10240\n… 共 1286 个成员' },
-		{ id: 7, key: 'lm:coupon:stock:9001', type: 'string', ttlSec: 3600, valueLen: 3, preview: '486', payload: '486' },
-		{ id: 8, key: 'lm:shop:cart:u2048', type: 'hash', ttlSec: 172800, valueLen: 4, preview: 'sku:771 x2, sku:902 x1', payload: 'sku:771: 2\nsku:902: 1\nupdated_at: 2027-01-01 08:03' },
-		{ id: 9, key: 'lm:stream:events', type: 'stream', ttlSec: -1, valueLen: 90210, preview: 'event=order_paid id=1735…', payload: '1735689600000-0  event=order_paid\n1735689601000-0  event=note_liked' },
-		{ id: 10, key: 'lm:takeaway:riders', type: 'zset', ttlSec: 120, valueLen: 86, preview: 'rider:331 geo 在线', payload: 'rider:331  在线\nrider:402  在线\nrider:517  忙碌' },
-		{ id: 11, key: 'lm:captcha:8f3a', type: 'string', ttlSec: 168, valueLen: 4, preview: '****', payload: '（验证码内容已脱敏展示）' },
-		{ id: 12, key: 'lm:ai:quota:u10086', type: 'hash', ttlSec: 43200, valueLen: 3, preview: 'used=128, limit=1000', payload: 'used: 128\nlimit: 1000\nreset_at: 2027-01-02 00:00' },
-		{ id: 13, key: 'lm:config:feature', type: 'string', ttlSec: -1, valueLen: 967, preview: '{"open":true}', payload: '{\n  "open": true,\n  "feature": "hot_note"\n}' },
-		{ id: 14, key: 'lm:lock:schema-repair', type: 'string', ttlSec: 95, valueLen: 36, preview: 'job:9c21…', payload: 'job:9c21f0a4-治理任务锁' }
+		{ key: 'lm:config:site', type: 'string', ttl_sec: -1, value_len: 1842, value_preview: '{"name":"灵萌","version":"2.1.7"}', payload: '{\n  "name": "灵萌",\n  "version": "2.1.7",\n  "maintenance": false\n}', extra: '' },
+		{ key: 'lm:session:u10086', type: 'hash', ttl_sec: 6420, value_len: 6, value_preview: 'user_id=10086', payload: 'user_id: 10086\nlogin_at: 2027-01-01 07:12\ndevice: iPhone', extra: '' },
+		{ key: 'lm:note:hot', type: 'zset', ttl_sec: 298, value_len: 120, value_preview: 'note:8841 score 9821.5', payload: 'note:8841  9821.5\nnote:8790  9102.0\nnote:8702  8644.5', extra: '' },
+		{ key: 'lm:rate:login:ip', type: 'string', ttl_sec: 412, value_len: 2, value_preview: '3', payload: '3', extra: '' },
+		{ key: 'lm:queue:notify', type: 'list', ttl_sec: -1, value_len: 37, value_preview: 'notify:comment:5521', payload: 'notify:comment:5521\nnotify:order_paid:5522\nnotify:coupon:5523', extra: '' },
+		{ key: 'lm:circle:members:42', type: 'set', ttl_sec: 86400, value_len: 1286, value_preview: '10086, 10092, 10117 …', payload: '10086\n10092\n10117\n10240\n… 共 1286 个成员', extra: '' },
+		{ key: 'lm:coupon:stock:9001', type: 'string', ttl_sec: 3600, value_len: 3, value_preview: '486', payload: '486', extra: '' },
+		{ key: 'lm:shop:cart:u2048', type: 'hash', ttl_sec: 172800, value_len: 4, value_preview: 'sku:771 x2, sku:902 x1', payload: 'sku:771: 2\nsku:902: 1\nupdated_at: 2027-01-01 08:03', extra: '' },
+		{ key: 'lm:stream:events', type: 'stream', ttl_sec: -1, value_len: 90210, value_preview: 'event=order_paid id=1735…', payload: '1735689600000-0  event=order_paid\n1735689601000-0  event=note_liked', extra: '' },
+		{ key: 'lm:takeaway:riders', type: 'zset', ttl_sec: 120, value_len: 86, value_preview: 'rider:331 geo 在线', payload: 'rider:331  在线\nrider:402  在线\nrider:517  忙碌', extra: '' },
+		{ key: 'lm:captcha:8f3a', type: 'string', ttl_sec: 168, value_len: 4, value_preview: '****', payload: '（验证码内容已脱敏展示）', extra: '' },
+		{ key: 'lm:ai:quota:u10086', type: 'hash', ttl_sec: 43200, value_len: 3, value_preview: 'used=128, limit=1000', payload: 'used: 128\nlimit: 1000\nreset_at: 2027-01-02 00:00', extra: '' },
+		{ key: 'lm:config:feature', type: 'string', ttl_sec: -1, value_len: 967, value_preview: '{"open":true}', payload: '{\n  "open": true,\n  "feature": "hot_note"\n}', extra: '' },
+		{ key: 'lm:lock:schema-repair', type: 'string', ttl_sec: 95, value_len: 36, value_preview: 'job:9c21…', payload: 'job:9c21f0a4-治理任务锁', extra: '' }
 	])
 	const includeVals = ref(true)
 	const hasSearched = ref(true)
-	const selectedIds = ref<number[]>([])
+	const selectedIds = ref<string[]>([])
 
 	function refresh(): void {
 		const list: CacheKey[] = []
 		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
 		items.value = list
 	}
-	function findItem(id: number): CacheKey | null {
+	function findItem(id: string): CacheKey | null {
 		for (let i: number = 0; i < items.value.length; i++) {
-			if (items.value[i].id == id) return items.value[i]
+			if (items.value[i].key == id) return items.value[i]
 		}
 		return null
 	}
@@ -145,7 +151,7 @@
 
 	const searchBarOn = ref(true)
 	function onSearchToggle(on: boolean): void { searchBarOn.value = on }
-	const keyword = ref('lm:')
+	const keyword = ref(isApi ? ':' : 'lm:')
 	const typeFilter = ref('')
 	const page = ref(1)
 	const pageSize = ref(20)
@@ -165,7 +171,7 @@
 	}
 	function onReset(): void {
 		filterState.value = {}
-		keyword.value = 'lm:'
+		keyword.value = isApi ? ':' : 'lm:'
 		typeFilter.value = ''
 		selectedIds.value = []
 		page.value = 1
@@ -177,27 +183,51 @@
 		}
 		hasSearched.value = true
 		page.value = 1
+		if (isApi) { load(); return }
 		uni.showToast({ title: '搜索完成，共 ' + filtered.value.length.toString() + ' 个键', icon: 'none' })
 	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		if (keyword.value.trim().length == 0) return
+		try {
+			const data: any = await systemApi.get('/system/redis-cache', { keyword: keyword.value.trim(), page: page.value, page_size: pageSize.value, include_values: includeVals.value })
+			if (data != null && data.prefix != null) cachePrefix.value = String(data.prefix)
+			const list: any[] = rowsOf(data)
+			const out: CacheKey[] = []
+			for (let i: number = 0; i < list.length; i++) {
+				const r: any = list[i]
+				if (r.value_preview == null) r.value_preview = ''
+				if (r.value_len == null) r.value_len = 0
+				if (r.extra == null) r.extra = ''
+				r.payload = ''
+				out.push(r as CacheKey)
+			}
+			items.value = out
+			totalCount.value = totalOf(data)
+			hasSearched.value = true
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
 	function onRefresh(): void {
-		// 刷新模拟存活时间流逝：有 TTL 的键扣减 60 秒，到期自动消失
+		if (isApi) { load(); return }
+		// 演示刷新模拟存活时间流逝：有 TTL 的键扣减 60 秒，到期自动消失
 		const out: CacheKey[] = []
 		let expired: number = 0
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: CacheKey = items.value[i]
-			if (r.ttlSec > 0 && r.ttlSec <= 60) expired = expired + 1
+			if (r.ttl_sec > 0 && r.ttl_sec <= 60) expired = expired + 1
 			else {
-				if (r.ttlSec > 60) r.ttlSec = r.ttlSec - 60
+				if (r.ttl_sec > 60) r.ttl_sec = r.ttl_sec - 60
 				out.push(r)
 			}
 		}
 		items.value = out
 		uni.showToast({ title: expired > 0 ? '已刷新，' + expired.toString() + ' 个键已过期' : '已刷新缓存键，共 ' + items.value.length.toString() + ' 个', icon: 'none' })
 	}
-	function onPage(p: number): void { page.value = p }
-	function onSize(s: number): void { pageSize.value = s }
-	function onToggle(id: number): void {
-		const list: number[] = []
+	function onPage(p: number): void { page.value = p; if (isApi) load() }
+	function onSize(s: number): void { pageSize.value = s; page.value = 1; if (isApi) load() }
+	function onToggle(id: string): void {
+		const list: string[] = []
 		let removed: boolean = false
 		for (let i: number = 0; i < selectedIds.value.length; i++) {
 			if (selectedIds.value[i] == id) removed = true
@@ -208,13 +238,22 @@
 	}
 	function onToggleAll(on: boolean): void {
 		if (!on) { selectedIds.value = []; return }
-		const list: number[] = []
-		for (let i: number = 0; i < filtered.value.length; i++) list.push(filtered.value[i].id)
+		const list: string[] = []
+		for (let i: number = 0; i < filtered.value.length; i++) list.push(filtered.value[i].key)
 		selectedIds.value = list
 	}
 
 	const filtered = computed<CacheKey[]>(() => {
 		const out: CacheKey[] = []
+		if (isApi) {
+			// 接口模式服务端按 keyword 分页，类型筛选作用于当前页
+			for (let i: number = 0; i < items.value.length; i++) {
+				const r: CacheKey = items.value[i]
+				if (typeFilter.value.length > 0 && r.type != typeFilter.value) continue
+				out.push(r)
+			}
+			return out
+		}
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: CacheKey = items.value[i]
@@ -224,7 +263,7 @@
 		}
 		return out
 	})
-	const totalKeys = computed<number>(() => items.value.length)
+	const totalKeys = computed<number>(() => isApi ? totalCount.value : items.value.length)
 	const statCards = computed<StatCard[]>(() => {
 		let total: number = 0
 		let permanent: number = 0
@@ -233,12 +272,12 @@
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: CacheKey = items.value[i]
 			total = total + 1
-			if (r.ttlSec < 0) permanent = permanent + 1
-			else if (r.ttlSec <= 3600) expiring = expiring + 1
-			bytes = bytes + r.valueLen
+			if (r.ttl_sec < 0) permanent = permanent + 1
+			else if (r.ttl_sec <= 3600) expiring = expiring + 1
+			bytes = bytes + r.value_len
 		}
 		return [
-			{ key: 'total', label: '缓存键', value: total.toString(), sub: '平台缓存 · 前缀 ' + cachePrefix.value, icon: 'database', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+			{ key: 'total', label: '缓存键', value: totalKeys.value.toString(), sub: '平台缓存 · 前缀 ' + cachePrefix.value, icon: 'database', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
 			{ key: 'perm', label: '永久键', value: permanent.toString(), sub: '无过期时间', icon: 'shield', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
 			{ key: 'soon', label: '1 小时内过期', value: expiring.toString(), sub: '含验证码/限流键', icon: 'clock', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)' },
 			{ key: 'len', label: '值总长度', value: bytes.toString(), sub: '按 value_len 合计', icon: 'layers', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' }
@@ -251,36 +290,37 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: CacheKey = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = [ptAct('preview', 'eye', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
-				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')]
-			const row: PtRow = ptRow(r.id, [
+				ptActPerm('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)', 'system.cache:write')]
+			const row: PtRow = ptRow(r.key, [
 				ptCell('key', 'mono', r.key),
 				ptPill('type', typeLabel(r.type), typeColor(r.type)),
-				ptCell('ttl', 'text', ttlText(r.ttlSec)),
-				ptCell('len', 'text', r.valueLen.toString()),
-				ptCell('preview', 'mono', includeVals.value ? r.preview : '—'),
+				ptCell('ttl', 'text', ttlText(r.ttl_sec)),
+				ptCell('len', 'text', r.value_len.toString()),
+				ptCell('preview', 'mono', includeVals.value ? (r.value_preview.length > 0 ? r.value_preview : '—') : '—'),
 				ops
 			])
-			row.checked = selectedIds.value.indexOf(r.id) >= 0
+			row.checked = selectedIds.value.indexOf(r.key) >= 0
 			out.push(row)
 		}
 		return out
 	})
 
 	const previewOpen = ref(false)
-	const previewId = ref(1)
-	const previewItem = computed<CacheKey>(() => {
+	const previewId = ref('lm:config:site')
+	const previewItem = computed<CacheKey | null>(() => {
 		const r: CacheKey | null = findItem(previewId.value)
-		return r != null ? r : items.value[0]
+		if (r != null) return r
+		return items.value.length > 0 ? items.value[0] : null
 	})
 
 	const confirmOpen = ref(false)
 	const confirmMode = ref('')
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmTitle = computed<string>(() => {
 		if (confirmMode.value == 'flush') return '一键清理全部缓存'
 		if (confirmMode.value == 'batch') return '批量删除缓存键'
@@ -297,7 +337,7 @@
 		const r: CacheKey | null = findItem(confirmId.value)
 		return '确定删除？\n' + (r != null ? r.key : '')
 	})
-	function askDelete(id: number): void {
+	function askDelete(id: string): void {
 		confirmMode.value = 'single'
 		confirmId.value = id
 		previewOpen.value = false
@@ -319,14 +359,32 @@
 		confirmMode.value = 'flush'
 		confirmOpen.value = true
 	}
-	function submitConfirm(): void {
+	async function submitConfirm(): Promise<void> {
+		if (isApi) {
+			confirmOpen.value = false
+			try {
+				if (confirmMode.value == 'flush') {
+					const data: any = await systemApi.del('/system/redis-cache/all?confirm=true')
+					uni.showToast({ title: '已清理 ' + String(data != null && data.deleted != null ? data.deleted : 0) + ' 个键', icon: 'none' })
+				} else if (confirmMode.value == 'batch') {
+					const data: any = await systemApi.post('/system/redis-cache/batch-delete', { keys: selectedIds.value })
+					uni.showToast({ title: '已删除 ' + String(data != null && data.deleted != null ? data.deleted : selectedIds.value.length) + ' 个缓存键', icon: 'none' })
+				} else {
+					const data: any = await systemApi.del('/system/redis-cache?key=' + encodeURIComponent(confirmId.value))
+					uni.showToast({ title: data != null && Number(data.deleted) > 0 ? '已删除 1 个缓存键' : '未删除（可能不存在）', icon: 'none' })
+				}
+				selectedIds.value = []
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const out: CacheKey[] = []
 		let removed: number = 0
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: CacheKey = items.value[i]
 			let drop: boolean = false
-			if (confirmMode.value == 'single' && r.id == confirmId.value) drop = true
-			if (confirmMode.value == 'batch' && selectedIds.value.indexOf(r.id) >= 0) drop = true
+			if (confirmMode.value == 'single' && r.key == confirmId.value) drop = true
+			if (confirmMode.value == 'batch' && selectedIds.value.indexOf(r.key) >= 0) drop = true
 			if (confirmMode.value == 'flush') drop = true
 			if (drop) removed = removed + 1
 			else out.push(r)
@@ -340,8 +398,23 @@
 			uni.showToast({ title: removed > 0 ? '已删除 ' + removed.toString() + ' 个缓存键' : '未删除（可能不存在）', icon: 'none' })
 		}
 	}
-	function onRowAction(id: number, key: string): void {
-		if (key == 'preview') { previewId.value = id; previewOpen.value = true }
+	async function onRowAction(id: string, key: string): Promise<void> {
+		if (key == 'preview') {
+			previewId.value = id
+			previewOpen.value = true
+			if (isApi) {
+				try {
+					const data: any = await systemApi.get('/system/redis-cache/preview', { key: id })
+					const r: CacheKey | null = findItem(id)
+					if (r != null && data != null) {
+						r.type = String(data.type)
+						r.ttl_sec = Number(data.ttl_sec)
+						r.payload = typeof data.payload == 'string' ? String(data.payload) : JSON.stringify(data.payload, null, 2)
+						refresh()
+					}
+				} catch (e: any) { toastErr(e) }
+			}
+		}
 		else if (key == 'delete') askDelete(id)
 	}
 </script>

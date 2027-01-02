@@ -2,7 +2,7 @@
 	<!-- 全局违禁词：复刻 lingmeng admin settings/forbidden-words.uvue 业务（统计卡/命中排行/
 	     全局策略折叠卡：启用检测·默认处置·掩码字符·最短词长/搜索+启用状态筛选/词条列表
 	     编辑·清零·删除/新增编辑弹窗 word·action·启用·备注），UI 用 Pro X 组件重构，
-	     模拟数据不对接接口，增删改/清零/保存策略均真实作用于本地数据。
+	     双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名。
 	     全站平台级：策略与词库只有平台一份，不受区域影响 -->
 	<lm-shell title="全局违禁词" crumb="系统设置" active-module="settings" active-page="/system/forbidden-words">
 		<view class="ct-page">
@@ -20,7 +20,7 @@
 					<text class="lm-card-title lm-card-title--w700 lm-card-title--mr24">全局策略</text>
 					<view class="lm-btn-row">
 						<view class="lm-ml16"><lm-btn text="刷新" @click="onRefresh"></lm-btn></view>
-						<view class="lm-ml16"><lm-btn cls="primary" text="保存全局策略" @click="savePolicy"></lm-btn></view>
+						<view class="lm-ml16"><lm-btn perm="system.forbidden_word:write" cls="primary" text="保存全局策略" @click="savePolicy"></lm-btn></view>
 					</view>
 				</view>
 				<text class="lm-desc">策略与词库以数据库为准，保存后引擎会重新加载。全站共用一份平台策略与词库。</text>
@@ -67,7 +67,7 @@
 					<view v-for="(hit, hi) in topHits" :key="hit.id" class="sy-hit-row">
 						<text class="sy-hit-rank">{{ hi + 1 }}</text>
 						<text class="sy-hit-word">{{ hit.word }}</text>
-						<text class="lm-meta">{{ hit.hitCount }} 次 · {{ hit.lastHitAt }}</text>
+						<text class="lm-meta">{{ hit.hit_count }} 次 · {{ fmtTime(hit.last_hit_at) }}</text>
 					</view>
 				</view>
 			</lm-card>
@@ -76,16 +76,20 @@
 
 			<lm-card cls="ct-table-card">
 				<lm-table title="违禁词列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
-					empty-text="暂无违禁词，可新增词条，或调整筛选条件" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					empty-text="暂无违禁词，可新增词条，或调整筛选条件" :total="isApi ? totalCount : filtered.length" :page="page" :size="pageSize"
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="system.forbidden_word:write" text="批量启用" @click="batchUpdate(true)"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="system.forbidden_word:write" text="批量停用" @click="batchUpdate(false)"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="system.forbidden_word:write" text="批量清零" @click="batchReset"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="system.forbidden_word:write" text="批量删除" @click="batchDelete"></lm-btn>
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:system-forbidden-words:add" cls="primary" text="新增违禁词" @click="openCreate"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn perm="system.forbidden_word:write" cls="primary" text="新增违禁词" @click="openCreate"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 新增/编辑违禁词（对照源弹窗：word/action/启用/备注） -->
-		<lm-form-dialog v-model="formOpen" :title="editingId > 0 ? '编辑违禁词' : '新增违禁词'" variant="legacy">
+		<lm-form-dialog v-model="formOpen" :title="editingId.length > 0 ? '编辑违禁词' : '新增违禁词'" variant="legacy">
 			<view class="ct-form">
 				<view class="ct-form-row">
 					<view class="ct-form-col ct-w100">
@@ -128,41 +132,51 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptAct, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptAct, ptActPerm, ptCell, ptCol, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import systemApi, { rowsOf, totalOf, toastErr, fmtTime } from '../../api/modules/system.uts'
+
+	const isApi = isApiMode()
+	const checkedIds = ref<string[]>([])
+	const totalCount = ref(0)
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 
-	// 字段对照源 settings/forbidden-words.uvue：策略 enabled/default_action/mask_char/min_word_len；
-	// 词条 word/action(inherit/reject/mask/log_only)/enabled/remark/hit_count/last_hit_at；
+	// 字段为后端真实名：策略 id/enabled/default_action/mask_char/min_word_len；
+	// 词条 id/word/action(inherit/reject/mask/log_only)/enabled/remark/hit_count/
+	// last_hit_at/created_at/updated_at（epoch 秒，雪花 ID 字符串）；
 	// 统计 total_words/enabled_words/total_hits/words_with_hits/filter_enabled/top_hits
-	type Policy = { enabled: boolean, action: string, maskChar: string, minLen: number }
+	type Policy = { id: string, enabled: boolean, default_action: string, mask_char: string, min_word_len: number, created_at: number, updated_at: number }
 	type WordItem = {
-		id: number, word: string, action: string, enabled: boolean, remark: string,
-		hitCount: number, lastHitAt: string
+		id: string, word: string, action: string, enabled: boolean, remark: string,
+		hit_count: number, last_hit_at: number, created_at: number, updated_at: number
 	}
+	type Stats = { total_words: number, enabled_words: number, total_hits: number, words_with_hits: number, filter_enabled: boolean, top_hits: WordItem[] }
 	type StatCard = { key: string, label: string, value: string, sub: string, icon: string, color: string, bg: string }
 	type FilterField = { label: string, key: string, type: string, placeholder: string, value: string, options: FilterOption[] }
 
-	const policy = ref<Policy>({ enabled: true, action: 'mask', maskChar: '*', minLen: 1 })
+	const policy = ref<Policy>({ id: '1', enabled: true, default_action: 'mask', mask_char: '*', min_word_len: 1, created_at: 1793672640, updated_at: 1798642800 })
+	const stats = ref<Stats | null>(null)
 	const items = ref<WordItem[]>([
-		{ id: 1, word: '加微信私聊', action: 'mask', enabled: true, remark: '引流类', hitCount: 1286, lastHitAt: '2026-12-31 21:14' },
-		{ id: 2, word: '刷单返利', action: 'reject', enabled: true, remark: '诈骗类', hitCount: 964, lastHitAt: '2026-12-31 20:47' },
-		{ id: 3, word: '代开发票', action: 'reject', enabled: true, remark: '', hitCount: 431, lastHitAt: '2026-12-30 16:02' },
-		{ id: 4, word: '兼职日结', action: 'inherit', enabled: true, remark: '观察中', hitCount: 287, lastHitAt: '2026-12-30 11:38' },
-		{ id: 5, word: '免费领取', action: 'log_only', enabled: true, remark: '误伤率高先记录', hitCount: 195, lastHitAt: '2026-12-29 09:20' },
-		{ id: 6, word: '内部渠道', action: 'mask', enabled: false, remark: '活动期停用', hitCount: 58, lastHitAt: '2026-12-20 15:44' },
-		{ id: 14, word: '限时秒杀价', action: 'inherit', enabled: false, remark: '待复核', hitCount: 0, lastHitAt: '-' }
+		{ id: '1', word: '加微信私聊', action: 'mask', enabled: true, remark: '引流类', hit_count: 1286, last_hit_at: 1798737240, created_at: 1793672640, updated_at: 1798737240 },
+		{ id: '2', word: '刷单返利', action: 'reject', enabled: true, remark: '诈骗类', hit_count: 964, last_hit_at: 1798735620, created_at: 1793672640, updated_at: 1798735620 },
+		{ id: '3', word: '代开发票', action: 'reject', enabled: true, remark: '', hit_count: 431, last_hit_at: 1798646520, created_at: 1793672640, updated_at: 1798646520 },
+		{ id: '4', word: '兼职日结', action: 'inherit', enabled: true, remark: '观察中', hit_count: 287, last_hit_at: 1798630680, created_at: 1793672640, updated_at: 1798630680 },
+		{ id: '5', word: '免费领取', action: 'log_only', enabled: true, remark: '误伤率高先记录', hit_count: 195, last_hit_at: 1798536000, created_at: 1793672640, updated_at: 1798536000 },
+		{ id: '6', word: '内部渠道', action: 'mask', enabled: false, remark: '活动期停用', hit_count: 58, last_hit_at: 1797761040, created_at: 1793672640, updated_at: 1797761040 },
+		{ id: '14', word: '限时秒杀价', action: 'inherit', enabled: false, remark: '待复核', hit_count: 0, last_hit_at: 0, created_at: 1793672640, updated_at: 1793672640 }
 	])
 	let nextId: number = 15
+	function normWord(r: any): WordItem { const o: any = r; o.id = String(o.id); if (o.remark == null) o.remark = ''; if (o.last_hit_at == null) o.last_hit_at = 0; return o as WordItem }
 
 	function refresh(): void {
 		const list: WordItem[] = []
 		for (let i: number = 0; i < items.value.length; i++) list.push(items.value[i])
 		items.value = list
-		policy.value = { enabled: policy.value.enabled, action: policy.value.action, maskChar: policy.value.maskChar, minLen: policy.value.minLen }
+		policy.value = { id: policy.value.id, enabled: policy.value.enabled, default_action: policy.value.default_action, mask_char: policy.value.mask_char, min_word_len: policy.value.min_word_len, created_at: policy.value.created_at, updated_at: policy.value.updated_at }
 	}
-	function findItem(id: number): WordItem | null {
+	function findItem(id: string): WordItem | null {
 		for (let i: number = 0; i < items.value.length; i++) {
 			if (items.value[i].id == id) return items.value[i]
 		}
@@ -199,12 +213,12 @@
 	function loadPolicyForm(): void {
 		const p: Policy = policy.value
 		pEnabled.value = p.enabled
-		pAction.value = p.action
-		pMaskChar.value = p.maskChar
-		pMinLen.value = p.minLen.toString()
+		pAction.value = p.default_action
+		pMaskChar.value = p.mask_char
+		pMinLen.value = p.min_word_len.toString()
 	}
 	loadPolicyForm()
-	function savePolicy(): void {
+	async function savePolicy(): Promise<void> {
 		const n: number = parseInt(pMinLen.value.trim())
 		if (isNaN(n) || n < 0) {
 			uni.showToast({ title: '最短词长须为不小于 0 的整数', icon: 'none' })
@@ -214,11 +228,20 @@
 			uni.showToast({ title: '掩码字符不能为空', icon: 'none' })
 			return
 		}
+		if (isApi) {
+			try {
+				const data: any = await systemApi.put('/system/forbidden-word-settings', { enabled: pEnabled.value, default_action: pAction.value, mask_char: pMaskChar.value.trim(), min_word_len: n })
+				if (data != null) { policy.value = data as Policy; loadPolicyForm() }
+				uni.showToast({ title: '全局策略已保存，引擎已重新加载', icon: 'none' })
+				loadStats()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const p: Policy = policy.value
 		p.enabled = pEnabled.value
-		p.action = pAction.value
-		p.maskChar = pMaskChar.value.trim()
-		p.minLen = n
+		p.default_action = pAction.value
+		p.mask_char = pMaskChar.value.trim()
+		p.min_word_len = n
 		refresh()
 		uni.showToast({ title: '全局策略已保存，引擎已重新加载', icon: 'none' })
 	}
@@ -250,17 +273,58 @@
 	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) { load(); return }
 		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条违禁词', icon: 'none' })
 	}
 	function onRefresh(): void {
+		if (isApi) { loadAll(); return }
 		refresh()
 		loadPolicyForm()
 		uni.showToast({ title: '已刷新违禁词，共 ' + items.value.length.toString() + ' 条', icon: 'none' })
 	}
-	function onPage(p: number): void { page.value = p }
-	function onSize(s: number): void { pageSize.value = s }
+	function onPage(p: number): void { page.value = p; if (isApi) load() }
+	function onSize(s: number): void { pageSize.value = s; page.value = 1; if (isApi) load() }
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const params: any = { page: page.value, page_size: pageSize.value }
+			if (keyword.value.trim().length > 0) params.keyword = keyword.value.trim()
+			if (enabledFilter.value == 'on') params.enabled = true
+			if (enabledFilter.value == 'off') params.enabled = false
+			const data: any = await systemApi.get('/system/forbidden-words', params)
+			const list: any[] = rowsOf(data)
+			const out: WordItem[] = []
+			for (let i: number = 0; i < list.length; i++) out.push(normWord(list[i]))
+			items.value = out
+			totalCount.value = totalOf(data)
+		} catch (e: any) { toastErr(e) }
+	}
+	async function loadStats(): Promise<void> {
+		if (!isApi) return
+		try {
+			const data: any = await systemApi.get('/system/forbidden-words/stats', {})
+			if (data != null) {
+				const tops: any[] = data.top_hits != null ? data.top_hits as any[] : [] as any[]
+				const out: WordItem[] = []
+				for (let i: number = 0; i < tops.length; i++) out.push(normWord(tops[i]))
+				data.top_hits = out
+				stats.value = data as Stats
+			}
+		} catch (e: any) { toastErr(e) }
+	}
+	async function loadAll(): Promise<void> {
+		if (!isApi) return
+		try {
+			const pol: any = await systemApi.get('/system/forbidden-word-settings', {})
+			if (pol != null) { policy.value = pol as Policy; loadPolicyForm() }
+		} catch (e: any) { toastErr(e) }
+		await load()
+		await loadStats()
+	}
+	onMounted(() => { loadAll() })
 
 	const filtered = computed<WordItem[]>(() => {
+		if (isApi) return items.value
 		const out: WordItem[] = []
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < items.value.length; i++) {
@@ -273,6 +337,16 @@
 		return out
 	})
 	const statCards = computed<StatCard[]>(() => {
+		if (isApi && stats.value != null) {
+			const st: Stats = stats.value as Stats
+			return [
+				{ key: 'words', label: '词表合计', value: st.total_words.toString(), sub: '全站词库', icon: 'list', color: '#377DFF', bg: 'rgba(55, 125, 255, 0.12)' },
+				{ key: 'enabled', label: '已启用词条', value: st.enabled_words.toString(), sub: 'enabled_words', icon: 'check', color: '#0E9F6E', bg: 'rgba(19, 185, 129, 0.12)' },
+				{ key: 'hits', label: '累计命中', value: st.total_hits.toString(), sub: 'Σ hit_count', icon: 'flame', color: '#E5484D', bg: 'rgba(229, 72, 77, 0.12)' },
+				{ key: 'wh', label: '有命中词条', value: st.words_with_hits.toString(), sub: 'words_with_hits', icon: 'trend', color: '#7C5CFF', bg: 'rgba(124, 92, 255, 0.12)' },
+				{ key: 'pol', label: '检测策略', value: st.filter_enabled ? '已开启' : '已关闭', sub: '全站 · filter_enabled', icon: 'shield', color: '#D97706', bg: 'rgba(245, 158, 11, 0.14)' }
+			]
+		}
 		let total: number = 0
 		let enabled: number = 0
 		let hits: number = 0
@@ -281,8 +355,8 @@
 			const r: WordItem = items.value[i]
 			total = total + 1
 			if (r.enabled) enabled = enabled + 1
-			hits = hits + r.hitCount
-			if (r.hitCount > 0) withHits = withHits + 1
+			hits = hits + r.hit_count
+			if (r.hit_count > 0) withHits = withHits + 1
 		}
 		const p: Policy = policy.value
 		const polOn: boolean = p.enabled
@@ -295,13 +369,14 @@
 		]
 	})
 	const topHits = computed<WordItem[]>(() => {
+		if (isApi && stats.value != null) return (stats.value as Stats).top_hits
 		const out: WordItem[] = []
 		for (let i: number = 0; i < items.value.length; i++) {
 			const r: WordItem = items.value[i]
-			if (r.hitCount <= 0) continue
+			if (r.hit_count <= 0) continue
 			out.push(r)
 		}
-		out.sort((a: WordItem, b: WordItem): number => b.hitCount - a.hitCount)
+		out.sort((a: WordItem, b: WordItem): number => b.hit_count - a.hit_count)
 		return out.slice(0, 10)
 	})
 
@@ -312,37 +387,103 @@
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
-		const start: number = (page.value - 1) * pageSize.value
+		const start: number = isApi ? 0 : (page.value - 1) * pageSize.value
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const r: WordItem = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = [
-				ptAct('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)'),
-				ptAct('reset', 'restart', '#D97706', 'rgba(245, 158, 11, 0.14)'),
-				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.12)')
+				ptActPerm('edit', 'edit', '#7C5CFF', 'rgba(124, 92, 255, 0.12)', 'system.forbidden_word:write'),
+				ptActPerm('reset', 'restart', '#D97706', 'rgba(245, 158, 11, 0.14)', 'system.forbidden_word:write'),
+				ptActPerm('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.12)', 'system.forbidden_word:write')
 			]
 			out.push(ptRow(r.id, [
 				ptCell('word', 'bold', r.word),
 				ptPill('action', actionLabel(r.action), actionColor(r.action)),
 				ptPill('enabled', r.enabled ? '启用' : '停用', r.enabled ? 'green' : 'gray'),
-				ptCell('hits', 'text', r.hitCount.toString()),
-				ptCell('last', 'text', r.lastHitAt),
+				ptCell('hits', 'text', r.hit_count.toString()),
+				ptCell('last', 'text', fmtTime(r.last_hit_at)),
 				ptCell('remark', 'text', r.remark.length > 0 ? r.remark : '—'),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(r.id) >= 0
 		}
 		return out
 	})
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	async function batchUpdate(enabled: boolean): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await systemApi.post('/system/forbidden-words/batch-update', { ids: checkedIds.value, enabled: enabled })
+				uni.showToast({ title: enabled ? '已批量启用' : '已批量停用', icon: 'none' })
+				checkedIds.value = []
+				load(); loadStats()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (checkedIds.value.indexOf(items.value[i].id) >= 0) items.value[i].enabled = enabled
+		}
+		checkedIds.value = []
+		refresh()
+		uni.showToast({ title: enabled ? '已批量启用' : '已批量停用', icon: 'none' })
+	}
+	async function batchReset(): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await systemApi.post('/system/forbidden-words/batch-reset-hits', { ids: checkedIds.value })
+				uni.showToast({ title: '命中已批量清零', icon: 'none' })
+				checkedIds.value = []
+				load(); loadStats()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (checkedIds.value.indexOf(items.value[i].id) >= 0) { items.value[i].hit_count = 0; items.value[i].last_hit_at = 0 }
+		}
+		checkedIds.value = []
+		refresh()
+		uni.showToast({ title: '命中已批量清零', icon: 'none' })
+	}
+	async function batchDelete(): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				const data: any = await systemApi.post('/system/forbidden-words/batch-delete', { ids: checkedIds.value })
+				uni.showToast({ title: '已批量删除 ' + String(data != null && data.deleted != null ? data.deleted : checkedIds.value.length) + ' 条', icon: 'none' })
+				checkedIds.value = []
+				load(); loadStats()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		const next: WordItem[] = []
+		for (let i: number = 0; i < items.value.length; i++) {
+			if (checkedIds.value.indexOf(items.value[i].id) < 0) next.push(items.value[i])
+		}
+		items.value = next
+		checkedIds.value = []
+		uni.showToast({ title: '违禁词已批量删除，引擎已重新加载', icon: 'none' })
+	}
 
 	// 新增/编辑弹窗
 	const formOpen = ref(false)
-	const editingId = ref(0)
+	const editingId = ref('')
 	const fWord = ref('')
 	const fAction = ref('inherit')
 	const fEnabled = ref(true)
 	const fRemark = ref('')
 	function openCreate(): void {
-		editingId.value = 0
+		editingId.value = ''
 		fWord.value = ''
 		fAction.value = 'inherit'
 		fEnabled.value = true
@@ -357,20 +498,33 @@
 		fRemark.value = r.remark
 		formOpen.value = true
 	}
-	function submitForm(): void {
+	async function submitForm(): Promise<void> {
 		const word: string = fWord.value.trim()
 		if (word.length == 0) {
 			uni.showToast({ title: '违禁词不能为空', icon: 'none' })
 			return
 		}
-		for (let i: number = 0; i < items.value.length; i++) {
-			const r: WordItem = items.value[i]
-			if (r.id != editingId.value && r.word == word) {
-				uni.showToast({ title: '已存在相同违禁词', icon: 'none' })
-				return
+		if (!isApi) {
+			for (let i: number = 0; i < items.value.length; i++) {
+				const r: WordItem = items.value[i]
+				if (r.id != editingId.value && r.word == word) {
+					uni.showToast({ title: '已存在相同违禁词', icon: 'none' })
+					return
+				}
 			}
 		}
-		if (editingId.value > 0) {
+		if (isApi) {
+			try {
+				const body: any = { word: word, action: fAction.value, enabled: fEnabled.value, remark: fRemark.value.trim() }
+				if (editingId.value.length > 0) await systemApi.put('/system/forbidden-words/' + editingId.value, body)
+				else await systemApi.post('/system/forbidden-words', body)
+				formOpen.value = false
+				uni.showToast({ title: '违禁词已保存，引擎已重新加载', icon: 'none' })
+				load(); loadStats()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editingId.value.length > 0) {
 			const r: WordItem | null = findItem(editingId.value)
 			if (r == null) return
 			r.word = word
@@ -379,7 +533,7 @@
 			r.remark = fRemark.value.trim()
 			uni.showToast({ title: '违禁词已保存，引擎已重新加载', icon: 'none' })
 		} else {
-			items.value.unshift({ id: nextId, word: word, action: fAction.value, enabled: fEnabled.value, remark: fRemark.value.trim(), hitCount: 0, lastHitAt: '-' })
+			items.value.unshift({ id: nextId.toString(), word: word, action: fAction.value, enabled: fEnabled.value, remark: fRemark.value.trim(), hit_count: 0, last_hit_at: 0, created_at: Math.floor(Date.now() / 1000), updated_at: Math.floor(Date.now() / 1000) })
 			nextId = nextId + 1
 			uni.showToast({ title: '违禁词已新增，引擎已重新加载', icon: 'none' })
 		}
@@ -390,7 +544,7 @@
 	// 清零/删除确认
 	const confirmOpen = ref(false)
 	const confirmKind = ref('')
-	const confirmId = ref(0)
+	const confirmId = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const r: WordItem | null = findItem(confirmId.value)
 		const word: string = r != null ? r.word : ''
@@ -399,13 +553,26 @@
 		}
 		return { title: '删除确认', desc: '确认删除违禁词「' + word + '」吗？删除后引擎将重新加载，此操作不可恢复。', okText: '删除', primary: false }
 	})
-	function onConfirm(): void {
+	async function onConfirm(): Promise<void> {
 		const r: WordItem | null = findItem(confirmId.value)
 		confirmOpen.value = false
 		if (r == null) return
+		if (isApi) {
+			try {
+				if (confirmKind.value == 'reset') {
+					await systemApi.post('/system/forbidden-words/' + r.id + '/reset-hits', {})
+					uni.showToast({ title: '命中已清零', icon: 'none' })
+				} else {
+					await systemApi.del('/system/forbidden-words/' + r.id)
+					uni.showToast({ title: '违禁词已删除，引擎已重新加载', icon: 'none' })
+				}
+				load(); loadStats()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		if (confirmKind.value == 'reset') {
-			r.hitCount = 0
-			r.lastHitAt = '-'
+			r.hit_count = 0
+			r.last_hit_at = 0
 			refresh()
 			uni.showToast({ title: '命中已清零', icon: 'none' })
 			return
@@ -417,7 +584,7 @@
 		items.value = out
 		uni.showToast({ title: '违禁词已删除，引擎已重新加载', icon: 'none' })
 	}
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		const r: WordItem | null = findItem(id)
 		if (r == null) return
 		if (key == 'edit') openEdit(r)

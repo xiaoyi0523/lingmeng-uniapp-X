@@ -1,8 +1,8 @@
 <template>
 	<!-- 我的模块：复刻 lingmeng admin system/my-modules.uvue 业务（授权状态/已开通与未解锁计数、
 	     客户·到期·最大版本摘要、分类筛选、已开通/未解锁模块卡片、模块详情弹窗、
-	     更新授权确认、刷新），UI 用 Pro X 组件重构，全模拟数据不接接口，
-	     更新授权真实作用于本地数据（解锁一个模块并顺延到期日）。
+	     更新授权确认、刷新），UI 用 Pro X 组件重构；双模式：演示同结构模拟零请求（更新授权解锁一个模块并顺延到期日），
+	     接口模式接真实接口，字段为后端真实名。
 	     本页为平台授权口径，不随区域切换，区域无独立授权配置、不做兜底继承 -->
 	<lm-shell title="我的模块" crumb="系统设置" active-module="settings" active-page="/system/my-modules">
 		<view class="ct-page">
@@ -22,7 +22,7 @@
 						<text v-if="licenseMessage.length > 0" class="lm-hint lm-hint--lh36">{{ licenseMessage }}</text>
 					</view>
 					<view class="lm-btn-row">
-						<lm-btn perm="lingmeng:system-my-modules:grant" :text="syncing ? '更新中…' : '更新授权'" @click="askSyncLicense"></lm-btn>
+						<lm-btn perm="system.config:write" :text="syncing ? '更新中…' : '更新授权'" @click="askSyncLicense"></lm-btn>
 						<view class="lm-ml16"><lm-btn cls="primary" :text="loading ? '刷新中…' : '刷新'" @click="onRefresh"></lm-btn></view>
 					</view>
 				</view>
@@ -42,7 +42,7 @@
 				<text class="lm-hint lm-hint--lh36">{{ emptySubtitle }}</text>
 			</lm-card>
 			<view v-else class="ct-row">
-				<view v-for="m in ownedModules" :key="m.featureKey" class="ct-col ct-w33">
+				<view v-for="m in ownedModules" :key="m.feature_key" class="ct-col ct-w33">
 					<lm-card cls="lm-pad-card">
 						<view @click="openDetail(m)">
 							<view class="lm-row-between">
@@ -70,7 +70,7 @@
 				<text class="sy-empty-t">当前分类下没有未解锁模块</text>
 			</lm-card>
 			<view v-else class="ct-row">
-				<view v-for="m in lockedModules" :key="m.featureKey" class="ct-col ct-w33">
+				<view v-for="m in lockedModules" :key="m.feature_key" class="ct-col ct-w33">
 					<lm-card cls="lm-pad-card sy-mod-locked">
 						<view @click="openDetail(m)">
 							<view class="lm-row-between">
@@ -100,7 +100,7 @@
 					</view>
 					<view class="sy-detail-main">
 						<text class="sy-detail-name">{{ detailItem.name }}</text>
-						<text class="lm-hint lm-hint--lh36">{{ detailItem.owned ? '已开通模块' : '未解锁模块' }} · {{ detailItem.featureKey }}</text>
+						<text class="lm-hint lm-hint--lh36">{{ detailItem.owned ? '已开通模块' : '未解锁模块' }} · {{ detailItem.feature_key }}</text>
 					</view>
 					<text class="sy-mod-price">{{ priceLabel(detailItem) }}</text>
 				</view>
@@ -114,7 +114,7 @@
 					<text class="sy-desc">{{ detailItem.dependencies }}</text>
 				</template>
 				<text class="lm-card-title lm-card-title--w700 sy-sec-gap">分类</text>
-				<text class="sy-desc">{{ categoryLabel(detailItem.category) }} · {{ typeLabel(detailItem.moduleType) }}</text>
+				<text class="sy-desc">{{ categoryLabel(detailItem.category) }} · {{ typeLabel(detailItem.module_type) }}</text>
 			</view>
 			<template v-slot:footer>
 				<lm-btn cls="primary" text="关闭" @click="detailOpen = false"></lm-btn>
@@ -126,22 +126,46 @@
 </template>
 
 <script setup lang="uts">
-	import { ref } from 'vue'
+	import { ref, onMounted } from 'vue'
 	import type { ConfirmInfo } from '../../utils/types.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import systemApi, { toastErr } from '../../api/modules/system.uts'
 
-	// 字段对照源 my-modules.uvue 与 licenseOwnedModules.types.uts：
-	// license_state/license_message/customer/expire_at/max_version/total/locked_total/
-	// modules/locked_modules(sort_no/name/feature_key/category/module_type/description/
-	// dependencies/price_yuan/owned)；分类对照 MODULE_CATEGORY_FORM_OPTIONS
+	const isApi = isApiMode()
+
+	// 字段为后端真实名（OwnedLicenseModulesResponse）：license_state/license_message/
+	// customer/expire_at/max_version/total/locked_total/modules/locked_modules
+	// (sort_no/name/feature_key/category/module_type/description/dependencies/
+	// price_yuan/owned)；icon/color/bg 为前端按分类派生的展示字段，演示与接口共用。
+	// 分类对照 MODULE_CATEGORY_FORM_OPTIONS。本地模式 customer/expire_at/max_version
+	// 后端 omitempty 缺失，摘要行只展示有值项。
 	type ModuleItem = {
-		sortNo: number, name: string, featureKey: string, category: string, moduleType: string,
-		description: string, dependencies: string, priceYuan: number, owned: boolean,
+		sort_no: number, name: string, feature_key: string, category: string, module_type: string,
+		description: string, dependencies: string, price_yuan: number, owned: boolean,
 		icon: string, color: string, bg: string
 	}
 	type CategoryOpt = { label: string, value: string }
 
-	function mod(sortNo: number, name: string, featureKey: string, category: string, moduleType: string, description: string, dependencies: string, priceYuan: number, owned: boolean, icon: string, color: string, bg: string): ModuleItem {
-		return { sortNo: sortNo, name: name, featureKey: featureKey, category: category, moduleType: moduleType, description: description, dependencies: dependencies, priceYuan: priceYuan, owned: owned, icon: icon, color: color, bg: bg }
+	function mod(sort_no: number, name: string, feature_key: string, category: string, module_type: string, description: string, dependencies: string, price_yuan: number, owned: boolean, icon: string, color: string, bg: string): ModuleItem {
+		return { sort_no: sort_no, name: name, feature_key: feature_key, category: category, module_type: module_type, description: description, dependencies: dependencies, price_yuan: price_yuan, owned: owned, icon: icon, color: color, bg: bg }
+	}
+	// 接口行补展示字段（按分类取图标配色），非字段映射
+	function normModule(r: any): ModuleItem {
+		const out: any = r
+		if (out.description == null) out.description = ''
+		if (out.dependencies == null) out.dependencies = ''
+		const meta: string[] = categoryMeta(String(out.category))
+		out.icon = meta[0]; out.color = meta[1]; out.bg = meta[2]
+		return out as ModuleItem
+	}
+	function categoryMeta(category: string): string[] {
+		if (category == 'message') return ['message', '#7C5CFF', 'rgba(124, 92, 255, 0.12)']
+		if (category == 'community') return ['users', '#0E9F6E', 'rgba(19, 185, 129, 0.12)']
+		if (category == 'commerce') return ['store', '#D97706', 'rgba(217, 119, 6, 0.12)']
+		if (category == 'local_life') return ['truck', '#377DFF', 'rgba(55, 125, 255, 0.12)']
+		if (category == 'infra') return ['cloud', '#377DFF', 'rgba(55, 125, 255, 0.12)']
+		if (category == 'ops') return ['bot', '#E5484D', 'rgba(229, 72, 77, 0.12)']
+		return ['home', '#377DFF', 'rgba(55, 125, 255, 0.12)']
 	}
 	const modules = ref<ModuleItem[]>([
 		mod(1, '基础功能', 'basic', 'bundled', 'bundled', '账号、区域与站点基础能力，全部模块的运行底座', '', 0, true, 'home', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
@@ -198,8 +222,8 @@
 		return type.length > 0 ? type : '—'
 	}
 	function priceLabel(m: ModuleItem): string {
-		if (m.priceYuan <= 0) return '赠送'
-		return '¥' + m.priceYuan.toString()
+		if (m.price_yuan <= 0) return '赠送'
+		return '¥' + m.price_yuan.toString()
 	}
 	function hasDependencies(m: ModuleItem): boolean {
 		return m.dependencies.length > 0 && m.dependencies != '—'
@@ -215,9 +239,9 @@
 		return out
 	}
 	function frontTags(m: ModuleItem): string[] {
-		const tags: string[] = [typeLabel(m.moduleType), categoryLabel(m.category), m.owned ? '已开通' : '未解锁']
-		if (m.priceYuan <= 0) tags.push('赠送')
-		else if (m.priceYuan >= 50) tags.push('高价值')
+		const tags: string[] = [typeLabel(m.module_type), categoryLabel(m.category), m.owned ? '已开通' : '未解锁']
+		if (m.price_yuan <= 0) tags.push('赠送')
+		else if (m.price_yuan >= 50) tags.push('高价值')
 		else tags.push('增值项')
 		const deps: string[] = dependencyTags(m)
 		if (deps.length == 0) tags.push('可独立使用')
@@ -283,8 +307,36 @@
 		for (let i: number = 0; i < modules.value.length; i++) list.push(modules.value[i])
 		modules.value = list
 	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		loading.value = true
+		try {
+			const data: any = await systemApi.get('/system/license/owned-modules', {})
+			if (data != null) {
+				licenseState.value = data.license_state != null ? String(data.license_state) : ''
+				licenseMessage.value = data.license_message != null ? String(data.license_message) : ''
+				customer.value = data.customer != null ? String(data.customer) : ''
+				expireAt.value = data.expire_at != null ? String(data.expire_at) : ''
+				maxVersion.value = data.max_version != null ? String(data.max_version) : ''
+				const list: ModuleItem[] = []
+				const owned: any[] = data.modules != null ? data.modules as any[] : [] as any[]
+				const locked: any[] = data.locked_modules != null ? data.locked_modules as any[] : [] as any[]
+				for (let i: number = 0; i < owned.length; i++) list.push(normModule(owned[i]))
+				for (let i: number = 0; i < locked.length; i++) list.push(normModule(locked[i]))
+				modules.value = list
+			}
+		} catch (e: any) { toastErr(e) }
+		loading.value = false
+	}
+	onMounted(() => { load() })
 	function onRefresh(): void {
 		if (loading.value || syncing.value) return
+		if (isApi) {
+			load().then(() => {
+				uni.showToast({ title: '已刷新，共开通 ' + ownedTotal.value.toString() + ' 个模块', icon: 'none' })
+			})
+			return
+		}
 		loading.value = true
 		setTimeout(() => {
 			loading.value = false
@@ -296,8 +348,18 @@
 		if (syncing.value || loading.value) return
 		confirmOpen.value = true
 	}
-	function onConfirmSync(): void {
+	async function onConfirmSync(): Promise<void> {
 		confirmOpen.value = false
+		if (isApi) {
+			syncing.value = true
+			try {
+				await systemApi.postLong('/system/license/sync-remote', {})
+				await load()
+				uni.showToast({ title: '授权文件已更新', icon: 'none' })
+			} catch (e: any) { toastErr(e) }
+			syncing.value = false
+			return
+		}
 		syncing.value = true
 		setTimeout(() => {
 			syncing.value = false

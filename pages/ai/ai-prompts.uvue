@@ -1,8 +1,7 @@
 <template>
 	<!-- Prompt模板：复刻 lingmeng admin ai-platform/prompts.uvue 业务（名称/场景/版本/
 	     区域/默认/启用/System Prompt/User Prompt模板，含新增编辑/设默认/删除/Prompt测试；
-	     平台配置与区域配置完全独立），UI 用 Pro X 组件重构，模拟数据不对接接口，
-	     增删改/设默认/测试均真实改本地数据或本地模拟运行 -->
+	     平台配置与区域配置完全独立），UI 用 Pro X 组件重构，双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名 -->
 	<lm-shell title="Prompt模板" crumb="AI中台" active-module="ai" active-page="/ai/ai-prompts">
 		<view class="ct-page">
 			<!-- 筛选卡（lm-filter-card 自动渲染，scope-filter 平台自动注入所属区域，手机一列） -->
@@ -12,21 +11,24 @@
 			<lm-card cls="ct-table-card">
 				<lm-table title="Prompt模板列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
 					empty-text="暂无 Prompt，可调整场景筛选或新增模板" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn perm="lingmeng:ai-prompts:add" cls="primary" text="新增模板" @click="openNew"></lm-btn>
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="ai.prompt:write" text="批量启用" @click="batchPrompts(1)"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="ai.prompt:write" text="批量停用" @click="batchPrompts(0)"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="ai.prompt:write" text="批量删除" @click="batchDeletePrompts"></lm-btn>
+					<lm-btn perm="ai.prompt:write" cls="primary" text="新增模板" @click="openNew"></lm-btn>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 新增 / 编辑 Prompt（字段与源弹窗一致，另补启用开关；弹窗字段手机整行） -->
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑 Prompt' : '新增 Prompt'" variant="legacy" :wide="true">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑 Prompt' : '新增 Prompt'" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<view class="lm-sec"><text class="lm-sec-title">基本信息</text><text class="lm-hint">场景编码创建后不可修改；区域模板与平台模板完全独立，不回退平台行</text></view>
 				<view class="ct-form-row">
 					<view class="ct-form-col ct-w50">
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>场景</text>
-							<view class="lm-flex-1"><lm-input v-model="mScenario" :disabled="editId > 0" placeholder="如 content_moderation"></lm-input></view>
+							<view class="lm-flex-1"><lm-input v-model="mScenario" :disabled="editId.length > 0" placeholder="如 content_moderation"></lm-input></view>
 						</view>
 					</view>
 					<view class="ct-form-col ct-w50">
@@ -54,6 +56,20 @@
 						</view>
 					</view>
 				</view>
+				<view class="ct-form-row">
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">灰度比例</text>
+							<view class="lm-flex-1"><lm-input v-model="mRolloutPercent" placeholder="0-100，100 为全量生效"></lm-input></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w50">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">变更说明</text>
+							<view class="lm-flex-1"><lm-input v-model="mChangelog" placeholder="本版本改了什么，选填"></lm-input></view>
+						</view>
+					</view>
+				</view>
 				<view class="lm-sec"><text class="lm-sec-title">提示词</text><text class="lm-hint">User 模板可用双花括号占位符引用示例输入字段，如 content</text></view>
 				<view class="ct-form-row">
 					<view class="ct-form-col ct-w100">
@@ -66,6 +82,12 @@
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>User模板</text>
 							<view class="lm-flex-1"><lm-textarea v-model="mUserTpl" placeholder="用户提示词模板" :rows="4"></lm-textarea></view>
+						</view>
+					</view>
+					<view class="ct-form-col ct-w100">
+						<view class="ct-ffield">
+							<text class="ct-ffield-label">JSON Schema</text>
+							<view class="lm-flex-1"><lm-textarea v-model="mJsonSchema" placeholder="结构化输出约束，选填" :rows="3"></lm-textarea></view>
 						</view>
 					</view>
 				</view>
@@ -85,7 +107,7 @@
 							<text class="ct-ffield-label">示例输入</text>
 							<view class="lm-flex-1">
 								<lm-textarea v-model="testInput" placeholder="JSON，如包含 content 字段的对象" :rows="3"></lm-textarea>
-								<text class="lm-hint">演示层本地模拟：按模板占位符替换示例输入后生成结果，不调用真实模型</text>
+								<text class="lm-hint">接口模式调用真实模型测试（消耗额度）；演示模式本地模拟替换占位符，不调用真实模型</text>
 							</view>
 						</view>
 					</view>
@@ -114,43 +136,73 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptActPerm, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { regionName, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import aiApi, { itemsOf, toastErr } from '../../api/modules/ai.uts'
+	import { loadAllRegions } from '../../api/modules/region.uts'
+
+	const isApi = isApiMode()
+	const checkedIds = ref<string[]>([])
+	const regionNameMap = ref<any>({})
+	const regionLogoMap = ref<any>({})
+	function regionLabel(region_id: string): string {
+		if (region_id == '0') return '平台配置'
+		const v: any = regionNameMap.value[region_id]
+		if (v != null && String(v).length > 0) return String(v)
+		return regionName(parseInt(region_id))
+	}
+	function regionLogo(region_id: string): string {
+		const v: any = regionLogoMap.value[region_id]
+		return v != null ? String(v) : ''
+	}
 
 	// 字段对照源 prompts.uvue：name/scenario/version/region_id/is_default/enabled/
 	// system_prompt/user_prompt_template；regionId 0=平台配置，>0=区域独立配置
 	type PromptItem = {
-		id: number, name: string, scenario: string, version: string, regionId: number,
-		isDefault: boolean, enabled: boolean, systemPrompt: string, userTpl: string, logo: string
+		id: string, region_id: string, region_name: string, scenario: string, scenario_name: string,
+		version: string, name: string, system_prompt: string, user_prompt_template: string,
+		json_schema: string, enabled: number, is_default: boolean, rollout_percent: number,
+		changelog: string, created_at: number, updated_at: number, logo?: string
 	}
-	const formRegionOpts: FilterOption[] = [
+	function normPrompt(r: any): PromptItem {
+		const out: any = r
+		if (out.region_name == null) out.region_name = ''
+		if (out.scenario_name == null) out.scenario_name = ''
+		if (out.json_schema == null) out.json_schema = ''
+		if (out.changelog == null) out.changelog = ''
+		if (out.logo == null) out.logo = ''
+		out.id = String(out.id); out.region_id = String(out.region_id)
+		return out as PromptItem
+	}
+	const formRegionOpts = ref<FilterOption[]>([
 		{ label: '平台配置', value: '0' },
 		{ label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' },
 		{ label: '郑州区域', value: '3' }
-	]
+	] as FilterOption[])
 
 	const prompts = ref<PromptItem[]>([
-		{ id: 1, name: '内容审核 · 标准版', scenario: 'content_moderation', version: 'v3', regionId: 0, isDefault: true, enabled: true, systemPrompt: '你是内容安全审核员，只输出结构化判定结果，不解释过程。命中广告、辱骂、引流时给出对应类别。', userTpl: '请审核以下内容：{{content}}', logo: '../../static/mock/logo-circle-1.png' },
-		{ id: 2, name: '内容审核 · 宽松版', scenario: 'content_moderation', version: 'v2', regionId: 0, isDefault: false, enabled: false, systemPrompt: '你是内容安全审核员，疑似违规但语境正常时放行，只拦截明确违规内容。', userTpl: '请审核以下内容：{{content}}', logo: '../../static/mock/logo-circle-2.png' },
-		{ id: 3, name: '智能评论 · 武汉口吻', scenario: 'smart_comment', version: 'v2', regionId: 1, isDefault: true, enabled: true, systemPrompt: '你以武汉本地用户口吻写一条自然评论，不超过 40 字，不带营销话术。', userTpl: '笔记内容：{{content}}，请写一条评论。', logo: '../../static/mock/logo-circle-3.png' },
-		{ id: 4, name: '智能评论 · 通用版', scenario: 'smart_comment', version: 'v1', regionId: 0, isDefault: true, enabled: true, systemPrompt: '你以普通用户口吻写一条自然评论，不超过 40 字。', userTpl: '笔记内容：{{content}}，请写一条评论。', logo: '../../static/mock/logo-circle-4.png' },
-		{ id: 5, name: '笔记摘要', scenario: 'note_summary', version: 'v1', regionId: 0, isDefault: true, enabled: true, systemPrompt: '把笔记压缩成一句不超过 30 字的摘要，保留地点与结论。', userTpl: '标题：{{title}} 正文：{{content}}', logo: '../../static/mock/logo-circle-5.png' },
-		{ id: 6, name: '机器人回复 · 长沙', scenario: 'chat_reply', version: 'v4', regionId: 2, isDefault: true, enabled: true, systemPrompt: '你是长沙区域智能助手，回答简洁，涉及订单先引导查单，不编造政策。', userTpl: '用户问题：{{content}}', logo: '../../static/mock/logo-circle-6.png' },
-		{ id: 7, name: '搜索改写', scenario: 'search_rewrite', version: 'v1', regionId: 0, isDefault: false, enabled: true, systemPrompt: '把口语化搜索词改写成 3 个检索关键词，只输出关键词列表。', userTpl: '搜索词：{{content}}', logo: '../../static/mock/logo-circle-7.png' },
-		{ id: 8, name: '风控复核', scenario: 'risk_review', version: 'v2', regionId: 3, isDefault: true, enabled: true, systemPrompt: '你是风控复核员，结合举报原因判断是否违规，输出风险等级与理由。', userTpl: '举报原因：{{reason}} 内容：{{content}}', logo: '../../static/mock/logo-circle-8.png' },
-		{ id: 9, name: '标题生成', scenario: 'title_generate', version: 'v1', regionId: 1, isDefault: false, enabled: true, systemPrompt: '为笔记生成 3 个标题，每个不超过 20 字，不用夸张词。', userTpl: '笔记内容：{{content}}', logo: '../../static/mock/logo-circle-9.png' },
-		{ id: 10, name: '翻译 · 中英', scenario: 'translate', version: 'v1', regionId: 0, isDefault: true, enabled: false, systemPrompt: '只输出译文，不加解释，保留专有名词原文。', userTpl: '请翻译：{{content}}', logo: '../../static/mock/logo-circle-10.png' }
+		{ id: '1', name: '内容审核 · 标准版', scenario: 'content_moderation', version: 'v3', region_id: '0', is_default: true, enabled: 1, system_prompt: '你是内容安全审核员，只输出结构化判定结果，不解释过程。命中广告、辱骂、引流时给出对应类别。', user_prompt_template: '请审核以下内容：{{content}}', logo: '../../static/mock/logo-circle-1.png', region_name: '', scenario_name: '', json_schema: '', rollout_percent: 100, changelog: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '2', name: '内容审核 · 宽松版', scenario: 'content_moderation', version: 'v2', region_id: '0', is_default: false, enabled: 0, system_prompt: '你是内容安全审核员，疑似违规但语境正常时放行，只拦截明确违规内容。', user_prompt_template: '请审核以下内容：{{content}}', logo: '../../static/mock/logo-circle-2.png', region_name: '', scenario_name: '', json_schema: '', rollout_percent: 100, changelog: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '3', name: '智能评论 · 武汉口吻', scenario: 'smart_comment', version: 'v2', region_id: '1', is_default: true, enabled: 1, system_prompt: '你以武汉本地用户口吻写一条自然评论，不超过 40 字，不带营销话术。', user_prompt_template: '笔记内容：{{content}}，请写一条评论。', logo: '../../static/mock/logo-circle-3.png', region_name: '', scenario_name: '', json_schema: '', rollout_percent: 100, changelog: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '4', name: '智能评论 · 通用版', scenario: 'smart_comment', version: 'v1', region_id: '0', is_default: true, enabled: 1, system_prompt: '你以普通用户口吻写一条自然评论，不超过 40 字。', user_prompt_template: '笔记内容：{{content}}，请写一条评论。', logo: '../../static/mock/logo-circle-4.png', region_name: '', scenario_name: '', json_schema: '', rollout_percent: 100, changelog: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '5', name: '笔记摘要', scenario: 'note_summary', version: 'v1', region_id: '0', is_default: true, enabled: 1, system_prompt: '把笔记压缩成一句不超过 30 字的摘要，保留地点与结论。', user_prompt_template: '标题：{{title}} 正文：{{content}}', logo: '../../static/mock/logo-circle-5.png', region_name: '', scenario_name: '', json_schema: '', rollout_percent: 100, changelog: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '6', name: '机器人回复 · 长沙', scenario: 'chat_reply', version: 'v4', region_id: '2', is_default: true, enabled: 1, system_prompt: '你是长沙区域智能助手，回答简洁，涉及订单先引导查单，不编造政策。', user_prompt_template: '用户问题：{{content}}', logo: '../../static/mock/logo-circle-6.png', region_name: '', scenario_name: '', json_schema: '', rollout_percent: 100, changelog: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '7', name: '搜索改写', scenario: 'search_rewrite', version: 'v1', region_id: '0', is_default: false, enabled: 1, system_prompt: '把口语化搜索词改写成 3 个检索关键词，只输出关键词列表。', user_prompt_template: '搜索词：{{content}}', logo: '../../static/mock/logo-circle-7.png', region_name: '', scenario_name: '', json_schema: '', rollout_percent: 100, changelog: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '8', name: '风控复核', scenario: 'risk_review', version: 'v2', region_id: '3', is_default: true, enabled: 1, system_prompt: '你是风控复核员，结合举报原因判断是否违规，输出风险等级与理由。', user_prompt_template: '举报原因：{{reason}} 内容：{{content}}', logo: '../../static/mock/logo-circle-8.png', region_name: '', scenario_name: '', json_schema: '', rollout_percent: 100, changelog: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '9', name: '标题生成', scenario: 'title_generate', version: 'v1', region_id: '1', is_default: false, enabled: 1, system_prompt: '为笔记生成 3 个标题，每个不超过 20 字，不用夸张词。', user_prompt_template: '笔记内容：{{content}}', logo: '../../static/mock/logo-circle-9.png', region_name: '', scenario_name: '', json_schema: '', rollout_percent: 100, changelog: '', created_at: 1798267498, updated_at: 1798267498 },
+		{ id: '10', name: '翻译 · 中英', scenario: 'translate', version: 'v1', region_id: '0', is_default: true, enabled: 0, system_prompt: '只输出译文，不加解释，保留专有名词原文。', user_prompt_template: '请翻译：{{content}}', logo: '../../static/mock/logo-circle-10.png', region_name: '', scenario_name: '', json_schema: '', rollout_percent: 100, changelog: '', created_at: 1798267498, updated_at: 1798267498 }
 	])
 	function refresh(): void {
 		const list: PromptItem[] = []
 		for (let i: number = 0; i < prompts.value.length; i++) list.push(prompts.value[i])
 		prompts.value = list
 	}
-	function findItem(id: number): PromptItem | null {
+	function findItem(id: string): PromptItem | null {
 		for (let i: number = 0; i < prompts.value.length; i++) {
 			if (prompts.value[i].id == id) return prompts.value[i]
 		}
@@ -200,6 +252,7 @@
 	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) { load(); return }
 		uni.showToast({ title: '查询完成，共 ' + filtered.value.length.toString() + ' 条模板', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
@@ -211,11 +264,13 @@
 		for (let i: number = 0; i < prompts.value.length; i++) {
 			const r: PromptItem = prompts.value[i]
 			if (kw.length > 0 && r.name.indexOf(kw) < 0 && r.scenario.indexOf(kw) < 0) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
-			if (statusFilter.value == 'on' && !r.enabled) continue
-			if (statusFilter.value == 'off' && r.enabled) continue
-			if (defaultFilter.value == 'yes' && !r.isDefault) continue
-			if (defaultFilter.value == 'no' && r.isDefault) continue
+			if (isApi) {
+				if (regionFilter.value.length > 0 && r.region_id != regionFilter.value) continue
+			} else if (!rowInScope(parseInt(r.region_id), regionFilter.value)) continue
+			if (statusFilter.value == 'on' && r.enabled != 1) continue
+			if (statusFilter.value == 'off' && r.enabled == 1) continue
+			if (defaultFilter.value == 'yes' && !r.is_default) continue
+			if (defaultFilter.value == 'no' && r.is_default) continue
 			out.push(r)
 		}
 		return out
@@ -224,7 +279,7 @@
 		ptCol('idx', '序号', 60), ptCol('name', '名称', 260), ptCol('scenario', '场景', 200),
 		ptCol('region', '所属区域', 120), ptCol('version', '版本', 80), ptCol('status', '状态', 90),
 		ptCol('isDefault', '默认', 90), ptCol('system', 'System Prompt', 320),
-		ptCol('userTpl', 'User 模板', 320), ptCol('ops', '操作', 210)
+		ptCol('userTpl', 'User 模板', 320), ptCol('ops', '操作', 250)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
@@ -233,30 +288,32 @@
 			const r: PromptItem = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
 			ops.acts = [
-				ptAct('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)'),
-				ptAct('test', 'zap', '#0E9F6E', 'rgba(19, 185, 129, 0.12)'),
-				ptAct('setDefault', 'check', '#377DFF', 'rgba(55, 125, 255, 0.12)'),
-				ptAct('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)')
+				ptActPerm('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)', 'ai.prompt:write'),
+				ptActPerm('test', 'zap', '#0E9F6E', 'rgba(19, 185, 129, 0.12)', 'ai.prompt:write'),
+				ptActPerm('setDefault', 'check', '#377DFF', 'rgba(55, 125, 255, 0.12)', 'ai.prompt:write'),
+				ptActPerm('rollback', 'history', '#D97706', 'rgba(245, 158, 11, 0.14)', 'ai.prompt:rollback'),
+				ptActPerm('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)', 'ai.prompt:write')
 			]
 			out.push(ptRow(r.id, [
 				ptCell('idx', 'text', (i + 1).toString()),
-				ptMedia('name', r.name.length > 0 ? r.name : r.scenario, r.scenario + ' · ' + r.version, r.logo),
+				ptMedia('name', r.name.length > 0 ? r.name : r.scenario, r.scenario + ' · ' + r.version, r.logo != null && r.logo.length > 0 ? r.logo : regionLogo(r.region_id)),
 				ptCell('scenario', 'mono', r.scenario),
-				ptPill('region', r.regionId == 0 ? '平台配置' : regionName(r.regionId), r.regionId == 0 ? 'blue' : 'green'),
+				ptPill('region', r.region_name.length > 0 ? r.region_name : regionLabel(r.region_id), r.region_id == '0' ? 'blue' : 'green'),
 				ptCell('version', 'text', r.version.length > 0 ? r.version : 'v1'),
-				ptPill('status', r.enabled ? '启用' : '停用', r.enabled ? 'green' : 'orange'),
-				ptPill('isDefault', r.isDefault ? '默认' : '非默认', r.isDefault ? 'blue' : 'gray'),
-				ptCell('system', 'text', preview(r.systemPrompt)),
-				ptCell('userTpl', 'text', preview(r.userTpl)),
+				ptPill('status', r.enabled == 1 ? '启用' : '停用', r.enabled == 1 ? 'green' : 'orange'),
+				ptPill('isDefault', r.is_default ? '默认' : '非默认', r.is_default ? 'blue' : 'gray'),
+				ptCell('system', 'text', preview(r.system_prompt)),
+				ptCell('userTpl', 'text', preview(r.user_prompt_template)),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(r.id) >= 0
 		}
 		return out
 	})
 
 	// 新增 / 编辑表单
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
 	const mScenario = ref('')
 	const mName = ref('')
 	const mVersion = ref('v1')
@@ -264,8 +321,11 @@
 	const mEnabled = ref(true)
 	const mSystem = ref('')
 	const mUserTpl = ref('')
+	const mJsonSchema = ref('')
+	const mRolloutPercent = ref('100')
+	const mChangelog = ref('')
 	function openNew(): void {
-		editId.value = 0
+		editId.value = ''
 		mScenario.value = ''
 		mName.value = ''
 		mVersion.value = 'v1'
@@ -273,47 +333,74 @@
 		mEnabled.value = true
 		mSystem.value = ''
 		mUserTpl.value = ''
+		mJsonSchema.value = ''
+		mRolloutPercent.value = '100'
+		mChangelog.value = ''
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const r: PromptItem | null = findItem(id)
 		if (r == null) return
 		editId.value = id
 		mScenario.value = r.scenario
 		mName.value = r.name
 		mVersion.value = r.version
-		mRegionId.value = r.regionId.toString()
-		mEnabled.value = r.enabled
-		mSystem.value = r.systemPrompt
-		mUserTpl.value = r.userTpl
+		mRegionId.value = r.region_id
+		mEnabled.value = r.enabled == 1
+		mSystem.value = r.system_prompt
+		mUserTpl.value = r.user_prompt_template
+		mJsonSchema.value = r.json_schema
+		mRolloutPercent.value = r.rollout_percent.toString()
+		mChangelog.value = r.changelog
 		dialogOpen.value = true
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		const scenario: string = mScenario.value.trim()
 		if (scenario.length == 0 || mSystem.value.trim().length == 0 || mUserTpl.value.trim().length == 0) {
 			uni.showToast({ title: '请填写场景、System 与 User 模板', icon: 'none' })
 			return
 		}
-		const regionId: number = parseInt(mRegionId.value)
-		if (editId.value > 0) {
+		const rollout: number = parseInt(mRolloutPercent.value)
+		if (isNaN(rollout) || rollout < 0 || rollout > 100) {
+			uni.showToast({ title: '灰度比例需在 0-100 之间', icon: 'none' })
+			return
+		}
+		const body: any = {
+			region_id: mRegionId.value, scenario: scenario,
+			version: mVersion.value.trim().length > 0 ? mVersion.value.trim() : 'v1',
+			name: mName.value.trim(), system_prompt: mSystem.value,
+			user_prompt_template: mUserTpl.value, json_schema: mJsonSchema.value,
+			enabled: mEnabled.value ? 1 : 0, rollout_percent: rollout, changelog: mChangelog.value.trim()
+		}
+		if (isApi) {
+			try {
+				if (editId.value.length > 0) await aiApi.patch('/admin/ai/prompts/' + editId.value, body)
+				else await aiApi.post('/admin/ai/prompts', body)
+				uni.showToast({ title: '保存成功 · ' + scenario, icon: 'none' })
+				dialogOpen.value = false
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const r: PromptItem | null = findItem(editId.value)
 			if (r == null) return
-			r.name = mName.value.trim()
-			r.version = mVersion.value.trim().length > 0 ? mVersion.value.trim() : 'v1'
-			r.regionId = isNaN(regionId) ? 0 : regionId
-			r.enabled = mEnabled.value
-			r.systemPrompt = mSystem.value
-			r.userTpl = mUserTpl.value
+			r.name = body.name; r.version = body.version; r.region_id = body.region_id
+			r.enabled = body.enabled; r.system_prompt = body.system_prompt
+			r.user_prompt_template = body.user_prompt_template; r.json_schema = body.json_schema
+			r.rollout_percent = body.rollout_percent; r.changelog = body.changelog
 			refresh()
 			uni.showToast({ title: '保存成功 · ' + scenario, icon: 'none' })
 		} else {
-			const item: PromptItem = {
-				id: Date.now(), name: mName.value.trim(), scenario: scenario,
-				version: mVersion.value.trim().length > 0 ? mVersion.value.trim() : 'v1',
-				regionId: isNaN(regionId) ? 0 : regionId, isDefault: false, enabled: mEnabled.value,
-				systemPrompt: mSystem.value, userTpl: mUserTpl.value,
+			const item: PromptItem = normPrompt({
+				id: Date.now().toString(), region_id: body.region_id, region_name: '',
+				scenario: scenario, scenario_name: '', version: body.version, name: body.name,
+				system_prompt: body.system_prompt, user_prompt_template: body.user_prompt_template,
+				json_schema: body.json_schema, enabled: body.enabled, is_default: false,
+				rollout_percent: body.rollout_percent, changelog: body.changelog,
+				created_at: Math.floor(Date.now() / 1000), updated_at: Math.floor(Date.now() / 1000),
 				logo: '../../static/mock/logo-circle-' + ((prompts.value.length % 12) + 1).toString() + '.png'
-			}
+			})
 			const list: PromptItem[] = [item]
 			for (let i: number = 0; i < prompts.value.length; i++) list.push(prompts.value[i])
 			prompts.value = list
@@ -323,25 +410,60 @@
 	}
 
 	// 设默认：同场景 + 同区域内只保留一个默认（照源 setDefault 语义）
-	function doSetDefault(id: number): void {
+	async function doSetDefault(id: string): Promise<void> {
 		const r: PromptItem | null = findItem(id)
 		if (r == null) return
-		if (r.isDefault) {
+		if (r.is_default) {
 			uni.showToast({ title: '已是默认模板 · ' + r.scenario, icon: 'none' })
+			return
+		}
+		if (isApi) {
+			try {
+				await aiApi.post('/admin/ai/prompts/' + id + '/set-default', {})
+				uni.showToast({ title: '已设为默认 · ' + r.name, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
 			return
 		}
 		for (let i: number = 0; i < prompts.value.length; i++) {
 			const o: PromptItem = prompts.value[i]
-			if (o.scenario == r.scenario && o.regionId == r.regionId) o.isDefault = false
+			if (o.scenario == r.scenario && o.region_id == r.region_id) o.is_default = false
 		}
-		r.isDefault = true
+		r.is_default = true
 		refresh()
 		uni.showToast({ title: '已设为默认 · ' + r.name, icon: 'none' })
+	}
+	async function doRollback(id: string): Promise<void> {
+		const r: PromptItem | null = findItem(id)
+		if (r == null) return
+		uni.showModal({
+			title: '回滚版本', content: '确定把「' + (r.name.length > 0 ? r.name : r.scenario) + '」回滚为当前生效版本吗？',
+			success: async (res: any) => {
+				if (!res.confirm) return
+				if (isApi) {
+					try {
+						await aiApi.post('/admin/ai/prompts/' + id + '/rollback', {})
+						uni.showToast({ title: '已回滚到该版本', icon: 'none' })
+						load()
+					} catch (e: any) { toastErr(e) }
+					return
+				}
+				for (let i: number = 0; i < prompts.value.length; i++) {
+					const o: PromptItem = prompts.value[i]
+					if (o.scenario == r.scenario && o.region_id == r.region_id) {
+						o.is_default = o.id == r.id
+						if (o.id != r.id) o.rollout_percent = 0
+					}
+				}
+				refresh()
+				uni.showToast({ title: '已回滚到该版本', icon: 'none' })
+			}
+		})
 	}
 
 	// Prompt 测试：本地模拟替换占位符，不调用真实模型
 	const testOpen = ref(false)
-	const testId = ref(0)
+	const testId = ref('')
 	const testInput = ref('{"content":"示例内容"}')
 	const testJsonMode = ref(false)
 	const testResult = ref('')
@@ -349,14 +471,14 @@
 		const r: PromptItem | null = findItem(testId.value)
 		return r != null ? 'Prompt 测试 · ' + (r.name.length > 0 ? r.name : r.scenario) : 'Prompt 测试'
 	})
-	function openTest(id: number): void {
+	function openTest(id: string): void {
 		testId.value = id
 		testInput.value = '{"content":"示例内容"}'
 		testJsonMode.value = false
 		testResult.value = ''
 		testOpen.value = true
 	}
-	function runTest(): void {
+	async function runTest(): Promise<void> {
 		const r: PromptItem | null = findItem(testId.value)
 		if (r == null) return
 		let sample: UTSJSONObject | null = null
@@ -366,7 +488,16 @@
 			uni.showToast({ title: '示例输入不是合法 JSON', icon: 'none' })
 			return
 		}
-		let rendered: string = r.userTpl
+		if (isApi) {
+			try {
+				const data: any = await aiApi.postLong('/admin/ai/prompts/' + r.id + '/test', {
+					sample_input: sample, json_mode: testJsonMode.value
+				})
+				testResult.value = typeof data == 'string' ? data : JSON.stringify(data, null, 2)
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		let rendered: string = r.user_prompt_template
 		if (sample != null) {
 			const keys: string[] = Object.keys(sample)
 			for (let i: number = 0; i < keys.length; i++) {
@@ -378,27 +509,36 @@
 			testResult.value = '{"scenario":"' + r.scenario + '","version":"' + r.version +
 				'","rendered_prompt":' + JSON.stringify(rendered) + ',"result":"演示结果：已按结构化模式模拟返回"}'
 		} else {
-			testResult.value = '【System】' + r.systemPrompt + '\n【User】' + rendered +
+			testResult.value = '【System】' + r.system_prompt + '\n【User】' + rendered +
 				'\n【演示结果】已按模板模拟运行，接入接口后此处为模型真实输出。'
 		}
 	}
 
 	const confirmOpen = ref(false)
-	const deleteId = ref(0)
+	const deleteId = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const r: PromptItem | null = findItem(deleteId.value)
 		return { title: '删除确认', desc: '确认删除 Prompt「' + (r != null ? r.scenario : '') + '」吗？此操作不可恢复。', okText: '确定', primary: false }
 	})
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		if (key == 'edit') { openEdit(id); return }
 		if (key == 'test') { openTest(id); return }
 		if (key == 'setDefault') { doSetDefault(id); return }
+		if (key == 'rollback') { doRollback(id); return }
 		deleteId.value = id
 		confirmOpen.value = true
 	}
-	function onConfirmDelete(): void {
+	async function onConfirmDelete(): Promise<void> {
 		confirmOpen.value = false
 		const r: PromptItem | null = findItem(deleteId.value)
+		if (isApi) {
+			try {
+				await aiApi.del('/admin/ai/prompts/' + deleteId.value)
+				uni.showToast({ title: '删除成功 · ' + (r != null ? r.scenario : ''), icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const list: PromptItem[] = []
 		for (let i: number = 0; i < prompts.value.length; i++) {
 			if (prompts.value[i].id != deleteId.value) list.push(prompts.value[i])
@@ -406,6 +546,77 @@
 		prompts.value = list
 		uni.showToast({ title: '删除成功 · ' + (r != null ? r.scenario : ''), icon: 'none' })
 	}
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	async function batchPrompts(enabled: number): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await aiApi.post('/admin/ai/prompts/batch-update', { ids: checkedIds.value, enabled: enabled })
+				uni.showToast({ title: enabled == 1 ? '已批量启用' : '已批量停用', icon: 'none' })
+				checkedIds.value = []
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < prompts.value.length; i++) {
+			if (checkedIds.value.indexOf(prompts.value[i].id) >= 0) prompts.value[i].enabled = enabled
+		}
+		checkedIds.value = []
+		refresh()
+		uni.showToast({ title: enabled == 1 ? '已批量启用' : '已批量停用', icon: 'none' })
+	}
+	async function batchDeletePrompts(): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await aiApi.post('/admin/ai/prompts/batch-delete', { ids: checkedIds.value })
+				uni.showToast({ title: '已批量删除', icon: 'none' })
+				checkedIds.value = []
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		const next: PromptItem[] = []
+		for (let i: number = 0; i < prompts.value.length; i++) {
+			if (checkedIds.value.indexOf(prompts.value[i].id) < 0) next.push(prompts.value[i])
+		}
+		prompts.value = next
+		checkedIds.value = []
+		uni.showToast({ title: '已批量删除', icon: 'none' })
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const regions = await loadAllRegions()
+			const names: any = {}
+			const logos: any = {}
+			const opts: FilterOption[] = [{ label: '平台配置', value: '0' }]
+			for (let i: number = 0; i < regions.length; i++) {
+				names[regions[i].region_id] = regions[i].name
+				logos[regions[i].region_id] = regions[i].logo
+				opts.push({ label: String(regions[i].name), value: String(regions[i].region_id) })
+			}
+			regionNameMap.value = names
+			regionLogoMap.value = logos
+			formRegionOpts.value = opts
+			const data: any = await aiApi.get('/admin/ai/prompts', {})
+			const list = itemsOf(data)
+			const out: PromptItem[] = []
+			for (let i: number = 0; i < list.length; i++) out.push(normPrompt(list[i]))
+			prompts.value = out
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
 </script>
 
 <style>

@@ -2,7 +2,7 @@
 	<!-- AI场景路由：复刻 lingmeng admin ai-platform/scenario-routes.uvue 业务（场景/
 	     区域/状态/主路由/输出上限/降级路由/策略/Prompt，编辑含基础配置/高级配置
 	     结构化·流式·降级/Prompt 配置，批量设置模型与输出上限，路由测试），
-	     UI 用 Pro X 组件重构，模拟数据不对接接口，增删改/批量均真实改本地数据。
+	     UI 用 Pro X 组件重构，双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名。
 	     平台配置与区域配置完全独立：区域未单独配置时为内置默认关，不使用平台路由 -->
 	<lm-shell title="场景路由" crumb="AI中台" active-module="ai" active-page="/ai/ai-scenario-routes">
 		<view class="ct-page">
@@ -15,15 +15,18 @@
 					empty-text="暂无场景路由，点击右上角新增" :total="filtered.length" :page="page" :size="pageSize"
 					@action="onRowAction" @toggle="onToggle" @toggle-all="onToggleAll"
 					@page="onPage" @size="onSize" @search-toggle="onSearchToggle">
-					<lm-btn :text="'批量设置模型' + selSuffix" @click="openBatchModels"></lm-btn>
-					<view class="lm-ml24"><lm-btn :text="'批量设置输出上限' + selSuffix" @click="openBatchMaxOutput"></lm-btn></view>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:ai-scenario-routes:add" cls="primary" text="新增路由" @click="openNew"></lm-btn></view>
+					<lm-btn perm="ai.route:write" :text="'批量设置模型' + selSuffix" @click="openBatchModels"></lm-btn>
+					<view class="lm-ml24"><lm-btn perm="ai.route:write" :text="'批量设置输出上限' + selSuffix" @click="openBatchMaxOutput"></lm-btn></view>
+					<view v-if="selectedIds.length > 0" class="lm-ml24"><lm-btn perm="ai.route:write" text="批量启用" @click="onBatchStatus('enabled')"></lm-btn></view>
+					<view v-if="selectedIds.length > 0" class="lm-ml24"><lm-btn perm="ai.route:write" text="批量禁用" @click="onBatchStatus('disabled')"></lm-btn></view>
+					<view v-if="selectedIds.length > 0" class="lm-ml24"><lm-btn perm="ai.route:write" text="批量删除" @click="onBatchDelete"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn perm="ai.route:write" cls="primary" text="新增路由" @click="openNew"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 		</view>
 
 		<!-- 新增 / 编辑场景路由（分组与源弹窗一致；弹窗字段手机整行） -->
-		<lm-form-dialog v-model="dialogOpen" :title="editId > 0 ? '编辑场景路由' : '新增场景路由'" variant="legacy" :wide="true">
+		<lm-form-dialog v-model="dialogOpen" :title="editId.length > 0 ? '编辑场景路由' : '新增场景路由'" variant="legacy" :wide="true">
 			<view class="ct-form">
 				<view class="as-sec"><text class="lm-sec-title">基础配置</text></view>
 				<view class="ct-form-row">
@@ -31,7 +34,7 @@
 						<view class="ct-ffield">
 							<text class="ct-ffield-label"><text class="lm-status-danger">*</text>场景</text>
 							<view class="lm-flex-1">
-								<lm-select v-model="mScenario" :options="scenarioOpts" placeholder="请选择业务场景" :disabled="editId > 0"></lm-select>
+								<lm-select v-model="mScenario" :options="scenarioOpts" placeholder="请选择业务场景" :disabled="editId.length > 0"></lm-select>
 								<text v-if="scenarioHint.length > 0" class="lm-hint">{{ scenarioHint }}</text>
 							</view>
 						</view>
@@ -289,11 +292,16 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
 	import { ptCell, ptCol, ptLabelAct, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { ConfirmInfo, FilterOption } from '../../utils/types.uts'
 	import { defaultRegionIdForNew, rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import aiApi, { itemsOf, toastErr } from '../../api/modules/ai.uts'
+	import { loadRegionOpts } from '../../api/modules/content.uts'
+
+	const isApi = isApiMode()
 
 	// 字段对照源 scenario-routes.uvue：scenario/scenario_name/region_id/status/
 	// strategy/primary_provider/primary_model/fallback_chain(降级供应商)/
@@ -301,26 +309,44 @@
 	// timeout_ms/max_output_tokens/max_retries/thinking_mode/allow_fallback/
 	// prompt_source/system_prompt/user_prompt_template
 	type RouteItem = {
-		id: number, scenario: string, scenarioName: string, module: string, regionId: number,
-		status: string, strategy: string, primaryProvider: string, primaryModel: string,
-		fallbackProvider: string, fallbackModel: string, jsonProvider: string, jsonModel: string,
-		streamProvider: string, streamModel: string, timeoutMs: number, maxOutputTokens: number,
-		maxRetries: number, thinking: string, allowFallback: boolean,
-		promptSource: string, systemPrompt: string, userTemplate: string
+		id: string, region_id: string, region_name: string, region_logo: string,
+		scenario: string, scenario_name: string, status: string, strategy: string,
+		primary_provider: string, primary_model: string, json_provider: string, json_model: string,
+		stream_provider: string, stream_model: string, fallback_chain: string[],
+		fallback_model: string, allow_fallback: boolean, timeout_ms: number,
+		max_output_tokens: number, recommended_max_output_tokens: number, max_retries: number,
+		route_version: string, thinking_mode: string, prompt_id: string, prompt_source: string,
+		system_prompt: string, user_prompt_template: string, module?: string
+	}
+	function normRoute(r: any): RouteItem {
+		const out: any = r
+		const strs: string[] = ['region_name', 'region_logo', 'scenario_name', 'thinking_mode',
+			'prompt_id', 'prompt_source', 'system_prompt', 'user_prompt_template', 'module', 'route_version']
+		for (let i: number = 0; i < strs.length; i++) {
+			if (out[strs[i]] == null) out[strs[i]] = ''
+		}
+		if (out.fallback_chain == null) out.fallback_chain = []
+		if (out.recommended_max_output_tokens == null) out.recommended_max_output_tokens = 0
+		out.id = String(out.id); out.region_id = String(out.region_id)
+		out.prompt_id = String(out.prompt_id)
+		return out as RouteItem
+	}
+	function fbProvider(r: RouteItem): string {
+		return r.fallback_chain.length > 0 ? r.fallback_chain[0] : ''
 	}
 	type Opt = { label: string, value: string }
-	type ScenarioDef = { code: string, name: string, module: string, hint: string }
-	const scenarioDefs: ScenarioDef[] = [
-		{ code: 'smart_comment', name: '智能评论生成', module: '笔记圈子', hint: '按笔记内容生成拟人评论，走结构化路由校验格式' },
-		{ code: 'note_title', name: '笔记标题生成', module: '笔记圈子', hint: '短输出场景，建议输出上限 128 以内' },
-		{ code: 'ai_chat', name: 'AI 对话', module: 'AI 助手', hint: '流式输出场景，流式路由单独配置' },
-		{ code: 'content_safety', name: '内容安全审核', module: '内容治理', hint: '结构化判定场景，要求低延迟与稳定 JSON' },
-		{ code: 'tag_style', name: '标签样式推荐', module: '笔记圈子', hint: 'JSON 场景，实际走结构化路由' },
-		{ code: 'product_copy', name: '商品文案润色', module: '商城', hint: '商家侧场景，区域配置独立生效' },
-		{ code: 'im_robot', name: '私信机器人回复', module: '私信', hint: '工具型 AI 场景，模型需支持工具调用' },
-		{ code: 'search_intent', name: '搜索意图理解', module: '搜索', hint: '短输出结构化场景' }
-	]
-	const providerModels: { code: string, label: string, models: string[] }[] = [
+	type ScenarioDef = { code: string, name: string, module: string, description: string, json_first: boolean, recommended_max_output_tokens: number }
+	const scenarioDefs = ref<ScenarioDef[]>([
+		{ code: 'smart_comment', name: '智能评论生成', module: '笔记圈子', description: '按笔记内容生成拟人评论，走结构化路由校验格式', json_first: false, recommended_max_output_tokens: 0 },
+		{ code: 'note_title', name: '笔记标题生成', module: '笔记圈子', description: '短输出场景，建议输出上限 128 以内', json_first: false, recommended_max_output_tokens: 0 },
+		{ code: 'ai_chat', name: 'AI 对话', module: 'AI 助手', description: '流式输出场景，流式路由单独配置', json_first: false, recommended_max_output_tokens: 0 },
+		{ code: 'content_safety', name: '内容安全审核', module: '内容治理', description: '结构化判定场景，要求低延迟与稳定 JSON', json_first: false, recommended_max_output_tokens: 0 },
+		{ code: 'tag_style', name: '标签样式推荐', module: '笔记圈子', description: 'JSON 场景，实际走结构化路由', json_first: false, recommended_max_output_tokens: 0 },
+		{ code: 'product_copy', name: '商品文案润色', module: '商城', description: '商家侧场景，区域配置独立生效', json_first: false, recommended_max_output_tokens: 0 },
+		{ code: 'im_robot', name: '私信机器人回复', module: '私信', description: '工具型 AI 场景，模型需支持工具调用', json_first: false, recommended_max_output_tokens: 0 },
+		{ code: 'search_intent', name: '搜索意图理解', module: '搜索', description: '短输出结构化场景', json_first: false, recommended_max_output_tokens: 0 }
+	])
+	const providerModels = ref<{ code: string, label: string, models: string[] }[]>([
 		{ code: 'deepseek', label: 'DeepSeek 官方（deepseek）', models: ['deepseek-chat', 'deepseek-reasoner'] },
 		{ code: 'xiaomi_mimo', label: '小米 MiMo（xiaomi_mimo）', models: ['mimo-v2-flash', 'mimo-v2-pro'] },
 		{ code: 'qwen', label: '通义千问（qwen）', models: ['qwen-plus', 'qwen-max', 'qwen-vl-max', 'qwen-turbo'] },
@@ -328,7 +354,7 @@
 		{ code: 'chatgpt_codex', label: 'ChatGPT 订阅（chatgpt_codex）', models: ['gpt-5-codex'] },
 		{ code: 'kimi', label: 'Moonshot Kimi（kimi）', models: ['kimi-k2', 'moonshot-v1-8k'] },
 		{ code: 'siliconflow', label: '硅基流动（siliconflow）', models: ['deepseek-ai/DeepSeek-V3'] }
-	]
+	])
 	const statusOpts: Opt[] = [{ label: '启用', value: 'enabled' }, { label: '禁用', value: 'disabled' }]
 	const strategyOpts: Opt[] = [{ label: '优先级 + 权重（priority_weight）', value: 'priority_weight' }]
 	const thinkingOpts: Opt[] = [
@@ -336,21 +362,22 @@
 		{ label: '开启深度思考', value: 'enabled' },
 		{ label: '关闭（快速回复）', value: 'disabled' }
 	]
-	const regionFormOpts: Opt[] = [
+	const regionFormOpts = ref<Opt[]>([
 		{ label: '平台配置', value: '0' }, { label: '武汉区域', value: '1' },
 		{ label: '长沙区域', value: '2' }, { label: '郑州区域', value: '3' }
-	]
-	function regionLabel(regionId: number): string {
-		if (regionId == 0) return '平台配置'
-		if (regionId == 1) return '武汉区域'
-		if (regionId == 2) return '长沙区域'
-		if (regionId == 3) return '郑州区域'
-		return '区域' + regionId.toString()
+	])
+	function regionLabel(region_id: string): string {
+		for (let i: number = 0; i < regionFormOpts.value.length; i++) {
+			if (regionFormOpts.value[i].value == region_id) return regionFormOpts.value[i].label
+		}
+		if (region_id == '0') return '平台配置'
+		return '区域' + region_id
 	}
-	function regionLogo(regionId: number): string {
-		if (regionId == 1) return '../../static/mock/logo-region-1.png'
-		if (regionId == 2) return '../../static/mock/logo-region-3.png'
-		if (regionId == 3) return '../../static/mock/logo-region-5.png'
+	function regionLogo(r: RouteItem): string {
+		if (r.region_logo.length > 0) return r.region_logo
+		if (r.region_id == '1') return '../../static/mock/logo-region-1.png'
+		if (r.region_id == '2') return '../../static/mock/logo-region-3.png'
+		if (r.region_id == '3') return '../../static/mock/logo-region-5.png'
 		return ''
 	}
 	function thinkingLabel(v: string): string {
@@ -373,14 +400,14 @@
 		return (provider.length > 0 ? provider : '—') + ' / ' + (model.length > 0 ? model : '—')
 	}
 	function scenarioDefOf(code: string): ScenarioDef | null {
-		for (let i: number = 0; i < scenarioDefs.length; i++) {
-			if (scenarioDefs[i].code == code) return scenarioDefs[i]
+		for (let i: number = 0; i < scenarioDefs.value.length; i++) {
+			if (scenarioDefs.value[i].code == code) return scenarioDefs.value[i]
 		}
 		return null
 	}
 	function modelsOf(provider: string): string[] {
-		for (let i: number = 0; i < providerModels.length; i++) {
-			if (providerModels[i].code == provider) return providerModels[i].models
+		for (let i: number = 0; i < providerModels.value.length; i++) {
+			if (providerModels.value[i].code == provider) return providerModels.value[i].models
 		}
 		return [] as string[]
 	}
@@ -403,23 +430,23 @@
 	const builtinTemplate: string = '请根据以下业务数据完成任务：{{input}}'
 
 	const routes = ref<RouteItem[]>([
-		{ id: 1, scenario: 'smart_comment', scenarioName: '智能评论生成', module: '笔记圈子', regionId: 0, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'xiaomi_mimo', primaryModel: 'mimo-v2-flash', fallbackProvider: 'deepseek', fallbackModel: 'deepseek-chat', jsonProvider: 'xiaomi_mimo', jsonModel: 'mimo-v2-flash', streamProvider: '', streamModel: '', timeoutMs: 30000, maxOutputTokens: 512, maxRetries: 1, thinking: 'disabled', allowFallback: true, promptSource: 'custom', systemPrompt: '你是社区里的真实用户，评论口语化、不超过 40 字，不提自己是 AI。', userTemplate: '笔记内容：{{input}}\n请生成一条自然评论。' },
-		{ id: 2, scenario: 'smart_comment', scenarioName: '智能评论生成', module: '笔记圈子', regionId: 1, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'deepseek', primaryModel: 'deepseek-chat', fallbackProvider: 'xiaomi_mimo', fallbackModel: 'mimo-v2-flash', jsonProvider: '', jsonModel: '', streamProvider: '', streamModel: '', timeoutMs: 30000, maxOutputTokens: 512, maxRetries: 1, thinking: 'inherit', allowFallback: true, promptSource: 'builtin', systemPrompt: builtinSystem, userTemplate: builtinTemplate },
-		{ id: 3, scenario: 'note_title', scenarioName: '笔记标题生成', module: '笔记圈子', regionId: 0, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'deepseek', primaryModel: 'deepseek-chat', fallbackProvider: '', fallbackModel: '', jsonProvider: '', jsonModel: '', streamProvider: '', streamModel: '', timeoutMs: 20000, maxOutputTokens: 128, maxRetries: 1, thinking: 'disabled', allowFallback: false, promptSource: 'custom', systemPrompt: '为笔记生成吸引人的标题，不超过 20 字，不用夸张标题党。', userTemplate: '笔记正文：{{input}}' },
-		{ id: 4, scenario: 'ai_chat', scenarioName: 'AI 对话', module: 'AI 助手', regionId: 0, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'deepseek', primaryModel: 'deepseek-chat', fallbackProvider: 'qwen', fallbackModel: 'qwen-plus', jsonProvider: '', jsonModel: '', streamProvider: 'deepseek', streamModel: 'deepseek-chat', timeoutMs: 60000, maxOutputTokens: 0, maxRetries: 1, thinking: 'inherit', allowFallback: true, promptSource: 'builtin', systemPrompt: builtinSystem, userTemplate: builtinTemplate },
-		{ id: 5, scenario: 'ai_chat', scenarioName: 'AI 对话', module: 'AI 助手', regionId: 2, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'zhipu', primaryModel: 'glm-4-flash', fallbackProvider: 'siliconflow', fallbackModel: 'deepseek-ai/DeepSeek-V3', jsonProvider: '', jsonModel: '', streamProvider: 'zhipu', streamModel: 'glm-4-flash', timeoutMs: 45000, maxOutputTokens: 2048, maxRetries: 2, thinking: 'inherit', allowFallback: true, promptSource: 'custom', systemPrompt: '你是长沙区域的生活助手，优先推荐本地吃喝玩乐。', userTemplate: '用户问题：{{input}}' },
-		{ id: 6, scenario: 'content_safety', scenarioName: '内容安全审核', module: '内容治理', regionId: 0, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'qwen', primaryModel: 'qwen-plus', fallbackProvider: 'deepseek', fallbackModel: 'deepseek-chat', jsonProvider: 'qwen', jsonModel: 'qwen-plus', streamProvider: '', streamModel: '', timeoutMs: 15000, maxOutputTokens: 256, maxRetries: 2, thinking: 'disabled', allowFallback: true, promptSource: 'custom', systemPrompt: '判定内容是否违规，只输出 JSON：{"safe":true,"reason":""}。', userTemplate: '待审内容：{{input}}' },
-		{ id: 7, scenario: 'tag_style', scenarioName: '标签样式推荐', module: '笔记圈子', regionId: 1, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'xiaomi_mimo', primaryModel: 'mimo-v2-flash', fallbackProvider: '', fallbackModel: '', jsonProvider: 'deepseek', jsonModel: 'deepseek-chat', streamProvider: '', streamModel: '', timeoutMs: 30000, maxOutputTokens: 768, maxRetries: 1, thinking: 'disabled', allowFallback: false, promptSource: 'builtin', systemPrompt: builtinSystem, userTemplate: builtinTemplate },
-		{ id: 8, scenario: 'product_copy', scenarioName: '商品文案润色', module: '商城', regionId: 3, status: 'disabled', strategy: 'priority_weight', primaryProvider: 'kimi', primaryModel: 'kimi-k2', fallbackProvider: 'deepseek', fallbackModel: 'deepseek-chat', jsonProvider: '', jsonModel: '', streamProvider: '', streamModel: '', timeoutMs: 30000, maxOutputTokens: 1200, maxRetries: 1, thinking: 'inherit', allowFallback: true, promptSource: 'inherited', systemPrompt: '', userTemplate: '' },
-		{ id: 9, scenario: 'im_robot', scenarioName: '私信机器人回复', module: '私信', regionId: 0, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'chatgpt_codex', primaryModel: 'gpt-5-codex', fallbackProvider: 'deepseek', fallbackModel: 'deepseek-chat', jsonProvider: '', jsonModel: '', streamProvider: 'chatgpt_codex', streamModel: 'gpt-5-codex', timeoutMs: 60000, maxOutputTokens: 1024, maxRetries: 0, thinking: 'enabled', allowFallback: true, promptSource: 'custom', systemPrompt: '你是官方机器人，可调用工具查询用户订单与笔记，回复前先确认数据。', userTemplate: '用户消息：{{input}}' },
-		{ id: 10, scenario: 'search_intent', scenarioName: '搜索意图理解', module: '搜索', regionId: 2, status: 'enabled', strategy: 'priority_weight', primaryProvider: 'siliconflow', primaryModel: 'deepseek-ai/DeepSeek-V3', fallbackProvider: '', fallbackModel: '', jsonProvider: 'siliconflow', jsonModel: 'deepseek-ai/DeepSeek-V3', streamProvider: '', streamModel: '', timeoutMs: 10000, maxOutputTokens: 128, maxRetries: 1, thinking: 'disabled', allowFallback: false, promptSource: 'builtin', systemPrompt: builtinSystem, userTemplate: builtinTemplate }
+		{ id: '1', region_id: '0', region_name: '', region_logo: '', scenario: 'smart_comment', scenario_name: '智能评论生成', status: 'enabled', strategy: 'priority_weight', primary_provider: 'xiaomi_mimo', primary_model: 'mimo-v2-flash', json_provider: 'xiaomi_mimo', json_model: 'mimo-v2-flash', stream_provider: '', stream_model: '', fallback_chain: ['deepseek'], fallback_model: 'deepseek-chat', allow_fallback: true, timeout_ms: 30000, max_output_tokens: 512, recommended_max_output_tokens: 0, max_retries: 1, route_version: 'v1', thinking_mode: 'disabled', prompt_id: '0', prompt_source: 'custom', system_prompt: '你是社区里的真实用户，评论口语化、不超过 40 字，不提自己是 AI。', user_prompt_template: '笔记内容：{{input}}\n请生成一条自然评论。', module: '笔记圈子' },
+		{ id: '2', region_id: '1', region_name: '', region_logo: '', scenario: 'smart_comment', scenario_name: '智能评论生成', status: 'enabled', strategy: 'priority_weight', primary_provider: 'deepseek', primary_model: 'deepseek-chat', json_provider: '', json_model: '', stream_provider: '', stream_model: '', fallback_chain: ['xiaomi_mimo'], fallback_model: 'mimo-v2-flash', allow_fallback: true, timeout_ms: 30000, max_output_tokens: 512, recommended_max_output_tokens: 0, max_retries: 1, route_version: 'v1', thinking_mode: 'inherit', prompt_id: '0', prompt_source: 'builtin', system_prompt: builtinSystem, user_prompt_template: builtinTemplate, module: '笔记圈子' },
+		{ id: '3', region_id: '0', region_name: '', region_logo: '', scenario: 'note_title', scenario_name: '笔记标题生成', status: 'enabled', strategy: 'priority_weight', primary_provider: 'deepseek', primary_model: 'deepseek-chat', json_provider: '', json_model: '', stream_provider: '', stream_model: '', fallback_chain: [], fallback_model: '', allow_fallback: false, timeout_ms: 20000, max_output_tokens: 128, recommended_max_output_tokens: 0, max_retries: 1, route_version: 'v1', thinking_mode: 'disabled', prompt_id: '0', prompt_source: 'custom', system_prompt: '为笔记生成吸引人的标题，不超过 20 字，不用夸张标题党。', user_prompt_template: '笔记正文：{{input}}', module: '笔记圈子' },
+		{ id: '4', region_id: '0', region_name: '', region_logo: '', scenario: 'ai_chat', scenario_name: 'AI 对话', status: 'enabled', strategy: 'priority_weight', primary_provider: 'deepseek', primary_model: 'deepseek-chat', json_provider: '', json_model: '', stream_provider: 'deepseek', stream_model: 'deepseek-chat', fallback_chain: ['qwen'], fallback_model: 'qwen-plus', allow_fallback: true, timeout_ms: 60000, max_output_tokens: 0, recommended_max_output_tokens: 0, max_retries: 1, route_version: 'v1', thinking_mode: 'inherit', prompt_id: '0', prompt_source: 'builtin', system_prompt: builtinSystem, user_prompt_template: builtinTemplate, module: 'AI 助手' },
+		{ id: '5', region_id: '2', region_name: '', region_logo: '', scenario: 'ai_chat', scenario_name: 'AI 对话', status: 'enabled', strategy: 'priority_weight', primary_provider: 'zhipu', primary_model: 'glm-4-flash', json_provider: '', json_model: '', stream_provider: 'zhipu', stream_model: 'glm-4-flash', fallback_chain: ['siliconflow'], fallback_model: 'deepseek-ai/DeepSeek-V3', allow_fallback: true, timeout_ms: 45000, max_output_tokens: 2048, recommended_max_output_tokens: 0, max_retries: 2, route_version: 'v1', thinking_mode: 'inherit', prompt_id: '0', prompt_source: 'custom', system_prompt: '你是长沙区域的生活助手，优先推荐本地吃喝玩乐。', user_prompt_template: '用户问题：{{input}}', module: 'AI 助手' },
+		{ id: '6', region_id: '0', region_name: '', region_logo: '', scenario: 'content_safety', scenario_name: '内容安全审核', status: 'enabled', strategy: 'priority_weight', primary_provider: 'qwen', primary_model: 'qwen-plus', json_provider: 'qwen', json_model: 'qwen-plus', stream_provider: '', stream_model: '', fallback_chain: ['deepseek'], fallback_model: 'deepseek-chat', allow_fallback: true, timeout_ms: 15000, max_output_tokens: 256, recommended_max_output_tokens: 0, max_retries: 2, route_version: 'v1', thinking_mode: 'disabled', prompt_id: '0', prompt_source: 'custom', system_prompt: '判定内容是否违规，只输出 JSON：{"safe":true,"reason":""}。', user_prompt_template: '待审内容：{{input}}', module: '内容治理' },
+		{ id: '7', region_id: '1', region_name: '', region_logo: '', scenario: 'tag_style', scenario_name: '标签样式推荐', status: 'enabled', strategy: 'priority_weight', primary_provider: 'xiaomi_mimo', primary_model: 'mimo-v2-flash', json_provider: 'deepseek', json_model: 'deepseek-chat', stream_provider: '', stream_model: '', fallback_chain: [], fallback_model: '', allow_fallback: false, timeout_ms: 30000, max_output_tokens: 768, recommended_max_output_tokens: 0, max_retries: 1, route_version: 'v1', thinking_mode: 'disabled', prompt_id: '0', prompt_source: 'builtin', system_prompt: builtinSystem, user_prompt_template: builtinTemplate, module: '笔记圈子' },
+		{ id: '8', region_id: '3', region_name: '', region_logo: '', scenario: 'product_copy', scenario_name: '商品文案润色', status: 'disabled', strategy: 'priority_weight', primary_provider: 'kimi', primary_model: 'kimi-k2', json_provider: '', json_model: '', stream_provider: '', stream_model: '', fallback_chain: ['deepseek'], fallback_model: 'deepseek-chat', allow_fallback: true, timeout_ms: 30000, max_output_tokens: 1200, recommended_max_output_tokens: 0, max_retries: 1, route_version: 'v1', thinking_mode: 'inherit', prompt_id: '0', prompt_source: 'inherited', system_prompt: '', user_prompt_template: '', module: '商城' },
+		{ id: '9', region_id: '0', region_name: '', region_logo: '', scenario: 'im_robot', scenario_name: '私信机器人回复', status: 'enabled', strategy: 'priority_weight', primary_provider: 'chatgpt_codex', primary_model: 'gpt-5-codex', json_provider: '', json_model: '', stream_provider: 'chatgpt_codex', stream_model: 'gpt-5-codex', fallback_chain: ['deepseek'], fallback_model: 'deepseek-chat', allow_fallback: true, timeout_ms: 60000, max_output_tokens: 1024, recommended_max_output_tokens: 0, max_retries: 0, route_version: 'v1', thinking_mode: 'enabled', prompt_id: '0', prompt_source: 'custom', system_prompt: '你是官方机器人，可调用工具查询用户订单与笔记，回复前先确认数据。', user_prompt_template: '用户消息：{{input}}', module: '私信' },
+		{ id: '10', region_id: '2', region_name: '', region_logo: '', scenario: 'search_intent', scenario_name: '搜索意图理解', status: 'enabled', strategy: 'priority_weight', primary_provider: 'siliconflow', primary_model: 'deepseek-ai/DeepSeek-V3', json_provider: 'siliconflow', json_model: 'deepseek-ai/DeepSeek-V3', stream_provider: '', stream_model: '', fallback_chain: [], fallback_model: '', allow_fallback: false, timeout_ms: 10000, max_output_tokens: 128, recommended_max_output_tokens: 0, max_retries: 1, route_version: 'v1', thinking_mode: 'disabled', prompt_id: '0', prompt_source: 'builtin', system_prompt: builtinSystem, user_prompt_template: builtinTemplate, module: '搜索' }
 	])
 	function refresh(): void {
 		const list: RouteItem[] = []
 		for (let i: number = 0; i < routes.value.length; i++) list.push(routes.value[i])
 		routes.value = list
 	}
-	function findItem(id: number): RouteItem | null {
+	function findItem(id: string): RouteItem | null {
 		for (let i: number = 0; i < routes.value.length; i++) {
 			if (routes.value[i].id == id) return routes.value[i]
 		}
@@ -435,7 +462,7 @@
 	const providerFilter = ref('')
 	const page = ref(1)
 	const pageSize = ref(20)
-	const selectedIds = ref<number[]>([])
+	const selectedIds = ref<string[]>([])
 	watch([keyword, regionFilter, statusFilter, scenarioFilter, providerFilter], () => {
 		page.value = 1
 	})
@@ -444,15 +471,15 @@
 	const filterState = ref<UTSJSONObject>({})
 	const scenarioFilterOpts = computed<FilterOption[]>(() => {
 		const opts: FilterOption[] = [{ label: '全部场景', value: '' }]
-		for (let i: number = 0; i < scenarioDefs.length; i++) {
-			opts.push({ label: scenarioDefs[i].module + ' · ' + scenarioDefs[i].name, value: scenarioDefs[i].code })
+		for (let i: number = 0; i < scenarioDefs.value.length; i++) {
+			opts.push({ label: scenarioDefs.value[i].module + ' · ' + scenarioDefs.value[i].name, value: scenarioDefs.value[i].code })
 		}
 		return opts
 	})
 	const providerFilterOpts = computed<FilterOption[]>(() => {
 		const opts: FilterOption[] = [{ label: '全部供应商', value: '' }]
-		for (let i: number = 0; i < providerModels.length; i++) {
-			opts.push({ label: providerModels[i].label, value: providerModels[i].code })
+		for (let i: number = 0; i < providerModels.value.length; i++) {
+			opts.push({ label: providerModels.value[i].label, value: providerModels.value[i].code })
 		}
 		return opts
 	})
@@ -482,12 +509,13 @@
 	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) { load(); return }
 		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
 	}
 	function onPage(p: number): void { page.value = p }
 	function onSize(s: number): void { pageSize.value = s }
-	function onToggle(id: number): void {
-		const list: number[] = []
+	function onToggle(id: string): void {
+		const list: string[] = []
 		let removed: boolean = false
 		for (let i: number = 0; i < selectedIds.value.length; i++) {
 			if (selectedIds.value[i] == id) removed = true
@@ -501,7 +529,7 @@
 			selectedIds.value = []
 			return
 		}
-		const list: number[] = []
+		const list: string[] = []
 		for (let i: number = 0; i < filtered.value.length; i++) list.push(filtered.value[i].id)
 		selectedIds.value = list
 	}
@@ -511,12 +539,12 @@
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < routes.value.length; i++) {
 			const r: RouteItem = routes.value[i]
-			if (kw.length > 0 && r.scenarioName.indexOf(kw) < 0 && r.scenario.indexOf(kw) < 0 &&
-				r.primaryModel.indexOf(kw) < 0 && r.primaryProvider.indexOf(kw) < 0) continue
-			if (!rowInScope(r.regionId, regionFilter.value)) continue
+			if (kw.length > 0 && r.scenario_name.indexOf(kw) < 0 && r.scenario.indexOf(kw) < 0 &&
+				r.primary_model.indexOf(kw) < 0 && r.primary_provider.indexOf(kw) < 0) continue
+			if (isApi ? (regionFilter.value.length > 0 && r.region_id != regionFilter.value) : !rowInScope(parseInt(r.region_id), regionFilter.value)) continue
 			if (statusFilter.value.length > 0 && r.status != statusFilter.value) continue
 			if (scenarioFilter.value.length > 0 && r.scenario != scenarioFilter.value) continue
-			if (providerFilter.value.length > 0 && r.primaryProvider != providerFilter.value) continue
+			if (providerFilter.value.length > 0 && r.primary_provider != providerFilter.value) continue
 			out.push(r)
 		}
 		return out
@@ -538,20 +566,20 @@
 				ptLabelAct('test', '路由测试', '#0E9F6E'),
 				ptLabelAct('delete', '删除', '#E5484D')
 			]
-			const jsonDiff: boolean = r.jsonProvider.length > 0 &&
-				(r.jsonProvider != r.primaryProvider || r.jsonModel != r.primaryModel)
+			const jsonDiff: boolean = r.json_provider.length > 0 &&
+				(r.json_provider != r.primary_provider || r.json_model != r.primary_model)
 			const row: PtRow = ptRow(r.id, [
 				ptCell('idx', 'text', (i + 1).toString()),
 				// 区域 Logo + 场景名称 + 模块/标识；平台配置无 Logo 时系统 Logo 占位
-				ptMedia('scenario', r.scenarioName, r.module + ' · ' + r.scenario, regionLogo(r.regionId)),
-				ptMedia('region', regionLabel(r.regionId), r.regionId == 0 ? '只对平台范围生效' : '区域独立配置', regionLogo(r.regionId)),
+				ptMedia('scenario', r.scenario_name, (r.module != null && r.module.length > 0 ? r.module + ' · ' : '') + r.scenario, regionLogo(r)),
+				ptMedia('region', r.region_name.length > 0 ? r.region_name : regionLabel(r.region_id), r.region_id == '0' ? '只对平台范围生效' : '区域独立配置', regionLogo(r)),
 				ptPill('status', r.status == 'enabled' ? '启用' : '禁用', r.status == 'enabled' ? 'green' : 'orange'),
-				ptCell('primary', 'text', '主 ' + routeText(r.primaryProvider, r.primaryModel) +
-					(jsonDiff ? '（结构化走 ' + routeText(r.jsonProvider, r.jsonModel) + '）' : '')),
-				ptCell('maxOutput', 'text', r.maxOutputTokens > 0 ? r.maxOutputTokens.toString() : '不限制'),
-				ptCell('fallback', 'text', r.allowFallback ? routeText(r.fallbackProvider, r.fallbackModel) : '不允许降级'),
-				ptCell('strategy', 'text', r.strategy + ' · ' + thinkingLabel(r.thinking)),
-				ptPill('prompt', promptSourceLabel(r.promptSource), promptPill(r.promptSource)),
+				ptCell('primary', 'text', '主 ' + routeText(r.primary_provider, r.primary_model) +
+					(jsonDiff ? '（结构化走 ' + routeText(r.json_provider, r.json_model) + '）' : '')),
+				ptCell('maxOutput', 'text', r.max_output_tokens > 0 ? r.max_output_tokens.toString() : '不限制'),
+				ptCell('fallback', 'text', r.allow_fallback ? routeText(fbProvider(r), r.fallback_model) : '不允许降级'),
+				ptCell('strategy', 'text', r.strategy + ' · ' + thinkingLabel(r.thinking_mode)),
+				ptPill('prompt', promptSourceLabel(r.prompt_source), promptPill(r.prompt_source)),
 				ops
 			])
 			row.checked = selectedIds.value.indexOf(r.id) >= 0
@@ -562,7 +590,7 @@
 
 	// 新增 / 编辑表单
 	const dialogOpen = ref(false)
-	const editId = ref(0)
+	const editId = ref('')
 	const showAdvanced = ref(false)
 	const mScenario = ref('')
 	const mRegion = ref('0')
@@ -586,23 +614,23 @@
 	const mUserTemplate = ref('')
 	const scenarioOpts = computed<Opt[]>(() => {
 		const opts: Opt[] = []
-		for (let i: number = 0; i < scenarioDefs.length; i++) {
-			const d: ScenarioDef = scenarioDefs[i]
+		for (let i: number = 0; i < scenarioDefs.value.length; i++) {
+			const d: ScenarioDef = scenarioDefs.value[i]
 			opts.push({ label: d.module + ' · ' + d.name + '（' + d.code + '）', value: d.code })
 		}
 		return opts
 	})
 	const providerOpts = computed<Opt[]>(() => {
 		const opts: Opt[] = []
-		for (let i: number = 0; i < providerModels.length; i++) {
-			opts.push({ label: providerModels[i].label, value: providerModels[i].code })
+		for (let i: number = 0; i < providerModels.value.length; i++) {
+			opts.push({ label: providerModels.value[i].label, value: providerModels.value[i].code })
 		}
 		return opts
 	})
 	const optionalProviderOpts = computed<Opt[]>(() => {
 		const opts: Opt[] = [{ label: '留空（走主路由/无降级）', value: '' }]
-		for (let i: number = 0; i < providerModels.length; i++) {
-			opts.push({ label: providerModels[i].label, value: providerModels[i].code })
+		for (let i: number = 0; i < providerModels.value.length; i++) {
+			opts.push({ label: providerModels.value[i].label, value: providerModels.value[i].code })
 		}
 		return opts
 	})
@@ -612,7 +640,7 @@
 	const streamModelOpts = computed<Opt[]>(() => modelOptsOf(mStreamProvider.value.length > 0 ? mStreamProvider.value : mPrimaryProvider.value, mStreamModel.value))
 	const scenarioHint = computed<string>(() => {
 		const d: ScenarioDef | null = scenarioDefOf(mScenario.value)
-		return d != null ? d.hint : ''
+		return d != null ? d.description : ''
 	})
 	const jsonRouteWarn = computed<boolean>(() => mJsonProvider.value.length > 0 &&
 		(mJsonProvider.value != mPrimaryProvider.value || mJsonModel.value != mPrimaryModel.value))
@@ -659,7 +687,7 @@
 		uni.showToast({ title: '已恢复内置 Prompt', icon: 'none' })
 	}
 	function openNew(): void {
-		editId.value = 0
+		editId.value = ''
 		showAdvanced.value = false
 		mScenario.value = ''
 		mRegion.value = defaultRegionIdForNew().toString()
@@ -683,38 +711,38 @@
 		mUserTemplate.value = builtinTemplate
 		dialogOpen.value = true
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const r: RouteItem | null = findItem(id)
 		if (r == null) return
 		editId.value = id
-		showAdvanced.value = r.jsonProvider.length > 0 || r.streamProvider.length > 0
+		showAdvanced.value = r.json_provider.length > 0 || r.stream_provider.length > 0
 		mScenario.value = r.scenario
-		mRegion.value = r.regionId.toString()
+		mRegion.value = r.region_id
 		mStatus.value = r.status
 		mStrategy.value = r.strategy
-		mPrimaryProvider.value = r.primaryProvider
-		mPrimaryModel.value = r.primaryModel
-		mFallbackProvider.value = r.fallbackProvider
-		mFallbackModel.value = r.fallbackModel
-		mJsonProvider.value = r.jsonProvider
-		mJsonModel.value = r.jsonModel
-		mStreamProvider.value = r.streamProvider
-		mStreamModel.value = r.streamModel
-		mTimeoutMs.value = r.timeoutMs.toString()
-		mMaxOutputTokens.value = r.maxOutputTokens.toString()
-		mMaxRetries.value = r.maxRetries.toString()
-		mThinking.value = r.thinking
-		mAllowFallback.value = r.allowFallback
-		mPromptSource.value = r.promptSource
-		mSystemPrompt.value = r.systemPrompt
-		mUserTemplate.value = r.userTemplate
+		mPrimaryProvider.value = r.primary_provider
+		mPrimaryModel.value = r.primary_model
+		mFallbackProvider.value = fbProvider(r)
+		mFallbackModel.value = r.fallback_model
+		mJsonProvider.value = r.json_provider
+		mJsonModel.value = r.json_model
+		mStreamProvider.value = r.stream_provider
+		mStreamModel.value = r.stream_model
+		mTimeoutMs.value = r.timeout_ms.toString()
+		mMaxOutputTokens.value = r.max_output_tokens.toString()
+		mMaxRetries.value = r.max_retries.toString()
+		mThinking.value = r.thinking_mode
+		mAllowFallback.value = r.allow_fallback
+		mPromptSource.value = r.prompt_source
+		mSystemPrompt.value = r.system_prompt
+		mUserTemplate.value = r.user_prompt_template
 		dialogOpen.value = true
 	}
 	function numOrNeg(s: string): number {
 		const n: number = parseFloat(s.trim())
 		return isNaN(n) ? -1 : n
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		if (mScenario.value.length == 0) {
 			uni.showToast({ title: '请选择业务场景', icon: 'none' })
 			return
@@ -734,61 +762,84 @@
 			uni.showToast({ title: '超时须大于 0，输出上限与最大重试不能为负数', icon: 'none' })
 			return
 		}
-		const regionId: number = parseInt(mRegion.value)
-		// 同场景同区域只允许一条路由（平台与区域各自独立，互不冲突）
 		for (let i: number = 0; i < routes.value.length; i++) {
 			const r: RouteItem = routes.value[i]
-			if (r.scenario == mScenario.value && r.regionId == regionId && r.id != editId.value) {
-				uni.showToast({ title: regionLabel(regionId) + '已有该场景路由，请直接编辑', icon: 'none' })
+			if (r.scenario == mScenario.value && r.region_id == mRegion.value && r.id != editId.value) {
+				uni.showToast({ title: regionLabel(mRegion.value) + '已有该场景路由，请直接编辑', icon: 'none' })
 				return
 			}
 		}
 		const def: ScenarioDef | null = scenarioDefOf(mScenario.value)
 		const promptSource: string = mSystemPrompt.value.trim() == builtinSystem && mUserTemplate.value.trim() == builtinTemplate
 			? 'builtin' : 'custom'
-		if (editId.value > 0) {
+		if (isApi) {
+			try {
+				const body: any = {
+					region_id: mRegion.value, scenario: mScenario.value, status: mStatus.value,
+					strategy: mStrategy.value, primary_provider: mPrimaryProvider.value,
+					primary_model: mPrimaryModel.value, json_provider: mJsonProvider.value,
+					json_model: mJsonModel.value, stream_provider: mStreamProvider.value,
+					stream_model: mStreamModel.value,
+					fallback_chain: mFallbackProvider.value.length > 0 ? [mFallbackProvider.value] : [],
+					fallback_model: mFallbackModel.value, allow_fallback: mAllowFallback.value,
+					timeout_ms: Math.round(timeoutMs), max_output_tokens: Math.round(maxOutput),
+					max_retries: Math.round(maxRetries), thinking_mode: mThinking.value,
+					system_prompt: mSystemPrompt.value.trim(),
+					user_prompt_template: mUserTemplate.value.trim()
+				}
+				if (editId.value.length > 0) await aiApi.put('/admin/ai/scenario-routes/' + editId.value, body)
+				else await aiApi.post('/admin/ai/scenario-routes', body)
+				dialogOpen.value = false
+				uni.showToast({ title: '保存成功', icon: 'none' })
+				await load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		if (editId.value.length > 0) {
 			const r: RouteItem | null = findItem(editId.value)
 			if (r == null) return
-			r.regionId = regionId
+			r.region_id = mRegion.value
 			r.status = mStatus.value
 			r.strategy = mStrategy.value
-			r.primaryProvider = mPrimaryProvider.value
-			r.primaryModel = mPrimaryModel.value
-			r.fallbackProvider = mFallbackProvider.value
-			r.fallbackModel = mFallbackModel.value
-			r.jsonProvider = mJsonProvider.value
-			r.jsonModel = mJsonModel.value
-			r.streamProvider = mStreamProvider.value
-			r.streamModel = mStreamModel.value
-			r.timeoutMs = Math.round(timeoutMs)
-			r.maxOutputTokens = Math.round(maxOutput)
-			r.maxRetries = Math.round(maxRetries)
-			r.thinking = mThinking.value
-			r.allowFallback = mAllowFallback.value
-			r.promptSource = promptSource
-			r.systemPrompt = mSystemPrompt.value.trim()
-			r.userTemplate = mUserTemplate.value.trim()
+			r.primary_provider = mPrimaryProvider.value
+			r.primary_model = mPrimaryModel.value
+			r.fallback_chain = mFallbackProvider.value.length > 0 ? [mFallbackProvider.value] : []
+			r.fallback_model = mFallbackModel.value
+			r.json_provider = mJsonProvider.value
+			r.json_model = mJsonModel.value
+			r.stream_provider = mStreamProvider.value
+			r.stream_model = mStreamModel.value
+			r.timeout_ms = Math.round(timeoutMs)
+			r.max_output_tokens = Math.round(maxOutput)
+			r.max_retries = Math.round(maxRetries)
+			r.thinking_mode = mThinking.value
+			r.allow_fallback = mAllowFallback.value
+			r.prompt_source = promptSource
+			r.system_prompt = mSystemPrompt.value.trim()
+			r.user_prompt_template = mUserTemplate.value.trim()
 			refresh()
-			uni.showToast({ title: '保存成功 · ' + r.scenarioName, icon: 'none' })
+			uni.showToast({ title: '保存成功 · ' + r.scenario_name, icon: 'none' })
 		} else {
 			const item: RouteItem = {
-				id: Date.now(), scenario: mScenario.value,
-				scenarioName: def != null ? def.name : mScenario.value,
-				module: def != null ? def.module : '', regionId: regionId,
+				id: Date.now().toString(), region_id: mRegion.value, region_name: '', region_logo: '',
+				scenario: mScenario.value, scenario_name: def != null ? def.name : mScenario.value,
 				status: mStatus.value, strategy: mStrategy.value,
-				primaryProvider: mPrimaryProvider.value, primaryModel: mPrimaryModel.value,
-				fallbackProvider: mFallbackProvider.value, fallbackModel: mFallbackModel.value,
-				jsonProvider: mJsonProvider.value, jsonModel: mJsonModel.value,
-				streamProvider: mStreamProvider.value, streamModel: mStreamModel.value,
-				timeoutMs: Math.round(timeoutMs), maxOutputTokens: Math.round(maxOutput),
-				maxRetries: Math.round(maxRetries), thinking: mThinking.value,
-				allowFallback: mAllowFallback.value, promptSource: promptSource,
-				systemPrompt: mSystemPrompt.value.trim(), userTemplate: mUserTemplate.value.trim()
+				primary_provider: mPrimaryProvider.value, primary_model: mPrimaryModel.value,
+				json_provider: mJsonProvider.value, json_model: mJsonModel.value,
+				stream_provider: mStreamProvider.value, stream_model: mStreamModel.value,
+				fallback_chain: mFallbackProvider.value.length > 0 ? [mFallbackProvider.value] : [],
+				fallback_model: mFallbackModel.value, allow_fallback: mAllowFallback.value,
+				timeout_ms: Math.round(timeoutMs), max_output_tokens: Math.round(maxOutput),
+				recommended_max_output_tokens: 0, max_retries: Math.round(maxRetries),
+				route_version: 'v1', thinking_mode: mThinking.value, prompt_id: '0',
+				prompt_source: promptSource, system_prompt: mSystemPrompt.value.trim(),
+				user_prompt_template: mUserTemplate.value.trim(),
+				module: def != null ? def.module : ''
 			}
 			const list: RouteItem[] = [item]
 			for (let i: number = 0; i < routes.value.length; i++) list.push(routes.value[i])
 			routes.value = list
-			uni.showToast({ title: '新增成功 · ' + item.scenarioName, icon: 'none' })
+			uni.showToast({ title: '新增成功 · ' + item.scenario_name, icon: 'none' })
 		}
 		dialogOpen.value = false
 	}
@@ -813,7 +864,7 @@
 		}
 		batchModelsOpen.value = true
 	}
-	function submitBatchModels(): void {
+	async function submitBatchModels(): Promise<void> {
 		if (bUpdatePrimaryProvider.value && bPrimaryProvider.value.length == 0) {
 			uni.showToast({ title: '请选择主供应商', icon: 'none' })
 			return
@@ -822,19 +873,35 @@
 			uni.showToast({ title: '请选择主模型', icon: 'none' })
 			return
 		}
+		if (isApi) {
+			try {
+				await aiApi.post('/admin/ai/scenario-routes/batch-models', {
+					ids: selectedIds.value,
+					update_primary_provider: bUpdatePrimaryProvider.value, primary_provider: bPrimaryProvider.value,
+					update_primary_model: bUpdatePrimaryModel.value, primary_model: bPrimaryModel.value,
+					update_fallback_provider: bUpdateFallbackProvider.value, fallback_provider: bFallbackProvider.value,
+					update_fallback_model: bUpdateFallbackModel.value, fallback_model: bFallbackModel.value,
+					sync_optional_routes: bSyncOptional.value
+				})
+				batchModelsOpen.value = false
+				uni.showToast({ title: '已批量更新 ' + selectedIds.value.length.toString() + ' 条场景路由', icon: 'none' })
+				await load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		let n: number = 0
 		for (let i: number = 0; i < routes.value.length; i++) {
 			const r: RouteItem = routes.value[i]
 			if (selectedIds.value.indexOf(r.id) < 0) continue
-			if (bUpdatePrimaryProvider.value) r.primaryProvider = bPrimaryProvider.value
-			if (bUpdatePrimaryModel.value) r.primaryModel = bPrimaryModel.value
-			if (bUpdateFallbackProvider.value) r.fallbackProvider = bFallbackProvider.value
-			if (bUpdateFallbackModel.value) r.fallbackModel = bFallbackModel.value
+			if (bUpdatePrimaryProvider.value) r.primary_provider = bPrimaryProvider.value
+			if (bUpdatePrimaryModel.value) r.primary_model = bPrimaryModel.value
+			if (bUpdateFallbackProvider.value) r.fallback_chain = bFallbackProvider.value.length > 0 ? [bFallbackProvider.value] : []
+			if (bUpdateFallbackModel.value) r.fallback_model = bFallbackModel.value
 			if (bSyncOptional.value) {
-				r.jsonProvider = r.primaryProvider
-				r.jsonModel = r.primaryModel
-				r.streamProvider = r.primaryProvider
-				r.streamModel = r.primaryModel
+				r.json_provider = r.primary_provider
+				r.json_model = r.primary_model
+				r.stream_provider = r.primary_provider
+				r.stream_model = r.primary_model
 			}
 			n++
 		}
@@ -853,16 +920,27 @@
 		}
 		batchMaxOpen.value = true
 	}
-	function submitBatchMaxOutput(): void {
+	async function submitBatchMaxOutput(): Promise<void> {
 		const v: number = numOrNeg(bMaxOutputTokens.value)
 		if (v < 0) {
 			uni.showToast({ title: '输出上限不能为负数，0 表示不限制', icon: 'none' })
 			return
 		}
+		if (isApi) {
+			try {
+				await aiApi.post('/admin/ai/scenario-routes/batch-max-output-tokens', {
+					ids: selectedIds.value, max_output_tokens: Math.round(v)
+				})
+				batchMaxOpen.value = false
+				uni.showToast({ title: '已批量设置输出上限', icon: 'none' })
+				await load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		let n: number = 0
 		for (let i: number = 0; i < routes.value.length; i++) {
 			if (selectedIds.value.indexOf(routes.value[i].id) < 0) continue
-			routes.value[i].maxOutputTokens = Math.round(v)
+			routes.value[i].max_output_tokens = Math.round(v)
 			n++
 		}
 		refresh()
@@ -872,56 +950,63 @@
 
 	// 路由测试
 	const testOpen = ref(false)
-	const testId = ref(1)
+	const testId = ref('')
 	const testResult = ref('')
 	const testItem = computed<RouteItem>(() => {
 		const r: RouteItem | null = findItem(testId.value)
 		return r != null ? r : routes.value[0]
 	})
-	const testTitle = computed<string>(() => testItem.value.module + ' · ' + testItem.value.scenarioName +
-		'（' + testItem.value.scenario + '）· ' + regionLabel(testItem.value.regionId) +
+	const testTitle = computed<string>(() => (testItem.value.module != null ? testItem.value.module : '') + ' · ' + testItem.value.scenario_name +
+		'（' + testItem.value.scenario + '）· ' + regionLabel(testItem.value.region_id) +
 		' · ' + (testItem.value.status == 'enabled' ? '启用' : '禁用'))
-	const testRouteText = computed<string>(() => '主 ' + routeText(testItem.value.primaryProvider, testItem.value.primaryModel))
+	const testRouteText = computed<string>(() => '主 ' + routeText(testItem.value.primary_provider, testItem.value.primary_model))
 	const testOptionalText = computed<string>(() => {
 		const r: RouteItem = testItem.value
-		const json: string = r.jsonProvider.length > 0 ? routeText(r.jsonProvider, r.jsonModel) : '走主路由'
-		const stream: string = r.streamProvider.length > 0 ? routeText(r.streamProvider, r.streamModel) : '走主路由'
+		const json: string = r.json_provider.length > 0 ? routeText(r.json_provider, r.json_model) : '走主路由'
+		const stream: string = r.stream_provider.length > 0 ? routeText(r.stream_provider, r.stream_model) : '走主路由'
 		return '结构化 ' + json + ' · 流式 ' + stream
 	})
 	const testFallbackText = computed<string>(() => {
 		const r: RouteItem = testItem.value
-		if (!r.allowFallback) return '不允许降级，主路由失败直接报错'
-		if (r.fallbackProvider.length == 0 && r.fallbackModel.length == 0) return '允许降级，但未配置降级路由'
-		return '主路由失败时降级到 ' + routeText(r.fallbackProvider.length > 0 ? r.fallbackProvider : r.primaryProvider, r.fallbackModel)
+		if (!r.allow_fallback) return '不允许降级，主路由失败直接报错'
+		if (fbProvider(r).length == 0 && r.fallback_model.length == 0) return '允许降级，但未配置降级路由'
+		return '主路由失败时降级到 ' + routeText(fbProvider(r).length > 0 ? fbProvider(r) : r.primary_provider, r.fallback_model)
 	})
 	const testPolicyText = computed<string>(() => {
 		const r: RouteItem = testItem.value
-		return r.strategy + ' · ' + thinkingLabel(r.thinking) + ' · 超时 ' + r.timeoutMs.toString() +
-			'ms · 最大重试 ' + r.maxRetries.toString() + ' · 输出上限 ' +
-			(r.maxOutputTokens > 0 ? r.maxOutputTokens.toString() + ' Token' : '不限制')
+		return r.strategy + ' · ' + thinkingLabel(r.thinking_mode) + ' · 超时 ' + r.timeout_ms.toString() +
+			'ms · 最大重试 ' + r.max_retries.toString() + ' · 输出上限 ' +
+			(r.max_output_tokens > 0 ? r.max_output_tokens.toString() + ' Token' : '不限制')
 	})
 	const testPromptText = computed<string>(() => {
 		const r: RouteItem = testItem.value
-		if (r.promptSource == 'inherited') return '未配置（内置默认关时该场景不可用）'
-		return promptSourceLabel(r.promptSource) + ' Prompt · 系统提示词 ' + r.systemPrompt.length.toString() + ' 字'
+		if (r.prompt_source == 'inherited') return '未配置（内置默认关时该场景不可用）'
+		return promptSourceLabel(r.prompt_source) + ' Prompt · 系统提示词 ' + r.system_prompt.length.toString() + ' 字'
 	})
-	function submitTest(): void {
+	async function submitTest(): Promise<void> {
 		const r: RouteItem = testItem.value
+		if (isApi) {
+			try {
+				const data: any = await aiApi.postLong('/admin/ai/scenario-routes/' + r.id + '/test', {})
+				testResult.value = JSON.stringify(data)
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		if (r.status != 'enabled') {
 			testResult.value = '路由已禁用，调用将被拒绝（区域未单独配置时同样为内置默认关，不回退平台路由）。'
 			return
 		}
-		testResult.value = '模拟调用成功：命中主路由 ' + routeText(r.primaryProvider, r.primaryModel) +
+		testResult.value = '模拟调用成功：命中主路由 ' + routeText(r.primary_provider, r.primary_model) +
 			'，延迟 1180ms，输出 86 Token，未触发降级。'
 	}
 
 	const confirmOpen = ref(false)
-	const deleteId = ref(0)
+	const deleteId = ref('')
 	const confirmInfo = computed<ConfirmInfo>(() => {
 		const r: RouteItem | null = findItem(deleteId.value)
-		return { title: '删除确认', desc: '确认删除' + (r != null ? regionLabel(r.regionId) + '的「' + r.scenarioName + '」路由' : '该路由') + '吗？删除后该范围场景回到内置默认关，此操作不可恢复。', okText: '确定', primary: false }
+		return { title: '删除确认', desc: '确认删除' + (r != null ? regionLabel(r.region_id) + '的「' + r.scenario_name + '」路由' : '该路由') + '吗？删除后该范围场景回到内置默认关，此操作不可恢复。', okText: '确定', primary: false }
 	})
-	function onRowAction(id: number, key: string): void {
+	function onRowAction(id: string, key: string): void {
 		if (key == 'edit') {
 			openEdit(id)
 			return
@@ -935,21 +1020,115 @@
 		deleteId.value = id
 		confirmOpen.value = true
 	}
-	function onConfirmDelete(): void {
+	async function onConfirmDelete(): Promise<void> {
 		confirmOpen.value = false
 		const r: RouteItem | null = findItem(deleteId.value)
+		if (isApi) {
+			try {
+				await aiApi.del('/admin/ai/scenario-routes/' + deleteId.value)
+				uni.showToast({ title: '删除成功', icon: 'none' })
+				await load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		const list: RouteItem[] = []
 		for (let i: number = 0; i < routes.value.length; i++) {
 			if (routes.value[i].id != deleteId.value) list.push(routes.value[i])
 		}
 		routes.value = list
-		const sel: number[] = []
+		const sel: string[] = []
 		for (let i: number = 0; i < selectedIds.value.length; i++) {
 			if (selectedIds.value[i] != deleteId.value) sel.push(selectedIds.value[i])
 		}
 		selectedIds.value = sel
-		uni.showToast({ title: '删除成功 · ' + (r != null ? r.scenarioName : ''), icon: 'none' })
+		uni.showToast({ title: '删除成功 · ' + (r != null ? r.scenario_name : ''), icon: 'none' })
 	}
+	async function onBatchStatus(status: string): Promise<void> {
+		if (selectedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await aiApi.post('/admin/ai/scenario-routes/batch-status', { ids: selectedIds.value, status: status })
+				uni.showToast({ title: '批量' + (status == 'enabled' ? '启用' : '禁用') + '完成', icon: 'none' })
+				selectedIds.value = []
+				await load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < routes.value.length; i++) {
+			if (selectedIds.value.indexOf(routes.value[i].id) >= 0) routes.value[i].status = status
+		}
+		selectedIds.value = []
+		refresh()
+	}
+	async function onBatchDelete(): Promise<void> {
+		if (selectedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await aiApi.post('/admin/ai/scenario-routes/batch-delete', { ids: selectedIds.value })
+				uni.showToast({ title: '批量删除完成', icon: 'none' })
+				selectedIds.value = []
+				await load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		const list: RouteItem[] = []
+		for (let i: number = 0; i < routes.value.length; i++) {
+			if (selectedIds.value.indexOf(routes.value[i].id) < 0) list.push(routes.value[i])
+		}
+		routes.value = list
+		selectedIds.value = []
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			regionFormOpts.value = await loadRegionOpts(regionFormOpts.value, '平台配置') as Opt[]
+			const scenData: any = await aiApi.get('/admin/ai/scenarios', {})
+			const scenList = itemsOf(scenData)
+			if (scenList.length > 0) {
+				const defs: ScenarioDef[] = []
+				for (let i: number = 0; i < scenList.length; i++) {
+					const d: any = scenList[i]
+					defs.push({
+						code: String(d.code), name: String(d.name),
+						module: d.module != null ? String(d.module) : '',
+						description: d.description != null ? String(d.description) : '',
+						json_first: d.json_first == true,
+						recommended_max_output_tokens: d.recommended_max_output_tokens != null ? Number(d.recommended_max_output_tokens) : 0
+					})
+				}
+				scenarioDefs.value = defs
+			}
+			const provData: any = await aiApi.get('/admin/ai/providers', {})
+			const provList = itemsOf(provData)
+			const modelData: any = await aiApi.get('/admin/ai/models', {})
+			const modelList = itemsOf(modelData)
+			if (provList.length > 0) {
+				const pms: { code: string, label: string, models: string[] }[] = []
+				for (let i: number = 0; i < provList.length; i++) {
+					const code: string = String(provList[i].name)
+					const models: string[] = []
+					for (let j: number = 0; j < modelList.length; j++) {
+						if (String(modelList[j].provider_name) == code) models.push(String(modelList[j].model_id))
+					}
+					if (models.length == 0 && provList[i].default_model != null) models.push(String(provList[i].default_model))
+					const dn: string = provList[i].display_name != null ? String(provList[i].display_name) : code
+					pms.push({ code: code, label: dn + '（' + code + '）', models: models })
+				}
+				providerModels.value = pms
+			}
+			const data: any = await aiApi.get('/admin/ai/scenario-routes', {})
+			const list = itemsOf(data)
+			const out: RouteItem[] = []
+			for (let i: number = 0; i < list.length; i++) {
+				const item: RouteItem = normRoute(list[i])
+				const def: ScenarioDef | null = scenarioDefOf(item.scenario)
+				if (def != null) item.module = def.module
+				out.push(item)
+			}
+			routes.value = out
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
 </script>
 
 <style>

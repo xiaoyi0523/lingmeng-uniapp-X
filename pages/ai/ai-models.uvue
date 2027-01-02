@@ -1,8 +1,7 @@
 <template>
 	<!-- AI模型管理：复刻 lingmeng admin ai-platform/models.uvue 业务（按供应商查看
 	     模型：供应商/模型/模型标识/状态/能力/价格/价格来源，同步模型，编辑多模态与
-	     输入/缓存命中/输出价、币种、计价单位），UI 用 Pro X 组件重构，模拟数据
-	     不对接接口，同步与改价均真实改本地数据 -->
+	     输入/缓存命中/输出价、币种、计价单位），UI 用 Pro X 组件重构，双模式：演示同结构模拟零请求，接口模式接真实接口，字段为后端真实名 -->
 	<lm-shell title="模型管理" crumb="AI中台" active-module="ai" active-page="/ai/ai-models">
 		<view class="ct-page">
 			<!-- 筛选卡（scope-filter 平台自动注入所属区域，手机一列） -->
@@ -12,9 +11,12 @@
 			<lm-card cls="ct-table-card">
 				<lm-table title="模型列表" :columns="cols" :rows="rows" :selectable="true" :has-search="true"
 					empty-text="暂无模型，点击「同步模型」从供应商拉取" :total="filtered.length" :page="page" :size="pageSize"
-					@action="onRowAction" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					@action="onRowAction" @toggle="onToggleRow" @page="onPage" @size="onSize" @search-toggle="onSearchToggle">
+					<lm-btn v-if="checkedIds.length > 0" perm="ai.model:write" text="批量启用" @click="batchModels('enabled')"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="ai.model:write" text="批量禁用" @click="batchModels('disabled')"></lm-btn>
+					<lm-btn v-if="checkedIds.length > 0" perm="ai.model:write" text="批量删除" @click="batchDeleteModels"></lm-btn>
 					<lm-btn text="刷新" @click="onRefresh"></lm-btn>
-					<view class="lm-ml24"><lm-btn perm="lingmeng:ai-models:execute" cls="primary" text="同步模型" @click="onSync"></lm-btn></view>
+					<view class="lm-ml24"><lm-btn perm="ai.provider:write" cls="primary" text="同步模型" @click="onSync"></lm-btn></view>
 				</lm-table>
 			</lm-card>
 			<text v-if="syncHint.length > 0" class="am-sync-hint">{{ syncHint }}</text>
@@ -28,7 +30,7 @@
 					<image v-else class="lm-avatar-ph" src="../../static/logo.png" mode="aspectFit"></image>
 					<view class="lm-person-body lm-person-body--mlr24">
 						<text class="lm-card-title">{{ editItem.name }}</text>
-						<text class="lm-hint">{{ editItem.modelId }} · {{ editItem.providerName }}（{{ editItem.providerCode }}）</text>
+						<text class="lm-hint">{{ editItem.model_id }} · {{ providerDisplay(editItem) }}（{{ editItem.provider_name }}）</text>
 					</view>
 					<text class="lm-time">{{ statusLabel(editItem.status) }}</text>
 				</view>
@@ -92,21 +94,61 @@
 </template>
 
 <script setup lang="uts">
-	import { ref, watch } from 'vue'
+	import { ref, watch, onMounted } from 'vue'
 	import type { PtCell, PtCol, PtRow } from '../../components/lm-table/types.uts'
-	import { ptAct, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
+	import { ptActPerm, ptCell, ptCol, ptMedia, ptPill, ptRow } from '../../components/lm-table/types.uts'
 	import type { FilterOption } from '../../utils/types.uts'
 	import { rowInScope } from '../../utils/scope.uts'
+	import { isApiMode } from '../../api/config.uts'
+	import aiApi, { itemsOf, toastErr } from '../../api/modules/ai.uts'
+
+	const isApi = isApiMode()
+	const checkedIds = ref<string[]>([])
+	const providerDisplayMap = ref<any>({})
+	function providerDisplay(m: ModelItem): string {
+		const v: any = providerDisplayMap.value[m.provider_name]
+		if (v != null && String(v).length > 0) return String(v)
+		return m.provider_display_name.length > 0 ? m.provider_display_name : m.provider_name
+	}
 
 	// 字段对照源 models.uvue：provider_name/model_id/name/description/status/
 	// support_chat|stream|json|vision|tools|embedding|reasoning/input_price/
 	// input_price_cache_hit/output_price/currency/price_unit/price_source|source
 	// regionId 为演示层归属（随供应商，0=平台）
 	type ModelItem = {
-		id: number, providerCode: string, providerName: string, logo: string, regionId: number,
-		modelId: string, name: string, desc: string, status: string, caps: string[],
-		inputPrice: number, cachePrice: number, outputPrice: number,
-		currency: string, priceUnit: string, priceSource: string
+		id: string, provider_name: string, provider_display_name: string, model_id: string,
+		name: string, owned_by: string, description: string, status: string,
+		support_chat: boolean, support_stream: boolean, support_json: boolean,
+		support_vision: boolean, support_tools: boolean, support_embedding: boolean,
+		support_reasoning: boolean, context_window: number, max_output_tokens: number,
+		input_price: number, input_price_cache_hit: number, output_price: number,
+		currency: string, price_unit: string, price_source: string, source: string,
+		region_id: string, logo?: string
+	}
+	function capsOf(m: ModelItem): string[] {
+		const out: string[] = []
+		if (m.support_chat) out.push('对话')
+		if (m.support_stream) out.push('流式')
+		if (m.support_json) out.push('结构化')
+		if (m.support_vision) out.push('视觉')
+		if (m.support_tools) out.push('工具')
+		if (m.support_embedding) out.push('向量')
+		if (m.support_reasoning) out.push('推理')
+		return out
+	}
+	function normModel(r: any): ModelItem {
+		const out: any = r
+		if (out.provider_display_name == null) out.provider_display_name = ''
+		if (out.owned_by == null) out.owned_by = ''
+		if (out.description == null) out.description = ''
+		if (out.currency == null || out.currency == '') out.currency = 'CNY'
+		if (out.price_unit == null || out.price_unit == '') out.price_unit = 'per_1m_tokens'
+		if (out.price_source == null) out.price_source = ''
+		if (out.source == null) out.source = ''
+		if (out.region_id == null) out.region_id = '0'
+		if (out.logo == null) out.logo = ''
+		out.id = String(out.id); out.region_id = String(out.region_id)
+		return out as ModelItem
 	}
 	type Opt = { label: string, value: string }
 	const currencyOpts: Opt[] = [
@@ -117,12 +159,12 @@
 		{ label: '每百万 tokens', value: 'per_1m_tokens' },
 		{ label: '每千 tokens', value: 'per_1k_tokens' }
 	]
-	function regionLabel(regionId: number): string {
-		if (regionId == 0) return '平台'
-		if (regionId == 1) return '武汉区域'
-		if (regionId == 2) return '长沙区域'
-		if (regionId == 3) return '郑州区域'
-		return '区域' + regionId.toString()
+	function regionLabel(region_id: string): string {
+		if (region_id == '0') return '平台'
+		if (region_id == '1') return '武汉区域'
+		if (region_id == '2') return '长沙区域'
+		if (region_id == '3') return '郑州区域'
+		return '区域' + region_id
 	}
 	function statusLabel(s: string): string {
 		if (s == 'enabled') return '可用'
@@ -155,36 +197,36 @@
 		return u == 'per_1k_tokens' ? '每千 tokens' : '每百万 tokens'
 	}
 	function priceMain(m: ModelItem): string {
-		if (m.inputPrice <= 0 && m.outputPrice <= 0) return '未定价'
-		if (m.cachePrice > 0) return '入 ' + m.inputPrice.toString() + ' · 缓存 ' + m.cachePrice.toString() + ' · 出 ' + m.outputPrice.toString()
-		return '入 ' + m.inputPrice.toString() + ' · 出 ' + m.outputPrice.toString()
+		if (m.input_price <= 0 && m.output_price <= 0) return '未定价'
+		if (m.input_price_cache_hit > 0) return '入 ' + m.input_price.toString() + ' · 缓存 ' + m.input_price_cache_hit.toString() + ' · 出 ' + m.output_price.toString()
+		return '入 ' + m.input_price.toString() + ' · 出 ' + m.output_price.toString()
 	}
 	function priceUnitLine(m: ModelItem): string {
-		return currencyZh(m.currency) + ' / ' + unitZh(m.priceUnit)
+		return currencyZh(m.currency) + ' / ' + unitZh(m.price_unit)
 	}
 
 	const models = ref<ModelItem[]>([
-		{ id: 1, providerCode: 'deepseek', providerName: 'DeepSeek 官方', logo: '../../static/mock/logo-circle-1.png', regionId: 0, modelId: 'deepseek-chat', name: 'DeepSeek Chat', desc: '通用对话主力模型，支持工具调用', status: 'enabled', caps: ['对话', '流式', '结构化', '工具'], inputPrice: 2, cachePrice: 0.5, outputPrice: 8, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'official_catalog' },
-		{ id: 2, providerCode: 'deepseek', providerName: 'DeepSeek 官方', logo: '../../static/mock/logo-circle-1.png', regionId: 0, modelId: 'deepseek-reasoner', name: 'DeepSeek Reasoner', desc: '深度推理模型，适合复杂分析', status: 'enabled', caps: ['对话', '流式', '推理'], inputPrice: 4, cachePrice: 1, outputPrice: 16, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'official_catalog' },
-		{ id: 3, providerCode: 'xiaomi_mimo', providerName: '小米 MiMo', logo: '../../static/mock/logo-circle-2.png', regionId: 1, modelId: 'mimo-v2-flash', name: 'MiMo V2 Flash', desc: '高速低延迟，评论生成主力', status: 'enabled', caps: ['对话', '流式', '结构化', '推理'], inputPrice: 0.7, cachePrice: 0.14, outputPrice: 2.1, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'manual' },
-		{ id: 4, providerCode: 'xiaomi_mimo', providerName: '小米 MiMo', logo: '../../static/mock/logo-circle-2.png', regionId: 1, modelId: 'mimo-v2-pro', name: 'MiMo V2 Pro', desc: '旗舰版，工具调用更稳', status: 'enabled', caps: ['对话', '流式', '结构化', '工具', '推理'], inputPrice: 3, cachePrice: 0, outputPrice: 9, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'synced' },
-		{ id: 5, providerCode: 'qwen', providerName: '通义千问', logo: '../../static/mock/logo-circle-3.png', regionId: 0, modelId: 'qwen-plus', name: 'Qwen Plus', desc: '均衡型通用模型', status: 'enabled', caps: ['对话', '流式', '结构化', '工具'], inputPrice: 0.8, cachePrice: 0, outputPrice: 2, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'official_catalog' },
-		{ id: 6, providerCode: 'qwen', providerName: '通义千问', logo: '../../static/mock/logo-circle-3.png', regionId: 0, modelId: 'qwen-vl-max', name: 'Qwen VL Max', desc: '多模态视觉理解旗舰', status: 'enabled', caps: ['对话', '流式', '视觉'], inputPrice: 3, cachePrice: 0, outputPrice: 9, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'official_seed' },
-		{ id: 7, providerCode: 'qwen', providerName: '通义千问', logo: '../../static/mock/logo-circle-3.png', regionId: 0, modelId: 'text-embedding-v3', name: 'Text Embedding V3', desc: '文本向量，搜索召回用', status: 'enabled', caps: ['向量'], inputPrice: 0.5, cachePrice: 0, outputPrice: 0, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'provider' },
-		{ id: 8, providerCode: 'zhipu', providerName: '智谱 GLM', logo: '../../static/mock/logo-circle-4.png', regionId: 2, modelId: 'glm-4-flash', name: 'GLM-4 Flash', desc: '免费档高速模型', status: 'enabled', caps: ['对话', '流式', '结构化'], inputPrice: 0, cachePrice: 0, outputPrice: 0, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'synced' },
-		{ id: 9, providerCode: 'zhipu', providerName: '智谱 GLM', logo: '../../static/mock/logo-circle-4.png', regionId: 2, modelId: 'glm-4-plus', name: 'GLM-4 Plus', desc: '上一代旗舰，逐步下线', status: 'deprecated', caps: ['对话', '流式', '工具'], inputPrice: 50, cachePrice: 0, outputPrice: 50, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'official_seed' },
-		{ id: 10, providerCode: 'chatgpt_codex', providerName: 'ChatGPT 订阅', logo: '../../static/mock/logo-circle-5.png', regionId: 0, modelId: 'gpt-5-codex', name: 'GPT-5 Codex', desc: '订阅凭证调用，无按量计费', status: 'enabled', caps: ['对话', '流式', '结构化', '工具', '推理'], inputPrice: 0, cachePrice: 0, outputPrice: 0, currency: 'USD', priceUnit: 'per_1m_tokens', priceSource: 'provider' },
-		{ id: 11, providerCode: 'kimi', providerName: 'Moonshot Kimi', logo: '../../static/mock/logo-circle-6.png', regionId: 3, modelId: 'kimi-k2', name: 'Kimi K2', desc: '长上下文与工具调用', status: 'enabled', caps: ['对话', '流式', '结构化', '工具'], inputPrice: 4, cachePrice: 1, outputPrice: 16, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'official_catalog' },
-		{ id: 12, providerCode: 'kimi', providerName: 'Moonshot Kimi', logo: '../../static/mock/logo-circle-6.png', regionId: 3, modelId: 'moonshot-v1-8k', name: 'Moonshot V1 8K', desc: '旧版短上下文，已下线', status: 'offline', caps: ['对话'], inputPrice: 12, cachePrice: 0, outputPrice: 12, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'official_seed' },
-		{ id: 13, providerCode: 'siliconflow', providerName: '硅基流动', logo: '', regionId: 2, modelId: 'deepseek-ai/DeepSeek-V3', name: 'DeepSeek V3（硅基）', desc: '开源权重托管推理', status: 'enabled', caps: ['对话', '流式', '结构化'], inputPrice: 2, cachePrice: 0, outputPrice: 8, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'synced' },
-		{ id: 14, providerCode: 'volcengine', providerName: '火山方舟', logo: '../../static/mock/logo-circle-7.png', regionId: 1, modelId: 'doubao-seed-1-6', name: '豆包 Seed 1.6', desc: '供应商禁用中，模型不可用', status: 'disabled', caps: ['对话', '流式', '视觉', '推理'], inputPrice: 0.8, cachePrice: 0.16, outputPrice: 8, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'official_catalog' }
+		{ id: '1', provider_name: 'deepseek', provider_display_name: 'DeepSeek 官方', logo: '../../static/mock/logo-circle-1.png', region_id: '0', model_id: 'deepseek-chat', name: 'DeepSeek Chat', description: '通用对话主力模型，支持工具调用', status: 'enabled', support_chat: true, support_stream: true, support_json: true, support_vision: false, support_tools: true, support_embedding: false, support_reasoning: false, input_price: 2, input_price_cache_hit: 0.5, output_price: 8, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'official_catalog', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '2', provider_name: 'deepseek', provider_display_name: 'DeepSeek 官方', logo: '../../static/mock/logo-circle-1.png', region_id: '0', model_id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', description: '深度推理模型，适合复杂分析', status: 'enabled', support_chat: true, support_stream: true, support_json: false, support_vision: false, support_tools: false, support_embedding: false, support_reasoning: true, input_price: 4, input_price_cache_hit: 1, output_price: 16, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'official_catalog', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '3', provider_name: 'xiaomi_mimo', provider_display_name: '小米 MiMo', logo: '../../static/mock/logo-circle-2.png', region_id: '1', model_id: 'mimo-v2-flash', name: 'MiMo V2 Flash', description: '高速低延迟，评论生成主力', status: 'enabled', support_chat: true, support_stream: true, support_json: true, support_vision: false, support_tools: false, support_embedding: false, support_reasoning: true, input_price: 0.7, input_price_cache_hit: 0.14, output_price: 2.1, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'manual', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '4', provider_name: 'xiaomi_mimo', provider_display_name: '小米 MiMo', logo: '../../static/mock/logo-circle-2.png', region_id: '1', model_id: 'mimo-v2-pro', name: 'MiMo V2 Pro', description: '旗舰版，工具调用更稳', status: 'enabled', support_chat: true, support_stream: true, support_json: true, support_vision: false, support_tools: true, support_embedding: false, support_reasoning: true, input_price: 3, input_price_cache_hit: 0, output_price: 9, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'synced', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '5', provider_name: 'qwen', provider_display_name: '通义千问', logo: '../../static/mock/logo-circle-3.png', region_id: '0', model_id: 'qwen-plus', name: 'Qwen Plus', description: '均衡型通用模型', status: 'enabled', support_chat: true, support_stream: true, support_json: true, support_vision: false, support_tools: true, support_embedding: false, support_reasoning: false, input_price: 0.8, input_price_cache_hit: 0, output_price: 2, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'official_catalog', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '6', provider_name: 'qwen', provider_display_name: '通义千问', logo: '../../static/mock/logo-circle-3.png', region_id: '0', model_id: 'qwen-vl-max', name: 'Qwen VL Max', description: '多模态视觉理解旗舰', status: 'enabled', support_chat: true, support_stream: true, support_json: false, support_vision: true, support_tools: false, support_embedding: false, support_reasoning: false, input_price: 3, input_price_cache_hit: 0, output_price: 9, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'official_seed', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '7', provider_name: 'qwen', provider_display_name: '通义千问', logo: '../../static/mock/logo-circle-3.png', region_id: '0', model_id: 'text-embedding-v3', name: 'Text Embedding V3', description: '文本向量，搜索召回用', status: 'enabled', support_chat: false, support_stream: false, support_json: false, support_vision: false, support_tools: false, support_embedding: true, support_reasoning: false, input_price: 0.5, input_price_cache_hit: 0, output_price: 0, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'provider', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '8', provider_name: 'zhipu', provider_display_name: '智谱 GLM', logo: '../../static/mock/logo-circle-4.png', region_id: '2', model_id: 'glm-4-flash', name: 'GLM-4 Flash', description: '免费档高速模型', status: 'enabled', support_chat: true, support_stream: true, support_json: true, support_vision: false, support_tools: false, support_embedding: false, support_reasoning: false, input_price: 0, input_price_cache_hit: 0, output_price: 0, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'synced', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '9', provider_name: 'zhipu', provider_display_name: '智谱 GLM', logo: '../../static/mock/logo-circle-4.png', region_id: '2', model_id: 'glm-4-plus', name: 'GLM-4 Plus', description: '上一代旗舰，逐步下线', status: 'deprecated', support_chat: true, support_stream: true, support_json: false, support_vision: false, support_tools: true, support_embedding: false, support_reasoning: false, input_price: 50, input_price_cache_hit: 0, output_price: 50, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'official_seed', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '10', provider_name: 'chatgpt_codex', provider_display_name: 'ChatGPT 订阅', logo: '../../static/mock/logo-circle-5.png', region_id: '0', model_id: 'gpt-5-codex', name: 'GPT-5 Codex', description: '订阅凭证调用，无按量计费', status: 'enabled', support_chat: true, support_stream: true, support_json: true, support_vision: false, support_tools: true, support_embedding: false, support_reasoning: true, input_price: 0, input_price_cache_hit: 0, output_price: 0, currency: 'USD', price_unit: 'per_1m_tokens', price_source: 'provider', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '11', provider_name: 'kimi', provider_display_name: 'Moonshot Kimi', logo: '../../static/mock/logo-circle-6.png', region_id: '3', model_id: 'kimi-k2', name: 'Kimi K2', description: '长上下文与工具调用', status: 'enabled', support_chat: true, support_stream: true, support_json: true, support_vision: false, support_tools: true, support_embedding: false, support_reasoning: false, input_price: 4, input_price_cache_hit: 1, output_price: 16, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'official_catalog', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '12', provider_name: 'kimi', provider_display_name: 'Moonshot Kimi', logo: '../../static/mock/logo-circle-6.png', region_id: '3', model_id: 'moonshot-v1-8k', name: 'Moonshot V1 8K', description: '旧版短上下文，已下线', status: 'offline', support_chat: true, support_stream: false, support_json: false, support_vision: false, support_tools: false, support_embedding: false, support_reasoning: false, input_price: 12, input_price_cache_hit: 0, output_price: 12, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'official_seed', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '13', provider_name: 'siliconflow', provider_display_name: '硅基流动', logo: '', region_id: '2', model_id: 'deepseek-ai/DeepSeek-V3', name: 'DeepSeek V3（硅基）', description: '开源权重托管推理', status: 'enabled', support_chat: true, support_stream: true, support_json: true, support_vision: false, support_tools: false, support_embedding: false, support_reasoning: false, input_price: 2, input_price_cache_hit: 0, output_price: 8, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'synced', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '14', provider_name: 'volcengine', provider_display_name: '火山方舟', logo: '../../static/mock/logo-circle-7.png', region_id: '1', model_id: 'doubao-seed-1-6', name: '豆包 Seed 1.6', description: '供应商禁用中，模型不可用', status: 'disabled', support_chat: true, support_stream: true, support_json: false, support_vision: true, support_tools: false, support_embedding: false, support_reasoning: true, input_price: 0.8, input_price_cache_hit: 0.16, output_price: 8, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'official_catalog', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' }
 	])
 	function refresh(): void {
 		const list: ModelItem[] = []
 		for (let i: number = 0; i < models.value.length; i++) list.push(models.value[i])
 		models.value = list
 	}
-	function findItem(id: number): ModelItem | null {
+	function findItem(id: string): ModelItem | null {
 		for (let i: number = 0; i < models.value.length; i++) {
 			if (models.value[i].id == id) return models.value[i]
 		}
@@ -211,9 +253,9 @@
 		const seen: string[] = []
 		for (let i: number = 0; i < models.value.length; i++) {
 			const m: ModelItem = models.value[i]
-			if (seen.indexOf(m.providerCode) >= 0) continue
-			seen.push(m.providerCode)
-			opts.push({ label: m.providerName + '（' + m.providerCode + '）', value: m.providerCode })
+			if (seen.indexOf(m.provider_name) >= 0) continue
+			seen.push(m.provider_name)
+			opts.push({ label: providerDisplay(m) + '（' + m.provider_name + '）', value: m.provider_name })
 		}
 		return opts
 	})
@@ -249,9 +291,11 @@
 	}
 	function onQuery(): void {
 		page.value = 1
+		if (isApi) { load(); return }
 		uni.showToast({ title: '查询完成，已按条件筛选', icon: 'none' })
 	}
 	function onRefresh(): void {
+		if (isApi) { load(); return }
 		refresh()
 		uni.showToast({ title: '已刷新模型列表', icon: 'none' })
 	}
@@ -261,20 +305,48 @@
 	// 同步模型：按当前供应商筛选补齐上游新模型（演示内置目录），已存在不重复添加，
 	// 人工定价不被覆盖；未选供应商时同步全部供应商
 	const syncCatalog: ModelItem[] = [
-		{ id: 101, providerCode: 'deepseek', providerName: 'DeepSeek 官方', logo: '../../static/mock/logo-circle-1.png', regionId: 0, modelId: 'deepseek-vl2', name: 'DeepSeek VL2', desc: '同步新增：多模态视觉模型', status: 'enabled', caps: ['对话', '流式', '视觉'], inputPrice: 2, cachePrice: 0, outputPrice: 8, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'synced' },
-		{ id: 102, providerCode: 'qwen', providerName: '通义千问', logo: '../../static/mock/logo-circle-3.png', regionId: 0, modelId: 'qwen-turbo', name: 'Qwen Turbo', desc: '同步新增：高速低价模型', status: 'enabled', caps: ['对话', '流式', '结构化'], inputPrice: 0.3, cachePrice: 0, outputPrice: 0.6, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'synced' },
-		{ id: 103, providerCode: 'xiaomi_mimo', providerName: '小米 MiMo', logo: '../../static/mock/logo-circle-2.png', regionId: 1, modelId: 'mimo-v2-vision', name: 'MiMo V2 Vision', desc: '同步新增：视觉理解模型', status: 'enabled', caps: ['对话', '流式', '视觉'], inputPrice: 1.2, cachePrice: 0, outputPrice: 3.6, currency: 'CNY', priceUnit: 'per_1m_tokens', priceSource: 'synced' }
+		{ id: '101', provider_name: 'deepseek', provider_display_name: 'DeepSeek 官方', logo: '../../static/mock/logo-circle-1.png', region_id: '0', model_id: 'deepseek-vl2', name: 'DeepSeek VL2', description: '同步新增：多模态视觉模型', status: 'enabled', support_chat: true, support_stream: true, support_json: false, support_vision: true, support_tools: false, support_embedding: false, support_reasoning: false, input_price: 2, input_price_cache_hit: 0, output_price: 8, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'synced', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '102', provider_name: 'qwen', provider_display_name: '通义千问', logo: '../../static/mock/logo-circle-3.png', region_id: '0', model_id: 'qwen-turbo', name: 'Qwen Turbo', description: '同步新增：高速低价模型', status: 'enabled', support_chat: true, support_stream: true, support_json: true, support_vision: false, support_tools: false, support_embedding: false, support_reasoning: false, input_price: 0.3, input_price_cache_hit: 0, output_price: 0.6, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'synced', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' },
+		{ id: '103', provider_name: 'xiaomi_mimo', provider_display_name: '小米 MiMo', logo: '../../static/mock/logo-circle-2.png', region_id: '1', model_id: 'mimo-v2-vision', name: 'MiMo V2 Vision', description: '同步新增：视觉理解模型', status: 'enabled', support_chat: true, support_stream: true, support_json: false, support_vision: true, support_tools: false, support_embedding: false, support_reasoning: false, input_price: 1.2, input_price_cache_hit: 0, output_price: 3.6, currency: 'CNY', price_unit: 'per_1m_tokens', price_source: 'synced', owned_by: '', context_window: 0, max_output_tokens: 0, source: '' }
 	]
-	function onSync(): void {
+	async function onSync(): Promise<void> {
+		if (isApi) {
+			try {
+				const targets: string[] = []
+				if (providerFilter.value.length > 0) targets.push(providerFilter.value)
+				else {
+					const seen: string[] = []
+					for (let i: number = 0; i < models.value.length; i++) {
+						if (seen.indexOf(models.value[i].provider_name) < 0) {
+							seen.push(models.value[i].provider_name)
+							targets.push(models.value[i].provider_name)
+						}
+					}
+				}
+				let added: number = 0
+				let removed: number = 0
+				for (let i: number = 0; i < targets.length; i++) {
+					const data: any = await aiApi.postLong('/admin/ai/providers/' + encodeURIComponent(targets[i]) + '/sync-models', {})
+					if (data != null && data.diff != null) {
+						added += Number(data.diff.added != null ? data.diff.added : 0)
+						removed += Number(data.diff.removed != null ? data.diff.removed : 0)
+					}
+				}
+				syncHint.value = '同步完成：新增 ' + added.toString() + ' 个、移除 ' + removed.toString() + ' 个模型，人工定价未被覆盖'
+				uni.showToast({ title: syncHint.value, icon: 'none' })
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
 		let added: number = 0
 		const list: ModelItem[] = []
 		for (let i: number = 0; i < models.value.length; i++) list.push(models.value[i])
 		for (let i: number = 0; i < syncCatalog.length; i++) {
 			const c: ModelItem = syncCatalog[i]
-			if (providerFilter.value.length > 0 && c.providerCode != providerFilter.value) continue
+			if (providerFilter.value.length > 0 && c.provider_name != providerFilter.value) continue
 			let exists: boolean = false
 			for (let j: number = 0; j < list.length; j++) {
-				if (list[j].providerCode == c.providerCode && list[j].modelId == c.modelId) exists = true
+				if (list[j].provider_name == c.provider_name && list[j].model_id == c.model_id) exists = true
 			}
 			if (!exists) {
 				list.push(c)
@@ -294,11 +366,13 @@
 		const kw: string = keyword.value.trim()
 		for (let i: number = 0; i < models.value.length; i++) {
 			const m: ModelItem = models.value[i]
-			if (kw.length > 0 && m.name.indexOf(kw) < 0 && m.modelId.indexOf(kw) < 0 && m.desc.indexOf(kw) < 0) continue
-			if (!rowInScope(m.regionId, regionFilter.value)) continue
-			if (providerFilter.value.length > 0 && m.providerCode != providerFilter.value) continue
+			if (kw.length > 0 && m.name.indexOf(kw) < 0 && m.model_id.indexOf(kw) < 0 && m.description.indexOf(kw) < 0) continue
+			if (isApi) {
+				if (regionFilter.value.length > 0 && m.region_id != regionFilter.value) continue
+			} else if (!rowInScope(parseInt(m.region_id), regionFilter.value)) continue
+			if (providerFilter.value.length > 0 && m.provider_name != providerFilter.value) continue
 			if (statusFilter.value.length > 0 && m.status != statusFilter.value) continue
-			if (capFilter.value.length > 0 && m.caps.indexOf(capFilter.value) < 0) continue
+			if (capFilter.value.length > 0 && capsOf(m).indexOf(capFilter.value) < 0) continue
 			out.push(m)
 		}
 		return out
@@ -307,7 +381,7 @@
 		ptCol('idx', '序号', 60), ptCol('provider', '供应商', 240), ptCol('region', '所属区域', 110),
 		ptCol('model', '模型', 280), ptCol('modelId', '模型标识', 260), ptCol('status', '状态', 90),
 		ptCol('caps', '能力', 300), ptCol('price', '价格', 300), ptCol('source', '价格来源', 120),
-		ptCol('ops', '操作', 100)
+		ptCol('ops', '操作', 170)
 	]
 	const rows = computed<PtRow[]>(() => {
 		const out: PtRow[] = []
@@ -315,27 +389,28 @@
 		for (let i: number = start; i < filtered.value.length && i < start + pageSize.value; i++) {
 			const m: ModelItem = filtered.value[i]
 			const ops: PtCell = ptCell('ops', 'actions', '')
-			ops.acts = [ptAct('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)')]
+			ops.acts = [ptActPerm('edit', 'edit', '#7C5CD6', 'rgba(124, 92, 214, 0.12)', 'ai.model:write'), ptActPerm('toggle', m.status == 'enabled' ? 'eyeOff' : 'eye', '#D97706', 'rgba(245, 158, 11, 0.14)', 'ai.model:write'), ptActPerm('delete', 'trash', '#E5484D', 'rgba(229, 72, 77, 0.1)', 'ai.model:write')]
 			out.push(ptRow(m.id, [
 				ptCell('idx', 'text', (i + 1).toString()),
 				// 供应商 Logo + 名称 + 标识；无 Logo 时系统 Logo 占位
-				ptMedia('provider', m.providerName, m.providerCode, m.logo),
-				ptPill('region', regionLabel(m.regionId), m.regionId == 0 ? 'blue' : 'green'),
-				ptMedia('model', m.name, m.desc, m.logo),
-				ptCell('modelId', 'mono', m.modelId),
+				ptMedia('provider', providerDisplay(m), m.provider_name, m.logo != null ? m.logo : ''),
+				ptPill('region', regionLabel(m.region_id), m.region_id == '0' ? 'blue' : 'green'),
+				ptMedia('model', m.name, m.description, m.logo != null ? m.logo : ''),
+				ptCell('modelId', 'mono', m.model_id),
 				ptPill('status', statusLabel(m.status), statusPill(m.status)),
-				ptCell('caps', 'text', m.caps.length > 0 ? m.caps.join(' · ') : '—'),
+				ptCell('caps', 'text', capsOf(m).length > 0 ? capsOf(m).join(' · ') : '—'),
 				ptCell('price', 'text', priceMain(m) + '（' + priceUnitLine(m) + '）'),
-				ptPill('source', sourceLabel(m.priceSource), m.priceSource == 'manual' ? 'orange' : 'blue'),
+				ptPill('source', sourceLabel(m.price_source), m.price_source == 'manual' ? 'orange' : 'blue'),
 				ops
 			]))
+			out[out.length - 1].checked = checkedIds.value.indexOf(m.id) >= 0
 		}
 		return out
 	})
 
 	// 编辑模型
 	const dialogOpen = ref(false)
-	const editId = ref(1)
+	const editId = ref('1')
 	const mVision = ref(false)
 	const mInputPrice = ref('0')
 	const mCachePrice = ref('0')
@@ -362,19 +437,19 @@
 		const n: number = parseFloat(s.trim())
 		return isNaN(n) ? -1 : n
 	}
-	function openEdit(id: number): void {
+	function openEdit(id: string): void {
 		const m: ModelItem | null = findItem(id)
 		if (m == null) return
 		editId.value = id
-		mVision.value = m.caps.indexOf('视觉') >= 0
-		mInputPrice.value = m.inputPrice.toString()
-		mCachePrice.value = m.cachePrice.toString()
-		mOutputPrice.value = m.outputPrice.toString()
+		mVision.value = m.support_vision
+		mInputPrice.value = m.input_price.toString()
+		mCachePrice.value = m.input_price_cache_hit.toString()
+		mOutputPrice.value = m.output_price.toString()
 		mCurrency.value = m.currency
-		mPriceUnit.value = m.priceUnit
+		mPriceUnit.value = m.price_unit
 		dialogOpen.value = true
 	}
-	function onSave(): void {
+	async function onSave(): Promise<void> {
 		const m: ModelItem | null = findItem(editId.value)
 		if (m == null) return
 		const inP: number = numOrNeg(mInputPrice.value)
@@ -384,26 +459,150 @@
 			uni.showToast({ title: '价格不能为负数', icon: 'none' })
 			return
 		}
-		m.inputPrice = inP
-		m.cachePrice = cacheP
-		m.outputPrice = outP
-		m.currency = mCurrency.value
-		m.priceUnit = mPriceUnit.value
-		m.priceSource = 'manual'
-		// 视觉能力开关同步进能力标签
-		const caps: string[] = []
-		for (let i: number = 0; i < m.caps.length; i++) {
-			if (m.caps[i] != '视觉') caps.push(m.caps[i])
+		if (isApi) {
+			try {
+				await aiApi.put('/admin/ai/providers/' + encodeURIComponent(m.provider_name) + '/models/' + encodeURIComponent(m.model_id), {
+					support_vision: mVision.value, input_price: inP, input_price_cache_hit: cacheP,
+					output_price: outP, currency: mCurrency.value, price_unit: mPriceUnit.value
+				})
+				uni.showToast({ title: '保存成功 · ' + m.name, icon: 'none' })
+				dialogOpen.value = false
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
 		}
-		if (mVision.value) caps.push('视觉')
-		m.caps = caps
+		m.input_price = inP
+		m.input_price_cache_hit = cacheP
+		m.output_price = outP
+		m.currency = mCurrency.value
+		m.price_unit = mPriceUnit.value
+		m.price_source = 'manual'
+		m.support_vision = mVision.value
 		refresh()
 		dialogOpen.value = false
 		uni.showToast({ title: '保存成功 · ' + m.name, icon: 'none' })
 	}
-	function onRowAction(id: number, key: string): void {
-		openEdit(id)
+	async function onRowAction(id: string, key: string): Promise<void> {
+		if (key == 'edit') { openEdit(id); return }
+		const m: ModelItem | null = findItem(id)
+		if (m == null) return
+		if (key == 'toggle') {
+			const next: string = m.status == 'enabled' ? 'disabled' : 'enabled'
+			if (isApi) {
+				try {
+					await aiApi.post('/admin/ai/models/batch-status', {
+						items: [{ provider_name: m.provider_name, model_id: m.model_id }], status: next
+					})
+					uni.showToast({ title: (next == 'enabled' ? '已启用 · ' : '已禁用 · ') + m.name, icon: 'none' })
+					load()
+				} catch (e: any) { toastErr(e) }
+				return
+			}
+			m.status = next
+			refresh()
+			uni.showToast({ title: (next == 'enabled' ? '已启用 · ' : '已禁用 · ') + m.name, icon: 'none' })
+			return
+		}
+		if (key == 'delete') {
+			uni.showModal({
+				title: '删除模型', content: '确定删除本地模型记录「' + m.name + '」吗？同步模型可重新拉取。',
+				success: async (res: any) => {
+					if (!res.confirm) return
+					if (isApi) {
+						try {
+							await aiApi.post('/admin/ai/models/batch-delete', {
+								items: [{ provider_name: m.provider_name, model_id: m.model_id }]
+							})
+							uni.showToast({ title: '已删除 · ' + m.name, icon: 'none' })
+							load()
+						} catch (e: any) { toastErr(e) }
+						return
+					}
+					const next: ModelItem[] = []
+					for (let i: number = 0; i < models.value.length; i++) {
+						if (models.value[i].id != id) next.push(models.value[i])
+					}
+					models.value = next
+					uni.showToast({ title: '已删除 · ' + m.name, icon: 'none' })
+				}
+			})
+		}
 	}
+	function onToggleRow(id: string): void {
+		const out: string[] = []
+		let found = false
+		for (let i: number = 0; i < checkedIds.value.length; i++) {
+			if (checkedIds.value[i] == id) found = true
+			else out.push(checkedIds.value[i])
+		}
+		if (!found) out.push(id)
+		checkedIds.value = out
+	}
+	function checkedItems(): any[] {
+		const out: any[] = []
+		for (let i: number = 0; i < models.value.length; i++) {
+			if (checkedIds.value.indexOf(models.value[i].id) >= 0) {
+				out.push({ provider_name: models.value[i].provider_name, model_id: models.value[i].model_id })
+			}
+		}
+		return out
+	}
+	async function batchModels(status: string): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await aiApi.post('/admin/ai/models/batch-status', { items: checkedItems(), status: status })
+				uni.showToast({ title: status == 'enabled' ? '已批量启用' : '已批量禁用', icon: 'none' })
+				checkedIds.value = []
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		for (let i: number = 0; i < models.value.length; i++) {
+			if (checkedIds.value.indexOf(models.value[i].id) >= 0) models.value[i].status = status
+		}
+		checkedIds.value = []
+		refresh()
+		uni.showToast({ title: status == 'enabled' ? '已批量启用' : '已批量禁用', icon: 'none' })
+	}
+	async function batchDeleteModels(): Promise<void> {
+		if (checkedIds.value.length == 0) return
+		if (isApi) {
+			try {
+				await aiApi.post('/admin/ai/models/batch-delete', { items: checkedItems() })
+				uni.showToast({ title: '已批量删除', icon: 'none' })
+				checkedIds.value = []
+				load()
+			} catch (e: any) { toastErr(e) }
+			return
+		}
+		const next: ModelItem[] = []
+		for (let i: number = 0; i < models.value.length; i++) {
+			if (checkedIds.value.indexOf(models.value[i].id) < 0) next.push(models.value[i])
+		}
+		models.value = next
+		checkedIds.value = []
+		uni.showToast({ title: '已批量删除', icon: 'none' })
+	}
+	async function load(): Promise<void> {
+		if (!isApi) return
+		try {
+			const provData: any = await aiApi.get('/admin/ai/providers', {})
+			const provs = itemsOf(provData)
+			const map: any = {}
+			for (let i: number = 0; i < provs.length; i++) {
+				map[provs[i].name] = provs[i].display_name != null && String(provs[i].display_name).length > 0 ? provs[i].display_name : provs[i].name
+			}
+			providerDisplayMap.value = map
+			const data: any = await aiApi.get('/admin/ai/models', {})
+			const list = itemsOf(data)
+			const out: ModelItem[] = []
+			for (let i: number = 0; i < list.length; i++) out.push(normModel(list[i]))
+			models.value = out
+			checkedIds.value = []
+		} catch (e: any) { toastErr(e) }
+	}
+	onMounted(() => { load() })
 </script>
 
 <style>

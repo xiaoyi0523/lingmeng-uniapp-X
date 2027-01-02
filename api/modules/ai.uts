@@ -1,4 +1,38 @@
-// AI 接口：运营助手（Agent 页）已对接，AI 中台其余页待逐页对接
+// AI 接口：运营助手（Agent 页）+ AI 中台 11 页（批次B全接口适配）。
+// 口径与 region.uts/content.uts 一致：页面字段直接用后端真实字段名，无字段映射层；
+// 本文件只做真实请求转发，通用小工具复用 content.uts 并转发导出。业务路径不带
+// /api/v1 前缀（client 自动补）。演示模式请求层硬拦截零请求，页面按 isApiMode()
+// 分流，演示数据与接口返回同结构。雪花 ID 全程字符串。
+//
+// AI 中台各页真实端点（联调核实）：
+// 中控台 GET /admin/ai/stats、GET /admin/ai/providers/health-summary、
+//   GET /admin/ai/channel-affinity-usage-cache、POST /admin/ai/providers/:name/ping|probe、
+//   POST /admin/ai/providers/probe-all
+// 供应商 GET/POST /admin/ai/providers、GET /admin/ai/provider-type-presets、
+//   GET/PUT/DELETE /admin/ai/providers/:name、POST .../enable|disable|test|ping|probe|
+//   codex/refresh|sync-models、GET .../balance、POST /admin/ai/providers/batch-delete|batch-status
+// 模型 GET /admin/ai/models（跨供应商全量）、PUT /admin/ai/providers/:name/models/:model_id、
+//   POST /admin/ai/providers/:name/sync-models、POST /admin/ai/models/batch-status|batch-delete
+// 场景路由 GET/POST /admin/ai/scenario-routes、GET/PUT/DELETE .../:id、POST .../:id/test、
+//   POST .../batch-models|batch-max-output-tokens|batch-delete|batch-status、GET /admin/ai/scenarios
+// Prompt GET/POST/PATCH/DELETE /admin/ai/prompts[/:id]、POST .../:id/test|set-default|rollback、
+//   POST /admin/ai/prompts/batch-delete|batch-update
+// 配额 GET/POST/PATCH/DELETE /admin/ai/quota-rules[/:id]、POST .../batch-delete|batch-update
+// 用量日志 GET /admin/ai/usage、GET /admin/ai/logs、GET /admin/ai/logs/:id、GET /admin/ai/scenarios
+// 结果缓存 GET /admin/ai/result-cache、GET/DELETE .../:id、
+//   POST .../batch-delete|clear-expired
+// 风险审核 GET /admin/ai/risk-reviews（只读，risk_level 筛选）
+// 洞察 GET /admin/ai/insights?kind=（六类，overview 真计数）
+// 智能热度 GET/PUT /admin/smart-heat/configs/:region_id、
+//   PUT /admin/smart-heat/platform-control/emergency-stop、
+//   GET/POST /admin/smart-heat/agents、GET .../agents/:id、
+//   GET/POST .../agents/:id/personas、PUT .../agents/:id/status、POST .../agents/batch-status、
+//   POST .../bot-users/generate-nicknames|batch-create、
+//   GET/POST .../plans、GET .../plans/:id、PUT .../plans/:id/status、
+//   POST .../plans/batch-status|.../plans/:id/run|copy、
+//   GET/POST .../jobs、GET .../jobs/:id、POST .../jobs/:id/review|cancel|revoke|retry、
+//   POST .../jobs/batch-review|batch-cancel|batch-retry、GET .../stats
+//   （平台计划 region_id=0 可建，平台/区域配置完全独立无兜底）
 // 对照来源：灵萌 uniapp/pages_admin/utils/api/ai.uts（assistantChat/Confirm/Cancel）
 // 后端：POST /api/v1/admin/ai-assistant/chat（非流式，一轮返回 content+tool_trace+pending_action）
 //       POST /api/v1/admin/ai-assistant/actions/:id/confirm|cancel
@@ -6,6 +40,53 @@
 // 管理员工具集（admintools，工具型 AI 23 工具 99 action 的管理员层）：5 工具 46 action
 // admin_overview / admin_users / admin_commerce / admin_moderate / admin_system，逐 action 卡片映射见 toolCardMeta
 import apiClient from '../client.uts'
+import { isApiMode } from '../config.uts'
+
+export { rowsOf, totalOf, errText, toastErr, fmtTime, fmtDate, toEpoch, toIso, loadRegionOpts } from './content.uts'
+export type { Opt } from './content.uts'
+
+// AI 接口列表多为 {items,total}（智能热度为 {items,page:{total}}），与 content 的 {list} 并存解包
+export function itemsOf(data: any): any[] {
+	if (data == null) return [] as any[]
+	if (Array.isArray(data)) return data as any[]
+	if (data.items != null && Array.isArray(data.items)) return data.items as any[]
+	if (data.list != null && Array.isArray(data.list)) return data.list as any[]
+	return [] as any[]
+}
+export function itemsTotalOf(data: any): number {
+	if (data != null && data.total != null) return Number(data.total)
+	if (data != null && data.page != null && data.page.total != null) return Number(data.page.total)
+	return itemsOf(data).length
+}
+
+// 场景下拉：接口模式拉真实 76 场景，演示用页面选项零请求
+export async function loadScenarioOpts(demoOpts: any[], emptyLabel: string): Promise<any[]> {
+	if (!isApiMode()) return demoOpts
+	try {
+		const data: any = await aiApi.get('/admin/ai/scenarios', {})
+		const list = itemsOf(data)
+		const out: any[] = emptyLabel.length > 0 ? [{ label: emptyLabel, value: '' }] : []
+		for (let i: number = 0; i < list.length; i++) {
+			out.push({ label: String(list[i].name) + '（' + String(list[i].code) + '）', value: String(list[i].code) })
+		}
+		return out
+	} catch (_e: any) { return demoOpts }
+}
+
+// 供应商下拉：接口模式拉真实供应商，演示用页面选项
+export async function loadProviderOpts(demoOpts: any[], emptyLabel: string): Promise<any[]> {
+	if (!isApiMode()) return demoOpts
+	try {
+		const data: any = await aiApi.get('/admin/ai/providers', {})
+		const list = itemsOf(data)
+		const out: any[] = emptyLabel.length > 0 ? [{ label: emptyLabel, value: '' }] : []
+		for (let i: number = 0; i < list.length; i++) {
+			const nm = list[i].display_name != null && String(list[i].display_name).length > 0 ? String(list[i].display_name) : String(list[i].name)
+			out.push({ label: nm + '（' + String(list[i].name) + '）', value: String(list[i].name) })
+		}
+		return out
+	} catch (_e: any) { return demoOpts }
+}
 
 export type AssistantToolTrace = {
 	round: number
@@ -78,7 +159,27 @@ export function toolCardMeta(tool: string, action: string): { title: string, ico
 	return { title: title, icon: icon, domain: domain }
 }
 
-const aiApi = {
+const aiApi: any = {
+	// 通用真实调用：showError:false 由页面统一弹一处
+	get(path: string, params: any): Promise<any> {
+		return apiClient.get(path, params, { showError: false }) as Promise<any>
+	},
+	post(path: string, body: any): Promise<any> {
+		return apiClient.post(path, body, { showError: false }) as Promise<any>
+	},
+	// 长任务（测试发送/拨测/模拟调用/Prompt 测试，涉及真实模型调用）
+	postLong(path: string, body: any): Promise<any> {
+		return apiClient.post(path, body, { showError: false, timeoutTier: 'long' }) as Promise<any>
+	},
+	put(path: string, body: any): Promise<any> {
+		return apiClient.put(path, body, { showError: false }) as Promise<any>
+	},
+	patch(path: string, body: any): Promise<any> {
+		return apiClient.patch(path, body, { showError: false }) as Promise<any>
+	},
+	del(path: string, body: any = null): Promise<any> {
+		return apiClient.del(path, body, { showError: false }) as Promise<any>
+	},
 	assistantChat(body: any): Promise<AssistantChatData> {
 		return apiClient.post('/admin/ai-assistant/chat', body, { timeoutTier: 'long' }) as Promise<AssistantChatData>
 	},
@@ -92,4 +193,4 @@ const aiApi = {
 		return apiClient.get('/admin/ai-assistant/audits', params || {})
 	}
 }
-export default aiApi
+export default aiApi as any
